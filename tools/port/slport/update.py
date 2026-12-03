@@ -4,6 +4,7 @@ changed, merged three ways; the units reported; then the pin moved and the gate 
 fails."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,8 +13,8 @@ import tempfile
 from . import decomp as dc
 from .decomp import Error
 from .locate import idle, locate, take
-from .manifest import (empty_lock, lock_text, parse_override, read_override, read_shadow, split_first_line,
-                       write_if_changed)
+from .manifest import (empty_lock, load_manifest, lock_text, parse_manifest, parse_override, read_override,
+                       read_shadow, split_first_line, write_if_changed)
 from .port import check, entry_of, include_path, original_header, run_configure, sha256
 
 MARKERS = (b"<<<<<<< ", b"=======", b">>>>>>> ")
@@ -100,6 +101,75 @@ def renames(root, old, new):
         if parts[0].startswith("R") and len(parts) == 3:
             moved[parts[1]] = parts[2]
     return moved
+
+
+def renamed_units(old_units, new_units, moved_paths):
+    """{old unit's name: new unit's name} for each unit gone at the new commit whose source is a new unit's there,
+    where it was, where git's rename detection finds it moved, or by its file's stem: the decompilation renamed the
+    unit, as it does when it moves or regroups its sources."""
+    by_source = {unit.source: unit.name for unit in new_units.values() if unit.source}
+    renamed = {}
+    gone = sorted(set(old_units) - set(new_units))
+    for name in gone:
+        source = old_units[name].source
+        target = by_source.get(moved_paths.get(source, source)) if source else None
+        if target is not None and target not in old_units:
+            renamed[name] = target
+    # A source moved and rewritten past git's detection, cut to a stub that includes its data or turned from C++ to C,
+    # keeps its file's stem: a gone unit and a new one pair by it when the stem is the only gone and the only new
+    # unit's source with it.
+    def by_stem(names, units):
+        stems = {}
+        for name in names:
+            if units[name].source:
+                stems.setdefault(os.path.splitext(os.path.basename(units[name].source))[0], []).append(name)
+        return stems
+    left = by_stem([name for name in gone if name not in renamed], old_units)
+    fresh = by_stem(sorted(set(new_units) - set(old_units) - set(renamed.values())), new_units)
+    for stem, names in left.items():
+        if len(names) == 1 and len(fresh.get(stem, ())) == 1:
+            renamed[names[0]] = fresh[stem][0]
+    return renamed
+
+
+# A TOML string on a line, or the comment that ends it.
+_TOML_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"|\'[^\'\n]*\'|#.*')
+_TOML_TABLE = re.compile(r"\s*\[\s*([A-Za-z0-9_.-]+)\s*\]\s*(?:#.*)?$")
+# The tables whose strings name the decompilation's units and files; [port] and [gate] name the port's own.
+_FOLLOWED_TABLES = ("decomp", "units", "sdk", "puns", "rewrite")
+
+
+def follow_renames(text, units, paths):
+    """port.toml's text with each unit's name and each file's path the decompilation renamed, {old: new}, taken to
+    its new name in the strings of the tables that name the decompilation's, as a whole word of the string and with
+    a pattern's "!" kept; and the count of names changed. Comments are left as they are."""
+    changed = 0
+    table = ""
+
+    def word(match):
+        nonlocal changed
+        bang, name = match.group(1), match.group(2)
+        new = units.get(name) or paths.get(name)
+        if new is None or new == name:
+            return match.group(0)
+        changed += 1
+        return bang + new
+
+    def string(match):
+        found = match.group(0)
+        if found.startswith("#"):
+            return found
+        return found[0] + re.sub(r"(!?)([^\s\"']+)", word, found[1:-1]) + found[-1]
+
+    lines = []
+    for line in text.splitlines(keepends=True):
+        header = _TOML_TABLE.match(line)
+        if header:
+            table = header.group(1).split(".")[0]
+        elif table in _FOLLOWED_TABLES:
+            line = _TOML_STRING.sub(string, line)
+        lines.append(line)
+    return "".join(lines), changed
 
 
 class Update:
@@ -199,7 +269,7 @@ def plan(port, old, new, tree, resolved):
             result.writes[file] = whole
         result.lock["overrides"].append(entry_of(file, tag, located, newd))
 
-    moved_paths = renames(decomp.root, old, new) if lock["headers"] else {}
+    moved_paths = renames(decomp.root, old, new)
     for entry in lock["headers"]:
         file = entry["file"]
         original = entry["original"]
@@ -249,20 +319,40 @@ def plan(port, old, new, tree, resolved):
         result.lock["headers"].append({"file": new_file, "original": original, "kind": kind,
                                        "base": dc.blob_at(decomp.root, new, original)})
 
-    old_units = {unit.name for unit in decomp.units}
-    new_units = {unit.name for unit in newd.units}
-    for name in sorted(new_units - old_units):
+    old_units = {unit.name: unit for unit in decomp.units}
+    new_units = {unit.name: unit for unit in newd.units}
+    renamed = renamed_units(old_units, new_units, moved_paths)
+    for name, target in sorted(renamed.items()):
+        result.report.append(f"renamed   unit {name} -> {target}, as its source was")
+    for name in sorted(set(new_units) - set(old_units) - set(renamed.values())):
         result.report.append(f"added     unit {name}")
-    for name in sorted(old_units - new_units):
+    gone = sorted(set(old_units) - set(new_units) - set(renamed))
+    for name in gone:
         result.report.append(f"removed   unit {name}")
-    for key, patterns in (("replace", manifest.replace), ("leave_out", manifest.leave_out)):
-        for name in sorted(old_units - new_units):
-            if take(patterns, name):
+    # port.toml follows the decompilation's renames, as a shadow follows its header's, so that it names the units and
+    # files of the new commit; at the pin it named the old ones, which its check there needs.
+    with open(port.path("port.toml"), encoding="utf-8") as handle:
+        text = handle.read()
+    paths = dict(moved_paths)
+    for name, target in renamed.items():
+        paths.setdefault(old_units[name].source, new_units[target].source)
+    followed, changed = follow_renames(text, renamed, paths)
+    after = manifest
+    if changed:
+        after = parse_manifest(manifest.root, followed)
+        result.writes["port.toml"] = followed.encode()
+        result.report.append(f"followed  port.toml: {changed} {'name' if changed == 1 else 'names'} of units and "
+                             f"files the decompilation renamed")
+    for key, before, patterns in (("replace", manifest.replace, after.replace),
+                                  ("leave_out", manifest.leave_out, after.leave_out)):
+        for name in gone:
+            if take(before, name):
                 result.report.append(f"no longer taken by units.{key}: {name}, which is gone")
         for pattern in idle(patterns, sorted(new_units)):
-            raise Error(f"units.{key}'s pattern {pattern!r} takes no unit at {new[:12]}: fix port.toml first")
+            raise Error(f"units.{key}'s pattern {pattern!r} takes no unit at {new[:12]}: a unit it names is gone "
+                        f"there, and no rename of its source says where to")
     for entry in result.lock["overrides"]:
-        for key, patterns in (("replace", manifest.replace), ("leave_out", manifest.leave_out)):
+        for key, patterns in (("replace", after.replace), ("leave_out", after.leave_out)):
             if take(patterns, entry["unit"]):
                 raise Error(f"{entry['file']} moves into {entry['unit']}, which units.{key} takes")
     return result
@@ -388,6 +478,7 @@ def move(port, ref, dry_run, resolved):
         dc.git(decomp.root, "checkout", "--quiet", "--detach", new)
         run_configure(manifest, decomp.root, force=True)
         port._lock = None
+        port.manifest = load_manifest(manifest.root)
         port.decomp = dc.Decomp(decomp.root, manifest.config)
         check(port)
     except (Error, OSError) as error:

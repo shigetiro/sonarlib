@@ -91,9 +91,16 @@ def load_manifest(root):
     path = os.path.join(root, "port.toml")
     try:
         with open(path, "rb") as file:
-            data = tomllib.load(file)
-    except OSError as error:
+            text = file.read().decode()
+    except (OSError, UnicodeDecodeError) as error:
         raise Error(f"cannot read {path}: {error}")
+    return parse_manifest(root, text)
+
+
+def parse_manifest(root, text):
+    """The manifest port.toml's text gives, for the port at root."""
+    try:
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         raise Error(f"port.toml: {error}")
     values = {}

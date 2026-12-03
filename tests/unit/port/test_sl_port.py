@@ -40,7 +40,7 @@ from slport.decomp import Error  # noqa: E402
 from slport import rewrite  # noqa: E402
 from slport.locate import locate  # noqa: E402
 from slport.port import Port  # noqa: E402
-from slport.update import link_disc  # noqa: E402
+from slport.update import link_disc, renamed_units  # noqa: E402
 
 # Commits made the same way on every machine, whatever the user's git configuration.
 os.environ.update({
@@ -949,8 +949,10 @@ class Update(unittest.TestCase):
         out = self.update(ws).stdout
         self.assertIn("  merged    override/fn_800030C0.c: its original changed\n", out)
         self.assertIn("  moved     override/calc_value.c: src/main/calc.c:19 -> src/main/calculator.c:19\n", out)
-        self.assertIn("  added     unit fixture/main/calculator\n", out)
-        self.assertIn("  removed   unit fixture/main/calc\n", out)
+        self.assertIn("  renamed   unit fixture/main/calc -> fixture/main/calculator, as its source was\n", out)
+        self.assertNotIn("added     unit", out)
+        self.assertNotIn("removed   unit", out)
+        self.assertNotIn("followed  port.toml", out)
         self.passed(ws, b)
         self.assertEqual(read(ws.path("override/fn_800030C0.c")).decode(),
                          "// sonar-override: fixture .text:0x800030C0 change\nint triple(int x)\n{\n"
@@ -1163,6 +1165,41 @@ class Update(unittest.TestCase):
         self.assertEqual(read(ws.path("include/game/reward.h")), shadow)
         self.assertEqual([(h["file"], h["original"]) for h in ws.lock()["headers"]],
                          [("include/game/reward.h", "include/game/reward.h")])
+
+    def test_unit_renamed_in_port_toml(self):
+        ws = workspace(self)
+        ws.edit("port.toml", 'leave_out = ["*/REL/executor"]',
+                'leave_out = ["*/REL/executor", "fixture/main/calc", "!fixture/main/calc"]  # fixture/main/calc\n'
+                '\n[rewrite.layout]\npunned = ["src/main/calc.c calc_add Table as Value"]')
+        ws.ok(self, "lock", "--repin")
+        moves = [("src/main/boot.c", "src/main/startup.c"), ("src/main/calc.c", "src/main/calculator.c")]
+        b = ws.commit("B", moves=moves,
+                      edits=[("config/GFXE01/splits.txt", "main/boot.c:", "main/startup.c:"),
+                             ("config/GFXE01/splits.txt", "main/calc.c:", "main/calculator.c:")])
+        out = self.update(ws, "--dry-run").stdout
+        self.assertIn("  renamed   unit fixture/main/boot -> fixture/main/startup, as its source was\n", out)
+        self.assertIn("  renamed   unit fixture/main/calc -> fixture/main/calculator, as its source was\n", out)
+        self.assertIn("  followed  port.toml: 4 names of units and files the decompilation renamed\n", out)
+        self.update(ws)
+        self.passed(ws, b)
+        text = read(ws.path("port.toml")).decode()
+        self.assertIn('replace = ["fixture/main/startup"]', text)
+        # A pattern's "!" is kept, and a comment is left as it was.
+        self.assertIn('leave_out = ["*/REL/executor", "fixture/main/calculator", "!fixture/main/calculator"]  '
+                      '# fixture/main/calc\n', text)
+        self.assertIn('punned = ["src/main/calculator.c calc_add Table as Value"]', text)
+        self.assertIn('name = "fixture"', text)
+
+    def test_unit_renamed_past_rename_detection(self):
+        # A source git cannot pair, cut to a stub or turned from C++ to C, pairs by its file's stem when only one gone
+        # and one new unit's source have it; two of either leave the stem's units unpaired.
+        def units(*pairs):
+            return {name: dc.Unit(name, source, True, "C") for name, source in pairs}
+        old = units(("g/audio/dsp", "src/audio/dsp.c"), ("g/render/Font", "src/render/Font.cpp"),
+                    ("g/a/util", "src/a/util.c"), ("g/b/util", "src/b/util.c"), ("g/kept", "src/kept.c"))
+        new = units(("g/dsp", "lib/audio/src/dsp.c"), ("g/Font", "lib/ginja/src/Font.c"), ("g/util", "lib/util.c"),
+                    ("g/kept", "src/kept.c"))
+        self.assertEqual(renamed_units(old, new, {}), {"g/audio/dsp": "g/dsp", "g/render/Font": "g/Font"})
 
     def test_pattern_left_without_a_unit(self):
         ws = workspace(self)

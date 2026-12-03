@@ -880,6 +880,12 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- `sl_port.py update` follows a decompilation that renames units: a unit gone whose source moved to a new unit's, by
+  git's rename detection or, for a source cut to a stub or turned from C++ to C, by its file's name where one gone and
+  one new unit alone share it, or stayed as one renamed, takes the new name in `port.toml`'s `units.replace`,
+  `units.leave_out` and the other tables that name the decompilation's units and files, and a moved file its new path,
+  as a shadowed header already followed its header. It failed before with "fix port.toml first", which a port could
+  not do: its check at the old pin needs the old names.
 - Huge wedges and boxes of shadow fell over floors and walls of caves, mines and ruins: a lit model the game parks inside the
   prelit world, a door shut into a wall or a gate's leaf in its frame, cast its shadow through the wall onto the floor
   beside it, where the console shows only the wall's baked light. The prelit world, which casts no shadow, now stops

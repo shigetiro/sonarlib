@@ -855,6 +855,11 @@ change is listed with what callers have to do.
   surface it lies in front of, back from the caster by more than a few of the cascade's texels, takes no shadow from
   that caster. A character under a prelit roof keeps its own, and with shadows off nothing more is drawn
   ([Rendering](docs/rendering.md)).
+- Lit walls, gates and boulders turned from the sun went dark with shadows on where the console lights them: the game
+  lights them by normals that face the light, smoothed across a box's corners or set by a slope, while the shadow maps
+  see the face itself turned away, in its own shadow. A lit surface now takes the shadow as a prelit one does, by how
+  its face turns to the light, and none where it turns away; where both face the light the shadow is the maps' as
+  before ([Rendering](docs/rendering.md)).
 - A game whose pipeline list had grown over many runs kept drawing new materials with the general shader, with no
   shadows, lights or reflections: the GPU sink made every listed pipeline at start and wrote every pipeline it held
   back, so the list never lost one, and once it filled three quarters of the sink's table, no specialized pipeline

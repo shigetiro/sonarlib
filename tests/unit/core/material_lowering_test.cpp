@@ -1618,7 +1618,13 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
             CHECK(!compares || marks > others || lit_color || added_rays);
             ambient_only += compares && marks == others && !added_rays ? 1u : 0u;
             by_added += added_rays ? 1u : 0u;
-            CHECK_EQ(count_of(f, Op::ddx), count_of(plain.fragment, Op::ddx));
+            // Its key light's shadow turns with its face (facing_visibility), whose three derivatives it takes, or
+            // shares with the added lights where they light by the face (lit_by_face): a fragment that reads no key
+            // mark of its own takes the ambient light's shadow alone, which does not turn.
+            const size_t derivatives = count_of(f, Op::ddx), plain_derivatives = count_of(plain.fragment, Op::ddx);
+            const bool keyed = key_mark_loads(f) > key_mark_loads(plain.fragment);
+            CHECK((derivatives == plain_derivatives + 3 ||
+                   (derivatives == plain_derivatives && (derivatives >= 3 || !keyed))));
         } else if (!writes_value) {
             // A constant has no color to shade, and an inverted one would come out lighter: neither is shadowed.
             CHECK(!compares);

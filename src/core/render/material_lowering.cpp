@@ -2017,6 +2017,13 @@ class FragmentLowering {
     // over the last 14 degrees toward a surface edge-on to the light and is not on one turned away, whose shade is
     // in its colors.
     void read_prelit(const F3& eye);
+    // A lit receiver's visibility of the key light, 0 to 1, where its face turns from the light: as a prelit one's
+    // (read_prelit), the shadow by 4 times the cosine of its face's unit normal (face_normal) to the light's
+    // direction, held to 0 and 1, so that none is on a face turned away. The maps see the faces, which the light
+    // reaches as their shape stands; GX lights them by the normals the game gives, which may face the light where the
+    // face does not: a box's sides by normals smoothed across its corners, a wall's by its slope's. Where both face the
+    // light, the shadow is the maps'.
+    Value facing_visibility(Value visibility);
     // A color of 0 to 255, or 0 to 1 in floats, times a prelit receiver's share.
     Value prelit(Value color);
     // The TEV's color scaled by how far the added lights took channel 0 past its clamp (ChannelLighting::past_clamp),
@@ -2198,6 +2205,23 @@ void FragmentLowering::read_prelit(const F3& eye) {
     has_prelit_ = true;
 }
 
+Value FragmentLowering::facing_visibility(Value visibility) {
+    // One builder call a statement, as in read_prelit.
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const F3 face = face_normal(g_, lighting_->eye_position);
+    const Value key = g_.cast(g_.uniform_load(0, g_.cu(shadow_key_row)), f32);
+    Value cosine = zero;
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value toward = g_.extract(key, k);
+        const Value term = g_.mul(face[k], toward);
+        cosine = k == 0 ? term : g_.add(cosine, term);
+    }
+    const Value four = g_.mul(cosine, g_.cf(4.0f));
+    const Value facing = g_.clamp(four, zero, one);
+    const Value shadowed = g_.sub(one, visibility);
+    return g_.sub(one, g_.mul(facing, shadowed));
+}
+
 Value FragmentLowering::prelit(Value color) {
     if (!has_prelit_) {
         return color;
@@ -2294,7 +2318,8 @@ void FragmentLowering::read_row() {
             shadow_visibility(g_, lighting_->eye_position, lighting_->eye_normal, position(), variant_.shadows);
         // The sky's share of the ambient light, where its shadow falls; 0 under a key light.
         const Value sky = g_.extract(g_.cast(g_.uniform_load(0, g_.cu(shadow_info_row)), f32), 1);
-        lighting_->shadow(visibility, g_.sub(g_.cf(1.0f), g_.mul(sky, g_.sub(g_.cf(1.0f), visibility))));
+        const Value ambient = g_.sub(g_.cf(1.0f), g_.mul(sky, g_.sub(g_.cf(1.0f), visibility)));
+        lighting_->shadow(facing_visibility(visibility), ambient);
     }
 }
 

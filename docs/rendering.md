@@ -966,8 +966,11 @@ What casts a shadow and what receives one follows how the game lit each draw:
   few of the cascade's texels, the light the caster would keep from the surface is kept by the world already, and the
   shadow is not drawn there. A lit door the game parks inside a prelit wall so throws no shadow through the wall onto
   the floor beside it, while a character under a prelit roof keeps its own.
-- **Every world, character and water draw receives.** A lit one loses the key light's share of its lighting. A prelit
-  one loses a share of its color where its surface faces the key light: the key light's share of the light of the lit
+- **Every world, character and water draw receives.** A lit one loses the key light's share of its lighting where its
+  surface faces the key light, as the maps see it: a face turned from the light, which the maps show in its own shadow,
+  keeps the share the game's normals give it, since those may face the light where the face does not, as a box's
+  smoothed across its corners or a slope's do. A prelit one loses a share of its color where its surface faces the key
+  light: the key light's share of the light of the lit
   draws it lights, its luminance against their mean ambient's, or a half where none are, unless
   `sl_effects_tuning.shadow_prelit` sets it. So a character's shadow falls on a prelit floor as it does on a lit one,
   as dark as the scene's own lighting makes it.

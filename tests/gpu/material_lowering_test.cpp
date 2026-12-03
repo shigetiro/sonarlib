@@ -2119,6 +2119,9 @@ struct ShadowScene {
     bool prelit;  // the floor prelit, with no light in its draw; or lit
     float share;  // a prelit floor's sl_effects_tuning::shadow_prelit; 0 for the default
     uint8_t slab; // a prelit slab of the world facing down, unseen from above: none, under the caster or over it
+    // The key light 45° from overhead behind the box, over -z, and the box lit by it with normals straight up: its
+    // face toward the camera is turned from the light, its normals are not. Slanted then means nothing.
+    bool turned = false;
 };
 enum : uint8_t { slab_none, slab_under, slab_over };
 
@@ -2154,9 +2157,9 @@ render::FrameCaster caster_sphere(const ShadowCaster& c) {
 }
 
 void shadow_toward(const ShadowScene& s, double (&out)[3]) {
-    out[0] = s.slanted ? tip : 0.0;
-    out[1] = s.slanted ? tip : 1.0;
-    out[2] = 0.0;
+    out[0] = s.slanted && !s.turned ? tip : 0.0;
+    out[1] = s.slanted || s.turned ? tip : 1.0;
+    out[2] = s.turned ? -tip : 0.0;
 }
 
 // The camera: its view tips the world by 45° about x, so its forward is (0, -sin 45°, -cos 45°) in the world.
@@ -2268,6 +2271,17 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
     cd.indices = cube_indices;
     const sl_mesh box = sl_mesh_create(&cd);
     REQUIRE(box.id != 0);
+    // The turned box (ShadowScene::turned): the unit cube with every normal straight up.
+    SurfaceVertex up_cube[8];
+    for (uint32_t v = 0; v < 8; ++v)
+        up_cube[v] = {{cube[v][0], cube[v][1], cube[v][2]}, {0, 1, 0}};
+    sl_mesh_desc ud = cd;
+    ud.vertex_stride = sizeof(SurfaceVertex);
+    ud.attributes = floor_attributes;
+    ud.attribute_count = 2;
+    ud.vertices = up_cube;
+    const sl_mesh up_box = sl_mesh_create(&ud);
+    REQUIRE(up_box.id != 0);
     // The prelit floor: the floor without a normal, as a prelit mesh need have none.
     float plain_vertices[4][3];
     for (uint32_t v = 0; v < 4; ++v)
@@ -2490,6 +2504,12 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
             if (s.cutout) {
                 cdraw.textures = &cut_binding;
                 cdraw.texture_count = 1;
+            }
+            if (s.turned) {
+                cdraw.mesh = up_box;
+                cdraw.material = lit;
+                cdraw.lights = lights;
+                cdraw.light_count = 1;
             }
             REQUIRE_EQ(sl_frame_draw(frame, view, &cdraw), SL_OK);
             if (s.slab != slab_none) {
@@ -2949,6 +2969,56 @@ TEST_CASE("material lowering: a prelit slab between the caster and the floor kee
         CHECK(shadowed >= 64);
         CHECK_EQ(left, 0u);
         CHECK_EQ(changed, 0u);
+    }
+}
+
+TEST_CASE("material lowering: a lit face turned from the key light takes no shadow where its normals face it") {
+    // The turned box (ShadowScene::turned) over the lit floor in the first and the last cascade of each level: the
+    // light behind it, its face toward the camera in its own shadow as the maps see it, but lit by normals that face
+    // the light, as a game's may be. That face and its top are as they are without shadows, bit for bit, and its
+    // shadow on the floor toward the camera is the key light's lack, as check_shadow classes each pixel.
+    struct Case {
+        ShadowScene scene;
+        uint32_t cascade;
+    };
+    std::vector<Case> cases;
+    for (const sl_shadows level : {SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH})
+        for (const uint32_t c : {0u, render::shadow_cascades(level) - 1})
+            cases.push_back({{level, cascade_w(level, c), false, false, true, false, false, 0.0f, slab_none, true}, c});
+    std::vector<ShadowScene> scenes;
+    for (const Case& c : cases) {
+        ShadowScene off = c.scene;
+        off.level = SL_SHADOWS_OFF;
+        ShadowScene black = off;
+        black.key = false;
+        scenes.insert(scenes.end(), {c.scene, off, black});
+    }
+    const ShadowFrames frames = draw_shadows(scenes);
+    REQUIRE_EQ(frames.pixels.size(), scenes.size());
+    for (size_t i = 0; i < cases.size(); ++i) {
+        const ShadowScene& s = cases[i].scene;
+        const ShadowCheck r = check_shadow(s, frames.pixels[i * 3], frames.pixels[i * 3 + 1], frames.pixels[i * 3 + 2]);
+        // The box's pixels, surely its by 2 pixels from the camera, and those its face toward the camera shows.
+        const ShadowCaster c = shadow_caster(s);
+        const double margin = s.w / 32.0;
+        uint32_t box = 0, front = 0;
+        for (uint32_t py = 0; py < shadow_target; ++py)
+            for (uint32_t px = 0; px < shadow_target; ++px) {
+                const double xe = (px + 0.5) * 2.0 / shadow_target - 1.0, ye = 1.0 - (py + 0.5) * 2.0 / shadow_target;
+                const double ray[3] = {xe, tip * ye - tip, -tip * ye - tip};
+                const double camera[3] = {0.0, 0.0, 0.0};
+                if (!meets_caster(c, camera, ray, -margin))
+                    continue;
+                ++box;
+                // Below the top's near edge as the camera sees it: the face toward it.
+                front += ray[1] * (c.hi[2] - margin) < ray[2] * (c.hi[1] - margin) ? 1u : 0u;
+            }
+        std::printf("  level %u, cascade %u, w %.2f: %u box pixels, %u of its face toward the camera; %u deep, "
+                    "%u lit, %u between, %u off\n",
+                    unsigned{s.level}, cases[i].cascade, s.w, box, front, r.deep, r.lit, r.edge, r.off);
+        CHECK_EQ(r.off, 0u);
+        CHECK(r.deep >= 8);
+        CHECK(front >= 16);
     }
 }
 

@@ -356,13 +356,19 @@ class Locate(unittest.TestCase):
                          ("include/game/value.h", 9, "fixture/main/actor"))
         self.assertEqual(located.text, b"int value() const\n    {\n        return v + BONUS_VALUE;\n    }")
 
+    def test_an_object(self):
+        located = locate(self.decomp, "fixture", ".data", 0x80004000)
+        self.assertEqual((located.source, located.symbol.type), ("src/main/calc.c", "object"))
+        self.assertEqual(located.text, b"int calc_table[4] = {1, 2, 3, 4};")
+        source = read(os.path.join(self.ws.decomp, "src/main/calc.c"))
+        self.assertEqual(source[located.begin:located.end], located.text)
+
     def test_a_rel(self):
         located = locate(self.decomp, "r_obj", ".text", 0x20)
         self.assertEqual((located.source, located.symbol.unit.name), ("src/r_obj/r_obj.cpp", "r_obj/r_obj/r_obj"))
 
     def test_errors(self):
         self.error("fixture: no symbol at .text:0x80003020", "fixture", 0x80003020)
-        self.error("calc_table at .data:0x80004000 is not a function", "fixture", 0x80004000, section=".data")
         self.error("unit fixture/main/legacy has no source", "fixture", 0x80003600)
         self.error("defined by a macro or across files at src/main/actor.cpp:", "fixture", 0x80003440)
         self.error("no module nothing", "nothing", 0x0)
@@ -692,6 +698,70 @@ ASM_CALC = ("int calc_table[4] = {1, 2, 3, 4};\n", "int calc_table[4] = {1, 2, 3
             + "\n\n".join((ASM_PLAIN, ASM_STATIC, ASM_INLINE, ASM_GUARDED)))
 
 
+OBJECT_SYMBOLS = ("calc_name = .data:0x80004010; // type:object size:0x4 scope:local\n"
+                  "calc_low = .data:0x80004014; // type:object size:0x4 scope:global\n"
+                  "calc_high = .data:0x80004018; // type:object size:0x4 scope:global\n"
+                  "calc_end = .data:0x8000401C; // type:label scope:global\n")
+OBJECT_NAME = 'static const char *calc_name = "calc";'
+OBJECT_CALC = ("int calc_table[4] = {1, 2, 3, 4};\n", "int calc_table[4] = {1, 2, 3, 4};\n"
+               + OBJECT_NAME + " /* its name */\nint calc_low = 1, calc_high = 2;\n")
+
+
+class Objects(unittest.TestCase):
+    """An object's definition, overridden as a function's is: its extent with its ';', and refused where the
+    declaration defines others too."""
+
+    def test_located_and_overridden(self):
+        ws = workspace(self)
+        symbols = read(os.path.join(FIXTURE, "decomp/config/GFXE01/symbols.txt")).decode() + OBJECT_SYMBOLS
+        splits = read(os.path.join(FIXTURE, "decomp/config/GFXE01/splits.txt")).decode()
+        ws.commit("objects", edits=[("src/main/calc.c", *OBJECT_CALC)],
+                  files={"config/GFXE01/symbols.txt": symbols,
+                         "config/GFXE01/splits.txt": splits.replace("end:0x80004010", "end:0x80004020")})
+        git(ws.decomp, "fetch", "-q", "origin")
+        git(ws.decomp, "checkout", "-q", "origin/main")
+        ws.ok(self, "lock", "--repin")
+        decomp = dc.Decomp(ws.decomp, "config/GFXE01/config.yml")
+        source = read(os.path.join(ws.decomp, "src/main/calc.c"))
+        located = locate(decomp, "fixture", ".data", 0x80004010)
+        self.assertEqual(located.text.decode(), OBJECT_NAME)
+        self.assertEqual(source[located.begin:located.end], located.text)
+        self.assertEqual(located.line, source[:located.begin].count(b"\n") + 1)
+        for address in (0x80004014, 0x80004018):
+            with self.assertRaises(Error) as caught:
+                locate(decomp, "fixture", ".data", address)
+            self.assertIn("is defined in one declaration with others at src/main/calc.c:", str(caught.exception))
+        with self.assertRaises(Error) as caught:
+            locate(decomp, "fixture", ".data", 0x8000401C)
+        self.assertIn("calc_end at .data:0x8000401C is not a function or an object", str(caught.exception))
+
+        ws.ok(self, "new", "fixture", ".data:0x80004000", "portability")
+        tag = "// sonar-override: fixture .data:0x80004000 portability\n"
+        self.assertEqual(read(ws.path("override/calc_table.c")).decode(), tag + "int calc_table[4] = {1, 2, 3, 4};\n")
+        write(ws.path("override/calc_table.c"), tag + "int calc_table[4] = {5, 6, 7, 8};\n")
+        ws.ok(self, "new", "fixture", ".data:0x80004010", "portability")
+        write(ws.path("override/calc_name.c"), "// sonar-override: fixture .data:0x80004010 portability\n"
+              'static const char *calc_name = "port";\n')
+        ws.ok(self, "check")
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out)
+        overlay = read(os.path.join(out, "tree", "src", "main", "calc.c")).decode()
+        self.assertIn(f'\n#include "{ws.port}/override/calc_table.c"\n#line ', overlay)
+        self.assertIn(f'\n#include "{ws.port}/override/calc_name.c"\n#line ', overlay)
+        self.assertNotIn("{1, 2, 3, 4}", overlay)
+        self.assertNotIn(OBJECT_NAME, overlay)
+        self.assertIn(" /* its name */\nint calc_low = 1, calc_high = 2;\n", overlay)
+
+        compiler = host_compiler(False)
+        if not compiler:
+            self.skipTest("no GCC or Clang C compiler")
+        includes = cmake_variables(read(os.path.join(out, "sl_port.cmake")).decode())["FX_PORT_INCLUDE_DIRS"]
+        command = [compiler, "-fsyntax-only", "-DFIXTURE=1"] + ["-I" + d for d in includes.split(";")]
+        result = subprocess.run(command + [os.path.join(out, "tree", "src", "main", "calc.c")], capture_output=True,
+                                text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class Asm(unittest.TestCase):
     """CodeWarrior asm functions: the locator's extent takes 'asm' and the 'static' or 'inline' before it, so an
     override leaves none of it in the unit; one under #ifdef __MWERKS__ is overridden in its #else's C."""
@@ -873,6 +943,48 @@ class Libm(unittest.TestCase):
         self.assertIn("1 of 2 objects call the host's math library", result.stderr)
         self.assertIn(f"  {bad} calls the host's math library: __fpclassifyf, sin, sqrtf\n", result.stderr)
         result = self.libm("--nm", "no-such-nm", good)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("cannot run no-such-nm", result.stderr)
+
+
+class Symbols(unittest.TestCase):
+    """sl_port.py symbols on objects the host's C compiler compiles and an archive of one; it reads no port."""
+
+    def objects(self, sources):
+        return compile_objects(self, "sl_port-symbols-", sources, ("-O0",))
+
+    def symbols(self, *args):
+        return subprocess.run([sys.executable, TOOL, "symbols", "--nm", NM, *args], capture_output=True, text=True,
+                              cwd=TMP_ROOT)
+
+    def test_passes_and_fails(self):
+        # good names GX only in a constant, a string and a name that does not start with it; bad defines GX's FIFO
+        # and calls one of its functions.
+        good, bad = self.objects({
+            "good": "int GX_TRUE_ = 1;\nconst char* s = \"GXBegin\";\nvoid sGXNotOne(void) {}\n",
+            "bad": "volatile unsigned GXWGFifo;\nvoid GXSetZMode(int, int, int);\n"
+                   "void f(void) { GXSetZMode(1, 3, 1); GXWGFifo = 0; }\n"})
+        result = self.symbols("--none", "^GX[A-Z]", good)
+        self.assertEqual((result.returncode, result.stdout),
+                         (0, "sl_port: symbols passed, 1 file with no symbol ^GX[A-Z] finds\n"), result.stderr)
+        result = self.symbols("--none", "^GX[A-Z]", good, bad)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("1 of 2 files define or use a symbol ^GX[A-Z] finds", result.stderr)
+        self.assertIn(f"  {bad}: GXSetZMode, GXWGFifo\n", result.stderr)
+
+        # An archive's members are read together.
+        ar = shutil.which(os.environ.get("SL_TEST_AR") or "ar")
+        if ar:
+            archive = os.path.join(os.path.dirname(bad), "libbad.a")
+            subprocess.run([ar, "rcs", archive, good, bad], check=True)
+            result = self.symbols("--none", "^GX[A-Z]", archive)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(f"  {archive}: GXSetZMode, GXWGFifo\n", result.stderr)
+
+        result = self.symbols("--none", "^GX[", good)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("is not a regular expression", result.stderr)
+        result = self.symbols("--none", "^GX[A-Z]", "--nm", "no-such-nm", good)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("cannot run no-such-nm", result.stderr)
 

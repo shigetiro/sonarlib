@@ -154,6 +154,16 @@ typedef struct sl_gx_texmap {
     or an index past 7 gives 0 with out zeroed; a NULL out gives 0, writing nothing. Any thread. */
 SL_API int sl_gx_texmap_decode(const sl_gx_register_state* state, uint32_t index, sl_gx_texmap* out);
 
+/** Bytes GXGetTexBufferSize gives for a texture of width x height in `format` (GXTexFmt's value, the copy and depth
+    formats too), bit for bit: whole tiles of the format (8 x 8, 8 x 4 or 4 x 4 texels of 32 bytes, 64 for RGBA8 and
+    Z24X8; an unknown format counts each texel as a tile of 32 bytes). For `mipmap` 1 it is the sum over `max_lod`
+    levels, the first at the given size and each next one half as wide and high, at least 1, stopping after the 1 x 1
+    level, so 0 for a max_lod of 0; for any other mipmap, one level. The sizes are the SDK's u16 and the sum wraps as
+    its u32 does; the SDK asserts sizes up to 1024 and, for mipmap 1, powers of 2, which a port's game met, so this
+    gives the arithmetic for any size and checks none. Any thread. */
+SL_API uint32_t sl_gx_texture_buffer_size(uint16_t width, uint16_t height, uint32_t format, uint8_t mipmap,
+                                          uint8_t max_lod);
+
 SL_EXTERN_C_END
 
 #endif

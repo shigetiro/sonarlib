@@ -27,5 +27,7 @@ int sl_test_gx_texture_c(void) {
     sl_gx_texmap map;
     if (!sl_gx_texmap_decode(&state, 7, &map) || map.width != 1 || map.wrap_s != SL_GX_CLAMP)
         return 4;
+    if (sl_gx_texture_buffer_size(640, 480, 6, 0, 0) != 1228800u)
+        return 5;
     return 0;
 }

@@ -2,6 +2,7 @@
 /* Compiled as C11: the kit's headers must be valid C. */
 #include <sonar/kit/dolphin_sdk/layouts.h>
 #include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
+#include <sonar/kit/dolphin_sdk/render_mode.h>
 
 int sl_test_dolphin_sdk_c(void);
 
@@ -25,6 +26,12 @@ int sl_test_dolphin_sdk_c(void) {
         const uint32_t adapter = 0x04020200u;
         if (sl_dolphin_sdk_set_exi_type(0, 2, &adapter) != SL_OK || sl_dolphin_sdk_set_exi_type(0, 2, NULL) != SL_OK)
             return 7;
+    }
+    {
+        sl_dolphin_sdk_gx_render_mode_obj mode = *sl_dolphin_sdk_render_mode(SL_DOLPHIN_SDK_RENDER_MODE_PAL_528_INT_DF);
+        sl_dolphin_sdk_adjust_for_overscan(&mode, &mode, 8, 4);
+        if (mode.fb_width != 624 || mode.efb_height != 520 || mode.vi_y_origin != 27)
+            return 8;
     }
     sl_dolphin_sdk_shutdown();
     return sl_dolphin_sdk_set_dsp(NULL) == SL_OK ? 0 : 4;

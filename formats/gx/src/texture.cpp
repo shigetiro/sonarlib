@@ -384,3 +384,64 @@ int sl_gx_texmap_decode(const sl_gx_register_state* state, uint32_t index, sl_gx
     out->levels = static_cast<uint8_t>(levels);
     return 1;
 }
+
+uint32_t sl_gx_texture_buffer_size(uint16_t width, uint16_t height, uint32_t format, uint8_t mipmap, uint8_t max_lod) {
+    // __GXGetTexTileShift's shifts: log2 of a tile's width and height in texels, 0 for a format it does not know.
+    uint32_t shift_x = 0, shift_y = 0;
+    switch (format) {
+    case 0x00: // I4
+    case 0x08: // CI4
+    case 0x0E: // CMPR
+    case 0x20: // R4 copy
+    case 0x30: // Z4 copy
+        shift_x = 3;
+        shift_y = 3;
+        break;
+    case 0x01: // I8
+    case 0x02: // IA4
+    case 0x09: // CI8
+    case 0x11: // Z8
+    case 0x22: // RA4 copy
+    case 0x27: // A8
+    case 0x28: // R8 copy
+    case 0x29: // G8 copy
+    case 0x2A: // B8 copy
+    case 0x39: // Z8M copy
+    case 0x3A: // Z8L copy
+        shift_x = 3;
+        shift_y = 2;
+        break;
+    case 0x03: // IA8
+    case 0x04: // RGB565
+    case 0x05: // RGB5A3
+    case 0x06: // RGBA8
+    case 0x0A: // CI14X2
+    case 0x13: // Z16
+    case 0x16: // Z24X8
+    case 0x23: // RA8 copy
+    case 0x2B: // RG8 copy
+    case 0x2C: // GB8 copy
+    case 0x3C: // Z16L copy
+        shift_x = 2;
+        shift_y = 2;
+        break;
+    default: break;
+    }
+    const uint32_t tile_bytes = format == 0x06 || format == 0x16 ? 64u : 32u;
+    const auto tiles = [&](uint32_t w, uint32_t h) {
+        const uint32_t nx = (w + (1u << shift_x) - 1) >> shift_x;
+        const uint32_t ny = (h + (1u << shift_y) - 1) >> shift_y;
+        return nx * ny;
+    };
+    if (mipmap != 1)
+        return tiles(width, height) * tile_bytes;
+    uint32_t size = 0;
+    for (uint32_t level = 0; level < max_lod; ++level) {
+        size += tile_bytes * tiles(width, height);
+        if (width == 1 && height == 1)
+            break;
+        width = width > 1 ? static_cast<uint16_t>(width >> 1) : uint16_t{1};
+        height = height > 1 ? static_cast<uint16_t>(height >> 1) : uint16_t{1};
+    }
+    return size;
+}

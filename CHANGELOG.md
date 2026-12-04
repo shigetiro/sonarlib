@@ -35,6 +35,8 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   console's bytes (`sl_mem_console_size_next`); a port's checks of its byte-order puns (`sl_port.py puns`) and of
   declarations that disagree between units (`sonar_port_declarations`); and `sl_port.py census` and `update`
   following units the decompilation renames.
+- Overrides of an object's definition, as of a function's (`sl_port.py new` at a data address), so a seam sets a
+  global's first value.
 - CodeWarrior's runtime helpers (`sonar_legacy_runtime`), static initializers (`SL_CW_CTOR`), and its fused
   multiply-add intrinsics (`__fmadds` and the rest), rounded once as the console's instruction rounds.
 - The Dolphin SDK kit: ARAM's host memory (`sl_dolphin_sdk_get_aram`), the SDK's low-memory globals, a seam for a game
@@ -43,6 +45,12 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - Import: `formats/prs` and `formats/afs`; the schema walker (`sl_schema_walk`) with pointer targets, `order le` and
   `align N`, and the bytes a file's root does not reach (`sl_schema_walk_gaps`); and files an importer leaves out,
   with the reason (`sl_import_leave`, `sl_fs_left_out`).
+- `sl_gx_project`, `GXProject`'s arithmetic, so a seam that keeps the view a game set needs no GX state.
+- `sl_gx_light_spot` and `sl_gx_light_distance`, the SDK's light attenuation, so a seam keeps lights with no GX.
+- `sl_gx_fog_compute`, `sl_gx_fog_range_table` and `sl_gx_fog_range_adjust`, the SDK's fog registers and range
+  table, so a seam keeps the fog with no GX.
+- `sl_dolphin_sdk_render_mode` and `sl_dolphin_sdk_adjust_for_overscan`, GX's render modes and their overscan, and
+  `sl_gx_texture_buffer_size`, `GXGetTexBufferSize`'s, so a seam sets up a game's video with no GX.
 - Audio: a voice's loop changed while it plays (`sl_voice_set_loop`), changes within a frame at the console's
   millisecond, and the surround fold with Dolby Pro Logic II's rears (`SL_AUDIO_MODE_SURROUND_REARS`).
 - Placed arenas (`sl_mem_arena_desc.place_align`, `place_offset`): the dolphin_os kit's main memory sits where a
@@ -50,9 +58,12 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   Windows and macOS.
 - `sl-capture`: `trace` plays a port's pads into the original in Dolphin and `compare-trace` finds the first tick
   where the two part; `compare` takes `--region`, `--port-reference` and `--uniform-rows`.
+- `sl_port.py symbols`, which fails when an object, library or program a port links defines or uses a symbol a
+  pattern finds, such as GX's in a port whose every GX call is a seam.
 
 ### Changed
 
+- `sl-seam-audit` no longer counts a declaration, a definition or a macro's name in its `#define` as a call.
 - The tools build and run on Windows and macOS as on Linux, where the host has what they read; this is untested on
   those hosts. `sl-capture`'s `dolphin` and `trace` are POSIX-only, and `sl_port.py census`, `sl-symbols`,
   `sl-dump-compare` and `gpu_timestamps` Linux-only ([Building](docs/building.md)).

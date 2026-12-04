@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Locating a function of the original by its module and address: its symbol, split and unit from the
+"""Locating a function or an object of the original by its module and address: its symbol, split and unit from the
 decompilation's tables, and its definition in the unit's source or a header it includes, through clang."""
 
 import difflib
@@ -23,6 +23,7 @@ class Symbol:
     address: int
     name: str
     unit: object  # decomp.Unit
+    type: str = "function"  # the symbol's type: "function" or "object"
 
     @property
     def address_text(self):
@@ -30,14 +31,14 @@ class Symbol:
 
 
 def find_symbol(decomp, module, section, address):
-    """The symbol, its split and its unit, which must have a C or C++ source."""
+    """The symbol, a function or an object, its split and its unit, which must have a C or C++ source."""
     symbols = decomp.symbols(module)
     found = symbols.get((section, address))
     if found is None:
         raise Error(f"{module}: no symbol at {format_address(section, address)}")
     name, attributes = found
-    if attributes.get("type") != "function":
-        raise Error(f"{module}: {name} at {format_address(section, address)} is not a function")
+    if attributes.get("type") not in ("function", "object"):
+        raise Error(f"{module}: {name} at {format_address(section, address)} is not a function or an object")
     path = split_of(decomp.splits(module), section, address)
     if path is None:
         raise Error(f"{module}: no split covers {format_address(section, address)}")
@@ -46,7 +47,7 @@ def find_symbol(decomp, module, section, address):
         raise Error(f"{module}: {name}'s unit {unit.name} has no source")
     if not unit.compiles:
         raise Error(f"{module}: {name}'s unit {unit.name} is not C or C++: {unit.source}")
-    return Symbol(module, section, address, name, unit)
+    return Symbol(module, section, address, name, unit, attributes["type"])
 
 
 @dataclass
@@ -61,6 +62,7 @@ class Definition:
     macro: bool  # made by a macro, or not in one file
     line: int
     signature: str | None  # its parameters as CodeWarrior mangles them; None where a type has no such form here
+    joined: bool = False  # an object's, declared in one declaration with others
 
     def text(self):
         with open(self.file, "rb") as file:
@@ -293,9 +295,31 @@ def _asm_begin(data, begin):
         wanted = (b"static", b"inline")
 
 
-def definitions(decomp, source, extra):
-    """Every function definition with a body in the source and the decompilation's headers it includes. CodeWarrior's
-    asm functions parse as functions: clang's C++ and GNU C read 'asm' as a statement, so it is defined away."""
+def _object_made_by_macro(ci, cursor, data_of):
+    extent, location = cursor.extent, cursor.location
+    if extent.start.file is None or extent.end.file is None or location.file is None:
+        return True
+    file = os.path.abspath(extent.start.file.name)
+    if file != os.path.abspath(extent.end.file.name) or file != os.path.abspath(location.file.name):
+        return True
+    return not data_of(file)[location.offset:].startswith(cursor.spelling.encode())
+
+
+def _object_end(data, end):
+    """(end, joined): an object's definition ends after its ';', which clang's extent leaves out; joined where a ','
+    follows instead, another declarator of the same declaration."""
+    at = end
+    while at < len(data) and data[at] in _SPACE:
+        at += 1
+    if data[at:at + 1] == b";":
+        return at + 1, False
+    return end, data[at:at + 1] == b","
+
+
+def definitions(decomp, source, extra, objects=False):
+    """Every function definition with a body in the source and the decompilation's headers it includes, or with
+    objects every definition of an object at file or namespace scope, its ';' with it. CodeWarrior's asm functions
+    parse as functions: clang's C++ and GNU C read 'asm' as a statement, so it is defined away."""
     ci = cindex()
     path = decomp.path(source)
     entry = decomp.commands.get(path)
@@ -341,6 +365,10 @@ def definitions(decomp, source, extra):
             if child.kind in scopes:
                 walk(child)
                 continue
+            if objects:
+                if child.kind == ci.CursorKind.VAR_DECL and child.is_definition():
+                    found.append(object_definition(child, file))
+                continue
             if child.kind not in functions or not child.is_definition():
                 continue
             params = sum(1 for c in child.get_children() if c.kind == ci.CursorKind.PARM_DECL)
@@ -355,7 +383,24 @@ def definitions(decomp, source, extra):
             found.append(Definition(file, begin, child.extent.end.offset, _qualifiers(ci, child, named), base,
                                     params, const, macro, line, _signature(ci, child)))
 
+    def object_definition(cursor, file):
+        macro = _object_made_by_macro(ci, cursor, data_of)
+        begin, end, joined = cursor.extent.start.offset, cursor.extent.end.offset, False
+        if not macro:
+            end, joined = _object_end(data_of(file), end)
+        return Definition(file, begin, end, _qualifiers(ci, cursor, named), cursor.spelling, 0, False, macro,
+                          cursor.extent.start.line, None, joined)
+
     walk(unit.cursor)
+    if objects:
+        # A later declarator of a declaration begins where the first does: each of them is joined.
+        starts = {}
+        for definition in found:
+            starts.setdefault((definition.file, definition.begin), []).append(definition)
+        for group in starts.values():
+            if len(group) > 1:
+                for definition in group:
+                    definition.joined = True
     return found
 
 
@@ -364,13 +409,14 @@ def _spaced(base):
     return base.replace(" ", "") if base.startswith("operator") and not base.startswith("operator ") else base
 
 
-def matches(name, definition):
-    """Whether a definition is the one a name, read by cwnames or given by 'name', names."""
+def matches(name, definition, is_object=False):
+    """Whether a definition is the one a name, read by cwnames or given by 'name', names; an object's by its
+    qualifiers and name alone."""
     if name.qualifiers != definition.qualifiers:
         return False
     if _spaced(name.base) != _spaced(definition.base):
         return False
-    return name.params is None or name.params == definition.params
+    return is_object or name.params is None or name.params == definition.params
 
 
 def given_name(text):
@@ -394,11 +440,12 @@ class Located:
 
 
 def locate(decomp, module, section, address, extra=(), name=None, override_text=None):
-    """The definition of the function at the address. name is the tag's 'name', for a local function the source
-    names otherwise; override_text, bytes, decides between definitions that only their text tells apart."""
+    """The definition of the function or the object at the address. name is the tag's 'name', for a local function
+    the source names otherwise; override_text, bytes, decides between definitions that only their text tells apart."""
     symbol = find_symbol(decomp, module, section, address)
     wanted = given_name(name) if name else cwnames.parse(symbol.name)
-    found = [d for d in definitions(decomp, symbol.unit.source, extra) if matches(wanted, d)]
+    is_object = symbol.type == "object"
+    found = [d for d in definitions(decomp, symbol.unit.source, extra, is_object) if matches(wanted, d, is_object)]
     source = decomp.path(symbol.unit.source)
     if any(d.file == source for d in found):
         found = [d for d in found if d.file == source]
@@ -416,6 +463,9 @@ def locate(decomp, module, section, address, extra=(), name=None, override_text=
     for definition in found:
         if definition.macro:
             raise Error(f"{described} is defined by a macro or across files at "
+                        f"{decomp.relative(definition.file)}:{definition.line}; replace its unit instead")
+        if definition.joined:
+            raise Error(f"{described} is defined in one declaration with others at "
                         f"{decomp.relative(definition.file)}:{definition.line}; replace its unit instead")
     if len(found) > 1:
         where = ", ".join(f"{decomp.relative(d.file)}:{d.line}" for d in found)

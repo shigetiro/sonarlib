@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <vector>
 
 extern "C" int sl_test_gx_texture_c(void);
@@ -460,6 +461,117 @@ TEST_CASE("gx texture: texture maps decode from the BP registers") {
     CHECK_EQ(m.width, 0u);
     CHECK_EQ(sl_gx_texmap_decode(nullptr, 0, &m), 0);
     CHECK_EQ(sl_gx_texmap_decode(&state, 0, nullptr), 0);
+}
+
+namespace {
+
+// The SDK's GXGetTexBufferSize and its __GXGetTexTileShift, transcribed from its GXTexture.c as the oracle, statement
+// for statement, but for the asserts and the power-of-2 lines that only feed them. A port with the SDK's own source
+// compiles it as the oracle too (pre:burst's preburst_frame_sdk).
+void sdk_tile_shift(uint32_t fmt, uint32_t* row, uint32_t* col) {
+    switch (fmt) {
+    case 0x0:
+    case 0x8:
+    case 0xE:
+    case 0x20:
+    case 0x30:
+        *row = 3;
+        *col = 3;
+        break;
+    case 0x1:
+    case 0x2:
+    case 0x9:
+    case 0x11:
+    case 0x22:
+    case 0x27:
+    case 0x28:
+    case 0x29:
+    case 0x2A:
+    case 0x39:
+    case 0x3A:
+        *row = 3;
+        *col = 2;
+        break;
+    case 0x3:
+    case 0x4:
+    case 0x5:
+    case 0x6:
+    case 0xA:
+    case 0x13:
+    case 0x16:
+    case 0x23:
+    case 0x2B:
+    case 0x2C:
+    case 0x3C:
+        *row = 2;
+        *col = 2;
+        break;
+    default: *row = *col = 0; break;
+    }
+}
+
+uint32_t sdk_buffer_size(uint16_t width, uint16_t height, uint32_t format, uint8_t mipmap, uint8_t max_lod) {
+    uint32_t tileShiftX, tileShiftY, tileBytes, bufferSize, nx, ny, level;
+    sdk_tile_shift(format, &tileShiftX, &tileShiftY);
+    if (format == 0x6 || format == 0x16)
+        tileBytes = 64;
+    else
+        tileBytes = 32;
+    if (mipmap == 1) {
+        bufferSize = 0;
+        for (level = 0; level < max_lod; level++) {
+            nx = (width + (1 << tileShiftX) - 1) >> tileShiftX;
+            ny = (height + (1 << tileShiftY) - 1) >> tileShiftY;
+            bufferSize += tileBytes * (nx * ny);
+            if (width == 1 && height == 1)
+                break;
+            width = (width > 1) ? width >> 1 : 1;
+            height = (height > 1) ? height >> 1 : 1;
+        }
+    } else {
+        nx = (width + (1 << tileShiftX) - 1) >> tileShiftX;
+        ny = (height + (1 << tileShiftY) - 1) >> tileShiftY;
+        bufferSize = nx * ny * tileBytes;
+    }
+    return bufferSize;
+}
+
+} // namespace
+
+TEST_CASE("gx texture: buffer sizes are GXGetTexBufferSize's") {
+    // By hand: a 640 x 480 RGBA8 copy, as a game sizes its capture; a 256 x 256 CMPR with every level; a CI8 with
+    // none; the 1 x 1 level ends the sum; an unknown format's tile is one texel.
+    CHECK_EQ(sl_gx_texture_buffer_size(640, 480, 6, 0, 0), 160u * 120u * 64u);
+    CHECK_EQ(sl_gx_texture_buffer_size(256, 256, 0xE, 1, 100), 32u * (1024 + 256 + 64 + 16 + 4 + 1 + 1 + 1 + 1));
+    CHECK_EQ(sl_gx_texture_buffer_size(64, 64, 9, 1, 0), 0u);
+    CHECK_EQ(sl_gx_texture_buffer_size(1, 1, 3, 1, 255), 32u);
+    CHECK_EQ(sl_gx_texture_buffer_size(3, 5, 0x7, 0, 0), 15u * 32u);
+    // The size wraps as the SDK's u32: an unknown format's 65535 x 65535 tiles of 32 bytes.
+    CHECK_EQ(sl_gx_texture_buffer_size(65535, 65535, 0xFFFFFFFFu, 0, 0), 65535u * 65535u * 32u);
+
+    const uint16_t sizes[] = {0,  1,  2,   3,   4,   5,   7,   8,   9,   15,   16,   17,   31,   32,   33,
+                              63, 64, 100, 127, 128, 256, 511, 512, 640, 1023, 1024, 1025, 4096, 65535};
+    const uint8_t mipmaps[] = {0, 1, 2, 255};
+    const uint8_t lods[] = {0, 1, 2, 5, 11, 100, 255};
+    uint32_t formats[65];
+    for (uint32_t f = 0; f < 64; ++f)
+        formats[f] = f;
+    formats[64] = 0xFFFFFFFFu;
+    uint64_t compared = 0, differ = 0;
+    for (uint32_t format : formats)
+        for (uint16_t w : sizes)
+            for (uint16_t h : sizes)
+                for (uint8_t mipmap : mipmaps)
+                    for (uint8_t lod : lods) {
+                        const uint32_t want = sdk_buffer_size(w, h, format, mipmap, lod);
+                        const uint32_t got = sl_gx_texture_buffer_size(w, h, format, mipmap, lod);
+                        ++compared;
+                        if (got != want && ++differ <= 8)
+                            std::printf("differs at format %u %ux%u mipmap %u lod %u: %u, the SDK's %u\n", format,
+                                        unsigned{w}, unsigned{h}, unsigned{mipmap}, unsigned{lod}, got, want);
+                    }
+    CHECK_EQ(differ, 0u);
+    CHECK_EQ(compared, 65u * 29u * 29u * 4u * 7u);
 }
 
 TEST_CASE("gx texture: the header is valid C") { CHECK_EQ(sl_test_gx_texture_c(), 0); }

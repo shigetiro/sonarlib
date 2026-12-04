@@ -479,6 +479,17 @@ bool read_policy(const std::string& path, Policy& policy, Failure& failure) {
 
 bool identifier_start(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
 bool identifier_char(char c) { return identifier_start(c) || (c >= '0' && c <= '9'); }
+
+// The keywords after which a name and '(' is a call, as an expression starts there. After any other name, such as a
+// type's (`void GXInit(`), it is a declaration or a definition.
+bool starts_expression(std::string_view word) {
+    static constexpr std::string_view keywords[] = {
+        "return", "else",   "do",     "case",  "throw",  "sizeof",   "alignof",  "_Alignof", "decltype",
+        "typeid", "new",    "delete", "and",   "or",     "not",      "xor",      "bitand",   "bitor",
+        "compl",  "not_eq", "and_eq", "or_eq", "xor_eq", "co_await", "co_yield", "co_return"};
+    return std::find(std::begin(keywords), std::end(keywords), word) != std::end(keywords);
+}
+
 bool blank(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'; }
 
 // What a translation unit's own text holds of a category.
@@ -492,12 +503,16 @@ struct Use {
 };
 
 // Walks text's identifiers outside comments and literals, and its #include paths. name(identifier, line, call)
-// and include(path, line, quoted), in the text's order.
+// and include(path, line, quoted), in the text's order. A call is a name, then '(', after anything but a name that
+// does not start an expression (starts_expression): `GXEnd()` and `return GXEnd()` call, `void GXEnd(void);` does not,
+// nor does a macro's name in its #define.
 template <typename Name, typename Include>
 void scan(std::string_view text, Name&& name, Include&& include) {
     size_t i = 0;
     uint32_t line = 1;
     bool line_start = true;
+    // The name just before, or empty when the token before was not a name.
+    std::string_view previous;
     const size_t n = text.size();
     // The end of a comment starting at j, or j when none starts there; counts lines when count is set.
     const auto comment_end = [&](size_t j, uint32_t* count) {
@@ -559,6 +574,19 @@ void scan(std::string_view text, Name&& name, Include&& include) {
                 ++end;
             const std::string_view directive = text.substr(i, end - i);
             i = end;
+            previous = {};
+            if (directive == "define") {
+                // The macro's name is defined, not called, and its body starts as a statement would.
+                while (i < n && (text[i] == ' ' || text[i] == '\t'))
+                    ++i;
+                end = i;
+                while (end < n && identifier_char(text[end]))
+                    ++end;
+                if (end > i)
+                    name(text.substr(i, end - i), line, false);
+                i = end;
+                continue;
+            }
             if (directive != "include")
                 continue;
             while (i < n && (text[i] == ' ' || text[i] == '\t'))
@@ -577,6 +605,7 @@ void scan(std::string_view text, Name&& name, Include&& include) {
         }
         if (c == '"' || c == '\'') {
             skip_quoted(c);
+            previous = {};
             continue;
         }
         if (identifier_start(c)) {
@@ -599,10 +628,11 @@ void scan(std::string_view text, Name&& name, Include&& include) {
                     for (size_t k = open; k < stop; ++k)
                         line += text[k] == '\n' ? 1u : 0u;
                     i = stop;
+                    previous = {};
                     continue;
                 }
             }
-            // A call: the name, then blanks (and comments), then '('.
+            // A call: the name, then blanks (and comments), then '(', after no name or one that starts an expression.
             size_t next = end;
             while (next < n) {
                 if (blank(text[next])) {
@@ -614,7 +644,8 @@ void scan(std::string_view text, Name&& name, Include&& include) {
                     break;
                 next = after;
             }
-            name(word, line, next < n && text[next] == '(');
+            name(word, line, next < n && text[next] == '(' && (previous.empty() || starts_expression(previous)));
+            previous = word;
             i = end;
             continue;
         }
@@ -633,8 +664,10 @@ void scan(std::string_view text, Name&& name, Include&& include) {
                 else
                     break;
             }
+            previous = {};
             continue;
         }
+        previous = {};
         ++i;
     }
 }

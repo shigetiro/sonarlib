@@ -23,6 +23,9 @@
                              preprocess each unit the port compiles: none may reach a stand-in for the host's headers
   libm [--nm <nm>] <object>...
                              no object calls the host's math library, but fma and fmaf; it reads no port
+  symbols --none <regex> [--nm <nm>] <file>...
+                             no object, library or program defines or uses a symbol the regex finds, by nm; it
+                             reads no port
   sdk [--nm <nm>] <library>...
                              each SDK function the game calls that no library or object defines, but [sdk] later's
   declarations --reviewed <file> --out <dir> <sarif>
@@ -67,6 +70,7 @@ from slport.manifest import KINDS, Tag, read_override, write_if_changed, write_l
 from slport.port import (Port, check, entry_of, header_entry, original_header, run_configure,  # noqa: E402
                          write_lock_at_head)
 from slport.sdk import check_sdk  # noqa: E402
+from slport.symbols import check_symbols  # noqa: E402
 from slport.update import update  # noqa: E402
 
 EXTENSIONS = {"C": ".c", "CXX": ".cpp"}
@@ -282,6 +286,11 @@ def command_libm(args):
     print(f"sl_port: libm passed, {count} object{'' if count == 1 else 's'} calling none of the host's math library")
 
 
+def command_symbols(args):
+    count = check_symbols(args.none, args.files, args.nm)
+    print(f"sl_port: symbols passed, {count} file{'' if count == 1 else 's'} with no symbol {args.none} finds")
+
+
 def command_sdk(port, args):
     missing, present = check_sdk(port.manifest, port.decomp, args.libraries, args.nm)
     for name, uses in missing:
@@ -402,6 +411,10 @@ def main(argv):
     sub = commands.add_parser("libm")
     sub.add_argument("--nm", default="nm")
     sub.add_argument("objects", nargs="+", metavar="object")
+    sub = commands.add_parser("symbols")
+    sub.add_argument("--none", required=True, metavar="regex", help="the symbols no file may define or use")
+    sub.add_argument("--nm", default="nm")
+    sub.add_argument("files", nargs="+", metavar="file")
     sub = commands.add_parser("sdk")
     sub.add_argument("--nm", default="nm")
     sub.add_argument("libraries", nargs="+", metavar="library")
@@ -424,11 +437,11 @@ def main(argv):
     sub.add_argument("--json", metavar="file", help="write the census as JSON")
     sub.add_argument("build", metavar="build_dir")
     for name in ("configure", "rewrite", "check", "lock", "update", "new", "shadow", "show", "status", "headers",
-                 "libm", "sdk", "census", "declarations", "puns"):
+                 "libm", "symbols", "sdk", "census", "declarations", "puns"):
         commands.choices[name].add_argument("--port", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv[1:])
     try:
-        if args.command in ("libm", "census"):
+        if args.command in ("libm", "symbols", "census"):
             globals()["command_" + args.command](args)
             return 0
         if args.command == "puns" and args.skip_missing:

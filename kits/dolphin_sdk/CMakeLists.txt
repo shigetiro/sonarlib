@@ -3,7 +3,7 @@
 # SDK's own, dolphin_os, vi, pad and card.
 add_library(sonar_kit_dolphin_sdk STATIC
             src/sdk.c src/os.c src/os_alloc.c src/ppc.c src/dvd.c src/card.c src/vi.c src/pad.c src/si.c src/exi.c
-            src/gba.c src/ar.c src/ai.c src/dsp.c src/mtx.c)
+            src/gba.c src/ar.c src/ai.c src/dsp.c src/mtx.c src/render_mode.c)
 add_library(sonar::kit_dolphin_sdk ALIAS sonar_kit_dolphin_sdk)
 target_include_directories(sonar_kit_dolphin_sdk PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
                                                         "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
@@ -23,6 +23,8 @@ if(SONAR_BUILD_TESTS)
     sl_add_test(kit_dolphin_sdk_devices TIER unit SOURCES tests/devices_test.cpp
                 LIBRARIES sonar::kit_dolphin_sdk sonar_core_internal)
     sl_add_test(kit_dolphin_sdk_mtx TIER unit SOURCES tests/mtx_test.cpp LIBRARIES sonar::kit_dolphin_sdk)
+    sl_add_test(kit_dolphin_sdk_render_mode TIER unit SOURCES tests/render_mode_test.cpp
+                LIBRARIES sonar::kit_dolphin_sdk)
 
     # The disc and card cases write only below the build directory.
     foreach(test kit_dolphin_sdk_dvd kit_dolphin_sdk_card)

@@ -64,7 +64,7 @@ library kits below.
 
 | The game uses | Link | Headers |
 |---|---|---|
-| The Dolphin SDK's OS, VI, PAD, CARD, DVD, AR, AI, DSP or matrix functions | `sonar::kit_dolphin_sdk`, which brings `kit_dolphin_os`, `kit_vi`, `kit_pad` and `kit_card` | `sonar/kit/dolphin_sdk/dolphin_sdk.h`, `layouts.h`, `layout_check.h` |
+| The Dolphin SDK's OS, VI, PAD, CARD, DVD, AR, AI, DSP or matrix functions | `sonar::kit_dolphin_sdk`, which brings `kit_dolphin_os`, `kit_vi`, `kit_pad` and `kit_card` | `sonar/kit/dolphin_sdk/dolphin_sdk.h`, `layouts.h`, `layout_check.h`, `render_mode.h` |
 | emu64, which draws the N64's display lists through GX | `sonar::kit_emu64` | `sonar/kit/emu64/emu64.h`, `gfx.h` |
 | JSystem's J2D, `JUTResFont` or `JFWDisplay` | `sonar::kit_jsys` | `sonar/kit/jsys/j2d.h`, `font.h`, `display.h` |
 | JAudio's DSP microcode, JAudio1's banks and wave sets, or jaudio_NES's audio ROM | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h`, `jaudio1.h`, `nas_rom.h` |
@@ -117,8 +117,8 @@ set up through `sl_dolphin_sdk_desc.pad_tick_view` instead, since `PADInit` woul
 ### The Dolphin SDK kit
 
 `sonar::kit_dolphin_sdk` defines the SDK's functions under their own names with C linkage, on the kits above and on
-core. No sonarlib header declares them; the game declares them through its decompilation's SDK headers. The kit's only
-`sl_` API is its set-up, in `sonar/kit/dolphin_sdk/dolphin_sdk.h`:
+core. No sonarlib header declares them; the game declares them through its decompilation's SDK headers. The kit's
+`sl_` API is its set-up, in `sonar/kit/dolphin_sdk/dolphin_sdk.h`, and the SDK's render modes in `render_mode.h`:
 
 ```c
 sl_dolphin_sdk_desc desc = {SL_SIZE(sl_dolphin_sdk_desc)};
@@ -157,7 +157,9 @@ spell it through the SDK's name.
 | SI, EXI, GBA | No device answers a transfer; SI's probes report the pad kit's controllers, and `EXIGetType` finds no device unless the port set one |
 | PPC | The processor's synchronization, which has nothing to do on the host |
 
-GX is not in the kit, and neither are SDK libraries outside this table, such as AX. `nm --defined-only` on the kit's
+GX is not in the kit, and neither are SDK libraries outside this table, such as AX. A seam that stands in for the
+game's GX set-up takes GX's six render modes (`GXNtsc480IntDf` and the rest) from `sl_dolphin_sdk_render_mode` and
+adjusts one as `GXAdjustForOverscan` does with `sl_dolphin_sdk_adjust_for_overscan`. `nm --defined-only` on the kit's
 static library lists every SDK name it defines; its internal helpers start with `sl_dsdk_`. Adding an SDK function to
 the kit is a minor change. A layout in `layouts.h` mirrors the console's structure, so changing one is a major change;
 before 1.0 any minor release may do either, and the changelog says so.
@@ -419,8 +421,9 @@ port's importer and tools use them as kits and seam files do.
 The GX format, `sonar::fmt_gx`, decodes textures in every GX encoding and display lists into vertices and register
 writes, welds decoded draws into indexed meshes, and turns the BP and XF register state a list writes into a classic
 material or a copy. Its headers under `sonar/fmt/gx/` are `texture.h`, `display_list.h`, `mesh.h`, `material.h`,
-`copy.h`, `texture_cache.h` and `projection.h`. Its texture cache makes the renderer's textures from GX texture data
-once per content hash ([GX data in kits](rendering.md#gx-data-in-kits)).
+`copy.h`, `texture_cache.h`, `projection.h`, `light.h` and `fog.h`, the last three the SDK's arithmetic for seams
+that keep the game's view, lights and fog. Its texture cache makes the renderer's textures from GX texture data once
+per content hash ([GX data in kits](rendering.md#gx-data-in-kits)).
 
 The disc format, `sonar/fmt/disc/disc.h`, reads a GameCube image (GCM, often named `.iso`) through a read callback,
 so the image can be a host file, a mounted file or memory. It recognizes Wii images and compressed formats such as

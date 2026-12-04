@@ -293,7 +293,11 @@ draw's transform and normal matrix. Coordinate generators run per vertex too, em
 
 A kit meets GX state as data: the display lists and register writes its middleware builds. The `formats/gx` module
 decodes them and keeps no state of its own: `sl_gx_dl_decode` reads a display list, `sl_gx_material_decode` and
-`sl_gx_material_params_decode` turn register state into a combiner and its per-draw values, and
+`sl_gx_material_params_decode` turn register state into a combiner and its per-draw values, `sl_gx_project`
+projects a point as `GXProject` does for a seam that keeps the game's view in place of GX's state,
+`sl_gx_light_spot` and `sl_gx_light_distance` give a light's attenuation as the SDK's light functions do,
+`sl_gx_fog_compute`, `sl_gx_fog_range_table` and `sl_gx_fog_range_adjust` give the fog's registers as the SDK's fog
+functions do, `sl_gx_texture_buffer_size` gives a texture's bytes as `GXGetTexBufferSize` does, and
 `sl_gx_texture_cache_get` makes textures from GX texture data. [Kits and formats](kits-and-formats.md) describes the
 module.
 

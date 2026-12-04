@@ -3,6 +3,7 @@
 // own lock, which is never held across a core call: a call that blocks gives up the token, an interrupt delivered
 // in one may call back into the kit, and another thread's call on the table must still go through.
 #include <sonar/base/hash_map.hpp>
+#include <sonar/base/sized.h>
 #include <sonar/log.h>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
@@ -853,11 +854,17 @@ extern "C" sl_result sl_dolphin_os_memory_create(uint32_t size, const sl_mem_are
     if (mem.arena.id)
         return SL_ERROR_ALREADY_INITIALIZED;
     sl_mem_arena_desc desc{};
+    sl_mem_arena_desc scratch;
+    if (options && !(options = SL_SIZED_READ_GROWN(sl_mem_arena_desc, place_align, options, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
     if (options)
         desc = *options;
+    desc.struct_size = sizeof desc;
     desc.size = size;
     desc.kind = SL_MEM_ARENA_MAIN;
     desc.name = "main memory";
+    desc.place_align = uint64_t{1} << 32; // physical 0 at a host address whose low 32 bits are the console's
+    desc.place_offset = SL_DOLPHIN_OS_BASE_CACHED;
     const sl_mem_arena arena = sl_mem_arena_create(&desc);
     sl_mem_arena_info info{};
     if (!arena.id || sl_mem_arena_get_info(arena, &info) != SL_OK) {

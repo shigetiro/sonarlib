@@ -108,10 +108,13 @@ TEST_CASE("main memory starts with low memory, and the arena past it") {
     sl_mem_arena_desc options{};
     options.guard_size = 64;
     options.name = "ignored";
+    options.place_align = 3; // the kit places it itself
     REQUIRE_EQ(sl_dolphin_os_memory_create(size, &options), SL_OK);
     CHECK_EQ(sl_dolphin_os_memory_create(size, nullptr), SL_ERROR_ALREADY_INITIALIZED);
     auto* base = static_cast<unsigned char*>(sl_dolphin_os_memory_base());
     REQUIRE(base != nullptr);
+    if (sizeof(void*) == 8) // placed: a pointer into it, cast to 32 bits, is the console's address
+        CHECK_EQ(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(base)), SL_DOLPHIN_OS_BASE_CACHED);
     CHECK_EQ(sl_dolphin_os_memory_size(), size);
     uint32_t recorded = 0;
     std::memcpy(&recorded, base + SL_DOLPHIN_OS_LOW_MEMORY_SIZE_FIELD, sizeof recorded);

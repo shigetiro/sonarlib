@@ -225,6 +225,12 @@ SDK's physical addresses are offsets into it. The Dolphin SDK kit's `OSInit` cre
 `sl_dolphin_os_memory_create`. The SDK's own heaps run in it as the SDK's did, and are no safer between threads than
 they were.
 
+On a 64-bit host the kit places the memory so that physical 0 lies at a host address whose low 32 bits are
+0x80000000 (`SL_DOLPHIN_OS_BASE_CACHED`). A pointer into it, cast to 32 bits, is then the console's address, and
+game code that keeps one, as a key or mixed into a value, does the same on every run, so state hashes match across
+runs with address randomization. A 32-bit host has no such address free: there the memory comes from the allocator
+and such values follow the host's addresses.
+
 Under AddressSanitizer the kit poisons these heaps' free cells, headers and the bytes past each block's requested
 size, so a write past a block, a use after `OSFree`, or a structure the host lays out larger than the game asked for
 is reported where it happens.

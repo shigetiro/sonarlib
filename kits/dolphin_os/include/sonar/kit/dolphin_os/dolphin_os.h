@@ -281,13 +281,18 @@ SL_API uint32_t sl_dolphin_os_bus_clock(void);
 #define SL_DOLPHIN_OS_LOW_MEMORY_SIZE 0x3100u
 /** Where low memory held the main memory's size. */
 #define SL_DOLPHIN_OS_LOW_MEMORY_SIZE_FIELD 0x28u
+/** The console's cached address of physical 0, the SDK's OS_BASE_CACHED. */
+#define SL_DOLPHIN_OS_BASE_CACHED 0x80000000u
 
 /** The console's main memory as one arena (sonar/mem.h) whose first byte stands for physical address 0, so the SDK's
     physical addresses are offsets into it. Low memory comes first, zeroed except for the fields game code reads, which
     the kit writes in host byte order: the memory's size at SL_DOLPHIN_OS_LOW_MEMORY_SIZE_FIELD. The rest is the arena
     the game's heaps are carved from, and the arena's bounds start as the memory past low memory, as the console's boot
     left them. `size` is already scaled for 64-bit structures, a multiple of 32 above SL_DOLPHIN_OS_LOW_MEMORY_SIZE.
-    `options` may be NULL; its guard and fill apply, and the kit sets its size, kind and name.
+    `options` may be NULL; its guard and fill apply, and the kit sets its size, kind, name and placement: on a 64-bit
+    host physical 0 lies at a host address whose low 32 bits are SL_DOLPHIN_OS_BASE_CACHED, so a pointer into the
+    memory cast to 32 bits is the console's address and game code that keeps one, as a key or mixed into a value, does
+    the same on every run. A 32-bit host has no such address free; its memory comes from the allocator.
     SL_ERROR_INVALID_ARGUMENT for a size that is not a multiple of 32 above SL_DOLPHIN_OS_LOW_MEMORY_SIZE,
     SL_ERROR_ALREADY_INITIALIZED while one exists, SL_ERROR_OUT_OF_MEMORY when sl_mem_arena_create makes no arena.
     Any thread, before game code runs. */

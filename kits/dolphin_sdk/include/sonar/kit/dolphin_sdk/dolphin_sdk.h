@@ -6,7 +6,8 @@
 
    The SDK's names are the SDK's interface, not sonarlib's API: no sonarlib header declares them. A port's game
    code declares them through its decompilation's SDK headers, and checks those headers' layouts against the glue's
-   with sonar/kit/dolphin_sdk/layout_check.h. This header is the kit's set-up, the only sl_ API it adds.
+   with sonar/kit/dolphin_sdk/layout_check.h. This header is the kit's set-up; with render_mode.h's render modes, the
+   only sl_ API it adds.
 
    The kit is a static library in every build, the shared one too, so its functions carry no SL_API.
 

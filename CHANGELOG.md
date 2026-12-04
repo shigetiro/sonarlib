@@ -44,6 +44,8 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - `sl_gx_light_spot` and `sl_gx_light_distance`, the SDK's light attenuation, so a seam keeps lights with no GX.
 - `sl_gx_fog_compute`, `sl_gx_fog_range_table` and `sl_gx_fog_range_adjust`, the SDK's fog registers and range
   table, so a seam keeps the fog with no GX.
+- `sl_dolphin_sdk_render_mode` and `sl_dolphin_sdk_adjust_for_overscan`, GX's render modes and their overscan, and
+  `sl_gx_texture_buffer_size`, `GXGetTexBufferSize`'s, so a seam sets up a game's video with no GX.
 - Audio: a voice's loop changed while it plays (`sl_voice_set_loop`), changes within a frame at the console's
   millisecond, and the surround fold with Dolby Pro Logic II's rears (`SL_AUDIO_MODE_SURROUND_REARS`).
 - `sl-capture`: `trace` plays a port's pads into the original in Dolphin and `compare-trace` finds the first tick

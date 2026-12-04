@@ -19,6 +19,13 @@ int LayFront::kind()
     return 3;
 }
 
+inline LayKeyed::~LayKeyed() {}
+
+u32 LayKeyed::get()
+{
+    return value;
+}
+
 void *lay_alloc(u32 size)
 {
     return ::operator new(size);

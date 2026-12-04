@@ -899,6 +899,11 @@ change is listed with what callers have to do.
 
 ### Fixed
 
+- A decompilation that defines a class's key function `inline` in a source file, where CodeWarrior placed the weak
+  copy and the vtable with it, as `inline TDrawableModel::~TDrawableModel() {}`, failed to link under Clang: other
+  units found no vtable. The `layout` pass now removes `inline` from a definition in a source file of a function its
+  class or a header declares without it, so the host emits it and the vtable for every unit, and lists one defined
+  inline in more than one file ([The layout pass](docs/porting.md#the-layout-pass)).
 - `sl_port.py update` follows a decompilation that renames units: a unit gone whose source moved to a new unit's, by
   git's rename detection or, for a source cut to a stub or turned from C++ to C, by its file's name where one gone and
   one new unit alone share it, or stayed as one renamed, takes the new name in `port.toml`'s `units.replace`,

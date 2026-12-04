@@ -82,6 +82,10 @@ byte order and edits nothing.
 An offset inside a scalar field, at the vtable pointer, in padding or beyond the record stays as it is and is
 listed: no name says on the host what it says on the console, so the decompilation's text is what to fix.
 
+A function a source file defines inline whose first declaration, a class's or a header's, is not inline has the
+`inline` removed: CodeWarrior gave it a weak copy other units link, and the class's vtable with it where it is the
+key function, and the host's C++ ABI does neither. One defined inline in more than one file is listed and left.
+
 The walk records facts by the original files' offsets: each structure a site reads, its bases, its fields and
 where it declares its first virtual function, and each site. The solve lays each structure out as the console does
 and finds, for each site, the field at its offset.
@@ -96,7 +100,7 @@ from . import puns
 from .decomp import Error
 
 NAME = "layout"
-VERSION = 6
+VERSION = 7
 # compare()'s reason for a read at a count of bytes into an object whose member there the host places elsewhere.
 _MOVED = "at an offset the host's layout moves"
 # allocators: the port's own, beside C++'s and CodeWarrior's runtime ones: a size one is given in the console's bytes of
@@ -1822,6 +1826,53 @@ class Walk:
                     return found
         return None
 
+    # inline definitions
+
+    def inline_token(self, cursor):
+        """(file, begin, end) of the `inline` a function's declaration spells among its specifiers, before its
+        parameters; None where it spells none, and "" where a macro spells it."""
+        for token in cursor.get_tokens():
+            spelling = token.spelling
+            if spelling in ("(", "{", ";"):
+                return None
+            if spelling in ("inline", "__inline", "__inline__"):
+                file, begin, spelled = self.at(token.extent.start)
+                _, end, _ = self.at(token.extent.end)
+                if file is None or not spelled:
+                    return ""
+                data = self.ctx.data(file)
+                while data[end:end + 1] in (b" ", b"\t"):
+                    end += 1
+                return file, begin, end
+        return None
+
+    def inline_definition(self, cursor):
+        """The fact of a definition of a function spelled `inline` in a source file whose first declaration, in
+        another file, a class's or a header's, is not: CodeWarrior gave such a function a weak copy any unit links,
+        and a class's vtable with it where it is the class's key function, the first of its virtual functions its
+        class does not define or declare inline. The host's C++ ABI emits neither for another unit: an inline
+        function is emitted only where its unit uses it, and Clang does not emit the vtable of a class whose key
+        function is defined inline where the unit does not use it either."""
+        K = self.K
+        if self.tmpl or cursor.kind == K.FUNCTION_TEMPLATE or cursor.semantic_parent.kind in self.templates:
+            return
+        if cursor.kind == K.FUNCTION_DECL and cursor.storage_class == self.storage.STATIC:
+            return
+        canonical = cursor.canonical
+        if canonical == cursor or canonical.is_definition() or self.inline_token(canonical) is not None:
+            return
+        file, _, _ = self.at(cursor.extent.start)
+        first, _, _ = self.at(canonical.extent.start)
+        if file is None or first is None or file == first or not file.endswith(_SOURCE_SUFFIXES):
+            return
+        token = self.inline_token(cursor)
+        if not token:
+            return
+        place = self.place(*token, overrides=True)
+        if isinstance(place, str):
+            return
+        self.facts.append(("INLINE", cursor.get_usr(), place[0], place[1], place[2], self.qualified(cursor)))
+
     # the walk
 
     def run(self, tu):
@@ -1852,6 +1903,7 @@ class Walk:
         k = cursor.kind
         if k in self.functions:
             if cursor.is_definition():
+                self.inline_definition(cursor)
                 saved, function, steps = self.tmpl, self.function, self.steps
                 self.steps = {}
                 follow = self.follow
@@ -1929,6 +1981,8 @@ class Walk:
             stack.extend(reversed(kids))
 
 
+# The suffixes of a unit's own file, whose definitions no other unit reads.
+_SOURCE_SUFFIXES = (".c", ".cc", ".cp", ".cpp", ".cxx", ".c++")
 _QUALIFIERS = ("static", "extern", "const", "volatile", "struct", "class", "union", "enum", "inline", "thread_local",
                "__thread", "constexpr")
 
@@ -2659,7 +2713,10 @@ class Result:
                                "says the console's size"),
                 ("pools_left", "such allocations the pass cannot say the size of"),
                 ("pools_other", "allocations from a pool of a size that is not one record's, an array's or one "
-                                "computed, which the pool counts as the host's bytes"))
+                                "computed, which the pool counts as the host's bytes"),
+                ("inlines", "functions a source file defines inline and its class or a header declares otherwise, "
+                            "made ordinary so that other units link them and their class's vtable"),
+                ("inlines_left", "such functions left inline, defined in more than one file"))
     # What sl_port.py rewrite --faults fails on: a read past a variable the port neither overrides nor reviewed, an
     # object read as a type the host lays out otherwise that the pass neither retypes nor types by the data list and no
     # review names, and a review or a data entry of a cast or a read the decompilation no longer has.
@@ -2698,6 +2755,8 @@ class Result:
         self.pools_said = []  # (file, offset, the record, its sizes, the allocator)
         self.pools_left = []  # (file, offset, the record, its sizes, why)
         self.pools_other = []  # (file, offset, the allocator, the size's text)
+        self.inlines = []  # (file, offset, the function)
+        self.inlines_left = []  # (file, offset, the function and why)
 
 
 def solve(facts, conf):
@@ -2707,6 +2766,7 @@ def solve(facts, conf):
     aligns = {}
     neighbors = {}
     derefs = {}
+    inlines = {}
     named = set()
     for fact in facts:
         if fact[0] == "REC":
@@ -2726,6 +2786,8 @@ def solve(facts, conf):
             named.add((fact[1], fact[2]))
         elif fact[0] == "DEREF":
             derefs.setdefault((fact[1], fact[2]), fact)
+        elif fact[0] == "INLINE":
+            inlines.setdefault(fact[1], set()).add(fact[2:])
     layouts = _Layouts(records, named)
     result = Result()
     counts = result.counts
@@ -2836,6 +2898,7 @@ def solve(facts, conf):
         result.stale.append((None, 0, reviewed[key]))
     _counted(facts, conf, layouts, result, edits)
     _pools(facts, conf, layouts, records, result, edits)
+    _inlines(inlines, result, edits)
     seen = set()
     for key in sorted(records):
         lay = layouts.get(key)
@@ -2850,6 +2913,27 @@ def solve(facts, conf):
     counts["records modeled"] = sum(1 for k in records if not isinstance(layouts.get(k), str))
     counts["records not modeled"] = sum(1 for k in records if isinstance(layouts.get(k), str))
     return result
+
+
+# Inline definitions
+
+
+def _inlines(inlines, result, edits):
+    """Each function a source file defines inline where its first declaration is not: the definition made ordinary, so
+    that its unit emits it, and its class's vtable where it is the key function, for every unit that links them, as
+    CodeWarrior's weak copies were. One defined inline in more than one file is left, since each would then define
+    it."""
+    for usr in sorted(inlines):
+        found = sorted(inlines[usr])
+        files = {file for file, _, _, _ in found}
+        for file, begin, end, name in found:
+            if len(files) > 1:
+                result.inlines_left.append((file, begin, f"{name}: defined inline in {len(files)} files"))
+                continue
+            edits.setdefault(file, []).append((begin, end, b""))
+            result.inlines.append((file, begin, name))
+            result.counts["inline definitions made ordinary"] = \
+                result.counts.get("inline definitions made ordinary", 0) + 1
 
 
 # Pools

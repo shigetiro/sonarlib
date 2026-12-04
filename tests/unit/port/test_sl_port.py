@@ -1611,7 +1611,7 @@ class Layout(unittest.TestCase):
     def test_edits_compile_and_run(self):
         ws, out, commands, entries = self.prepared()
         result = ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
-        self.assertIn("sl_port: rewrite layout: 9 edits in 1 file, 8 sites left", result.stdout)
+        self.assertIn("sl_port: rewrite layout: 10 edits in 1 file, 8 sites left", result.stdout)
         # The pass edits at every build, so a check of its tree is refused by a line, not a traceback.
         result = ws.fails(self, "sl_port: rewrite: --check does not take layout: its edits are made at every build",
                           "rewrite", "--out", out, "--pass", "layout", "--check", commands)
@@ -1631,7 +1631,9 @@ class Layout(unittest.TestCase):
                      "    LayPair *pairs = (LayPair *)lay_alloc((2 * sizeof(LayPair)));\n",
                      "    LayPair *other = (LayPair *)lay_other(0x8);\n",
                      "    LayPair *others = (LayPair *)lay_other(0x18);\n",
-                     "    return *(u32 *)((u8 *)p + 0xC) + (u32)n;\n", "    sum += *((u8 *)leaf + LAY_AT);\n"):
+                     "    return *(u32 *)((u8 *)p + 0xC) + (u32)n;\n", "    sum += *((u8 *)leaf + LAY_AT);\n",
+                     # The key function defined inline outside its class, made ordinary: the unit emits the vtable.
+                     "\nLayKeyed::~LayKeyed() {}\n"):
             self.assertIn(text, lay)
         report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
         for reason in ("LayLeaf + 0x2: inside m_name, at 0x2", "LayLeaf + 0x8: the vtable pointer",
@@ -1644,6 +1646,7 @@ class Layout(unittest.TestCase):
         self.assertRegex(report, r"include/game/lay\.h:\d+: LayBase: vptr 0x8: size 0xc\n")
         self.assertRegex(report, r"include/game/lay\.h:\d+: LayLeaf: vptr 0x8: size 0x24\n")
         self.assertRegex(report, r"include/game/lay\.h:\d+: LayFront: vptr 0x0: size 0x8\n")
+        self.assertRegex(report, r"src/main/lay\.cpp:\d+: LayKeyed::~LayKeyed\n")
         # Built by the host's compiler, each store at the console's offset lands in the field it names.
         cc, cxx = host_compiler(False), host_compiler(True)
         if not cc or not cxx or sys.platform == "win32":

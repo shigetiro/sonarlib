@@ -503,6 +503,12 @@ at the offset, and names it, at every build, so it keeps up with upstream.
 - **An allocation from one of the game's pools** of a record the host sizes otherwise is told the console's size,
   `(sl_mem_console_size_next(sizeof(Enemy), 0x2c), new Enemy(3))`, so the pool counts the console's bytes
   ([Pools](#pools), below).
+- **A function a source file defines `inline`** where its class or a header declares it without, as
+  `inline TDrawableModel::~TDrawableModel() {}`, loses the `inline`. CodeWarrior gave such a function a weak copy that
+  every unit links, and with a class's key function, the first virtual function the class neither defines nor
+  declares inline, the class's vtable too. The host's C++ ABI emits an inline function only where its unit uses it,
+  and Clang emits no vtable for another unit where the key function is defined inline, so other units fail to link.
+  One defined inline in more than one file stays, and is listed.
 
 The console's layout is CodeWarrior's: the bases in order, each at its whole size, and an empty base at none; the
 vtable pointer is the first base's when that base has one, and otherwise sits where, among its fields, the class

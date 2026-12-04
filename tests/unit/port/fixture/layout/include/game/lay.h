@@ -48,6 +48,15 @@ struct LayBits {
     u16 z;
 };
 
+/* A class whose key function, its destructor, the unit defines inline outside it, where CodeWarrior placed a weak copy
+   and the vtable with it. */
+class LayKeyed {
+public:
+    u32 value;
+    virtual ~LayKeyed();
+    virtual u32 get();
+};
+
 void *lay_alloc(u32 size);
 void *lay_other(u32 size);
 

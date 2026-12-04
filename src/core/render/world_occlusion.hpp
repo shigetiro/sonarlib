@@ -10,9 +10,12 @@
 // (its span), and its triangles are copied from the mesh once, under a budget of elements a submit. A placement takes
 // part as a receiver, the sink's draws of it reading the occlusion (occlusion_receives), and as an occluder, its
 // triangles stopping rays (occlusion_solid, and DrawClass::occludes without DrawClass::layer); each part, once on,
-// stays on. A placement whose transform moves from where it was first seen (its translation by more than a tenth of a
-// meter, or of a unit without one, or its other parts by more than a hundredth) leaves both for good, its occlusion
-// fading out.
+// stays on while it stays put. A placement whose transform moves from where it was first seen (its translation by
+// more than a tenth of a meter, or of a unit without one, or its other parts by more than a hundredth) leaves both, its
+// occlusion fading out, and the receivers near it bake again without it; once it rests (to a hundredth of that) for
+// quiet_submits submits, it is captured again where it rests and joins as before, a door or a platform that stopped
+// occluding again. A placement unseen for unseen_limit submits, or whose mesh is released, is dropped, and the
+// receivers near an occluder dropped bake again.
 //
 // Bakes. Once a placement has been added or a part turned on, and the placements seen have stayed the same for
 // quiet_submits submits, every one captured, the worker bakes: it turns each new placement's vertices into the world,

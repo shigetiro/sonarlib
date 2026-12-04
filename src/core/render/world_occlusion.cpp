@@ -46,12 +46,14 @@ uint32_t shown_at(uint32_t word, uint32_t fade) {
 }
 
 // Whether a transform moved from where it was first seen: its translation by more than a tenth of a meter (of a
-// unit without one), or its other parts by more than a hundredth.
-bool moved(const sl_mat34& a, const sl_mat34& b, float meter) {
-    const float reach = 0.1f * (meter > 0.0f ? meter : 1.0f);
+// unit without one), or its other parts by more than a hundredth. Times share: a mover at rest holds to a hundredth of
+// that.
+constexpr float rest_share = 0.01f;
+bool moved(const sl_mat34& a, const sl_mat34& b, float meter, float share = 1.0f) {
+    const float reach = 0.1f * share * (meter > 0.0f ? meter : 1.0f);
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 4; ++j)
-            if (std::fabs(a.m[i][j] - b.m[i][j]) > (j == 3 ? reach : 0.01f))
+            if (std::fabs(a.m[i][j] - b.m[i][j]) > (j == 3 ? reach : 0.01f * share))
                 return true;
     return false;
 }
@@ -195,7 +197,9 @@ struct WorldOcclusion::Placement {
     uint64_t key = 0;
     uint32_t mesh = 0;
     uint32_t lowest = 0, span = 0;
-    sl_mat34 world{}; // at first sight
+    sl_mat34 world{}; // at first sight, or where it came to rest
+    sl_mat34 rest{};  // a moving one's place since rest_since
+    uint64_t rest_since = 0;
     Shape* shape = nullptr;
     uint32_t region = 0; // 0: none
     uint32_t fade = 0;
@@ -952,6 +956,10 @@ void WorldOcclusion::evict(const Frame& frame, const Resources& resources) {
             ++i;
             continue;
         }
+        if (p->occluder && !p->moving) {
+            changed_ = true;
+            last_change_ = submits_;
+        }
         free_later({p->region, p->span});
         mem_delete(p->shape);
         mem_delete(p);
@@ -1014,24 +1022,39 @@ void WorldOcclusion::submit(const Frame& frame, const Resources& resources, cons
                 key = mix(key, static_cast<uint64_t>(std::llround(frame.xforms[x - 1].world.m[k][3] * 16.0f)));
         }
         key = mix(mix(mix(key, d.mesh.id), d.range.first), d.range.count);
-        const bool still = (cls.flags & SL_DRAW_STATIC) != 0;
-        const bool occluder = (flags & occlusion_solid) && still && cls.occludes && !cls.layer;
-        const bool receiver = (flags & occlusion_receives) && still;
+        // A placement is made of a draw never moved (SL_DRAW_STATIC); once made, it takes part while it stays put.
+        const bool occluder = (flags & occlusion_solid) && cls.occludes && !cls.layer;
+        const bool receiver = (flags & occlusion_receives) != 0;
         uint32_t p = c.key == key ? c.placement : none;
         if (p == none) {
             const uint32_t* found = index_.find(key);
-            p = found ? *found : still && (occluder || receiver) ? add(frame, i, key) : none;
+            p = found ? *found : (cls.flags & SL_DRAW_STATIC) && (occluder || receiver) ? add(frame, i, key) : none;
         }
         c = {key, p};
         if (p == none)
             continue;
         Placement& pl = *placements_[p];
         pl.seen = submits_;
-        if (pl.moving)
-            continue;
         const sl_mat34 world = placed ? frame.xforms[x - 1].world : pl.world;
-        if (moved(pl.world, world, meter_)) {
+        if (pl.moving) {
+            // A mover that rests quiet_submits submits joins again where it rests, captured anew, once no bake reads
+            // its shape.
+            if (moved(pl.rest, world, meter_, rest_share)) {
+                pl.rest = world;
+                pl.rest_since = submits_;
+            }
+            if (running_ || submits_ - pl.rest_since < quiet_submits)
+                continue;
+            mem_delete(pl.shape);
+            pl.shape = nullptr;
+            pl.world = world;
+            pl.captured = pl.broken = pl.moving = false;
+            pl.occluder = pl.receiver = false;
+            pl.bake_key = 0;
+        } else if (moved(pl.world, world, meter_)) {
             pl.moving = true;
+            pl.rest = world;
+            pl.rest_since = submits_;
             fade_out(pl);
             if (pl.occluder || pl.receiver) {
                 changed_ = true;

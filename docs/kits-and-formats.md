@@ -417,8 +417,9 @@ port's importer and tools use them as kits and seam files do.
 The GX format, `sonar::fmt_gx`, decodes textures in every GX encoding and display lists into vertices and register
 writes, welds decoded draws into indexed meshes, and turns the BP and XF register state a list writes into a classic
 material or a copy. Its headers under `sonar/fmt/gx/` are `texture.h`, `display_list.h`, `mesh.h`, `material.h`,
-`copy.h`, `texture_cache.h` and `projection.h`. Its texture cache makes the renderer's textures from GX texture data
-once per content hash ([GX data in kits](rendering.md#gx-data-in-kits)).
+`copy.h`, `texture_cache.h`, `projection.h`, `light.h` and `fog.h`, the last three the SDK's arithmetic for seams
+that keep the game's view, lights and fog. Its texture cache makes the renderer's textures from GX texture data once
+per content hash ([GX data in kits](rendering.md#gx-data-in-kits)).
 
 The disc format, `sonar/fmt/disc/disc.h`, reads a GameCube image (GCM, often named `.iso`) through a read callback,
 so the image can be a host file, a mounted file or memory. It recognizes Wii images and compressed formats such as

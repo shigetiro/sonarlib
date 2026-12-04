@@ -642,7 +642,7 @@ A port links the game's relocatable modules (RELs) into its executable and runs 
 original loaded it; the SDK kit's `OSLink` links nothing and returns `FALSE`. A port that replaces the global
 `operator new` with its game's sends what a thread asks for inside a host scope to the host's allocator, since a GPU
 driver's shader compiler and other C++ libraries in the process reach it too
-([Host scopes](threads-and-memory.md#host-scopes)).
+([The allocator](threads-and-memory.md#the-allocator)).
 
 ## The seam audit
 

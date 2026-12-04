@@ -73,6 +73,12 @@ constexpr float coverage_side = 0.2f;
 // light is weighed by how colored the glow shows, 1 less its least channel over its greatest, none below pale_chroma,
 // all from colored_chroma, smoothly between. A fire's, a photon's or a saber's glow is colored.
 constexpr float pale_chroma = 0.1f, colored_chroma = 0.25f;
+// A light comes and goes by steps a frame, never at once, as the game's culling or its draw distance adds or drops
+// what gives it: one new to its view from a sixth of its light, a sixth more each frame, and one gone from it at its
+// last place, an eighth less each frame (fade_lights). A light is the last frame's of its view and kind nearest it
+// within half its reach. An effect's new light comes at once, as the spell or the shot it lights does, and so do all
+// of a view's on its first frame and on the first after a cut.
+constexpr float fade_in_step = 1.0f / 6.0f, fade_out_step = 1.0f / 8.0f;
 // Without the world's units (sl_render_desc.world_meter 0), a light's reach in its glow's (or piece's) largest sides,
 // a fixed one's as pso-rewritten's Forest gate lamp beside its size (110 by 5.65).
 constexpr float light_reach_sides = 4.0f, fixture_reach_sides = 20.0f;
@@ -1084,6 +1090,111 @@ int flat_order(const FlatOccluder& a, const FlatOccluder& b) {
     return order != 0 ? order : static_cast<int>(a.axis) - static_cast<int>(b.axis);
 }
 
+// An added light as a frame left it, for the next frame's fades (fade_lights): its place in its view's world, its color
+// before its fade, its reach, coverage and size, its fade, its view and its kind.
+struct KeptLight {
+    float at[3];
+    float color[3];
+    float reach, coverage, size, fade;
+    uint32_t view;
+    LightKind kind;
+};
+
+// A light's place in its view's world, by the frame's transforms.
+Vec3 light_place(const Frame& f, const FrameLight& l) {
+    const Vec3 at{l.center[0], l.center[1], l.center[2]};
+    return l.xform != UINT32_MAX ? transform_point(Mat34(f.xforms[l.xform].world), at) : at;
+}
+
+// Whether a light fades (fade_in_step): any but the console's and an owner's alone, which come and go with what binds
+// them, and one whose view the frame has.
+bool fades(const Frame& f, const FrameLight& l) {
+    return l.owner == 0 && l.kind != LightKind::console && l.view < f.view_count;
+}
+
+// Each of the frame's lights' fade (FrameLight::fade, fade_in_step) by kept, the last frame's sorted along x, and those
+// of kept it has not, at their places, an eighth further gone. fresh: per view, 1 on its first frame or the first after
+// a cut, whose lights come at once and whose last lights are gone. matched: scratch.
+void fade_lights(Frame& f, const Vector<KeptLight>& kept, Vector<uint8_t>& matched, const Vector<uint8_t>& fresh,
+                 uint32_t& unshaped) {
+    if (!matched.resize(kept.size()))
+        return;
+    std::fill(matched.begin(), matched.end(), uint8_t{0});
+    const size_t given = f.given_lights.size();
+    for (size_t n = 0; n < given; ++n) {
+        FrameLight& l = f.given_lights[n];
+        if (!fades(f, l) || fresh[l.view])
+            continue;
+        const Vec3 at = light_place(f, l);
+        const float radius = 0.5f * l.reach;
+        if (!std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z) || !(radius >= 0.0f))
+            continue;
+        // The nearest of kept of its view and kind within half its reach, by x first.
+        const KeptLight* first = std::lower_bound(kept.begin(), kept.end(), at.x - radius,
+                                                  [](const KeptLight& k, float x) { return k.at[0] < x; });
+        size_t best = kept.size();
+        float best_d2 = radius * radius;
+        for (const KeptLight* k = first; k != kept.end() && k->at[0] <= at.x + radius; ++k) {
+            const size_t j = static_cast<size_t>(k - kept.begin());
+            if (matched[j] || k->view != l.view || k->kind != l.kind)
+                continue;
+            const float dx = k->at[0] - at.x, dy = k->at[1] - at.y, dz = k->at[2] - at.z;
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= best_d2) {
+                best = j;
+                best_d2 = d2;
+            }
+        }
+        if (best != kept.size()) {
+            matched[best] = 1;
+            l.fade = std::min(kept[best].fade + fade_in_step, 1.0f);
+        } else if (!(l.draw < f.draw_count && f.classes[l.draw].cls == SL_DRAW_CLASS_EFFECT)) {
+            l.fade = fade_in_step;
+        }
+    }
+    for (size_t j = 0; j < kept.size(); ++j) {
+        const KeptLight& k = kept[j];
+        if (matched[j] || k.view >= f.view_count || fresh[k.view] || !(k.fade > fade_out_step))
+            continue;
+        FrameLight light{UINT32_MAX,
+                         UINT32_MAX,
+                         {k.at[0], k.at[1], k.at[2]},
+                         k.reach,
+                         {k.color[0], k.color[1], k.color[2]},
+                         k.coverage,
+                         k.kind,
+                         k.view};
+        light.size = k.size;
+        light.fade = k.fade - fade_out_step;
+        if (!f.given_lights.push_back(light))
+            ++unshaped;
+    }
+}
+
+// The frame's lights that fade, kept for the next frame's (fade_lights), sorted along x; and each light's color times
+// its fade.
+void keep_lights(Frame& f, Vector<KeptLight>& kept) {
+    kept.clear();
+    for (FrameLight& l : f.given_lights) {
+        if (fades(f, l)) {
+            const Vec3 at = light_place(f, l);
+            if (std::isfinite(at.x) && std::isfinite(at.y) && std::isfinite(at.z))
+                (void)kept.push_back(KeptLight{{at.x, at.y, at.z},
+                                               {l.color[0], l.color[1], l.color[2]},
+                                               l.reach,
+                                               l.coverage,
+                                               l.size,
+                                               l.fade,
+                                               l.view,
+                                               l.kind});
+        }
+        if (l.fade < 1.0f)
+            for (float& c : l.color)
+                c *= l.fade;
+    }
+    std::sort(kept.begin(), kept.end(), [](const KeptLight& a, const KeptLight& b) { return a.at[0] < b.at[0]; });
+}
+
 struct Classes::State {
     RuleSet rules;
     uint64_t frame = 0; // frames classed since classes were wanted, from 1
@@ -1105,6 +1216,9 @@ struct Classes::State {
     Vector<FoundPiece> glow_found;      // the same
     Vector<GlowPiece> frame_pieces;     // a draw's glow pieces, found this frame
     Vector<uint8_t> console_taken;      // per frame light: its positional light is given
+    Vector<KeptLight> kept_lights;      // the last frame's lights that fade (fade_lights), while lights are wanted
+    Vector<uint8_t> kept_matched;       // fade_lights' scratch
+    Vector<uint8_t> view_fresh;         // per view: its first frame, or the first after a cut
     uint32_t unshaped = 0;              // the frame's
     // Textures' first names, NUL-terminated, each kept once: by its hash, its offset in name_chars.
     Vector<char> name_chars;
@@ -1358,10 +1472,14 @@ void Classes::classify(Frame& f, Resources& r) {
     uint64_t blobs_hidden = 0;
     const bool reflections =
         (g_wanted.load(std::memory_order_relaxed) & (classes_want_reflections | classes_want_reflections_chosen)) != 0;
-    if (lights)
+    if (lights) {
         f.given_lights.clear();
-    else if (f.given_lights.capacity())
-        f.given_lights.reset();
+    } else {
+        if (f.given_lights.capacity())
+            f.given_lights.reset();
+        if (s.kept_lights.capacity())
+            s.kept_lights.reset();
+    }
     f.light_owner_count = 0;
     if (reflections)
         f.reflectors.clear();
@@ -1381,7 +1499,7 @@ void Classes::classify(Frame& f, Resources& r) {
     uint32_t unshaped_lights = 0;
 
     // Each view's camera, and whether it moved since the last frame.
-    if (!s.view_moved.resize(f.view_count) || !s.view_cut.resize(f.view_count) ||
+    if (!s.view_moved.resize(f.view_count) || !s.view_cut.resize(f.view_count) || !s.view_fresh.resize(f.view_count) ||
         !s.view_camera.resize(size_t{f.view_count} * 3))
         return;
     for (uint32_t v = 0; v < f.view_count; ++v) {
@@ -1391,11 +1509,13 @@ void Classes::classify(Frame& f, Resources& r) {
         std::memcpy(&s.view_camera[size_t{v} * 3], camera, sizeof camera);
         s.view_cut[v] = f.cut[v];
         s.view_moved[v] = 0;
+        s.view_fresh[v] = 1;
         const uint64_t key = view.id ? hash_combine(1, view.id) : hash_combine(2, v);
         const auto entry = s.view_motions.try_emplace(key, ViewMotion{});
         if (!entry.value)
             continue;
         ViewMotion& m = *entry.value;
+        s.view_fresh[v] = entry.inserted || f.cut[v] || m.seen + 1 != frame;
         s.view_moved[v] = !entry.inserted && m.seen + 1 == frame && differs(camera, m.camera, 3, moved_distance);
         std::memcpy(m.camera, camera, sizeof camera);
         m.seen = frame;
@@ -2139,14 +2259,16 @@ void Classes::classify(Frame& f, Resources& r) {
             const float s2 = bright / (1.0f + d2 / (l.reach * l.reach));
             return std::isnan(s2) ? 0.0f : s2;
         };
+        fade_lights(f, s.kept_lights, s.kept_matched, s.view_fresh, unshaped_lights);
         for (FrameLight& l : f.given_lights)
-            l.score = score(l);
+            l.score = score(l) * l.fade;
         std::sort(f.given_lights.begin(), f.given_lights.end(), [&](const FrameLight& a, const FrameLight& b) {
             return a.score != b.score ? a.score > b.score : a.draw < b.draw;
         });
         const size_t count = f.given_lights.size();
         if (count > max_given_lights)
             (void)f.given_lights.resize(max_given_lights); // shrinks, which cannot fail
+        keep_lights(f, s.kept_lights);
         // Each draw's tag: the innermost tagged owner's it was recorded in. An inner owner's run of draws is kept
         // before the one around it (OwnerSpan), so the runs taken from the last are outer ones first.
         if (f.light_owner_count != 0 && f.draw_light_owners.resize(f.draw_count)) {

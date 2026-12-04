@@ -477,6 +477,9 @@ a map's lamp (`SL_SCENE_LIGHT_FIXED`) or a charge that lights only its owner (`S
 console's positional lights a draw binds. Set `sl_render_desc.world_meter` to the game's units per meter: the
 default reaches are in meters, and a scene light with a radius of 0 needs it.
 
+An added light fades in over six frames when it appears and out over eight when it goes, so a lamp the game stops
+recording far away doesn't pop; an effect's light comes at once, with its flash.
+
 A character always casts a shadow, and so does a part of the world the game lights. A prelit part of the world, which
 its maker already shaded, doesn't cast map shadows unless a rule file adds `+casts_shadows`; `-receives_shadows` keeps
 any draw as the game shaded it. A game that renders its own shadow from a shadow map marks that view

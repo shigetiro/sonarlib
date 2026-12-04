@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -1603,6 +1604,8 @@ TEST_CASE("what gives light") {
     {
         Recorder r;
         const sl_view w = r.view(world_view(0.0f));
+        // A cut, so the last frame's lights go at once rather than fading out among these (fade_lights).
+        REQUIRE_EQ(sl_view_snap(r.f, w), SL_OK);
         const sl_texture_binding white[1] = {binding(t_white)};
         for (uint32_t i = 0; i < many; ++i) {
             const sl_xform xf[1] = {r.place(xid(90, i), static_cast<float>(i + 1))};
@@ -1846,6 +1849,80 @@ TEST_CASE("an effect's glow near grey gives no light") {
         {d_part, {3.5f, 0.5f, 0.5f}, 4.0f, {part, part * tinted_part(209), part * tinted_part(209)}},
     };
     CHECK_LIGHTS(r.f, want);
+}
+
+TEST_CASE("a light comes and goes by steps") {
+    // The game's culling or its draw distance adds and drops what gives light: a light new to its view comes in from a
+    // sixth of its light, a sixth more a frame, and one gone stays at its last place, an eighth less a frame, the last
+    // frame's light of its view and kind nearest it within half its reach being the same light. An effect's new light
+    // comes at once, and all of a view's on its first frame.
+    Scene scene("classes_light_fades");
+    classes_want(classes_want_goldens | classes_want_lights, true);
+    const sl_mesh cube = make_mesh(cube_desc());
+    const sl_material add = make_material(SL_BLEND_ADD, no_depth_write);
+    // The scene's lights of reach 4 at x along x, x below 0 for none, and the orange effect's at 20 if wanted.
+    const auto frame = [&](float first_x, float second_x, bool effect) {
+        auto r = std::make_unique<Recorder>();
+        const sl_view w = r->view(world_view(0.0f));
+        for (const float x : {first_x, second_x}) {
+            if (x < 0.0f)
+                continue;
+            sl_scene_light_desc light{};
+            light.struct_size = sizeof light;
+            light.position = {x, 0.0f, 0.0f};
+            light.radius = 4.0f;
+            light.color = {1.0f, 0.5f, 0.25f};
+            REQUIRE_EQ(sl_frame_scene_light(r->f, w, &light), SL_OK);
+        }
+        if (effect) {
+            const sl_xform xf[1] = {r->place(xid(126), 20.0f)};
+            sl_draw_desc d = draw_of(cube, add, xf, 1);
+            d.cls = SL_DRAW_CLASS_EFFECT;
+            d.color = {1.0f, 100.0f / 255.0f, 0.0f, 1.0f};
+            r->draw_at(0, w, d);
+        }
+        r->submit();
+        return r;
+    };
+    const uint32_t none = UINT32_MAX;
+    const float in = 1.0f / 6.0f, out = 1.0f - 1.0f / 8.0f;
+    {
+        // The view's first frame: at once.
+        const auto r = frame(1.0f, -1.0f, false);
+        const WantLight want[] = {{none, {1.0f, 0.0f, 0.0f}, 4.0f, {1.0f, 0.5f, 0.25f}}};
+        CHECK_LIGHTS(r->f, want);
+    }
+    {
+        // The first again, moved within half its reach; a second, new, from a sixth; the effect's at once.
+        const auto r = frame(1.5f, 10.0f, true);
+        const WantLight want[] = {{none, {1.5f, 0.0f, 0.0f}, 4.0f, {1.0f, 0.5f, 0.25f}},
+                                  {0, {20.5f, 0.5f, 0.5f}, 4.0f, {1.0f, tinted_part(100), 0.0f}},
+                                  {none, {10.0f, 0.0f, 0.0f}, 4.0f, {in, 0.5f * in, 0.25f * in}}};
+        CHECK_LIGHTS(r->f, want);
+    }
+    {
+        // The first gone, an eighth less at its last place, and the effect's; the second a sixth more, moved.
+        const auto r = frame(-1.0f, 10.5f, false);
+        const WantLight want[] = {{none, {1.5f, 0.0f, 0.0f}, 4.0f, {out, 0.5f * out, 0.25f * out}},
+                                  {none, {10.5f, 0.0f, 0.0f}, 4.0f, {2.0f * in, in, 0.5f * in}},
+                                  {none, {20.5f, 0.5f, 0.5f}, 4.0f, {out, out * tinted_part(100), 0.0f}}};
+        CHECK_LIGHTS(r->f, want);
+    }
+    {
+        // A cut: the gone lights are dropped and the second is whole at once.
+        auto r = std::make_unique<Recorder>();
+        const sl_view w = r->view(world_view(0.0f));
+        REQUIRE_EQ(sl_view_snap(r->f, w), SL_OK);
+        sl_scene_light_desc light{};
+        light.struct_size = sizeof light;
+        light.position = {10.5f, 0.0f, 0.0f};
+        light.radius = 4.0f;
+        light.color = {1.0f, 0.5f, 0.25f};
+        REQUIRE_EQ(sl_frame_scene_light(r->f, w, &light), SL_OK);
+        r->submit();
+        const WantLight want[] = {{none, {10.5f, 0.0f, 0.0f}, 4.0f, {1.0f, 0.5f, 0.25f}}};
+        CHECK_LIGHTS(r->f, want);
+    }
 }
 
 TEST_CASE("the lights of views of one lens") {

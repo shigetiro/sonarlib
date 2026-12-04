@@ -205,6 +205,9 @@ struct FrameLight {
     // area light's, which a ray toward it stops short of (lights.hpp, PlacedLight::size); 0 for a kit's light of the
     // scene or the console's.
     float size = 0.0f;
+    // How far it has come in, or is left of it once gone, 0 to 1, by the last frame's lights (classes.cpp,
+    // fade_lights); its color is times it once the classes have sorted the frame's lights.
+    float fade = 1.0f;
 };
 
 // A light of the scene a kit gives (sl_frame_scene_light), as recorded: its transform as an index in xforms,

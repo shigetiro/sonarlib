@@ -13,8 +13,8 @@
 // surroundings are (17k.5, surround.hlsli), the share the march leaves takes what they hold the ray's way, as
 // pso-rewritten's probeReflection: a ray whose reflection weighs (pso-rewritten's weight over a twelfth, its share at a
 // strength of 1) or which is sharp is followed through their distances, fewer steps on a rougher surface, and lands on
-// the point they hold where it passes behind one, 4 halvings between that step and the one before; the rest, and a ray
-// that lands nowhere, read their own direction from the center. Their color counts where they saw something.
+// the point they hold where it passes from in front of one to behind it, 4 halvings between those steps; the rest, and
+// a ray that lands nowhere, read their own direction from the center. Their color counts where they saw something.
 // Fragment uniform buffer 0 holds the march (reflections.hpp, MarchUniforms). Textures: 0 the surfaces' eye positions,
 // w 1 off the mirror's plane and 0 on it, and 1 their faces' unit normals toward the eye, w their roughness, both by
 // their texels; 2 the kept color, read linearly; 3 the kept w, by its texels, 0 where nothing was drawn; 4 the kept
@@ -85,18 +85,21 @@ float4 surrounded(float3 origin, float3 direction, float roughness, float nv, fl
     if (weight > 0.08 || roughness < 0.2) {
         const uint steps = max(4u, uint(surround.y * (1.0 - 0.6 * roughness)));
         float previous = 0.0, t = 0.0;
-        bool hit = false;
+        bool hit = false, front = false;
         [loop] for (uint i = 1; i <= steps; ++i) {
             const float s = (float(i) - noise * 0.5) / float(steps);
             t = surround.x * s * s;
             const float3 q = origin + direction * t;
             const float stored = surrounding(q).a;
             const float away = length(q);
-            // Behind a stored point by no more than this step and a tenth of its distance.
-            if (stored > 0.0 && away > stored && away - stored < (t - previous) + 0.1 * stored) {
+            // Behind a stored point by no more than this step and a tenth of its distance, from a step in front of what
+            // they hold: a ray that starts behind the distances blended over its own surface's edge lands nowhere.
+            const bool behind = stored > 0.0 && away > stored;
+            if (behind && front && away - stored < (t - previous) + 0.1 * stored) {
                 hit = true;
                 break;
             }
+            front = !behind;
             previous = t;
         }
         if (hit) {

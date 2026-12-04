@@ -234,9 +234,11 @@ typedef struct sl_effects_tuning {
     float bloom_knee;
     float bloom_subtle;       /**< sonar.video.bloom subtle's strength; 2; 0 to 8 */
     float bloom_strong;       /**< strong's; 4; 0 to 8 */
-    float occlusion_radius;   /**< the radius, as a share of the scene view's height; 0.04; 0 to 0.25 */
-    float occlusion_strength; /**< 1; 0 to 4 */
-    float occlusion_fade;     /**< where the fade starts, as a share of the far distance; 0.5; 0 to 1 */
+    /** The occlusion's three fields, unused: kept for the ABI since the screen's occlusion pass went, and still
+        refused out of their ranges. */
+    float occlusion_radius;   /**< unused; 0 to 0.25 */
+    float occlusion_strength; /**< unused; 0 to 4 */
+    float occlusion_fade;     /**< unused; 0 to 1 */
     float bloom_faint;        /**< faint's, the least; 1; 0 to 8 */
     /** How much of its color the key light's shadow takes from a draw whose material lights no channel, a prelit one
         (sonar.video.shadows; SL_DRAW_RECEIVES_SHADOWS): 0 to 1; 0, the default, the key light's share of the light of

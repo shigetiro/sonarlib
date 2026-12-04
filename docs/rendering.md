@@ -440,25 +440,24 @@ file.
 
 ### Bloom and ambient occlusion
 
-Bloom and ambient occlusion are drawn once a present, before the first `SL_VIEW_2D` view after the scene. They apply
-within the scene view, the last perspective view before that point that is neither 2D nor `SL_VIEW_OVER_SCENE`, so a
-kit that marks its 2D views keeps the HUD out of both. Mark `SL_VIEW_OVER_SCENE` on views drawn over the finished
-scene, such as a lens flare or a sprite the game projects itself, so ambient occlusion doesn't darken a fireball where
-the floor under it is occluded. Draws classed as HUD in the scene's views are moved after the effects too.
+Bloom is drawn once a present, before the first `SL_VIEW_2D` view after the scene. It applies within the scene view,
+the last perspective view before that point that is neither 2D nor `SL_VIEW_OVER_SCENE`, so a kit that marks its 2D
+views keeps the HUD out of it. Mark `SL_VIEW_OVER_SCENE` on views drawn over the finished scene, such as a lens flare
+or a sprite the game projects itself. Draws classed as HUD in the scene's views are moved after the bloom too. Bloom
+takes only what is over a threshold, so lamps and sparks glow and a light wall stays as it was.
 
-Bloom takes only what is over a threshold, so lamps and sparks glow and a light wall stays as it was. Ambient
-occlusion is drawn at half size and blends over several presents when the scene view keeps its id, so it doesn't
-shimmer as the camera moves.
+Ambient occlusion has no screen pass, so it can't shimmer as the camera moves and costs the GPU almost nothing. The
+still world's occlusion is baked into its vertices on a CPU worker, off the frame's time. Once a scene's still draws
+of the world have stayed the same for 8 frames, each vertex gets its openness from cosine-weighted rays against the
+opaque still world within 1.5 m (by `sl_render_desc.world_meter`). Those draws darken their ambient light by it, read
+by vertex index from a buffer, so no mesh layout changes. A bake fades in over 0.6 seconds, and a draw that starts
+moving fades back to open, so nothing pops. The characters that cast shadows darken the ground near them, each by an
+ellipsoid around it. Bakes are kept by content beside the pipeline list
+([File formats](file-formats.md#baked-occlusion)) and hold for any GPU. With the occlusion off nothing is baked or
+read.
 
-`sl_render_set_effects_tuning` tunes bloom's threshold and strengths, the occlusion's radius and strength and the
-reflections' strength for a game, from the next present; a field of 0 keeps its default.
-
-The still world's occlusion is also baked into its vertices, on a CPU worker of its own, off the frame's time. Once a
-scene's still draws of the world have stayed the same for 8 frames, each vertex gets its openness from cosine-weighted
-rays against the opaque still world within 1.5 m (by `sl_render_desc.world_meter`), and those draws darken their
-ambient light by it, read by vertex index from a buffer, so no mesh layout changes. A bake fades in over 0.6 seconds,
-and a draw that starts moving fades back to open, so nothing pops. Bakes are kept by content beside the pipeline list
-([File formats](file-formats.md#baked-occlusion)) and hold for any GPU. With the occlusion off nothing is baked or read.
+`sl_render_set_effects_tuning` tunes bloom's threshold and strengths and the reflections' strength for a game, from
+the next present; a field of 0 keeps its default.
 
 ### Lighting and shadows
 

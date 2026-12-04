@@ -82,8 +82,8 @@ them and the values that change.
 3. On the render worker the frame's transforms are decomposed, its ids sorted and its draws ordered.
 4. Each present, on the main thread, the presenter pairs the two latest frames and blends their transforms at the
    present's alpha, by a compute shader where the device takes SPIR-V. The GPU sink draws the views into the main
-   target with each classic material's own shaders, runs the copies, and draws bloom and ambient occlusion between
-   the scene and the game's 2D.
+   target with each classic material's own shaders, runs the copies, and draws bloom between the scene and the
+   game's 2D.
 5. The post chain antialiases, scales and sharpens the main target into the window, the 2D layer and the overlay draw
    at the window's resolution, and the window presents.
 

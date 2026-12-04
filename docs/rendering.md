@@ -488,17 +488,19 @@ on its side of a wall. Ray queries are sonarlib's own patch on SDL_GPU, built wi
 ### Reflections
 
 Reflections need native shaders. What reflects is found from the frames: water that is flat and level, a glossy
-surface of the world (an opaque world draw that writes depth, by its environment map or how smooth its texture is),
-and a draw a rule file marks `+reflective`. Characters, effects, blended draws and draws that read a copy of the frame,
+surface of the world (an opaque world draw that writes depth: a floor by its environment map or how smooth its
+texture is; a wall, a ceiling, a pillar or a machine by its environment map or at its texture's own roughness, 0.6
+where that cannot be measured, as pso-rewritten reflects a surface it has not reviewed, unless rougher than about
+0.79, where it would show nothing), and a draw a rule file marks `+reflective`. Characters, effects, blended draws and draws that read a copy of the frame,
 where the game draws its own reflection, do not reflect. Each surface takes Fresnel's share for its angle and
 roughness, times `sl_effects_tuning.reflection_strength`.
 
 `screen` reflects what the screen showed and, where the screen did not show the ray's way, what it showed before
 from about the camera: a small cube of six 128-texel faces of the colors seen each way and how far, made again only
 when the view changes and carried along by those distances as the camera walks. `planar` also mirrors the world about
-the largest reflective plane in view, drawing it again at half size. A floor gives 1 less its roughness of its share,
-polish rather than glass; a wall, a pillar or a machine gives all of it, so they show their reflections as a floor
-does.
+the largest reflective floor in view, drawing it again at half size. A floor gives 1 less its roughness of its share,
+polish rather than glass; a wall, a ceiling over the camera, a pillar or a machine gives all of it, so they show
+their reflections as a floor does.
 `rays` casts a ray in place of the screen's march, from each reflective pixel at half size through the scene of
 rays, so a floor, a wall or a pillar shows what is off the screen or hidden. A hit is shaded by its draw's own
 material: its texture from a small copy made once a texture, its colors, and its lit channels by the key light and,

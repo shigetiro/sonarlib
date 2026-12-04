@@ -152,6 +152,15 @@ struct ShaderVariant {
     // 4, and coordinates 1 read the position, as a set the mesh lacks does: such a mesh with coordinates 0 and none 1
     // (PipelineKey::vertex_blend 3).
     bool blended_uv;
+    // A rigid mesh's of the still world with its baked ambient occlusion (sonar.video.ambient_occlusion,
+    // world_occlusion.hpp): each vertex's word at vertex storage slot occlusion_slot, at the record's word 2 (a place,
+    // its low 24 bits, and a fade, its high 8) plus the vertex's index, wrapped to 24 bits; 0 reads word 0. A word
+    // holds the vertex's openness, 0 to 1 in 65535ths, in its low half and the openness shown before it in its high
+    // half, mixed by the fade in 255ths. The openness scales the ambient light of the channels that light their color,
+    // and the colors of those that light nothing by occlusion_prelit_strength of it, before the added lights; where
+    // they are lit at each pixel the vertex passes it in location 14's w. Refused skinned, blended, a particle's, of
+    // points, a caster's or a mirrored one's.
+    bool occlusion;
 };
 enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added, lighting_vertices_added };
 // How a reflective draw takes the mirror (ShaderVariant::reflects): an opaque one's color, or an alpha-blended one's
@@ -163,6 +172,12 @@ constexpr uint32_t blocker_texture_slot = 9;
 constexpr uint32_t reflect_texture_slot = 10;
 // The march's result (17k.3), sampled linearly: the reflected color times its share, then the share.
 constexpr uint32_t march_result_slot = 11;
+// The baked occlusion's words' vertex storage slot (ShaderVariant::occlusion), after the skin buffers' and weights'
+// places, which a rigid draw does not read.
+constexpr uint32_t occlusion_slot = 5;
+// How much of the occlusion darkens the colors of a channel that lights nothing, whose maker baked their light, much
+// of its shade among it: by 1 - occlusion_prelit_strength * (1 - openness).
+constexpr float occlusion_prelit_strength = 0.6f;
 // A blocker variant's row in fragment uniform slot 0: the last cascade's layer in the maps, and 1 over the blocker
 // map's width and height, so a fragment's position reads the maps where it is drawn; then 0.
 struct BlockerRow {
@@ -196,12 +211,12 @@ struct LoweredShaders {
 
 // A record and a variant as one line of text, for the sink's log and the tests' corpus: the record's words in their
 // order as 8 hex digits each, a space, then the variant's fields in hex, space-separated: vertex_inputs, inputs,
-// combiner, motion, depth_color, particles, skinned (2 where weighted, 3 with terms), blended (2 with blended_color, 3
-// with blended_uv too), points, gradients and floats, then
-// cover where it is not cover_none, or where lighting, made_normals, caster, shadows, smooth_text, edges or coverage
-// is not 0, and then lighting and made_normals where one of those is not 0, and then caster and shadows where caster,
-// shadows, smooth_text, edges or coverage is not 0, and then smooth_text where it is 1 or edges or coverage is not 0,
-// and then edges where it is 1 or coverage is not 0, and then coverage where it is not 0.
+// combiner, motion, depth_color, particles, skinned (2 where weighted, 3 with terms; 4 for a rigid one with occlusion),
+// blended (2 with blended_color, 3 with blended_uv too), points, gradients and floats, then cover where it is not
+// cover_none, or where lighting, made_normals, caster, shadows, smooth_text, edges or coverage is not 0, and then
+// lighting and made_normals where one of those is not 0, and then caster and shadows where caster, shadows,
+// smooth_text, edges or coverage is not 0, and then smooth_text where it is 1 or edges or coverage is not 0, and then
+// edges where it is 1 or coverage is not 0, and then coverage where it is not 0.
 constexpr size_t record_words = sizeof(Specialization) / 4;
 constexpr size_t native_text_size = 8 * record_words + 64; // with the terminator
 void format_native(const Specialization& special, const ShaderVariant& variant, char (&out)[native_text_size]);

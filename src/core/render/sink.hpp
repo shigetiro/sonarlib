@@ -419,8 +419,12 @@ class RenderSink {
     // frame.hash when hashing is on.
     virtual void submitted(Frame& frame, const Resources& resources) = 0;
     // Game thread, at sl_frame_submit after submitted and the scene's classes (Classes::submit, frame.classes), before
-    // the preparation: claims what the classes decide, the pipelines of the draws that receive added lights.
-    virtual void classified(const Frame& frame) { (void)frame; }
+    // the preparation: claims what the classes decide, the pipelines of the draws that receive added lights, and
+    // walks the still world for the baked ambient occlusion.
+    virtual void classified(const Frame& frame, const Resources& resources) {
+        (void)frame;
+        (void)resources;
+    }
     // The preparation worker, once the frame's derived data is ready: works out ahead of present() what it can for
     // the frame, kept by its slot until the slot is reused. The game thread may meanwhile create resources and
     // submit the next frame.

@@ -247,7 +247,15 @@ SL_DEV_API sl_result sl_render_set_bloom(sl_bloom bloom);
    draw's blend hides. It fades out from a share of the projection's far distance to the far distance, and never
    darkens a pixel at the far depth. Turning it on or off makes the main target and the pipelines that draw into it
    again, as a change of samples does (sl_render_set_shader_wait). A device that samples neither the depth nor,
-   multisampled, a resolved copy of it draws none, logged once. */
+   multisampled, a resolved copy of it draws none, logged once.
+   On, the GPU sink also bakes the still world's occlusion at its vertices, on a worker of its own once the scene's
+   still draws of the world (SL_DRAW_STATIC) have stayed the same for a few frames: each vertex's openness under
+   the world's opaque triangles within a reach (sl_render_desc::world_meter), a nearer one darkening more, multiplied
+   into the ambient light of its specialized combiner material's lit channels, and into the color of a prelit one's
+   at 0.6 of its strength. The scene's classes are wanted while it is on. A bake fades in over 0.6 seconds once the
+   pipelines that read it are made, a new one from the one shown, and a draw that moves fades back to none; the bakes
+   are kept on disk by their triangles beside the pipeline list (sl_render_desc::pipeline_cache), at most 32 MiB of
+   them, the oldest removed first. Turning it off forgets the scene's. Frames and their hashes do not change. */
 SL_DEV_API sl_result sl_render_set_ambient_occlusion(int on);
 
 /* sl_render_set_lighting's flags. */
@@ -387,9 +395,11 @@ typedef enum sl_reflections {
 SL_DEV_API sl_result sl_render_set_reflections(sl_reflections mode);
 /* Whether the GPU sink waits for its specialized pipelines, on or off; off at sl_render_init. On, sl_frame_submit
    returns only once every specialized pipeline its frame and every earlier one asked for is made or has failed,
-   and an sl_render_present that changes the main target's samples only once those it made again are: what a run
-   draws then never depends on how fast the background compiles, which a test or a capture needs and a game does
-   not. SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Any thread. */
+   and an sl_render_present that changes the main target's samples only once those it made again are, and the
+   baked ambient occlusion is baked on the submitting thread as soon as its scene changes, without its packs on
+   disk, and shown without fading in: what a run draws then never depends on how fast the background works or on
+   what an earlier run kept, which a test or a capture needs and a game does not. SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped. Any thread. */
 SL_DEV_API sl_result sl_render_set_shader_wait(int on);
 
 /* Sets the GPU sink's render scale, 1 to 16, from the start of the next sl_render_present, as one change: the main

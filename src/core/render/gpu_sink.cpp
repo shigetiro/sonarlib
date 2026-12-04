@@ -24,6 +24,7 @@
 #include "render/texture_convert.hpp"
 #include "render/texture_pack.hpp"
 #include "render/valid_combiner.hpp"
+#include "render/world_occlusion.hpp"
 #include "runtime/swapchain_target.hpp"
 #include "runtime/window.hpp"
 #if SONAR_WITH_UI
@@ -193,8 +194,9 @@ struct PipelineKey {
     uint8_t shadows = 0;
     // 1: a mesh with joints and weights, whose shader reads each vertex's weights from the mesh's weights buffer
     // (MeshMirror::weights) and blends its joints by them. 2: a triangle mesh with terms (sl_mesh_desc::terms) and no
-    // joints, whose shader reads each vertex's terms from that buffer and sums them. Serialized where lists before it
-    // held 0.
+    // joints, whose shader reads each vertex's terms from that buffer and sums them. 3 (key_occlusion): a specialized
+    // key's of the main target, a rigid triangle mesh's of the still world while ambient occlusion is on, whose shader
+    // reads each vertex's baked occlusion (world_occlusion.hpp). Serialized where lists before it held 0.
     uint8_t weights = 0;
     // A specialized pipeline's Specialization, as 1 + its index in the sink's table; 0: the key's general pipeline.
     // The pipeline list holds both kinds.
@@ -204,8 +206,8 @@ struct PipelineKey {
 };
 static_assert(sizeof(PipelineKey) == 64 && std::has_unique_object_representations_v<PipelineKey>);
 
-// PipelineKey::weights of a mesh with terms.
-constexpr uint8_t key_terms = 2;
+// PipelineKey::weights of a mesh with terms, and of a rigid one's with the baked occlusion.
+constexpr uint8_t key_terms = 2, key_occlusion = 3;
 
 // Whether a frame mesh's key may blend its color 0 with the previous frame's as well (PipelineKey::vertex_blend 2):
 // it has color 0 and no color 1, whose place, location 3, the previous color takes, and draws triangles or lines.
@@ -414,10 +416,14 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
                                     (key.combiner & (combiner_pixel_lit | combiner_added_lights)) == 0 &&
                                     key.primitive != SL_PRIMITIVE_PARTICLES && key.blend == SL_BLEND_OPAQUE &&
                                     key.depth == 0 && key.writes == 0));
-    // Weights blend joints; terms take the place of both, a retained triangle mesh's without made normals.
-    extras = extras && key.weights <= key_terms && (key.weights != 1 || key.joints_offset != no_joints) &&
+    // Weights blend joints; terms take the place of both, a retained triangle mesh's without made normals. The baked
+    // occlusion is a specialized combiner's rigid triangle mesh's in the main target.
+    extras = extras && key.weights <= key_occlusion && (key.weights != 1 || key.joints_offset != no_joints) &&
              (key.weights != key_terms || (key.joints_offset == no_joints && key.primitive == SL_PRIMITIVE_TRIANGLES &&
-                                           key.vertex_blend == 0 && key.normal_format != made_normal));
+                                           key.vertex_blend == 0 && key.normal_format != made_normal)) &&
+             (key.weights != key_occlusion ||
+              (specialized && key.combiner != 0 && key.target == 0 && key.joints_offset == no_joints &&
+               key.primitive == SL_PRIMITIVE_TRIANGLES && key.vertex_blend == 0));
     // The coverage is an opaque cutout's, whose depth is tested after its alpha. A reflective surface's blend is
     // opaque's or by its alpha; the surface pass draws its surface opaquely, unlit, writing its own depth alone.
     const uint32_t reflects = (key.shadows & key_reflects) >> key_reflects_shift;
@@ -708,6 +714,9 @@ struct MaterialMirror {
     // An opaque material that keeps fragments by an alpha test or cutoff: how rays find its alpha at a hit
     // (render/ray_cutouts.hpp). Not followed for any other.
     CutoutRecipe rays;
+    // Opaque, writing its color, and keeping every fragment, whatever its alpha: its draws' triangles stop the baked
+    // occlusion's rays (occlusion_parts()).
+    bool solid = false;
 };
 
 // CombinerUniforms::inputs for a draw: what a mesh layout has, and what a material's generators and channels make
@@ -1883,7 +1892,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void settle_replacements() override;
     bool can_sample(sl_texture_format format) const override;
     void submitted(Frame& frame, const Resources& resources) override;
-    void classified(const Frame& frame) override;
+    void classified(const Frame& frame, const Resources& resources) override;
     void prepare(const Frame& frame) override;
     void fit_target() override;
     bool blends() const override { return gpu_blend_; }
@@ -2149,6 +2158,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     static constexpr uint32_t own_edges = 1u << 25;
     static constexpr uint32_t own_coverage = 1u << 26;
     static constexpr uint32_t own_reflects_shift = 27, own_reflects = 15u << own_reflects_shift;
+    static constexpr uint32_t own_occlusion = 1u << 31;
     static_assert(shadow_rays <= own_shadows >> own_shadows_shift, "a shadows level fits own_shadows");
     // A draw's own pipeline: its material's specialization, 0 with specialized shaders off, own_gradients where a
     // texture's bias passes the guard, own_floats while materials are drawn in floats, own_pixel_lighting while the
@@ -2163,7 +2173,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // glyphs. A draw in an edges view (edges_view) has own_edges. An opaque cutout's (MaterialMirror::cutout) has
     // own_coverage while cutouts are smoothed and the main target is multisampled, but for particles; only a key of the
     // main target takes it (specialized_key()). A reflective surface's first pass has its blend of the mirror in
-    // own_reflects while reflections are on (reflects()), added where its pipeline is looked up.
+    // own_reflects while reflections are on (reflects()), added where its pipeline is looked up. A draw of the still
+    // world with a baked occlusion has own_occlusion, added where its batch's pipeline is looked up (prepare_view(),
+    // occlusion_parts()); only a rigid triangle mesh's key of the main target takes it.
     uint32_t own_pipeline(const sl_draw_desc& d, const MeshMirror& mesh, const MaterialMirror& material,
                           bool receives = false, uint32_t shadows = 0, bool edges = false) const {
         if (!specialized_ || material.specialization == 0)
@@ -2302,6 +2314,25 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return view < frame.view_count && lights_view(frame.views[view]) &&
                !(frame.views[view].flags & SL_VIEW_OVER_SCENE);
     }
+    // Frame's draw i's parts in the baked ambient occlusion while it is on (world_occlusion.hpp; OcclusionDraw::flags),
+    // once its classes are made: a retained rigid triangle mesh's, neither morphed nor the frame's own, of the world in
+    // a view lights_view takes. It receives where its specialized combiner material lights a channel, or lights none
+    // and covers what is behind it (covers()), a prelit color being darkened; it is solid where its material is
+    // (MaterialMirror::solid). WorldOcclusion takes only those still in the world (SL_DRAW_STATIC).
+    uint32_t occlusion_parts(const Frame& frame, uint32_t i, const MeshMirror& mesh,
+                             const MaterialMirror& material) const {
+        const sl_draw_desc& d = frame.draws[i].desc;
+        if (i >= frame.classes.size() || frame.classes[i].cls != SL_DRAW_CLASS_WORLD || is_frame_mesh(d.mesh.id) ||
+            d.morph_weight_count || mesh.morph_targets || mesh.layout.primitive != SL_PRIMITIVE_TRIANGLES ||
+            mesh.layout.joints_offset != no_joints || mesh.layout.weights || mesh.layout.vertex_blend)
+            return 0;
+        const uint32_t view = frame.draws[i].view.id - 1;
+        if (view >= frame.view_count || !lights_view(frame.views[view]))
+            return 0;
+        const bool receives = material.specialization != 0 && material.combiner && material.channel_count != 0 &&
+                              (material.lit || covers(material));
+        return (receives ? occlusion_receives : 0u) | (material.solid ? occlusion_solid : 0u);
+    }
     // A draw's own pipeline in the mirror: unshadowed, without the added lights or the edges' moves, and without
     // coverage, as the mirror has one sample.
     uint32_t mirror_own(const sl_draw_desc& d, const MeshMirror& mesh, const MaterialMirror& material) const {
@@ -2392,6 +2423,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
             key.normal_format = made_normal;
             key.normal_offset = 0;
         }
+        if ((own & own_occlusion) && key.target == 0 && key.combiner != 0 && key.weights == 0 &&
+            key.joints_offset == no_joints && key.primitive == SL_PRIMITIVE_TRIANGLES && key.vertex_blend == 0)
+            key.weights = key_occlusion;
         return key;
     }
 
@@ -2644,6 +2678,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void copy_previous_made(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame);
     bool upload_refs(const Frame& frame, WorkerCopy& copy);
     void refs_lost(const Frame& frame, const char* problem);
+    // The bake's words to the frame's slot's buffer when they changed since its last copy; its on is cleared where
+    // they cannot be copied or are not those its words name.
+    void upload_occlusion(const Frame& frame, WorkerCopy& copy);
+    // WorldOcclusion::ReadyFn, its user an OcclusionReady: whether the draw's pipelines that read the occlusion are
+    // made, as classified() claims them. Game thread, under change_lock_.
+    struct OcclusionReady {
+        const GpuSink* sink;
+        const Frame* frame;
+    };
+    static bool occlusion_ready(void* user, uint32_t draw);
     // The frame's transforms up, when it has a skinned draw or, with rays, the scene of rays skins one.
     void copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current,
                          bool rays = false);
@@ -3518,6 +3562,25 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t capacity = 0; // bytes of both
     };
     SkinRefs skin_refs_[frame_slots];
+    // The still world's baked ambient occlusion while it is on (effects_.occlusion, world_occlusion.hpp): the bake,
+    // walked by classified on the game thread, and by the frame's slot each draw's word (its records' word 2, 0 for
+    // none), with the bake's words copied by prepare to the slot's buffer, which grows to hold them, when they changed
+    // since its last copy. on: the frame has a word and its buffer holds the words they name, so that its batches with
+    // a word take their pipelines that read them (prepare_view). The draws, by index, are the walk's.
+    struct OcclusionSlot {
+        Vector<uint32_t> words; // by draw
+        bool on = false;
+        uint64_t clears = 0;  // the bake's clears when its words were made
+        uint64_t version = 0; // of the words copied to data; 0: none
+        gpu::Buffer* data = nullptr;
+        gpu::TransferBuffer* transfer = nullptr;
+        uint32_t capacity = 0; // bytes of both
+    };
+    OcclusionSlot occlusion_slots_[frame_slots];
+    WorldOcclusion occlusion_;
+    Vector<OcclusionDraw> occlusion_draws_;
+    std::atomic<bool> occlusion_on_{false};
+    std::atomic<bool> occlusion_logged_{false};
     // The transforms of the frame presented last, six rows each, the transform's and then its normal matrix's, and
     // with motion vectors the last present's in previous, three rows each: copied at each present whose frame has a
     // skinned draw. Main thread.
@@ -3881,6 +3944,7 @@ GpuSink::~GpuSink() {
     // The writer finishes a write it runs, so the list written at the end is the last.
     list_writer_.stop();
     jobs_.stop();
+    occlusion_.stop();
     // The specialized pipelines' jobs: one running finishes, and those still queued make nothing.
     stopping_.store(true, std::memory_order_relaxed);
     special_jobs_.stop();
@@ -3927,6 +3991,10 @@ GpuSink::~GpuSink() {
     }
     device_->release(previous_made_.data);
     device_->release(previous_made_.transfer);
+    for (OcclusionSlot& s : occlusion_slots_) {
+        device_->release(s.data);
+        device_->release(s.transfer);
+    }
     for (SkinRefs& s : skin_refs_) {
         device_->release(s.data);
         device_->release(s.transfer);
@@ -4051,6 +4119,16 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         if (sl_fs_user_dir(SL_USER_DIR_CACHE, dir, sizeof dir, &size) == SL_OK &&
             !(list_path_.assign(dir, size) && list_path_.append_raw("/pipelines.slpc", 15)))
             (void)list_path_.assign(""); // too long: none
+    }
+    // The baked ambient occlusion's packs in a folder beside the list, "occlusion"; none without a list.
+    {
+        fs::PathBuf folder;
+        size_t cut = list_path_.size();
+        while (cut > 0 && list_path_.c_str()[cut - 1] != '/' && list_path_.c_str()[cut - 1] != '\\')
+            --cut;
+        const bool kept =
+            !list_path_.empty() && folder.assign(list_path_.c_str(), cut) && folder.append_raw("occlusion");
+        occlusion_.configure(kept ? folder.c_str() : nullptr, desc.world_meter);
     }
     if (!list_path_.empty() &&
         !(list_records_.resize(size_t{pipeline_slots_} * list_header.tables[list_keys].record_size) &&
@@ -4501,6 +4579,14 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     if (material.blend == SL_BLEND_OPAQUE &&
         (material.alpha_cutoff > 0.0f || (material.has_combiner && material.combiner.alpha_test)))
         m.rays = cutout_recipe(material);
+    {
+        uint32_t pass[8];
+        const sl_combiner_desc& c = material.combiner;
+        cutout_pass(material.has_combiner && c.alpha_test, c.alpha_comp, c.alpha_ref, c.alpha_op, material.alpha_cutoff,
+                    pass);
+        m.solid = material.blend == SL_BLEND_OPAQUE && !(material.flags & SL_MATERIAL_NO_COLOR_WRITE) &&
+                  std::all_of(pass, pass + 8, [](uint32_t w) { return w == UINT32_MAX; });
+    }
     if (!material.has_combiner)
         return;
     pack_combiner(material.combiner, m);
@@ -5296,6 +5382,7 @@ void GpuSink::set_effects(const Effects& effects) {
     const std::lock_guard<std::mutex> drawing(draw_mutex_);
     effects_ = effects;
     classes_want(classes_want_effects, effects.bloom != SL_BLOOM_OFF || effects.occlusion);
+    occlusion_on_.store(effects.occlusion, std::memory_order_relaxed);
     // The device defers each release until the GPU is done with it.
     if (!effects.on() && effects_chain_)
         effects_chain_->release_textures();
@@ -5587,6 +5674,7 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.skinned = skinned_key(key);
     v.weighted = key.weights == 1;
     v.terms = key.weights == key_terms;
+    v.occlusion = key.weights == key_occlusion;
     v.blended = key.vertex_blend != 0;
     v.blended_color = key.vertex_blend >= 2;
     v.blended_uv = key.vertex_blend == 3;
@@ -7563,6 +7651,10 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
     // with none.
     reflections_chosen_ = special_ready_ ? window_reflections_chosen() : 0u;
     classes_want(classes_want_reflections_chosen, reflections_chosen_ != 0);
+    // The baked occlusion's words, which classified() sets; turned off, its bake is forgotten.
+    occlusion_slots_[frame.slot].on = false;
+    if (!occlusion_on_.load(std::memory_order_relaxed) && !occlusion_.empty())
+        occlusion_.clear();
     feed_rays(resources);
     checks_.submitted(frame, resources);
     mirror_frame_meshes(frame);
@@ -7695,20 +7787,33 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         queue_specialized(special_claimed_);
 }
 
-void GpuSink::classified(const Frame& frame) {
+void GpuSink::classified(const Frame& frame, const Resources& resources) {
     std::shared_lock<ChangeLock> lock(change_lock_);
     // Reflections on, or chosen for the next present to turn on: its frame's pipelines are made before it draws it.
     const uint32_t reflecting = reflections_ ? reflections_ : reflections_chosen_;
-    if (!((lighting_ & SL_LIGHTING_ADDED) || shadow_level_ || reflecting) || !specialized_ ||
+    bool occluding = occlusion_on_.load(std::memory_order_relaxed);
+    if (!((lighting_ & SL_LIGHTING_ADDED) || shadow_level_ || reflecting || occluding) || !specialized_ ||
         frame.classes.size() < frame.draw_count)
         return;
+    // The baked occlusion's parts of each draw, which WorldOcclusion walks after.
+    if (occluding) {
+        if (!occlusion_draws_.resize(frame.draw_count)) {
+            if (!occlusion_logged_.exchange(true, std::memory_order_relaxed))
+                SL_WARN("render", "the baked ambient occlusion is not drawn: out of memory");
+            occluding = false;
+        } else {
+            std::fill(occlusion_draws_.begin(), occlusion_draws_.end(), OcclusionDraw{0, 0});
+        }
+    }
+    const bool counts_base = device_->caps().vertex_index_counts_base;
     // The specialized pipelines of the draws that receive the added lights or shadows, the casters', those drawn in
     // the mirror and the reflective draws', as submitted claims the others'.
     PipelineKey last;
     uint32_t last_own = 0;
     bool have_last = false;
     // Before any, keys no caster, mirror, reflects or surface pipeline has.
-    PipelineKey last_caster, last_blocker, last_mirror, last_reflect, last_surface;
+    PipelineKey last_caster, last_blocker, last_mirror, last_reflect, last_surface, last_occluded;
+    uint32_t last_occluded_own = 0;
     for (uint32_t i = 0; i < frame.draw_count; ++i) {
         if (!frame.draw_ok[i])
             continue;
@@ -7723,13 +7828,27 @@ void GpuSink::classified(const Frame& frame) {
         const bool blocker = !caster && blocks(frame, i, mesh, material);
         const bool mirror = reflecting && mirrored(frame, i, mesh, material);
         const bool reflective = reflecting && (frame.classes[i].flags & SL_DRAW_REFLECTIVE);
-        if (!lights && !shadows && !caster && !blocker && !mirror && !reflective)
+        const uint32_t parts = occluding ? occlusion_parts(frame, i, mesh, material) : 0u;
+        if (parts)
+            occlusion_draws_[i] = {parts, mesh.indices && !counts_base ? 0u : mesh.base_vertex};
+        const bool occluded = (parts & occlusion_receives) != 0;
+        if (!lights && !shadows && !caster && !blocker && !mirror && !reflective && !occluded)
             continue;
         const uint32_t own =
             own_pipeline(d, mesh, material, lights, shadows, edges_view(frame.views[frame.draws[i].view.id - 1]));
         DrawPass passes[2];
         const uint32_t pass_count =
             draw_passes(mesh, material, !material.combiner && draw_texture(d, mesh) != nullptr, passes);
+        // A receiver of the occlusion's pipelines that read it, beside those that do not, which draw it until they are
+        // made and where it has no word.
+        for (uint32_t p = 0; occluded && own && p < pass_count; ++p) {
+            const PipelineKey key = specialized_key(passes[p].key, own | own_occlusion);
+            if (key == last_occluded && last_occluded_own == own)
+                continue;
+            last_occluded = key;
+            last_occluded_own = own;
+            claim_specialized(key);
+        }
         for (uint32_t p = 0; (lights || shadows) && p < pass_count; ++p) {
             if (have_last && passes[p].key == last && last_own == own)
                 continue;
@@ -7766,11 +7885,29 @@ void GpuSink::classified(const Frame& frame) {
                 last_reflect = key;
                 claim_specialized(key);
             }
+            if (occluded)
+                claim_specialized(specialized_key(passes[0].key, own | blend << own_reflects_shift | own_occlusion));
             const PipelineKey surface = surface_key(passes[0].key, own, blend);
             if (!(surface == last_surface)) {
                 last_surface = surface;
                 claim_specialized(surface);
             }
+        }
+    }
+    // The bake's walk, each draw's word to the slot; the frame takes them where any is set and the bake's clears are
+    // those its words were made at.
+    if (occluding) {
+        OcclusionSlot& slot = occlusion_slots_[frame.slot];
+        if (slot.words.size() < frame.draw_count && !slot.words.resize(frame.draw_count)) {
+            if (!occlusion_logged_.exchange(true, std::memory_order_relaxed))
+                SL_WARN("render", "the baked ambient occlusion is not drawn: out of memory");
+        } else {
+            OcclusionReady ready{this, &frame};
+            slot.clears = occlusion_.clears();
+            occlusion_.submit(frame, resources, occlusion_draws_.data(), shader_wait_.load(std::memory_order_relaxed),
+                              &occlusion_ready, &ready, slot.words.data());
+            slot.on = std::any_of(slot.words.begin(), slot.words.begin() + frame.draw_count,
+                                  [](uint32_t w) { return w != 0; });
         }
     }
     if (special_claimed_.empty())
@@ -7779,6 +7916,26 @@ void GpuSink::classified(const Frame& frame) {
     list_stale_ = true;
     lock.unlock();
     queue_specialized(special_claimed_);
+}
+
+bool GpuSink::occlusion_ready(void* user, uint32_t draw) {
+    const OcclusionReady& r = *static_cast<const OcclusionReady*>(user);
+    const GpuSink& sink = *r.sink;
+    const Frame& frame = *r.frame;
+    const sl_draw_desc& d = frame.draws[draw].desc;
+    const MeshMirror& mesh = sink.mesh_mirror(frame, d.mesh);
+    const MaterialMirror& material = sink.materials_[handle_index(d.material.id)];
+    const uint32_t own = sink.own_pipeline(d, mesh, material, sink.receives_lights(frame, draw, mesh, material),
+                                           sink.receives_shadows(frame, draw, mesh, material),
+                                           sink.edges_view(frame.views[frame.draws[draw].view.id - 1]));
+    if (!own)
+        return false;
+    DrawPass passes[2];
+    const uint32_t pass_count = draw_passes(mesh, material, false, passes);
+    for (uint32_t p = 0; p < pass_count; ++p)
+        if (!sink.find_pipeline(specialized_key(passes[p].key, own | own_occlusion)))
+            return false;
+    return true;
 }
 
 // The frame's own meshes, mirrored at the places their data has in the slot's buffer, which grows to hold them.
@@ -8191,6 +8348,72 @@ void GpuSink::refs_lost(const Frame& frame, const char* problem) {
                 problem ? problem : "their transforms' handles could not be copied");
 }
 
+void GpuSink::upload_occlusion(const Frame& frame, WorkerCopy& copy) {
+    OcclusionSlot& s = occlusion_slots_[frame.slot];
+    if (!s.on)
+        return;
+    // The words as the bake has them now, which hold the regions the frame's words name: a region is freed only
+    // free_delay submits after its last use (world_occlusion.hpp). Copied to the transfer buffer under the bake's
+    // lock, then up, where they changed since the slot's last copy.
+    struct Read {
+        GpuSink* sink;
+        OcclusionSlot* slot;
+        uint32_t bytes; // copied to the transfer buffer; 0: none
+        const char* problem;
+    } read{this, &s, 0, nullptr};
+    occlusion_.read(
+        [](void* user, const uint32_t* words, uint32_t count, uint64_t version, uint64_t clears) {
+            Read& r = *static_cast<Read*>(user);
+            OcclusionSlot& o = *r.slot;
+            if (clears != o.clears || count <= 1) {
+                o.on = false; // cleared since the frame's words were made
+                return;
+            }
+            if (version == o.version)
+                return;
+            GpuSink& sink = *r.sink;
+            const uint32_t bytes = count * uint32_t{sizeof(uint32_t)}; // at most 64 MiB (region_limit)
+            if (bytes > o.capacity) {
+                sink.device_->release(o.data);
+                sink.device_->release(o.transfer);
+                o.capacity = std::bit_ceil(std::max(bytes, 64u << 10));
+                o.data = sink.device_->create_buffer({gpu::buffer_graphics_storage, o.capacity, "baked occlusion"});
+                o.transfer =
+                    sink.device_->create_transfer_buffer({gpu::TransferUsage::upload, o.capacity, "baked occlusion"});
+                if (!o.data || !o.transfer) {
+                    sink.device_->release(o.data);
+                    sink.device_->release(o.transfer);
+                    o.data = nullptr;
+                    o.transfer = nullptr;
+                    o.capacity = 0;
+                    r.problem = "could not have a buffer";
+                    return;
+                }
+            }
+            auto* mapped = static_cast<uint32_t*>(sink.device_->map(o.transfer, true));
+            if (!mapped) {
+                r.problem = "could not map its copy";
+                return;
+            }
+            std::memcpy(mapped, words, bytes);
+            sink.device_->unmap(o.transfer);
+            o.version = version;
+            r.bytes = bytes;
+        },
+        &read);
+    if (read.bytes) {
+        gpu::CopyPass* pass = worker_pass(copy);
+        if (!pass || !device_->upload(pass, s.transfer, 0, {s.data, 0, read.bytes}, true))
+            read.problem = "could not copy its words";
+    }
+    if (!read.problem)
+        return;
+    s.on = false;
+    s.version = 0; // the next copies again
+    if (!occlusion_logged_.exchange(true, std::memory_order_relaxed))
+        SL_WARN("render", "the baked ambient occlusion is not drawn: %s", read.problem);
+}
+
 // The transforms of a frame with a skinned draw, and with motion vectors the last present's, to the buffers its
 // skinned draws read, ahead of its draws.
 void GpuSink::copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current,
@@ -8249,10 +8472,11 @@ void GpuSink::copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
 // pipelines and samplers were made by it. A frame left unprepared, out of memory, is prepared view by view at
 // present instead.
 void GpuSink::prepare(const Frame& frame) {
-    // Both copies in one submit: each submit has SDL_GPU check every command buffer it has not yet cleaned up.
+    // The copies in one submit: each submit has SDL_GPU check every command buffer it has not yet cleaned up.
     WorkerCopy copy;
     const bool meshes = upload_frame_meshes(frame, copy);
     const bool refs = upload_refs(frame, copy);
+    upload_occlusion(frame, copy);
     if (copy.pass) {
         device_->end_copy_pass(copy.pass);
         if (!device_->submit(copy.cmd)) {
@@ -8260,6 +8484,9 @@ void GpuSink::prepare(const Frame& frame) {
                 frame_meshes_lost(frame);
             if (refs)
                 refs_lost(frame, nullptr);
+            OcclusionSlot& o = occlusion_slots_[frame.slot];
+            o.on = false;
+            o.version = 0;
         }
     } else if (copy.cmd) {
         device_->cancel(copy.cmd);
@@ -8315,6 +8542,9 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
     // SL_VIEW_2D and SL_VIEW_SHADOW_MAP. A batch's draws are all the HUD's or none (frame.hpp, batch).
     const bool hud_view = target == 0 && v < frame.view_count && frame.classes.size() >= frame.draw_count &&
                           !(frame.views[v].flags & (SL_VIEW_OVER_SCENE | SL_VIEW_2D | SL_VIEW_SHADOW_MAP));
+    // And the baked occlusion's words of the frame's draws, where it has any up (upload_occlusion()).
+    const OcclusionSlot& occlusion = occlusion_slots_[frame.slot];
+    const bool occluded = target == 0 && occlusion.on;
     const uint32_t* order = frame.order.data();
     for (uint32_t k = frame.view_first[v], end = frame.view_first[v + 1]; k < end; k += frame.batch[k]) {
         // A batch: draws that differ only in their transforms and anchor.
@@ -8352,9 +8582,19 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         // The material's specialized pipelines draw once each of its passes' is made; until then, and with
         // specialized shaders off, the general ones. The batch receives the added lights and shadows, and casts, as
         // its first draw does.
-        const uint32_t own = own_pipeline(d, mesh, material, receives_lights(frame, order[head], mesh, material),
-                                          shadowed ? receives_shadows(frame, order[head], mesh, material) : 0u,
-                                          edges_view(frame.views[v]));
+        uint32_t own = own_pipeline(d, mesh, material, receives_lights(frame, order[head], mesh, material),
+                                    shadowed ? receives_shadows(frame, order[head], mesh, material) : 0u,
+                                    edges_view(frame.views[v]));
+        // A batch with a draw that has a baked occlusion reads it, once its pipelines that do are made; the others'
+        // words are 0, which reads none.
+        if (occluded && own) {
+            for (uint32_t j = k, end_j = k + frame.batch[k]; j < end_j; ++j) {
+                if (order[j] < occlusion.words.size() && occlusion.words[order[j]]) {
+                    own |= own_occlusion;
+                    break;
+                }
+            }
+        }
         bool specialized = own != 0;
         DrawPass passes[2];
         const uint32_t pass_count = draw_passes(mesh, material, texture != nullptr, passes);
@@ -8371,6 +8611,17 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             }
             specialized = specialized && last_special[p];
         }
+        if (!specialized && (own & own_occlusion)) {
+            own &= ~own_occlusion; // not made yet: as it draws without
+            specialized = true;
+            for (uint32_t p = 0; p < pass_count; ++p) {
+                if (own != last_own[p]) {
+                    last_special[p] = find_pipeline(specialized_key(passes[p].key, own));
+                    last_own[p] = own;
+                }
+                specialized = specialized && last_special[p];
+            }
+        }
         last_pass_count = pass_count;
         gpu::GraphicsPipeline* const* const taken = specialized ? last_special : last_pipelines;
         // A reflective draw's first pass blends the mirror in once its reflects pipeline is made; until then it draws
@@ -8383,6 +8634,15 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                 if (!(key == last_reflect_key)) {
                     last_reflect_key = key;
                     last_reflect = find_pipeline(key);
+                }
+                if (!last_reflect && (own & own_occlusion)) {
+                    // Its pipeline with the occlusion not made yet: the one without.
+                    const PipelineKey plain =
+                        specialized_key(passes[0].key, (own & ~own_occlusion) | reflects << own_reflects_shift);
+                    if (!(plain == last_reflect_key)) {
+                        last_reflect_key = plain;
+                        last_reflect = find_pipeline(plain);
+                    }
                 }
                 if (!last_reflect)
                     reflects = reflects_none;
@@ -10388,8 +10648,10 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
     uint32_t light_row = UINT32_MAX;
     uint32_t light_ids_written[SL_COMBINER_MAX_LIGHTS] = {};
     bool light_blended = false; // the last light block is a blended draw's
-    // Skinned draws read the frame's transforms and their handles from storage buffers.
+    // Skinned draws read the frame's transforms and their handles from storage buffers, and still ones of the world
+    // their baked occlusion.
     const SkinRefs& refs = skin_refs_[current.slot];
+    const OcclusionSlot& occlusion = occlusion_slots_[current.slot];
     const uint32_t per_call = motion ? max_motion_instances : max_instances;
     const uint32_t per_skin_call = motion ? max_skin_motion_instances : max_skin_instances;
     const uint32_t* order = current.order.data();
@@ -10582,8 +10844,12 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
             if (record == UINT32_MAX)
                 return UINT32_MAX;
             Row* const rows = reinterpret_cast<Row*>(r.mapped) + record;
+            // Word 2: a skinned draw's refs, or a still one's baked occlusion (prepare_view()), 0 for none.
             rows[0] = {{entry.combiner && !particles ? generate_row : 0u, lighting ? lights : 0u,
-                        skinned ? refs.starts[j] : 0u, view_row}};
+                        skinned                                                     ? refs.starts[j]
+                        : target == 0 && occlusion.on && j < occlusion.words.size() ? occlusion.words[j]
+                                                                                    : 0u,
+                        view_row}};
             // Its vertices reach world space by its first transform, or by the frame's for a mesh with joints
             // (mesh.hlsli), whose normals take their joints' normal matrices.
             const bool placed =
@@ -11015,10 +11281,21 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         }
         if (first) {
             first = false;
-            // The records, for both stages, and the skin buffers when the frame's skinned draws can be drawn.
+            // The records, for both stages, the skin buffers when the frame's skinned draws can be drawn, and the
+            // baked occlusion's words when its draws read them, after places a rigid draw does not read.
             const bool skins = r.skins_ready && refs.count != 0;
-            gpu::Buffer* const buffers[4] = {r.data, r.skins, refs.data, r.skins_previous};
-            device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers, skins ? (motion ? 4 : 3) : 1);
+            const OcclusionSlot& occlusion = occlusion_slots_[current.slot];
+            gpu::Buffer* const buffers[occlusion_slot + 1] = {r.data,
+                                                              skins ? r.skins : r.data,
+                                                              skins ? refs.data : r.data,
+                                                              skins && motion ? r.skins_previous : r.data,
+                                                              r.data,
+                                                              occlusion.data};
+            const bool occluded = target == 0 && occlusion.on && occlusion.data;
+            device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers,
+                                          occluded ? occlusion_slot + 1
+                                          : skins  ? (motion ? 4 : 3)
+                                                   : 1);
             // The fragment programs' records, then the added lights for those that receive them; ray receivers' then
             // the cut-outs' records and words (ray_cutouts.hpp), the records in a place none of them fills.
             const bool added = (lighting_ & SL_LIGHTING_ADDED) && added_.data;

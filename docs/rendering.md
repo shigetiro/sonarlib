@@ -453,6 +453,13 @@ shimmer as the camera moves.
 `sl_render_set_effects_tuning` tunes bloom's threshold and strengths, the occlusion's radius and strength and the
 reflections' strength for a game, from the next present; a field of 0 keeps its default.
 
+The still world's occlusion is also baked into its vertices, on a CPU worker of its own, off the frame's time. Once a
+scene's still draws of the world have stayed the same for 8 frames, each vertex gets its openness from cosine-weighted
+rays against the opaque still world within 1.5 m (by `sl_render_desc.world_meter`), and those draws darken their
+ambient light by it, read by vertex index from a buffer, so no mesh layout changes. A bake fades in over 0.6 seconds,
+and a draw that starts moving fades back to open, so nothing pops. Bakes are kept by content beside the pipeline list
+([File formats](file-formats.md#baked-occlusion)) and hold for any GPU. With the occlusion off nothing is baked or read.
+
 ### Lighting and shadows
 
 Per-pixel lighting, made normals, added lights and shadows need native shaders. Shadows are cast from the key light,

@@ -1037,6 +1037,20 @@ bool reads_eye_point(const Specialization& special, const ShaderVariant& variant
     return lit_per_pixel(special, variant) || vertices_keep_lighting(special, variant);
 }
 
+// Whether a variant's fragment lights its channels by the baked occlusion its vertex passes (ShaderVariant::occlusion):
+// lit at each pixel; elsewhere the vertex lights them by it.
+bool reads_occlusion(const Specialization& special, const ShaderVariant& variant) {
+    return variant.occlusion && special.channel_count != 0 && lit_per_pixel(special, variant);
+}
+
+// The share of a prelit color an openness leaves: occlusion_prelit_strength of its darkening.
+Value prelit_openness(Graph& g, Value open) {
+    const Value one = g.cf(1.0f);
+    const Value closed = g.sub(one, open);
+    const Value darkened = g.mul(closed, g.cf(occlusion_prelit_strength));
+    return g.sub(one, darkened);
+}
+
 // Whether a variant's draws receive the key light's shadow by rays (SL_SHADOWS_RAYS), and so read the scene of rays.
 bool ray_receiver(const ShaderVariant& variant) {
     return variant.shadows == shadow_rays && !variant.caster && !variant.particles;
@@ -1123,6 +1137,14 @@ class ChannelLighting {
         stand_in_ = stand_in;
         ambient_ = ambient;
         shadowed_ = true;
+    }
+    // The point's baked occlusion (ShaderVariant::occlusion), 0 to 1 open: open scales the ambient light of the
+    // channels that light their color, and prelit_open the colors of those that light nothing, which are their light
+    // already; both before the lights the game places and the added lights.
+    void occlude(Value open, Value prelit_open) {
+        open_ = open;
+        prelit_open_ = prelit_open;
+        occluded_ = true;
     }
     // How far the added lights took channel 0's color past its clamp at 255 (1 in floats): the sum over the clamped
     // color, 1 or more, in each color part; none where they add to no channel 0.
@@ -1212,8 +1234,8 @@ class ChannelLighting {
     F3 specular_fixed_{}, specular_moving_{};
     Value specular_seen_{};
     bool has_specular_seen_ = false;
-    Value visibility_{}, stand_in_{}, ambient_{};
-    bool added_on_ = false, scale_unlit_ = false, shadowed_ = false;
+    Value visibility_{}, stand_in_{}, ambient_{}, open_{}, prelit_open_{};
+    bool added_on_ = false, scale_unlit_ = false, shadowed_ = false, occluded_ = false;
     F3 past_{};
     bool has_past_ = false;
     // start_rays': the rays' start in the world, with 0 for their least length; the rows that take an eye-space point
@@ -1427,6 +1449,9 @@ F4 ChannelLighting::sum(uint32_t j, uint32_t part, const F4& vtx) {
         for (uint32_t k = 0; shadowed_ && part == 0 && k < 3; ++k) {
             l[k] = g_.mul(l[k], ambient_);
         }
+        for (uint32_t k = 0; occluded_ && part == 0 && k < 3; ++k) {
+            l[k] = g_.mul(l[k], open_);
+        }
         for (uint32_t i = 0; i < 8; ++i) {
             if (((c >> (8 + i)) & 1) == 0) {
                 continue;
@@ -1447,6 +1472,12 @@ F4 ChannelLighting::sum(uint32_t j, uint32_t part, const F4& vtx) {
             for (uint32_t k = 0; k < 4; ++k) {
                 l[k] = g_.sel(on, g_.add(l[k], g_.mul(color[k], k < 3 ? color_scale : scale)), l[k]);
             }
+        }
+    } else if (occluded_ && part == 0) {
+        // A channel that lights nothing: its colors darkened as a light short of white would.
+        const Value occluded = g_.mul(white, prelit_open_);
+        for (uint32_t k = 0; k < 3; ++k) {
+            l[k] = occluded;
         }
     }
     return l;
@@ -2340,12 +2371,17 @@ void FragmentLowering::read_row() {
     lighting_.emplace(g_, special_);
     lighting_->load(g_.mul(g_.extract(rows, 1), g_.cu(4)));
     const Value p = g_.varying(13, of(f32, 3), Interpolation::smooth);
-    const Value n = g_.varying(14, of(f32, 3), Interpolation::smooth);
+    const bool occluded = reads_occlusion(special_, variant_);
+    const Value n = g_.varying(14, of(f32, occluded ? 4 : 3), Interpolation::smooth);
     for (uint32_t k = 0; k < 3; ++k) {
         lighting_->eye_position[k] = g_.extract(p, k);
         lighting_->eye_normal[k] = g_.extract(n, k);
     }
     lighting_->normalize_nonzero(lighting_->eye_normal);
+    if (occluded) {
+        const Value open = g_.extract(n, 3);
+        lighting_->occlude(open, prelit_openness(g_, open));
+    }
     if (variant_.made_normals) {
         lighting_->face_eye();
     }
@@ -3731,6 +3767,33 @@ void MeshVertex::run() {
     const bool per_pixel = lit_per_pixel(special_, variant_);
     const bool kept = vertices_keep_lighting(special_, variant_);
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    // The vertex's baked occlusion (ShaderVariant::occlusion): its word at the place in the record's word 2 plus its
+    // index, 24 bits wrapped, or word 0, all open, where the draw has no place; its openness then, mixed from the one
+    // shown before by the fade in the record's word's high 8 bits.
+    Value open{};
+    if (variant_.occlusion && channel_count != 0) {
+        const Value low24 = g_.cu(0xFFFFFFu);
+        const Value place = g_.band(head[2], low24);
+        const Value index = g_.vertex_index();
+        const Value sum = g_.add(place, index);
+        const Value wrapped = g_.band(sum, low24);
+        const Value has = g_.ne(head[2], g_.cu(0));
+        const Value at = g_.sel(has, wrapped, g_.cu(0));
+        const Value word = g_.load(occlusion_slot, at);
+        const Value fresh_bits = g_.band(word, g_.cu(0xFFFFu));
+        const Value shown_bits = g_.shr(word, g_.cu(16));
+        const Value fade_bits = g_.shr(head[2], g_.cu(24));
+        const Value fresh_whole = g_.to(fresh_bits, f32);
+        const Value shown_whole = g_.to(shown_bits, f32);
+        const Value fade_whole = g_.to(fade_bits, f32);
+        const Value fresh = g_.mul(fresh_whole, g_.cf(1.0f / 65535.0f));
+        const Value shown = g_.mul(shown_whole, g_.cf(1.0f / 65535.0f));
+        const Value fade = g_.mul(fade_whole, g_.cf(1.0f / 255.0f));
+        const Value step = g_.sub(fresh, shown);
+        const Value faded = g_.mul(step, fade);
+        open = g_.add(shown, faded);
+        lighting_.occlude(open, prelit_openness(g_, open));
+    }
     F4 input_color = components(g_.attribute(1, of(f32, 4)), 4);
     F4 input_color1 = components(g_.attribute(3, of(f32, 4)), 4);
     if (blended && variant_.blended_color) {
@@ -3918,7 +3981,14 @@ void MeshVertex::run() {
     }
     if (per_pixel || kept) {
         out(13, eye_position);
-        out(14, eye_normal_unnormalized);
+        if (reads_occlusion(special_, variant_)) {
+            // The openness in the normal's w, for the fragment's lighting.
+            const F4 normal_open{eye_normal_unnormalized[0], eye_normal_unnormalized[1], eye_normal_unnormalized[2],
+                                 open};
+            out(14, normal_open);
+        } else {
+            out(14, eye_normal_unnormalized);
+        }
         // The row of fragment blocks, the light block's for the fragment's channels, and with added lights the view's
         // slot in their buffer at its draw's owner tag, which its row of the records holds in word 2 (gpu_sink.cpp,
         // write_view).
@@ -4382,6 +4452,11 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         (variant.motion || variant.depth_color || variant.cover != cover_none || variant.coverage != 0)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
+    // The baked occlusion's: a rigid mesh's of triangles, drawn as it is.
+    if (variant.occlusion && (variant.skinned || variant.particles || variant.points || variant.blended ||
+                              variant.caster || variant.mirrored)) {
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
     Graph fragment(Stage::fragment);
     {
         FragmentLowering lowering(fragment, special, variant);
@@ -4447,6 +4522,8 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         row = lowering.fragment_row();
         if (variant.skinned) {
             vertex_resources.storage_buffers = (variant.motion ? 4 : 3) + (variant.weighted || variant.terms ? 1 : 0);
+        } else if (variant.occlusion) {
+            vertex_resources.storage_buffers = occlusion_slot + 1;
         }
         if (variant.caster) {
             vertex_resources.uniform_rows = 4;
@@ -4498,10 +4575,11 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
         std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x %x %x %x %x %x",
                       unsigned{variant.vertex_inputs}, variant.inputs, unsigned{variant.combiner},
                       unsigned{variant.motion}, unsigned{variant.depth_color}, unsigned{variant.particles},
-                      variant.skinned ? (variant.terms      ? 3u
-                                         : variant.weighted ? 2u
-                                                            : 1u)
-                                      : 0u,
+                      variant.skinned     ? (variant.terms      ? 3u
+                                             : variant.weighted ? 2u
+                                                                : 1u)
+                      : variant.occlusion ? 4u
+                                          : 0u,
                       variant.blended ? (variant.blended_uv      ? 3u
                                          : variant.blended_color ? 2u
                                                                  : 1u)
@@ -4592,12 +4670,15 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     while (*text == ' ' || *text == '\n' || *text == '\r') {
         ++text;
     }
+    // 4 in the skinned field is a rigid mesh's occlusion: never a particle's, a blended one's, one of points, a
+    // caster's or a mirrored one's.
     if (*text != 0 || fields[0] > 0xFFFFu || fields[2] > 0xFFu || (fields[6] == 3 && extra[2] != 0) ||
-        (fields[7] >= 2 && (fields[5] != 0 || fields[6] != 0 || fields[8] != 0))) {
+        (fields[7] >= 2 && (fields[5] != 0 || fields[6] != 0 || fields[8] != 0)) ||
+        (fields[6] == 4 && (fields[5] != 0 || fields[7] != 0 || fields[8] != 0 || extra[3] != 0 || extra[8] != 0))) {
         return false;
     }
     for (uint32_t f = 3; f < 11; ++f) {
-        if (fields[f] > (f == 6 || f == 7 ? 3u : 1u)) { // skinned and blended 0 to 3
+        if (fields[f] > (f == 6 ? 4u : f == 7 ? 3u : 1u)) { // skinned 0 to 4, blended 0 to 3
             return false;
         }
     }
@@ -4608,9 +4689,10 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->motion = fields[3] != 0;
     variant->depth_color = fields[4] != 0;
     variant->particles = fields[5] != 0;
-    variant->skinned = fields[6] != 0;
+    variant->skinned = fields[6] != 0 && fields[6] != 4;
     variant->weighted = fields[6] == 2;
     variant->terms = fields[6] == 3;
+    variant->occlusion = fields[6] == 4;
     variant->blended = fields[7] != 0;
     variant->blended_color = fields[7] >= 2;
     variant->blended_uv = fields[7] == 3;

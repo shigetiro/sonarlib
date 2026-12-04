@@ -15,7 +15,9 @@
 // buffer after the others, its fragment program the same as unweighted. With terms: every skinned record lowered with
 // terms likewise is accepted, and its vertex program reads its vertex's entry by its vertex index from the buffer after
 // the others and sums its terms in one loop, its fragment program the same as without; terms never come with made
-// normals.
+// normals. Occluded: every third rigid record of triangles lowered with the baked occlusion is accepted, and where it
+// has a channel its vertex program reads its vertex's word by its vertex index from storage buffer 5, its fragment
+// program the same where the vertices light; where it has none, its programs are the same as without.
 #include "fs_test_util.hpp"
 #include "material_records.hpp"
 #include "programs.hpp"
@@ -62,11 +64,11 @@ std::string describe(const ShaderVariant& v) {
         "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
         "weighted %d terms %d blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d "
         "caster %d blocker %d shadows %u smooth_text %d edges %d coverage %u mirrored %d reflects %u blended_color %d "
-        "blended_uv %d",
+        "blended_uv %d occlusion %d",
         unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color, v.particles,
         v.skinned, v.weighted, v.terms, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover},
         unsigned{v.lighting}, v.made_normals, v.caster, v.blocker, unsigned{v.shadows}, v.smooth_text, v.edges,
-        unsigned{v.coverage}, v.mirrored, unsigned{v.reflects}, v.blended_color, v.blended_uv);
+        unsigned{v.coverage}, v.mirrored, unsigned{v.reflects}, v.blended_color, v.blended_uv, v.occlusion);
     return text;
 }
 
@@ -150,7 +152,8 @@ bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
            a.lighting == b.lighting && a.made_normals == b.made_normals && a.caster == b.caster &&
            a.blocker == b.blocker && a.shadows == b.shadows && a.smooth_text == b.smooth_text && a.edges == b.edges &&
            a.coverage == b.coverage && a.mirrored == b.mirrored && a.reflects == b.reflects &&
-           a.reflect_rough == b.reflect_rough && a.blended_color == b.blended_color && a.blended_uv == b.blended_uv;
+           a.reflect_rough == b.reflect_rough && a.blended_color == b.blended_color && a.blended_uv == b.blended_uv &&
+           a.occlusion == b.occlusion;
 }
 
 // The unit's corpus drawn in floats.
@@ -312,6 +315,26 @@ std::vector<Lowered> terms_corpus() {
         c.variant.weighted = false;
         c.variant.terms = true;
         c.variant.made_normals = false;
+    }
+    return out;
+}
+
+std::vector<Lowered> receiver_corpus();
+
+// The baked occlusion's variant: lit_full_corpus()'s, added_corpus()'s and receiver_corpus()'s records the sink gives
+// it, a rigid mesh's of triangles drawn as it is, every third of them.
+std::vector<Lowered> occlusion_corpus() {
+    std::vector<Lowered> out;
+    size_t taken = 0;
+    for (std::vector<Lowered> from : {lit_full_corpus(), added_corpus(), receiver_corpus()}) {
+        for (Lowered& c : from) {
+            const ShaderVariant& v = c.variant;
+            if (v.skinned || v.particles || v.points || v.blended || v.caster || v.mirrored || taken++ % 3 != 0) {
+                continue;
+            }
+            c.variant.occlusion = true;
+            out.push_back(std::move(c));
+        }
     }
     return out;
 }
@@ -488,6 +511,9 @@ TEST_CASE("spirv-val accepts every module of the corpus") {
     std::vector<Lowered> termed = terms_corpus();
     REQUIRE(!termed.empty());
     cases.insert(cases.end(), std::make_move_iterator(termed.begin()), std::make_move_iterator(termed.end()));
+    std::vector<Lowered> occluded = occlusion_corpus();
+    REQUIRE(!occluded.empty());
+    cases.insert(cases.end(), std::make_move_iterator(occluded.begin()), std::make_move_iterator(occluded.end()));
     std::vector<Lowered> smooth = smooth_corpus();
     REQUIRE(!smooth.empty());
     cases.insert(cases.end(), std::make_move_iterator(smooth.begin()), std::make_move_iterator(smooth.end()));
@@ -969,6 +995,8 @@ TEST_CASE("no lowered instruction is unused") {
     cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
     std::vector<Lowered> termed = terms_corpus();
     cases.insert(cases.end(), std::make_move_iterator(termed.begin()), std::make_move_iterator(termed.end()));
+    std::vector<Lowered> occluded = occlusion_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(occluded.begin()), std::make_move_iterator(occluded.end()));
     std::vector<Lowered> covered = coverage_corpus();
     cases.insert(cases.end(), std::make_move_iterator(covered.begin()), std::make_move_iterator(covered.end()));
     std::vector<Lowered> mirrored = mirror_corpus();
@@ -1919,12 +1947,88 @@ TEST_CASE("a vertex program with terms reads its vertex's entry by its vertex in
     CHECK(casters > 0);
 }
 
+TEST_CASE("an occluded vertex program reads its vertex's word by its vertex index at storage buffer 5") {
+    // Beside the same variant without: six storage buffers, the last the words, as the sink binds them. Where a lit or
+    // darkened color is kept, the one load of a word by the vertex's index, and where the vertices light it the same
+    // fragment program; where none is (no channel, or none the combiner reads), the same operations, less constants
+    // left unread and a fragment lit at its pixels declaring its unread normal four wide. And it is refused where the
+    // sink never gives it.
+    const auto operations = [](const ir::Program& program) {
+        size_t count = 0;
+        for (const ir::Instruction& in : program.instructions()) {
+            count += in.op != Op::constant ? 1 : 0;
+        }
+        return count;
+    };
+    size_t lit = 0, at_pixels = 0, none = 0;
+    for (const Lowered& c : occlusion_corpus()) {
+        const int before = sonar::test::case_failures();
+        Lowered plain = c;
+        plain.variant.occlusion = false;
+        LoweredPrograms a, b;
+        if (!lower(c, &a) || !lower(plain, &b)) {
+            print_case(c, before);
+            return;
+        }
+        LoweredShaders x, y;
+        REQUIRE_EQ(lower_material(c.special, c.variant, &x, nullptr), SL_OK);
+        REQUIRE_EQ(lower_material(plain.special, plain.variant, &y, nullptr), SL_OK);
+        CHECK_EQ(a.vertex.storage_buffers(), occlusion_slot + 1);
+        size_t indices = 0, plain_indices = 0, loads = 0;
+        for (const ir::Instruction& in : a.vertex.instructions()) {
+            indices += in.op == Op::vertex_index ? 1 : 0;
+            if (in.op == Op::storage_load && in.literals[0] == occlusion_slot) {
+                CHECK_EQ(in.literals[1], 1u);
+                ++loads;
+            }
+        }
+        for (const ir::Instruction& in : b.vertex.instructions()) {
+            plain_indices += in.op == Op::vertex_index ? 1 : 0;
+        }
+        CHECK(loads <= 1);
+        if (loads == 0) {
+            CHECK_EQ(indices, plain_indices);
+            CHECK_EQ(operations(a.vertex), operations(b.vertex));
+            CHECK_EQ(operations(a.fragment), operations(b.fragment));
+            ++none;
+        } else {
+            CHECK(c.special.channel_count != 0);
+            CHECK_EQ(indices, 1u);
+            CHECK(bytes(x.vertex) != bytes(y.vertex));
+            if (c.variant.lighting == lighting_vertices) {
+                CHECK(bytes(x.fragment) == bytes(y.fragment));
+                ++lit;
+            } else {
+                at_pixels += bytes(x.fragment) != bytes(y.fragment) ? 1 : 0;
+            }
+        }
+        print_case(c, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+    }
+    std::printf("  %zu occluded at the vertices, %zu read at the pixels, %zu reading none\n", lit, at_pixels, none);
+    CHECK(lit > 0);
+    CHECK(at_pixels > 0);
+    CHECK(none > 0);
+    const Lowered c = occlusion_corpus().front();
+    LoweredPrograms programs;
+    for (bool ShaderVariant::* part : {&ShaderVariant::skinned, &ShaderVariant::particles, &ShaderVariant::points,
+                                       &ShaderVariant::blended, &ShaderVariant::caster, &ShaderVariant::mirrored}) {
+        ShaderVariant v = c.variant;
+        v.*part = true;
+        CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    }
+}
+
 TEST_CASE("every float add, sub, mul and div is exact, and no dot or matrix product is written") {
     std::vector<Lowered> cases = lit_full_corpus();
     std::vector<Lowered> weighted = weighted_corpus();
     cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
     std::vector<Lowered> termed = terms_corpus();
     cases.insert(cases.end(), std::make_move_iterator(termed.begin()), std::make_move_iterator(termed.end()));
+    std::vector<Lowered> occluded = occlusion_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(occluded.begin()), std::make_move_iterator(occluded.end()));
     for (const Lowered& c : cases) {
         const int before = sonar::test::case_failures();
         LoweredPrograms programs;
@@ -2067,6 +2171,8 @@ TEST_CASE("a record and variant's text reads back as them") {
     cases.insert(cases.end(), std::make_move_iterator(weighted.begin()), std::make_move_iterator(weighted.end()));
     std::vector<Lowered> termed = terms_corpus();
     cases.insert(cases.end(), std::make_move_iterator(termed.begin()), std::make_move_iterator(termed.end()));
+    std::vector<Lowered> occluded = occlusion_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(occluded.begin()), std::make_move_iterator(occluded.end()));
     std::vector<Lowered> smooth = smooth_corpus();
     cases.insert(cases.end(), std::make_move_iterator(smooth.begin()), std::make_move_iterator(smooth.end()));
     std::vector<Lowered> edged = edges_corpus();
@@ -2230,7 +2336,7 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 2 0 4").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 1 4 1").c_str(), &special, &variant));
     // The seventh field is the skinning: 0 rigid, 1 by a joint, 2 by weights, 3 by terms, which never come with made
-    // normals; 4 is refused.
+    // normals, 4 a rigid mesh's with the baked occlusion, never a caster's; 5 is refused.
     const auto skinning = [&](const char* to) {
         std::string row = text;
         size_t at = 8 * record_words;
@@ -2240,13 +2346,16 @@ TEST_CASE("a record and variant's text reads back as them") {
         const size_t end = row.find(' ', at + 1);
         return row.replace(at + 1, end - at - 1, to);
     };
-    for (const char* to : {"0", "1", "2", "3"}) {
+    for (const char* to : {"0", "1", "2", "3", "4"}) {
         REQUIRE(parse_native(skinning(to).c_str(), &special, &variant));
-        CHECK_EQ(variant.skinned, to[0] != '0');
+        CHECK_EQ(variant.skinned, to[0] != '0' && to[0] != '4');
         CHECK_EQ(variant.weighted, to[0] == '2');
         CHECK_EQ(variant.terms, to[0] == '3');
+        CHECK_EQ(variant.occlusion, to[0] == '4');
     }
-    CHECK(!parse_native(skinning("4").c_str(), &special, &variant));
+    CHECK(!parse_native(skinning("5").c_str(), &special, &variant));
+    CHECK(parse_native((skinning("1") + " 0 0 0 1 0").c_str(), &special, &variant));
+    CHECK(!parse_native((skinning("4") + " 0 0 0 1 0").c_str(), &special, &variant));
     CHECK(parse_native((skinning("2") + " 0 0 1").c_str(), &special, &variant));
     CHECK(!parse_native((skinning("3") + " 0 0 1").c_str(), &special, &variant));
     CHECK(parse_native((skinning("3") + " 0 1 0").c_str(), &special, &variant));

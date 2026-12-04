@@ -126,8 +126,9 @@ typedef struct sl_render_desc {
     const sl_post_desc* post;
     const char* pipeline_cache; /**< the GPU sink's pipeline list, a host path, of the pipelines it made, with the
                                      driver's compiled pipelines beside it in the same name with ".slpd"
-                                     (sl_render_save_pipelines); NULL: "pipelines.slpc" in SL_USER_DIR_CACHE after
-                                     sl_fs_init, else none; "": none */
+                                     (sl_render_save_pipelines), and the baked ambient occlusion's packs in the
+                                     folder "occlusion" beside it (sl_render_set_ambient_occlusion); NULL:
+                                     "pipelines.slpc" in SL_USER_DIR_CACHE after sl_fs_init, else none; "": none */
     /** The GPU sink's tables, each rounded up to a power of two and allocated at init. A draw whose pipeline or sampler
         finds its table full is skipped; a material whose specialized shader finds its table full, or whose specialized
         pipeline finds the pipelines three quarters full, falls back to the general shader, an interpreter that goes
@@ -154,8 +155,9 @@ typedef struct sl_render_desc {
         once; 0: 4096. A desc of the size before this field takes 4096. */
     uint32_t max_morph_weights;
     /** The game's world units in a meter, 0 or more: the added lights the scene's glows give (SL_LIGHTING_ADDED)
-        reach 11 meters from a map's static glow and 5 from one that moves; 0, unknown, as a desc of the size before
-        this field takes: they reach by their glows' sizes. */
+        reach 11 meters from a map's static glow and 5 from one that moves, and the baked ambient occlusion's rays
+        1.5 meters (sl_render_set_ambient_occlusion); 0, unknown, as a desc of the size before this field takes:
+        the lights reach by their glows' sizes, and the rays a 64th of the still world's largest piece. */
     float world_meter;
 } sl_render_desc;
 

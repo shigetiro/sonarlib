@@ -15,15 +15,16 @@
 // copy's texels across a unit of the triangle; times the rasterized color, lit by the channel's ambient and the key
 // light by the triangle's normal turned toward the ray where the channel is lit, and where a lighting channel gives it,
 // the frame's brightest added lights added in linear light as the draws add them (material_lowering.cpp,
-// ChannelLighting::added_color); times the constant. A miss reads the kept scene where the ray's direction lies at
-// infinity, through the kept clip, clamped into the part drawn; a direction behind the kept eye turned to its front
+// ChannelLighting::added_color); times the constant. A miss reads the kept surroundings (17k.5, surround.hlsli) in its
+// direction where they are kept and saw something there; else the kept scene where the ray's direction lies at
+// infinity, through the kept clip, clamped into the part drawn, a direction behind the kept eye turned to its front
 // first. The share is 1 at both.
 //
 // Set 2: textures 0 the surfaces' eye positions, w 0 where none was drawn, and 1 their faces' unit normals toward the
 // eye, w their roughness, both by their texels; 2 the kept color, read linearly; 3 the small copies, an array read
-// trilinearly with repeat. Storage buffers 4 the records, 5 the attributes (the cut-outs' words, render/ray_scene.hpp)
-// and 6 the skinned positions in the world, three floats a vertex. 7 the scene. Set 3: the block below
-// (reflections.hpp, RayReflectUniforms).
+// trilinearly with repeat; 4 the kept surroundings, read linearly. Storage buffers 5 the records, 6 the attributes
+// (the cut-outs' words, render/ray_scene.hpp) and 7 the skinned positions in the world, three floats a vertex. 8 the
+// scene. Set 3: the block below (reflections.hpp, RayReflectUniforms).
 #version 460
 #extension GL_EXT_ray_query : require
 
@@ -31,16 +32,17 @@ layout(set = 2, binding = 0) uniform sampler2D eye_texture;
 layout(set = 2, binding = 1) uniform sampler2D face_texture;
 layout(set = 2, binding = 2) uniform sampler2D kept_color;
 layout(set = 2, binding = 3) uniform sampler2DArray copies;
-layout(set = 2, binding = 4, std430) readonly buffer Records {
+layout(set = 2, binding = 4) uniform sampler2D surroundings;
+layout(set = 2, binding = 5, std430) readonly buffer Records {
     uint records[];
 };
-layout(set = 2, binding = 5, std430) readonly buffer Words {
+layout(set = 2, binding = 6, std430) readonly buffer Words {
     uint words[];
 };
-layout(set = 2, binding = 6, std430) readonly buffer Skinned {
+layout(set = 2, binding = 7, std430) readonly buffer Skinned {
     float skinned[];
 };
-layout(set = 2, binding = 7) uniform accelerationStructureEXT scene;
+layout(set = 2, binding = 8) uniform accelerationStructureEXT scene;
 
 layout(set = 3, binding = 0, std140) uniform Rays {
     vec4 march_x;   // the kept clip's x for a point in the surfaces' eye space, times (x, y, z, 1)
@@ -49,6 +51,11 @@ layout(set = 3, binding = 0, std140) uniform Rays {
     vec4 screen;    // (sx, ox, sy, oy): u = x / w sx + ox and v = y / w sy + oy
     vec4 limit;     // u and v low, then high, of the kept part drawn
     vec4 trace;     // the march's; unread
+    vec4 around_x;  // the march's surroundings' rows; unread
+    vec4 around_y;
+    vec4 around_z;
+    vec4 surround;  // how far a ray is followed through them, its steps, both unread; 1 where they are kept; a face's
+                    // texels
     vec4 world_x;   // the world's x for a point in the surfaces' eye space, times (x, y, z, 1)
     vec4 world_y;   // and its y
     vec4 world_z;   // and its z
@@ -78,6 +85,27 @@ float wrapped(float x, uint wrap, float side) {
         return twice > 1.0 ? 2.0 - twice : twice;
     }
     return x;
+}
+
+// The kept surroundings' place for a direction, as surround.hlsli's surround_place: by its largest part's face, held
+// half a texel inside it.
+vec2 surround_place(vec3 d, float side) {
+    const vec3 a = abs(d);
+    uint face;
+    vec2 st;
+    if (a.x >= a.y && a.x >= a.z) {
+        face = d.x >= 0.0 ? 0u : 1u;
+        st = vec2(d.x >= 0.0 ? -d.z : d.z, -d.y) / max(a.x, 1e-20);
+    } else if (a.y >= a.z) {
+        face = d.y >= 0.0 ? 2u : 3u;
+        st = vec2(d.x, d.y >= 0.0 ? d.z : -d.z) / max(a.y, 1e-20);
+    } else {
+        face = d.z >= 0.0 ? 4u : 5u;
+        st = vec2(d.z >= 0.0 ? d.x : -d.x, -d.y) / max(a.z, 1e-20);
+    }
+    const float edge = 0.5 / side;
+    const vec2 local = clamp(st * 0.5 + 0.5, edge, 1.0 - edge);
+    return vec2((float(face % 3u) + local.x) / 3.0, (float(face / 3u) + local.y) * 0.5);
 }
 
 // Display levels and light: a color part from 0 to 1 decoded to linear light by the power 2.2, and back.
@@ -121,6 +149,14 @@ void main() {
     while (rayQueryProceedEXT(q)) {
     }
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+        // What the surroundings saw that way: their axes are the world's.
+        if (surround.z > 0.0) {
+            const vec4 held = textureLod(surroundings, surround_place(direction, surround.w), 0.0);
+            if (held.a > 0.0) {
+                result = vec4(held.rgb, 1.0);
+                return;
+            }
+        }
         // Where the direction lies at infinity in the kept clip, in front of the kept eye.
         vec3 c = vec3(dot(march_x.xyz, ray), dot(march_y.xyz, ray), dot(march_w.xyz, ray));
         const float w = max(abs(c.z), 1e-6);

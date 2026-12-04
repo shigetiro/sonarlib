@@ -159,6 +159,11 @@ struct ScreenHistory {
     // Its textures' places for its clip's x / w and y / w, and the part drawn (MarchUniforms::screen and ::limit).
     float screen[4] = {};
     float limit[4] = {};
+    // Of a perspective view, which the surroundings are kept around (SurroundUniforms): true, its camera's place in the
+    // world and its far distance in the world's units (shadows.hpp, key_reach).
+    bool around = false;
+    double eye[3] = {};
+    double far = 0.0;
 };
 
 // The clip from the world of a view: its projection times its eye from the world.
@@ -187,12 +192,76 @@ struct MarchUniforms {
     // The march's steps, its length over the surface's eye distance, the thickness a surface is taken to have behind
     // its w over that w, then 0.
     float trace[4];
+    // The kept surroundings (around_rows), where the march leaves a share: the rows of a point's place in the world
+    // less their center, from the surfaces' eye space, each times (x, y, z, 1); then how far a ray is followed through
+    // them, its steps, 1 where they are kept and 0 where they are not (the rest then unread), and a face's texels.
+    float around[3][4];
+    float surround[4];
 };
-static_assert(sizeof(MarchUniforms) == 6 * 16);
+static_assert(sizeof(MarchUniforms) == 10 * 16);
 
 // The march's block for surfaces drawn in the eye space of view (its eye from the world), through the scene history
-// kept. False, the block zeroed, where it was not kept, or the view or the rows cannot be inverted or made.
+// kept. False, the block zeroed, where it was not kept, or the view or the rows cannot be inverted or made. Its
+// surroundings' rows zeroed: none kept.
 bool march_uniforms(const ScreenHistory& history, const sl_mat34& view, MarchUniforms& out);
+
+// The kept surroundings (17k.5), what the screen does not hold: the scenes the presents kept (ScreenHistory) gathered
+// around the camera into the six faces of a cube, side surround_side texels each, as pso-rewritten's probe holds the
+// scene around it: each texel the color met in its direction from the center and that point's distance, 0 where none
+// has been seen (effect_chain.hpp, EffectChain::surround; surround.hlsli). Each update centers them on the kept camera
+// and takes what the kept scene shows, and the rest from the surroundings before it, each of its points found again
+// from the new center by its distance. A reflected ray the march does not land is followed through their distances
+// (pso-rewritten's probeReflection, a parallax without authored volumes).
+constexpr uint32_t surround_side = 128;
+// Steps a ray is followed through the surroundings, fewer on a rougher surface as the march's.
+constexpr float surround_steps = 16.0f;
+// How often they are updated while the kept camera holds still, in presents: once it moves or turns, at each.
+constexpr uint32_t surround_still_presents = 8;
+// A move of the center past this share of the far distance in one update starts them again: another place.
+constexpr double surround_jump = 0.1;
+// The farthest distance they hold, and a ray is followed through them: under half floats' largest.
+constexpr double surround_most_distance = 65000.0;
+
+// The surroundings kept: whether there are any, their center in the world, the kept clip they were last updated from
+// and the presents since then that kept it.
+struct Surroundings {
+    bool kept = false;
+    double center[3] = {};
+    double clip[4][4] = {};
+    uint32_t still = 0;
+};
+
+// Whether the surroundings are updated from the scene kept at the last present, a perspective view's: when none are
+// kept, its clip is not the one they were last updated from, or it held still for surround_still_presents presents;
+// counting one more present held still where it is not.
+bool surround_due(const ScreenHistory& history, Surroundings& surroundings);
+
+// The update's block (effect_chain.cpp, effects_surround.frag): what a pass over the faces' texels reads to take each
+// one's direction from the kept scene, or from the surroundings before it.
+struct SurroundUniforms {
+    // The rows of x, y and w of the kept clip for a point in the world less the new center: times a direction, its
+    // xyz; the w, the center's own.
+    float kept[3][4];
+    float screen[4]; // MarchUniforms::screen
+    float limit[4];  // MarchUniforms::limit
+    // The new center less the old, then 1 where the surroundings before it are read, else 0.
+    float moved[4];
+    // A face's texels, their inverse, the farthest distance kept (the far distance), then 0.
+    float side[4];
+};
+static_assert(sizeof(SurroundUniforms) == 7 * 16);
+
+// The update's block from the scene kept at the last present, its surroundings before it `before`; the new ones, about
+// the kept camera and updated from its clip, put in `after`. False, the block zeroed and after not kept, where the
+// scene was not kept or was not a perspective view's, or its clip is not finite. The ones before are read where kept,
+// about a center that moved under surround_jump of the far distance and by an amount that is finite.
+bool surround_uniforms(const ScreenHistory& history, const Surroundings& before, SurroundUniforms& out,
+                       Surroundings& after);
+
+// Puts into out's around and surround rows those of the surroundings for surfaces drawn in the eye space of view, a ray
+// followed through them as far as far: false, those rows zeroed, where they are not kept, or the view cannot be
+// inverted, or far is not above 0.
+bool around_rows(const Surroundings& surroundings, const sl_mat34& view, double far, MarchUniforms& out);
 
 // The most of the frame's added lights a reflected ray's hit takes (place_hit_lights).
 constexpr uint32_t ray_hit_lights = 8;
@@ -215,7 +284,7 @@ struct RayReflectUniforms {
     float light_count[4];
     float lights[ray_hit_lights][2][4];
 };
-static_assert(sizeof(RayReflectUniforms) == (13 + 2 * ray_hit_lights) * 16);
+static_assert(sizeof(RayReflectUniforms) == (17 + 2 * ray_hit_lights) * 16);
 
 // How far a reflected ray reaches, times the view's far plane.
 constexpr double ray_reach = 100.0;

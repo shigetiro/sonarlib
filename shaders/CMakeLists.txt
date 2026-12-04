@@ -10,6 +10,7 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     effects_composite.frag.hlsl
     effects_kept_w.frag.hlsl
     effects_reflect.frag.hlsl
+    effects_surround.frag.hlsl
     effects_tent.frag.hlsl
     fsr_easu.frag.hlsl
     fsr_rcas.frag.hlsl

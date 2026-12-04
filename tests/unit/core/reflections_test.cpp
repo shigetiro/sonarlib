@@ -560,6 +560,113 @@ TEST_CASE("the rays' block and the added lights a hit takes") {
     CHECK_EQ(sonar::render::place_hit_lights(lights.data(), 5, views, 3, 3, 1000.0, u), 0u);
 }
 
+TEST_CASE("the kept surroundings") {
+    using sonar::render::MarchUniforms;
+    using sonar::render::ScreenHistory;
+    using sonar::render::Surroundings;
+    using sonar::render::SurroundUniforms;
+    const double at[3] = {0.0, 10.0, 20.0};
+    const sl_mat34 view = camera(at, 0.5235987755982988);
+    const sl_mat44 projection = perspective(1.0f, 16.0f / 9.0f, 0.1f, 1000.0f);
+    ScreenHistory history;
+    history.kept = true;
+    history.around = true;
+    std::memcpy(history.eye, at, sizeof at);
+    history.far = 1000.0;
+    sonar::render::clip_from_world(projection, view, history.clip_from_world);
+    const float screen[4] = {0.25f, 0.25f, -0.25f, 0.25f}, limit[4] = {0.001f, 0.002f, 0.499f, 0.498f};
+    std::memcpy(history.screen, screen, sizeof screen);
+    std::memcpy(history.limit, limit, sizeof limit);
+
+    // None kept: due, and made about the kept camera with none before.
+    Surroundings none, kept;
+    CHECK(sonar::render::surround_due(history, none));
+    SurroundUniforms u;
+    REQUIRE(sonar::render::surround_uniforms(history, none, u, kept));
+    CHECK(kept.kept);
+    for (int k = 0; k < 3; ++k)
+        CHECK(kept.center[k] == at[k]);
+    CHECK(u.moved[3] == 0.0f);
+    CHECK(u.side[0] == static_cast<float>(sonar::render::surround_side));
+    CHECK(u.side[1] == 1.0f / static_cast<float>(sonar::render::surround_side));
+    CHECK(u.side[2] == 1000.0f);
+    for (int k = 0; k < 4; ++k) {
+        CHECK(u.screen[k] == screen[k]);
+        CHECK(u.limit[k] == limit[k]);
+    }
+    // A point of the world, as a direction from the center times its distance, lands where the kept clip has it.
+    const double p[3] = {3.0, 1.0, -4.0};
+    double clip[4];
+    const double point[4] = {p[0], p[1], p[2], 1.0};
+    times(clip_of(view, projection), point, clip);
+    const int rows[3] = {0, 1, 3};
+    for (int r = 0; r < 3; ++r) {
+        double got = u.kept[r][3];
+        for (int k = 0; k < 3; ++k)
+            got += u.kept[r][k] * (p[k] - at[k]);
+        CHECK_NEAR(got, clip[rows[r]], 1e-3);
+    }
+
+    // Held still: due again only after surround_still_presents presents; turned, at once.
+    for (uint32_t i = 1; i < sonar::render::surround_still_presents; ++i)
+        CHECK(!sonar::render::surround_due(history, kept));
+    CHECK(sonar::render::surround_due(history, kept));
+    Surroundings again;
+    REQUIRE(sonar::render::surround_uniforms(history, kept, u, again));
+    CHECK(again.still == 0u);
+    CHECK(!sonar::render::surround_due(history, again));
+    sonar::render::clip_from_world(projection, camera(at, 0.4), history.clip_from_world);
+    CHECK(sonar::render::surround_due(history, again));
+
+    // Moved a little: the ones before read, by the move; moved past surround_jump of the far distance: started again.
+    history.eye[0] = 1.5;
+    REQUIRE(sonar::render::surround_uniforms(history, kept, u, again));
+    CHECK(u.moved[0] == 1.5f);
+    CHECK(u.moved[1] == 0.0f);
+    CHECK(u.moved[2] == 0.0f);
+    CHECK(u.moved[3] == 1.0f);
+    history.eye[0] = 150.0;
+    REQUIRE(sonar::render::surround_uniforms(history, kept, u, again));
+    CHECK(u.moved[3] == 0.0f);
+    history.eye[0] = 0.0;
+
+    // The march's rows for them: a point in the surfaces' eye space to its place in the world less the center, then
+    // how far a ray goes, its steps, kept and a face's texels.
+    MarchUniforms m{};
+    REQUIRE(sonar::render::around_rows(kept, view, 1000.0, m));
+    double e[3];
+    for (int r = 0; r < 3; ++r)
+        e[r] = view.m[r][0] * p[0] + view.m[r][1] * p[1] + view.m[r][2] * p[2] + view.m[r][3];
+    for (int r = 0; r < 3; ++r)
+        CHECK_NEAR(m.around[r][0] * e[0] + m.around[r][1] * e[1] + m.around[r][2] * e[2] + m.around[r][3], p[r] - at[r],
+                   1e-4);
+    CHECK(m.surround[0] == 1000.0f);
+    CHECK(m.surround[1] == sonar::render::surround_steps);
+    CHECK(m.surround[2] == 1.0f);
+    CHECK(m.surround[3] == static_cast<float>(sonar::render::surround_side));
+    // A far beyond half floats' reach: held under it.
+    REQUIRE(sonar::render::around_rows(kept, view, 1.0e6, m));
+    CHECK(m.surround[0] == static_cast<float>(sonar::render::surround_most_distance));
+    // None kept, or no far: none, the rows zeroed.
+    CHECK(!sonar::render::around_rows(none, view, 1000.0, m));
+    CHECK(m.surround[2] == 0.0f);
+    CHECK(m.around[0][0] == 0.0f);
+    CHECK(!sonar::render::around_rows(kept, view, 0.0, m));
+    // A view without perspective, or no scene kept: no update, the block zeroed and none kept after.
+    history.around = false;
+    CHECK(!sonar::render::surround_due(history, none));
+    CHECK(!sonar::render::surround_uniforms(history, kept, u, again));
+    CHECK(!again.kept);
+    CHECK(u.side[0] == 0.0f);
+    history.around = true;
+    history.kept = false;
+    CHECK(!sonar::render::surround_uniforms(history, kept, u, again));
+    // And the march's own block leaves them unread.
+    history.kept = true;
+    REQUIRE(sonar::render::march_uniforms(history, view, m));
+    CHECK(m.surround[2] == 0.0f);
+}
+
 TEST_CASE("the paint's busyness") {
     using sonar::render::detail_unmeasured;
     using sonar::render::paint_detail;

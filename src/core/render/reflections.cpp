@@ -589,6 +589,79 @@ bool ray_reflect_uniforms(const ScreenHistory& history, const sl_mat34& view, co
     return true;
 }
 
+bool surround_due(const ScreenHistory& history, Surroundings& surroundings) {
+    if (!history.kept || !history.around)
+        return false;
+    if (!surroundings.kept || std::memcmp(surroundings.clip, history.clip_from_world, sizeof surroundings.clip) != 0)
+        return true;
+    return ++surroundings.still >= surround_still_presents;
+}
+
+bool surround_uniforms(const ScreenHistory& history, const Surroundings& before, SurroundUniforms& out,
+                       Surroundings& after) {
+    std::memset(&out, 0, sizeof out);
+    after = {};
+    const double* eye = history.eye;
+    if (!history.kept || !history.around || !(history.far > 0.0) || !std::isfinite(history.far) ||
+        !std::isfinite(eye[0]) || !std::isfinite(eye[1]) || !std::isfinite(eye[2])) {
+        return false;
+    }
+    // The kept clip of a point at the center plus a direction times its distance: the rows' xyz times the direction,
+    // plus the center's own clip.
+    static constexpr int rows[3] = {0, 1, 3};
+    for (int r = 0; r < 3; ++r) {
+        const double (&k)[4] = history.clip_from_world[rows[r]];
+        const double own = k[0] * eye[0] + k[1] * eye[1] + k[2] * eye[2] + k[3];
+        const double row[4] = {k[0], k[1], k[2], own};
+        for (int c = 0; c < 4; ++c) {
+            if (!std::isfinite(row[c])) {
+                std::memset(&out, 0, sizeof out);
+                return false;
+            }
+            out.kept[r][c] = static_cast<float>(row[c]);
+        }
+    }
+    std::memcpy(out.screen, history.screen, sizeof out.screen);
+    std::memcpy(out.limit, history.limit, sizeof out.limit);
+    // The ones before, about a center near enough.
+    const double moved[3] = {eye[0] - before.center[0], eye[1] - before.center[1], eye[2] - before.center[2]};
+    const double length = std::sqrt(moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]);
+    if (before.kept && std::isfinite(length) && length < surround_jump * history.far) {
+        for (int k = 0; k < 3; ++k)
+            out.moved[k] = static_cast<float>(moved[k]);
+        out.moved[3] = 1.0f;
+    }
+    out.side[0] = static_cast<float>(surround_side);
+    out.side[1] = 1.0f / static_cast<float>(surround_side);
+    out.side[2] = static_cast<float>(std::min(history.far, surround_most_distance));
+    after.kept = true;
+    std::memcpy(after.center, eye, sizeof after.center);
+    std::memcpy(after.clip, history.clip_from_world, sizeof after.clip);
+    return true;
+}
+
+bool around_rows(const Surroundings& surroundings, const sl_mat34& view, double far, MarchUniforms& out) {
+    std::memset(out.around, 0, sizeof out.around);
+    std::memset(out.surround, 0, sizeof out.surround);
+    double world[4][4];
+    if (!surroundings.kept || !(far > 0.0) || !std::isfinite(far) || !world_from_eye(view, world))
+        return false;
+    float rows[3][4];
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 4; ++k) {
+            const double v = world[r][k] - (k == 3 ? surroundings.center[r] : 0.0);
+            if (!std::isfinite(v))
+                return false;
+            rows[r][k] = static_cast<float>(v);
+        }
+    std::memcpy(out.around, rows, sizeof out.around);
+    out.surround[0] = static_cast<float>(std::min(far, surround_most_distance));
+    out.surround[1] = surround_steps;
+    out.surround[2] = 1.0f;
+    out.surround[3] = static_cast<float>(surround_side);
+    return true;
+}
+
 uint32_t place_hit_lights(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views,
                           uint32_t view_count, uint32_t surfaces, double far, RayReflectUniforms& out) {
     std::memset(out.light_count, 0, sizeof out.light_count);

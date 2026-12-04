@@ -13,6 +13,10 @@
 // (effects_reflect.frag, march()), at half the main target's size, for the reflective surfaces the GPU sink's surface
 // pass drew; its shader and pipeline are made at its first call.
 //
+// The kept surroundings (17k.5, reflections.hpp, Surroundings), which the march reads where it leaves a share: two
+// textures of their faces, rgba16_float, made at the first update (surround()) and released with the kept scene, each
+// update drawn from the kept scene and the other (effects_surround.frag).
+//
 // The composite (effects_composite.frag) is drawn in the main pass over the scene's pixels: the bloom's first level,
 // added to the color.
 //
@@ -101,12 +105,19 @@ class EffectChain {
     bool composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const Attachments& attachments);
     // Releases bloom's textures: bloom is off.
     void release_textures();
-    // Releases the kept scene's: screen-space reflections are off.
+    // Releases the kept scene's, and the surroundings': screen-space reflections are off.
     void release_history();
+    // Records the surroundings' update (effects_surround.frag) in cmd, outside any pass, from the scene history() keeps
+    // and the surroundings before it, which then stand in their place. False, logged once, when it cannot be drawn:
+    // nothing kept, or their textures, shader, pipeline or pass cannot be made, the surroundings then as they were.
+    bool surround(gpu::CommandBuffer* cmd, const SurroundUniforms& uniforms);
+    // The surroundings the last update drew, which march() and march_rays() read; null where there are none.
+    gpu::Texture* surroundings() const { return surround_[surround_at_]; }
     // Records the march (effects_reflect.frag) in cmd, outside any pass, into the top-left width x height of `into`,
     // rgba16_float, cleared to 0 first: for each texel the surface pass covered in depth, its surfaces' eye position
-    // and face at that texel of eye and face, through the scene history() keeps. False, logged once, when it cannot be
-    // drawn: nothing kept, or its shader, pipeline or pass cannot be made, `into` then not drawn.
+    // and face at that texel of eye and face, through the scene history() keeps, and the surroundings() where the
+    // uniforms say they are kept. False, logged once, when it cannot be drawn: nothing kept, or its shader, pipeline
+    // or pass cannot be made, `into` then not drawn.
     bool march(gpu::CommandBuffer* cmd, gpu::Texture* into, gpu::Texture* depth, gpu::Format depth_format,
                gpu::Texture* eye, gpu::Texture* face, uint32_t width, uint32_t height, const MarchUniforms& uniforms);
     // What the rays' reflections read besides the march's textures (M6 step 17m.1): the scene of rays' top level, the
@@ -120,8 +131,9 @@ class EffectChain {
         gpu::Texture* copies = nullptr;
     };
     // As march(), each texel's reflected ray traced through the scene of rays instead (effects_reflect_rays.frag,
-    // ray_shader the ray shaders' set of it), its hit shaded by its draw's record and its miss read from the kept
-    // scene, with a share of 1. False, logged once, when it cannot be drawn, `into` then not drawn.
+    // ray_shader the ray shaders' set of it), its hit shaded by its draw's record and its miss read from the
+    // surroundings where they saw its direction, else from the kept scene, with a share of 1. False, logged once, when
+    // it cannot be drawn, `into` then not drawn.
     bool march_rays(gpu::CommandBuffer* cmd, const sl_shader_blob_set* ray_shader, gpu::Texture* into,
                     gpu::Texture* depth, gpu::Format depth_format, gpu::Texture* eye, gpu::Texture* face,
                     uint32_t width, uint32_t height, const ReflectRays& rays, const RayReflectUniforms& uniforms);
@@ -191,6 +203,12 @@ class EffectChain {
     bool rays_failed_ = false; // for rays_depth_
     gpu::Sampler* repeat_ = nullptr;
     gpu::Buffer* none_ = nullptr;
+    // The surroundings' two textures, the last update's at surround_at_, and their update's shader and pipeline.
+    gpu::Texture* surround_[2] = {};
+    uint32_t surround_at_ = 0;
+    gpu::Shader* surround_shader_ = nullptr;
+    gpu::GraphicsPipeline* surround_pipeline_ = nullptr;
+    bool surround_failed_ = false;
     bool logged_ = false, depth_logged_ = false, composite_logged_ = false;
 };
 

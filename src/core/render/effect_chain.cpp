@@ -77,10 +77,11 @@ uint32_t next_side(uint32_t side) { return std::max(1u, (side + 1) / 2); }
 EffectChain::~EffectChain() {
     release_textures();
     release_history();
-    for (gpu::GraphicsPipeline* p : {bright_, tent_, tent_add_, kept_w_, composite_, march_, rays_})
+    for (gpu::GraphicsPipeline* p : {bright_, tent_, tent_add_, kept_w_, composite_, march_, rays_, surround_pipeline_})
         device_.release(p);
     device_.release(march_shader_);
     device_.release(rays_shader_);
+    device_.release(surround_shader_);
     device_.release(repeat_);
     device_.release(none_);
     device_.release(linear_);
@@ -154,6 +155,46 @@ void EffectChain::release_history() {
     history_ = {};
     history_width_ = history_height_ = 0;
     history_failed_ = false;
+    for (gpu::Texture*& t : surround_) {
+        device_.release(t);
+        t = nullptr;
+    }
+    surround_at_ = 0;
+}
+
+bool EffectChain::surround(gpu::CommandBuffer* cmd, const SurroundUniforms& uniforms) {
+    if (!ready_ || !history_.color || !history_.w || surround_failed_)
+        return false;
+    if (!surround_pipeline_) {
+        const sl_shader_blob_set* fs = sl_shader_blob_library_find(&builtin_shaders, "effects_surround.frag");
+        surround_shader_ = fs ? gpu::create_shader(device_, *fs) : nullptr;
+        gpu::GraphicsPipelineDesc d{};
+        d.vertex = vertex_shader_;
+        d.fragment = surround_shader_;
+        d.rasterizer.cull = gpu::CullMode::none;
+        d.color_targets[0].format = bloom_format;
+        d.color_target_count = 1;
+        d.debug_name = "effects surround";
+        surround_pipeline_ = surround_shader_ ? device_.create_pipeline(d) : nullptr;
+        surround_failed_ = surround_pipeline_ == nullptr;
+    }
+    const uint32_t width = 3 * surround_side, height = 2 * surround_side;
+    const uint32_t into = surround_[surround_at_] ? 1 - surround_at_ : surround_at_;
+    if (surround_pipeline_ && !surround_[into])
+        surround_[into] = create_target(device_, bloom_format, width, height, "effects surroundings");
+    if (!surround_pipeline_ || !surround_[into]) {
+        fail("the GPU sink's effects cannot make the surroundings' textures, shader or pipeline: reflections read none",
+             logged_);
+        return false;
+    }
+    // The ones before, or the kept color in their place where there are none, which the block then leaves unread.
+    gpu::Texture* const before = into != surround_at_ ? surround_[surround_at_] : history_.color;
+    const gpu::TextureSamplerBinding in[] = {{history_.color, linear_}, {history_.w, point_}, {before, linear_}};
+    const gpu::Rect rect{0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
+    if (!record(cmd, {surround_[into], rect, false, surround_pipeline_, in, 3, &uniforms, sizeof uniforms}))
+        return false;
+    surround_at_ = into;
+    return true;
 }
 
 bool EffectChain::history_textures(uint32_t width, uint32_t height) {
@@ -238,9 +279,11 @@ bool EffectChain::march(gpu::CommandBuffer* cmd, gpu::Texture* into, gpu::Textur
     device_.bind_pipeline(pass, march_);
     device_.set_viewport(pass, {0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 1.0f, 1.0f});
     device_.set_scissor(pass, rect);
-    const gpu::TextureSamplerBinding textures[4] = {
-        {eye, point_}, {face, point_}, {history_.color, linear_}, {history_.w, point_}};
-    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, textures, 4);
+    // The surroundings, or the kept color in their place where there are none, which the block then leaves unread.
+    gpu::Texture* const around = surroundings() ? surroundings() : history_.color;
+    const gpu::TextureSamplerBinding textures[5] = {
+        {eye, point_}, {face, point_}, {history_.color, linear_}, {history_.w, point_}, {around, linear_}};
+    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, textures, 5);
     device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &uniforms, sizeof uniforms);
     device_.draw(pass, 3, 1, 0, 0);
     device_.end_render_pass(pass);
@@ -317,9 +360,10 @@ bool EffectChain::march_rays(gpu::CommandBuffer* cmd, const sl_shader_blob_set* 
     device_.bind_pipeline(pass, rays_);
     device_.set_viewport(pass, {0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 1.0f, 1.0f});
     device_.set_scissor(pass, rect);
-    const gpu::TextureSamplerBinding textures[4] = {
-        {eye, point_}, {face, point_}, {history_.color, linear_}, {rays.copies, repeat_}};
-    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, textures, 4);
+    gpu::Texture* const around = surroundings() ? surroundings() : history_.color;
+    const gpu::TextureSamplerBinding textures[5] = {
+        {eye, point_}, {face, point_}, {history_.color, linear_}, {rays.copies, repeat_}, {around, linear_}};
+    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, textures, 5);
     gpu::Buffer* const buffers[3] = {rays.records, rays.attributes ? rays.attributes : none_,
                                      rays.skinned ? rays.skinned : none_};
     device_.bind_storage_buffers(pass, gpu::ShaderStage::fragment, 0, buffers, 3);

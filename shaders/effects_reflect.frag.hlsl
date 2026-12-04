@@ -9,11 +9,18 @@
 // between it and the step before. It writes the color met times its share, then the share, faded toward the kept
 // view's edges and the end of the ray's length; 0 where the surface is on the mirror's plane, where no step landed, or
 // where the last halving left the kept part. The color is read at the kept scene's one level; a rough surface reads the
-// result blurred, by its roughness squared times the result's levels, as it reads the mirror.
+// result blurred, by its roughness squared times the result's levels, as it reads the mirror. Where the kept
+// surroundings are (17k.5, surround.hlsli), the share the march leaves takes what they hold the ray's way, as
+// pso-rewritten's probeReflection: a ray whose reflection weighs (pso-rewritten's weight over a twelfth, its share at a
+// strength of 1) or which is sharp is followed through their distances, fewer steps on a rougher surface, and lands on
+// the point they hold where it passes behind one, 4 halvings between that step and the one before; the rest, and a ray
+// that lands nowhere, read their own direction from the center. Their color counts where they saw something.
 // Fragment uniform buffer 0 holds the march (reflections.hpp, MarchUniforms). Textures: 0 the surfaces' eye positions,
 // w 1 off the mirror's plane and 0 on it, and 1 their faces' unit normals toward the eye, w their roughness, both by
-// their texels; 2 the kept color, read linearly; 3 the kept w, by its texels, 0 where nothing was drawn.
+// their texels; 2 the kept color, read linearly; 3 the kept w, by its texels, 0 where nothing was drawn; 4 the kept
+// surroundings, read linearly.
 #include "fullscreen.hlsli"
+#include "surround.hlsli"
 
 cbuffer March : register(b0, space3) {
     float4 march_x; // the kept clip's x for a point in the surfaces' eye space, times (x, y, z, 1)
@@ -22,6 +29,11 @@ cbuffer March : register(b0, space3) {
     float4 screen;  // (sx, ox, sy, oy): u = x / w sx + ox and v = y / w sy + oy
     float4 limit;   // u and v low, then high, of the kept part drawn
     float4 trace;   // the steps, the length over the eye distance, the thickness over the scene's w, 0
+    float4 around_x; // a point's place in the world less the surroundings' center, from the surfaces' eye space
+    float4 around_y;
+    float4 around_z;
+    float4 surround; // how far a ray is followed through the surroundings, its steps, 1 where they are kept, a face's
+                     // texels
 };
 
 Texture2D<float4> eye_texture : register(t0, space2);
@@ -32,6 +44,8 @@ Texture2D<float4> kept_color : register(t2, space2);
 SamplerState kept_color_sampler : register(s2, space2);
 Texture2D<float4> kept_w : register(t3, space2);
 SamplerState kept_w_sampler : register(s3, space2);
+Texture2D<float4> surroundings : register(t4, space2);
+SamplerState surroundings_sampler : register(s4, space2);
 
 // A point at t along the ray: its place in the kept textures, whether that lies in their drawn part in front of the
 // kept eye where something was drawn, and how far behind the kept scene there it is, in w.
@@ -53,17 +67,59 @@ Probe probe(float3 c0, float3 dc, float t) {
     return p;
 }
 
-float4 main(FullscreenVertex v) : SV_Target0 {
-    const int3 texel = int3(int2(v.position.xy), 0);
-    const float4 eye = eye_texture.Load(texel);
-    const float distance = length(eye.xyz);
-    if (!(eye.w > 0.0) || !(distance > 0.0))
-        return 0.0;
-    const float4 faced = face_texture.Load(texel);
-    const float3 face = faced.xyz;
-    const float3 view_dir = eye.xyz / distance;
-    const float3 ray = view_dir - 2.0 * dot(view_dir, face) * face;
-    const float3 start = eye.xyz + face * (distance * 0.004);
+// What the surroundings hold at a point or in a direction, from their center.
+float4 surrounding(float3 d) {
+    return surroundings.SampleLevel(surroundings_sampler, surround_place(d, surround.w), 0.0);
+}
+
+// The ray from origin, a place in the world less the surroundings' center, along the unit direction: the color the
+// surroundings hold where it lands, or in its direction where it lands nowhere or is not followed, w 1 where they saw
+// something there, else 0.
+float4 surrounded(float3 origin, float3 direction, float roughness, float nv, float noise) {
+    // pso-rewritten's environmentBrdf (Karis) at f0 0.04, its weight for a dielectric of strength 1.
+    const float4 r = roughness * float4(-1.0, -0.0275, -0.572, 0.022) + float4(1.0, 0.0425, 1.04, -0.04);
+    const float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    const float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
+    const float weight = 0.04 * ab.x + ab.y;
+    float3 lookup = direction;
+    if (weight > 0.08 || roughness < 0.2) {
+        const uint steps = max(4u, uint(surround.y * (1.0 - 0.6 * roughness)));
+        float previous = 0.0, t = 0.0;
+        bool hit = false;
+        [loop] for (uint i = 1; i <= steps; ++i) {
+            const float s = (float(i) - noise * 0.5) / float(steps);
+            t = surround.x * s * s;
+            const float3 q = origin + direction * t;
+            const float stored = surrounding(q).a;
+            const float away = length(q);
+            // Behind a stored point by no more than this step and a tenth of its distance.
+            if (stored > 0.0 && away > stored && away - stored < (t - previous) + 0.1 * stored) {
+                hit = true;
+                break;
+            }
+            previous = t;
+        }
+        if (hit) {
+            float low = previous, high = t;
+            [unroll] for (uint h = 0; h < 4; ++h) {
+                const float middle = 0.5 * (low + high);
+                const float3 q = origin + direction * middle;
+                const float stored = surrounding(q).a;
+                if (stored > 0.0 && length(q) > stored)
+                    high = middle;
+                else
+                    low = middle;
+            }
+            lookup = origin + direction * high;
+        }
+    }
+    const float4 seen = surrounding(lookup);
+    return seen.a > 0.0 ? float4(seen.rgb, 1.0) : 0.0;
+}
+
+// The march of the ray from start, a surface at distance from the eye of the roughness given, each pixel's offset
+// into its first step noise: the color met times its share, then the share; 0 where no step landed.
+float4 marched(float3 start, float3 ray, float distance, float roughness, float noise) {
     // Its kept clip c0 + t dc for t along it, linear in t.
     const float4 at = float4(start, 1.0);
     const float3 c0 = float3(dot(march_x, at), dot(march_y, at), dot(march_w, at));
@@ -73,11 +129,8 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float toward = 0.75 * c0.z / max(-dc.z, 1e-6);
     const float reach = dc.z < 0.0 ? min(trace.y * distance, toward) : trace.y * distance;
     // pso-rewritten's fewer steps on a rougher surface: the steps less 0.6 times its roughness of them, at least 8.
-    const uint steps = max(8u, uint(trace.x * (1.0 - 0.6 * faced.w)));
+    const uint steps = max(8u, uint(trace.x * (1.0 - 0.6 * roughness)));
     const float step = reach / float(steps);
-    // A pixel's own offset into the first step, interleaved gradient noise, so the steps' bands dither away.
-    const float noise = frac(52.9829189 * frac(dot(v.position.xy, float2(0.06711056, 0.00583715))));
-
     float hit = 0.0, before = 0.0, last = 0.0;
     bool found = false;
     [loop] for (uint i = 0; i < steps; ++i) {
@@ -114,4 +167,29 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float along = saturate((high / max(reach, 1e-6) - 0.7) / 0.3);
     const float share = edge * (1.0 - along * along * (3.0 - 2.0 * along));
     return float4(seen * share, share);
+}
+
+float4 main(FullscreenVertex v) : SV_Target0 {
+    const int3 texel = int3(int2(v.position.xy), 0);
+    const float4 eye = eye_texture.Load(texel);
+    const float distance = length(eye.xyz);
+    if (!(eye.w > 0.0) || !(distance > 0.0))
+        return 0.0;
+    const float4 faced = face_texture.Load(texel);
+    const float3 face = faced.xyz;
+    const float3 view_dir = eye.xyz / distance;
+    const float3 ray = view_dir - 2.0 * dot(view_dir, face) * face;
+    const float3 start = eye.xyz + face * (distance * 0.004);
+    // A pixel's own offset into the first step, interleaved gradient noise, so the steps' bands dither away.
+    const float noise = frac(52.9829189 * frac(dot(v.position.xy, float2(0.06711056, 0.00583715))));
+    const float4 screened = marched(start, ray, distance, faced.w, noise);
+    if (!(surround.z > 0.0) || screened.a >= 1.0)
+        return screened;
+    // The share left, from the surroundings: the ray in the world about their center.
+    const float4 at = float4(start, 1.0);
+    const float3 origin = float3(dot(around_x, at), dot(around_y, at), dot(around_z, at));
+    const float3 direction = float3(dot(around_x.xyz, ray), dot(around_y.xyz, ray), dot(around_z.xyz, ray));
+    const float4 held = surrounded(origin, normalize(direction), faced.w, saturate(-dot(view_dir, face)), noise);
+    const float rest = (1.0 - screened.a) * held.a;
+    return float4(screened.rgb + held.rgb * rest, screened.a + rest);
 }

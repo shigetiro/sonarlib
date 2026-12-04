@@ -3886,6 +3886,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // The scene the effect chain kept at this present, and the one the last present kept, which this one's reflective
     // draws march (17k.3).
     ScreenHistory screen_kept_, screen_history_;
+    // The surroundings the effect chain keeps from them (17k.5), and whether the last present's are still to be taken
+    // in (draw_surfaces).
+    Surroundings surround_;
+    bool surround_pending_ = false;
     bool screen_kept() const {
         return reflections_ && screen_history_.kept && effects_chain_ && effects_chain_->history().color &&
                effects_chain_->history().w;
@@ -6180,6 +6184,8 @@ void GpuSink::use_reflections(uint32_t mode) {
         if (effects_chain_)
             effects_chain_->release_history();
         screen_kept_ = screen_history_ = {};
+        surround_ = {};
+        surround_pending_ = false;
     }
     if (mode != SL_REFLECTIONS_PLANAR) {
         device_->release(mirror_.color);
@@ -6336,6 +6342,22 @@ void GpuSink::draw_surfaces(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
     MarchUniforms march{};
     if (!any || !march_uniforms(screen_history_, mirror_.eye, march) || !surface_targets())
         return;
+    // The surroundings, from the scene the last present kept, once a present where it moved or turned, else every
+    // few; then their rows, read by the surfaces' eye and the world view's far distance.
+    if (!effects_chain_->surroundings())
+        surround_ = {};
+    if (surround_pending_) {
+        surround_pending_ = false;
+        SurroundUniforms update;
+        Surroundings after;
+        if (surround_due(screen_history_, surround_) && surround_uniforms(screen_history_, surround_, update, after) &&
+            effects_chain_->surround(cmd, update))
+            surround_ = after;
+    }
+    const uint32_t fv = first_world_view(frame.views, views);
+    KeyReach reach{};
+    if (fv != UINT32_MAX && key_reach(frame.views[fv], reach))
+        around_rows(surround_, mirror_.eye, reach.far, march);
 
     // One pass into the eye positions, the faces and a depth of its own cleared to the far depth: in it, each view's
     // reflective batches by the main pass's records, tables and indirect arguments, its matrix and depth range as the
@@ -6522,10 +6544,11 @@ bool GpuSink::reflect_rays(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         for (int k = 0; k < 3; ++k)
             u.key_color[k] = key.color[k] / 255.0f;
     }
-    // The frame's added lights a hit takes, the brightest few.
+    // The frame's added lights a hit takes, the brightest few; the surroundings a miss reads.
     if (lighting_ & SL_LIGHTING_ADDED)
         place_hit_lights(added_.placed.data(), static_cast<uint32_t>(added_.placed.size()), frame.views, views, fv,
                          reach.far, u);
+    around_rows(surround_, mirror_.eye, reach.far, u.march);
     EffectChain::ReflectRays rays;
     rays.scene = rays_->shader_top();
     rays.records = rays_->hits_buffer();
@@ -10473,6 +10496,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         if (presented) {
             screen_history_ = screen_kept_;
             screen_kept_ = {};
+            surround_pending_ = screen_history_.kept;
             if (screen_kept())
                 reflect_screen_presents_.fetch_add(1, std::memory_order_relaxed);
         }
@@ -10705,6 +10729,13 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
         clip_from_world(projection, view.camera.view, screen_kept_.clip_from_world);
         std::memcpy(screen_kept_.screen, h.screen, sizeof h.screen);
         std::memcpy(screen_kept_.limit, h.limit, sizeof h.limit);
+        // A perspective view's camera and far distance, which the surroundings are kept around.
+        KeyReach reach{};
+        screen_kept_.around = key_reach(view, reach);
+        if (screen_kept_.around) {
+            std::memcpy(screen_kept_.eye, reach.camera, sizeof reach.camera);
+            screen_kept_.far = reach.far;
+        }
     }
     pass = begin_main_pass(cmd, false, m.keep);
     if (!pass)

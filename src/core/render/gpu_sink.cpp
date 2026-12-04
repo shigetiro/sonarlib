@@ -4697,73 +4697,38 @@ RayCover GpuSink::ray_cover(const sl_draw_desc& d) const {
         return RayCover::blended;
     if (m.alpha_cutoff <= 0.0f && (m.alpha_test >> 24) == 0)
         return RayCover::opaque;
-    const CutoutRecipe& recipe = m.rays;
     const RayScene::CutoutMesh mesh = rays_->cutout_mesh(d.mesh.id);
-    // The mask of the texture its alpha takes: none where the slot is empty or its texture was not made, which the
-    // draw samples as white, and where a draw without a combiner has no coordinates, so samples no texture.
+    // The mask of the texture its alpha takes: none where its texture was not made, which the draw samples as white.
+    const uint32_t slot = cutout_slot(m.rays, d, mesh.uv);
     RayScene::CutoutTexture texture;
-    const CutoutMask* mask = nullptr;
-    if (recipe.texture != CutoutRecipe::none && recipe.texture < d.texture_count && d.textures &&
-        (recipe.combiner || mesh.uv)) {
-        texture = rays_->cutout_texture(d.textures[recipe.texture].texture.id);
-        if (texture.id)
-            mask = &texture.mask;
-    }
-    uint32_t constant = cutout_constant(recipe, d.combiner_params, d.color);
-    if (recipe.vertex) {
-        // The vertex's alpha is color 0's, or white where it has none, as the words hold it; but color 1's where a
-        // lighting channel takes the mesh's color 1 alone, which they do not hold, and 0 where a combiner without
-        // channels reads a color 0 the mesh has not.
-        if (recipe.channels && !mesh.color0 && mesh.color1)
-            return RayCover::cutout_unseen;
-        if (recipe.combiner && !recipe.channels && !mesh.color0)
-            constant = 0;
-    }
-    return cutout_cover(recipe, mask, mesh.attributes != hit_none, mesh.solid, constant);
+    if (slot != CutoutRecipe::none)
+        texture = rays_->cutout_texture(d.textures[slot].texture.id);
+    return cutout_draw_cover(m.rays, d, {mesh.uv, mesh.color0, mesh.color1}, texture.id ? &texture.mask : nullptr,
+                             mesh.attributes != hit_none, mesh.solid);
 }
 
 CutoutRecord GpuSink::cutout_record(const sl_resolved_frame& frame, const RayDraw& r) const {
     const sl_draw_desc& d = frame.draws[r.draw].desc;
     const CutoutRecipe& recipe = materials_[handle_index(d.material.id)].rays;
     const RayScene::CutoutMesh mesh = rays_->cutout_mesh(r.mesh);
-    CutoutRecord c{};
+    const uint32_t slot = cutout_slot(recipe, d, mesh.uv);
+    RayScene::CutoutTexture texture;
+    if (slot != CutoutRecipe::none)
+        texture = rays_->cutout_texture(d.textures[slot].texture.id);
+    uint32_t ids[2];
+    cutout_generator_xforms(recipe, d, ids);
+    const float (*rows[2])[4] = {nullptr, nullptr};
+    for (uint32_t k = 0; k < 2; ++k)
+        if (ids[k] && ids[k] <= frame.xform_count)
+            rows[k] = frame.xforms[ids[k] - 1].m;
+    CutoutRecord c =
+        cutout_draw_record(recipe, d, slot, cutout_constant(recipe, d.combiner_params, d.color),
+                           texture.id ? &texture.mask : nullptr, texture.width, texture.height, rows[0], rows[1]);
     c.attributes = mesh.attributes;
     c.indices = mesh.indices;
     c.first = r.first;
-    c.mask = hit_none;
-    c.flags = cutout_constant(recipe, d.combiner_params, d.color) << 8 | (recipe.vertex ? cutout_vertex_alpha : 0u);
-    std::memcpy(c.pass, recipe.pass, sizeof c.pass);
-    const float (*rows[2])[4] = {nullptr, nullptr};
-    float scale[2] = {1.0f, 1.0f};
-    if (recipe.texture != CutoutRecipe::none && recipe.texture < d.texture_count && d.textures &&
-        (recipe.combiner || mesh.uv)) {
-        const sl_texture_binding& b = d.textures[recipe.texture];
-        const RayScene::CutoutTexture texture = rays_->cutout_texture(b.texture.id);
-        if (texture.id && texture.mask.kind == CutoutMaskKind::mask) {
-            c.mask = texture.at;
-            c.size = texture.mask.width | texture.mask.height << 16;
-            c.flags |= (static_cast<uint32_t>(b.sampler.wrap_u) & 3u) | (static_cast<uint32_t>(b.sampler.wrap_v) & 3u)
-                                                                            << 2;
-        }
-        // Its coordinates through the generator's matrices, by the texels they span over the texture's.
-        const uint32_t n = recipe.generator == CutoutRecipe::none ? 0u : recipe.generator;
-        if (recipe.generator != CutoutRecipe::none) {
-            for (uint32_t k = 0; k < 2; ++k) {
-                const uint32_t entry = k * SL_COMBINER_MAX_TEXGENS + n;
-                const uint32_t id = entry < d.texture_xform_count && d.texture_xforms ? d.texture_xforms[entry].id : 0;
-                if (id && id <= frame.xform_count)
-                    rows[k] = frame.xforms[id - 1].m;
-            }
-        }
-        if (d.combiner_params && texture.id) {
-            const uint16_t (&size)[2] = d.combiner_params->texcoord_size[n];
-            if (size[0] && texture.width)
-                scale[0] = static_cast<float>(size[0]) / static_cast<float>(texture.width);
-            if (size[1] && texture.height)
-                scale[1] = static_cast<float>(size[1]) / static_cast<float>(texture.height);
-        }
-    }
-    hit_matrix(rows[0], rows[1], scale[0], scale[1], c.matrix);
+    if (texture.id && texture.mask.kind == CutoutMaskKind::mask)
+        c.mask = texture.at;
     return c;
 }
 

@@ -109,6 +109,16 @@ inline constexpr uint32_t hit_vertex_bytes = 24;
 // Into out; false when the mesh is not traceable, its data is NULL, or out of memory.
 bool hit_attributes(const Mesh& mesh, const void* vertices, const void* indices, Vector<uint8_t>& out,
                     HitAttributes& layout);
+// The attributes a mesh's vertex's 24 bytes are read from: its position (none where positions is false), its first
+// coordinates and color 0.
+struct HitVertexFormat {
+    const sl_vertex_attribute* position = nullptr;
+    const sl_vertex_attribute* uv = nullptr;
+    const sl_vertex_attribute* color = nullptr;
+};
+HitVertexFormat hit_vertex_format(const Mesh& mesh, bool positions);
+// One vertex's 24 bytes, as hit_attributes writes them, from its bytes in the mesh.
+void hit_vertex(const HitVertexFormat& format, const uint8_t* vertex, uint8_t (&out)[hit_vertex_bytes]);
 
 // The places of the meshes' attributes in the one buffer, in words: first fit, freed places merged with their
 // neighbours, the buffer doubled when nothing fits, at most max_words.

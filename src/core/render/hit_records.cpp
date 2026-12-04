@@ -210,6 +210,33 @@ HitRecord hit_record(const HitRecipe& recipe, const HitPlace& place, const sl_co
     return r;
 }
 
+HitVertexFormat hit_vertex_format(const Mesh& m, bool positions) {
+    HitVertexFormat f;
+    f.position = positions ? mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_POSITION) : nullptr;
+    f.uv = mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_TEXCOORD);
+    f.color = mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_COLOR);
+    return f;
+}
+
+void hit_vertex(const HitVertexFormat& f, const uint8_t* vertex, uint8_t (&out)[hit_vertex_bytes]) {
+    float p[3] = {}, st[2] = {}, rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    if (f.position && !read_components(vertex + f.position->offset, static_cast<uint32_t>(f.position->format), 3, p))
+        p[0] = p[1] = p[2] = 0.0f;
+    if (f.position && f.position->format == SL_VERTEX_FLOAT2)
+        p[2] = 0.0f;
+    if (f.uv)
+        (void)read_components(vertex + f.uv->offset, static_cast<uint32_t>(f.uv->format), 2, st);
+    if (f.color) {
+        const auto format = static_cast<uint32_t>(f.color->format);
+        if (read_components(vertex + f.color->offset, format, 4, rgba) && format == SL_VERTEX_FLOAT3)
+            rgba[3] = 1.0f;
+    }
+    const uint32_t packed = hit_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
+    std::memcpy(out, p, 12);
+    std::memcpy(out + 12, st, 8);
+    std::memcpy(out + 20, &packed, 4);
+}
+
 bool hit_attributes(const Mesh& m, const void* vertices, const void* indices, Vector<uint8_t>& out,
                     HitAttributes& layout) {
     out.clear();
@@ -218,10 +245,7 @@ bool hit_attributes(const Mesh& m, const void* vertices, const void* indices, Ve
     const RayKind kind = ray_kind(m);
     if (kind == RayKind::none || !vertices || (indexed && (!indices || !m.index_count)))
         return false;
-    const sl_vertex_attribute* position =
-        kind == RayKind::rigid ? mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_POSITION) : nullptr;
-    const sl_vertex_attribute* uv = mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_TEXCOORD);
-    const sl_vertex_attribute* color = mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_COLOR);
+    const HitVertexFormat format = hit_vertex_format(m, kind == RayKind::rigid);
     const uint64_t vertex_bytes = uint64_t{m.vertex_count} * hit_vertex_bytes;
     const uint64_t total = vertex_bytes + (indexed ? uint64_t{m.index_count} * 4u : 0u);
     if (total > UINT32_MAX || !out.resize(static_cast<size_t>(total)))
@@ -229,24 +253,9 @@ bool hit_attributes(const Mesh& m, const void* vertices, const void* indices, Ve
     uint8_t* o = out.data();
     const auto* from = static_cast<const uint8_t*>(vertices);
     for (uint32_t v = 0; v < m.vertex_count; ++v) {
-        const uint8_t* vertex = from + size_t{v} * m.vertex_stride;
-        float p[3] = {}, st[2] = {}, rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-        if (position && !read_components(vertex + position->offset, static_cast<uint32_t>(position->format), 3, p))
-            p[0] = p[1] = p[2] = 0.0f;
-        if (position && position->format == SL_VERTEX_FLOAT2)
-            p[2] = 0.0f;
-        if (uv)
-            (void)read_components(vertex + uv->offset, static_cast<uint32_t>(uv->format), 2, st);
-        if (color) {
-            const auto format = static_cast<uint32_t>(color->format);
-            if (read_components(vertex + color->offset, format, 4, rgba) && format == SL_VERTEX_FLOAT3)
-                rgba[3] = 1.0f;
-        }
-        uint8_t* to = o + size_t{v} * hit_vertex_bytes;
-        const uint32_t packed = hit_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
-        std::memcpy(to, p, 12);
-        std::memcpy(to + 12, st, 8);
-        std::memcpy(to + 20, &packed, 4);
+        uint8_t to[hit_vertex_bytes];
+        hit_vertex(format, from + size_t{v} * m.vertex_stride, to);
+        std::memcpy(o + size_t{v} * hit_vertex_bytes, to, hit_vertex_bytes);
     }
     if (indexed) {
         const auto* in = static_cast<const uint8_t*>(indices);

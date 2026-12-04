@@ -417,6 +417,115 @@ RayCover cutout_cover(const CutoutRecipe& recipe, const CutoutMask* mask, bool m
     return mesh_ready ? RayCover::cutout : RayCover::cutout_unseen;
 }
 
+uint32_t cutout_slot(const CutoutRecipe& recipe, const sl_draw_desc& d, bool uv) {
+    return recipe.texture != CutoutRecipe::none && recipe.texture < d.texture_count && d.textures &&
+                   (recipe.combiner || uv)
+               ? recipe.texture
+               : CutoutRecipe::none;
+}
+
+RayCover cutout_draw_cover(const CutoutRecipe& recipe, const sl_draw_desc& d, const CutoutMeshFacts& mesh,
+                           const CutoutMask* mask, bool mesh_ready, bool mesh_solid) {
+    uint32_t constant = cutout_constant(recipe, d.combiner_params, d.color);
+    if (recipe.vertex) {
+        if (recipe.channels && !mesh.color0 && mesh.color1)
+            return RayCover::cutout_unseen;
+        if (recipe.combiner && !recipe.channels && !mesh.color0)
+            constant = 0;
+    }
+    return cutout_cover(recipe, mask, mesh_ready, mesh_solid, constant);
+}
+
+void cutout_generator_xforms(const CutoutRecipe& recipe, const sl_draw_desc& d, uint32_t (&ids)[2]) {
+    ids[0] = ids[1] = 0;
+    if (recipe.generator == CutoutRecipe::none)
+        return;
+    for (uint32_t k = 0; k < 2; ++k) {
+        const uint32_t entry = k * SL_COMBINER_MAX_TEXGENS + recipe.generator;
+        ids[k] = entry < d.texture_xform_count && d.texture_xforms ? d.texture_xforms[entry].id : 0u;
+    }
+}
+
+CutoutRecord cutout_draw_record(const CutoutRecipe& recipe, const sl_draw_desc& d, uint32_t slot, uint32_t constant,
+                                const CutoutMask* mask, uint32_t width, uint32_t height, const float (*texture)[4],
+                                const float (*post)[4]) {
+    CutoutRecord c{};
+    c.attributes = c.indices = c.mask = hit_none;
+    c.flags = constant << 8 | (recipe.vertex ? cutout_vertex_alpha : 0u);
+    std::memcpy(c.pass, recipe.pass, sizeof c.pass);
+    float scale[2] = {1.0f, 1.0f};
+    if (slot != CutoutRecipe::none) {
+        const sl_texture_binding& b = d.textures[slot];
+        if (mask && mask->kind == CutoutMaskKind::mask) {
+            c.size = mask->width | mask->height << 16;
+            c.flags |= (static_cast<uint32_t>(b.sampler.wrap_u) & 3u) | (static_cast<uint32_t>(b.sampler.wrap_v) & 3u)
+                                                                            << 2;
+        }
+        // Its coordinates through the generator's matrices, by the texels they span over the texture's.
+        const uint32_t n = recipe.generator == CutoutRecipe::none ? 0u : recipe.generator;
+        if (d.combiner_params && mask) {
+            const uint16_t (&size)[2] = d.combiner_params->texcoord_size[n];
+            if (size[0] && width)
+                scale[0] = static_cast<float>(size[0]) / static_cast<float>(width);
+            if (size[1] && height)
+                scale[1] = static_cast<float>(size[1]) / static_cast<float>(height);
+        }
+    } else {
+        texture = post = nullptr;
+    }
+    hit_matrix(texture, post, scale[0], scale[1], c.matrix);
+    return c;
+}
+
+namespace {
+
+// The GPU's floor of x within 2^23 of 0 (material_lowering.cpp, floor_of); NaN reads as the least.
+float hit_floor(float x) {
+    const float c = x > 8388608.0f ? 8388608.0f : x >= -8388608.0f ? x : -8388608.0f;
+    const float t = static_cast<float>(static_cast<int32_t>(c));
+    return t > c ? t - 1.0f : t;
+}
+
+// A coordinate into 0 to 1 by a wrap, as the GPU's wrapped().
+float hit_wrapped(float x, uint32_t wrap) {
+    if (wrap == SL_WRAP_CLAMP)
+        return x > 1.0f ? 1.0f : x >= 0.0f ? x : 0.0f;
+    if (wrap == SL_WRAP_MIRROR) {
+        const float twice = x - 2.0f * hit_floor(x * 0.5f);
+        return twice > 1.0f ? 2.0f - twice : twice;
+    }
+    return x - hit_floor(x);
+}
+
+// A texel's column or row: the coordinate times the side, truncated, at most the last.
+uint32_t hit_texel(float x, uint32_t side) {
+    const float f = x * static_cast<float>(side);
+    const uint32_t i = f > 0.0f ? (f < 4294967040.0f ? static_cast<uint32_t>(f) : UINT32_MAX) : 0u;
+    return std::min(i, std::max(side, 1u) - 1u);
+}
+
+} // namespace
+
+bool cutout_hit_passes(const CutoutRecord& record, const uint32_t* words, size_t count, float s, float t, float alpha) {
+    uint32_t a = 255;
+    if (record.mask != hit_none) {
+        const float (&m)[2][3] = record.matrix;
+        const float u = hit_wrapped(m[0][0] * s + m[0][1] * t + m[0][2], record.flags & 3u);
+        const float v = hit_wrapped(m[1][0] * s + m[1][1] * t + m[1][2], (record.flags >> 2) & 3u);
+        const uint32_t width = record.size & 0xFFFFu, height = record.size >> 16;
+        const uint32_t texel = hit_texel(v, height) * width + hit_texel(u, width);
+        const size_t at = size_t{record.mask} + (texel >> 2);
+        const uint32_t word = at < count && words ? words[at] : 0u;
+        a = (word >> ((texel & 3u) * 8u)) & 255u;
+    }
+    if (record.flags & cutout_vertex_alpha) {
+        const float clamped = alpha > 255.0f ? 255.0f : alpha >= 0.0f ? alpha : 0.0f;
+        a = cutout_multiply(a, static_cast<uint32_t>(std::nearbyint(clamped)));
+    }
+    a = cutout_multiply(a, (record.flags >> 8) & 255u);
+    return cutout_passes(record.pass, a);
+}
+
 bool cutout_solid_vertices(const Vector<uint8_t>& attributes, uint32_t vertex_count) {
     if (attributes.size() < size_t{vertex_count} * hit_vertex_bytes)
         return false;

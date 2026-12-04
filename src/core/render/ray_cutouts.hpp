@@ -115,6 +115,36 @@ inline constexpr uint32_t cutout_record_words = sizeof(CutoutRecord) / 4;
 RayCover cutout_cover(const CutoutRecipe& recipe, const CutoutMask* mask, bool mesh_ready, bool mesh_solid,
                       uint32_t constant);
 
+// A draw's mesh as its cut-out's cover and record read it: whether it has first coordinates, color 0 and color 1.
+struct CutoutMeshFacts {
+    bool uv = false, color0 = false, color1 = false;
+};
+// The texture slot whose alpha a cut-out draw takes, CutoutRecipe::none for none: the recipe's, unless the draw
+// binds no texture there or, without a combiner, has no coordinates to sample one at.
+uint32_t cutout_slot(const CutoutRecipe& recipe, const sl_draw_desc& d, bool uv);
+// How a draw of a cut-out material covers (cutout_cover), from its values: its constant, and the vertex's alpha as
+// the hits read it, color 0's or white where it has none; unseen where a lighting channel takes the mesh's color 1
+// alone, which they do not read, and a constant 0 where a combiner without channels reads a color 0 the mesh has not.
+// mask: the mask of the texture its slot binds, null for none.
+RayCover cutout_draw_cover(const CutoutRecipe& recipe, const sl_draw_desc& d, const CutoutMeshFacts& mesh,
+                           const CutoutMask* mask, bool mesh_ready, bool mesh_solid);
+// The transforms' ids of a cut-out draw's generator's texture matrix and post matrix (sl_draw_desc.texture_xforms),
+// 0 for none.
+void cutout_generator_xforms(const CutoutRecipe& recipe, const sl_draw_desc& d, uint32_t (&ids)[2]);
+// A cut-out draw's record but for the places of its mesh and mask (attributes, indices, first and mask, which are
+// hit_none and 0): its flags and pass set from its recipe and constant, and where its slot binds a texture, that
+// texture's sides and mask (null where it was not made, which samples as white), its sampler's wraps, and the matrix
+// of its generator's rows (null: the identity) by the texels its coordinates span.
+CutoutRecord cutout_draw_record(const CutoutRecipe& recipe, const sl_draw_desc& d, uint32_t slot, uint32_t constant,
+                                const CutoutMask* mask, uint32_t width, uint32_t height, const float (*texture)[4],
+                                const float (*post)[4]);
+// Whether a hit on a cut-out passes its alpha test there, on the CPU, as the GPU's candidate test finds it
+// (material_lowering.cpp): the hit's first coordinates and vertex alpha (0 to 255), its triangle's vertices' weighed
+// by its barycentrics; through the record's matrix and wraps to its mask's nearest texel, read from words at the
+// record's mask (count of them; a word past them reads 0), 255 where it has none; times the vertex's alpha where it
+// takes it, then its constant; and that alpha's bit of its pass set.
+bool cutout_hit_passes(const CutoutRecord& record, const uint32_t* words, size_t count, float s, float t, float alpha);
+
 // Whether every vertex's alpha in hit_attributes' bytes is 255.
 bool cutout_solid_vertices(const Vector<uint8_t>& attributes, uint32_t vertex_count);
 

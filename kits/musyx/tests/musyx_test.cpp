@@ -130,7 +130,7 @@ uint32_t save_pcm16(const std::vector<uint8_t>& bytes) {
 void start_pcm16(int32_t v, uint32_t addr, uint32_t length, bool loop, int32_t user, float vol, float auxa,
                  uint8_t studio = 0) {
     sl_musyx_sample_info info{};
-    info.addr = reinterpret_cast<void*>(static_cast<uintptr_t>(addr));
+    info.addr = addr;
     info.length = length;
     info.loop = 0;
     info.loop_length = loop ? length : 0;
@@ -649,7 +649,7 @@ float stream_level(uint32_t flags, int16_t value) {
         const uint8_t id = hwInitStream(n * 2);
         hwFlushStream(reinterpret_cast<uint8_t*>(buffer.data()), 0, n * 2, id, nullptr, 0);
         sl_musyx_sample_info info{};
-        info.addr = reinterpret_cast<void*>(hwGetStreamPlayBuffer(id));
+        info.addr = hwGetStreamPlayBuffer(id);
         info.length = n;
         info.loop = 0;
         info.loop_length = n;

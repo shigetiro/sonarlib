@@ -106,7 +106,7 @@ typedef struct sl_musyx_adsr_info {
     hwSaveSample gave it, not a host pointer. */
 typedef struct sl_musyx_sample_info {
     uint32_t info;        /**< info */
-    void* addr;           /**< addr: the sample's ARAM address */
+    uint32_t addr;        /**< addr: the sample's ARAM address */
     void* extra_data;     /**< extraData: its SNDADPCMinfo, or DSPADPCMplusInfo for compression type 1 */
     uint32_t offset;      /**< offset: the sample to start at */
     uint32_t length;      /**< length: in samples */

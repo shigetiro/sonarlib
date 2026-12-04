@@ -711,6 +711,11 @@ change is listed with what callers have to do.
 
 ### Changed
 
+- The MusyX kit's ARAM addresses are the console's `u32`, as a decompilation declares them: `sl_musyx_sample_info`'s
+  `addr` (was `void*`), `hwGetStreamPlayBuffer`'s result and `hwSetVirtualSampleLoopBuffer`'s `addr` (were `uaddr`). A
+  port whose `SAMPLE_INFO` keeps a pointer there fails `layout_check.h`; it declares the field `u32`, as the console
+  does. `uaddr` stays for `hwSaveSample`, which takes the sample's host bytes.
+
 - `sonar/legacy/fp.h`'s single-precision arithmetic (`sl_fp_adds` to `sl_fp_nmsubs`) and double fused forms
   (`sl_fp_madd` to `sl_fp_nmsub`) are inline under GCC and Clang without fast-math or x87 math: the common case in a
   few instructions, and a NaN result, a denormal multiplier or a fused result on a single's rounding tie through the

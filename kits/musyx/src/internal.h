@@ -189,7 +189,7 @@ _Static_assert(offsetof(_PB, streamLoopCnt) == 93 * 2, "the loop count is the bl
 #define SL_MX_PB_RATIO_LO 0x54u
 
 typedef struct VSampleInfo {
-    void* loopBufferAddr;
+    u32 loopBufferAddr; /* the stream buffer's ARAM address */
     u32 loopBufferLength;
     u8 inLoopBuffer;
 } VSampleInfo;
@@ -516,8 +516,8 @@ void hwAddInput(u8 studio, SND_STUDIO_INPUT* in_desc);
 void hwRemoveInput(u8 studio, SND_STUDIO_INPUT* in_desc);
 /* void hwSetVolume(s32 v, u8 table, f32 vol, u32 pan, s32 span, f32 auxa, f32 auxb) */
 void hwSetVolume(s32 v, u8 table, f32 vol, u32 pan, s32 span, f32 auxa, f32 auxb);
-/* uaddr hwGetStreamPlayBuffer(u8 hwStreamHandle) */
-uaddr hwGetStreamPlayBuffer(u8 hwStreamHandle);
+/* u32 hwGetStreamPlayBuffer(u8 hwStreamHandle) */
+u32 hwGetStreamPlayBuffer(u8 hwStreamHandle);
 /* void hwInitSamplePlayback(s32 v, u16 smpID, SAMPLE_INFO* newsmp, u32 set_defadsr, s32 prio,
                              s32 callbackUserValue, u32 setSRC, u8 itdMode) */
 void hwInitSamplePlayback(s32 v, u16 smpID, SAMPLE_INFO* newsmp, u32 set_defadsr, s32 prio, s32 callbackUserValue,
@@ -566,8 +566,8 @@ u32 hwFrq2Pitch(u32 frq);
 s32 hwGetVirtualSampleID(s32 voice);
 /* s32 hwInit(u32* frq, s32 numVoices, s32 numStudios, u32 flags) */
 s32 hwInit(u32* frq, s32 numVoices, s32 numStudios, u32 flags);
-/* void hwSetVirtualSampleLoopBuffer(s32 voice, uaddr addr, u32 len) */
-void hwSetVirtualSampleLoopBuffer(s32 voice, uaddr addr, u32 len);
+/* void hwSetVirtualSampleLoopBuffer(s32 voice, u32 addr, u32 len) */
+void hwSetVirtualSampleLoopBuffer(s32 voice, u32 addr, u32 len);
 /* u16 hwGetSampleID(s32 voice) */
 u16 hwGetSampleID(s32 voice);
 /* u8 hwGetSampleType(s32 voice) */

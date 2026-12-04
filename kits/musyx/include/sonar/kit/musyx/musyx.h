@@ -56,9 +56,11 @@
    returns nothing, logged once), and the layer's upload callback, which no MusyX call sets. Bugs of the original
    layer the kit keeps are in docs/kits-and-formats.md, "MusyX".
 
-   MusyX's uaddr, which hwSaveSample, hwGetStreamPlayBuffer and the virtual sample loop buffer pass addresses in,
-   must be an integer a host pointer fits in: the port declares it as uintptr_t, as it declares the address type of
-   sonarlib's host64 rewrite pass. A port checks the rest of its declarations with sonar/kit/musyx/layout_check.h.
+   MusyX's uaddr, which hwSaveSample takes a sample's bytes in and gives its ARAM address back in, must be an
+   integer a host pointer fits in: the port declares it as uintptr_t, as it declares the address type of sonarlib's
+   host64 rewrite pass. The other ARAM addresses the layer and the rest of MusyX pass each other are the console's
+   u32: SAMPLE_INFO's addr, hwGetStreamPlayBuffer's result and hwSetVirtualSampleLoopBuffer's addr. A port checks the
+   rest of its declarations with sonar/kit/musyx/layout_check.h.
 
    A group's data, the project, sample directory and pool a game gives sndPushGroup, is the console's: its bytes
    in the console's order, its sample directory at the console's size of SynthSDirData. The rest of MusyX reads

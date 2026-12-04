@@ -194,8 +194,7 @@ void hwInitSamplePlayback(s32 v, u16 smpID, SAMPLE_INFO* newsmp, u32 set_defadsr
     /* MusyX starts a stream's voice with no sample (id 0xFFFF) at its stream buffer, which hwFlushStream filled
        from the game's buffer as it was: a 16-bit PCM stream's samples, its code's values, are in the host's order. */
     dspVoice[v].host_order = smpID == 0xFFFFu && newsmp->comp_type == 2 &&
-                             (sl_mx_flags & SL_MUSYX_STREAMS_CONSOLE_ORDER) == 0 &&
-                             sl_mx_aram_is_stream((u32)(uaddr)newsmp->addr);
+                             (sl_mx_flags & SL_MUSYX_STREAMS_CONSOLE_ORDER) == 0 && sl_mx_aram_is_stream(newsmp->addr);
     if (set_defadsr != 0) {
         dspVoice[v].adsr.mode = 0;
         dspVoice[v].adsr.data.linear.a_time = 0;
@@ -254,8 +253,8 @@ void hwSetADSR(s32 v, void* _adsr, u8 mode) {
     dspVoice[v].changed[0] |= 0x10u;
 }
 
-void hwSetVirtualSampleLoopBuffer(s32 voice, uaddr addr, u32 len) {
-    dspVoice[voice].vSampleInfo.loopBufferAddr = (void*)addr;
+void hwSetVirtualSampleLoopBuffer(s32 voice, u32 addr, u32 len) {
+    dspVoice[voice].vSampleInfo.loopBufferAddr = addr;
     dspVoice[voice].vSampleInfo.loopBufferLength = len;
 }
 
@@ -380,7 +379,7 @@ void hwRemoveInput(u8 studio, SND_STUDIO_INPUT* in_desc) { salRemoveStudioInput(
 
 u32 hwGetPos(s32 v) {
     const DSPvoice* dsp_vptr = &dspVoice[v];
-    const u32 addr = (u32)(uaddr)dsp_vptr->smp_info.addr;
+    const u32 addr = dsp_vptr->smp_info.addr;
     u32 pos = 0;
     u32 off;
     if (dsp_vptr->state != 2)
@@ -418,7 +417,7 @@ u8 hwInitStream(u32 size) { return aramAllocateStreamBuffer(size); }
 
 void hwExitStream(u8 id) { aramFreeStreamBuffer(id); }
 
-uaddr hwGetStreamPlayBuffer(u8 hwStreamHandle) { return aramGetStreamBufferAddress(hwStreamHandle, NULL); }
+u32 hwGetStreamPlayBuffer(u8 hwStreamHandle) { return aramGetStreamBufferAddress(hwStreamHandle, NULL); }
 
 void* hwTransAddr(void* samples) { return samples; }
 

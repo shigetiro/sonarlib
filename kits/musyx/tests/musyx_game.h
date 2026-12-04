@@ -34,7 +34,7 @@ void hwAddInput(uint8_t studio, sl_musyx_studio_input* in_desc);
 void hwRemoveInput(uint8_t studio, sl_musyx_studio_input* in_desc);
 uint8_t hwInitStream(uint32_t size);
 void hwExitStream(uint8_t id);
-uintptr_t hwGetStreamPlayBuffer(uint8_t hwStreamHandle);
+uint32_t hwGetStreamPlayBuffer(uint8_t hwStreamHandle);
 void hwFlushStream(uint8_t* base, uint32_t offset, uint32_t len, uint8_t hwStreamHandle, sl_musyx_transfer_fn callback,
                    uint32_t user);
 void sndSetHooks(sl_musyx_hooks* hooks);

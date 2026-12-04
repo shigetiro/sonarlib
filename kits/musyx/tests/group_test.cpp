@@ -513,7 +513,7 @@ struct Runtime {
             if (result && result->ref_cnt != 0xFFFF) {
                 const sl_musyx_sample_header& header = result->header;
                 info->info = header.info;
-                info->addr = reinterpret_cast<void*>(result->addr);
+                info->addr = static_cast<uint32_t>(result->addr);
                 info->offset = 0;
                 info->loop = header.loop_offset;
                 info->length = header.length & 0xFFFFFFu;
@@ -1096,7 +1096,7 @@ TEST_CASE("kit musyx group: pushed, popped and pushed again as MusyX's data modu
         CHECK_EQ(t[i].ref_cnt, 2);
     }
     REQUIRE(rt.get_sample(6, &info));
-    CHECK(info.addr == reinterpret_cast<void*>(t[1].addr));
+    CHECK_EQ(uintptr_t{info.addr}, t[1].addr);
     rt.pop();
     for (size_t i = 0; i < 3; ++i) {
         CHECK_EQ(t[i].ref_cnt, 1);

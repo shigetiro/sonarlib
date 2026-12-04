@@ -338,6 +338,9 @@ skipped, and the voice changes and ARAM transfers it refused.
 
 MusyX passes addresses in its `uaddr`, which must be an integer a host pointer fits in: the port declares it as
 `uintptr_t`, as it declares the host64 pass's address type ([The host64 pass](porting.md#the-host64-pass)).
+`hwSaveSample` takes a sample's bytes in it and gives the sample's ARAM address back. The ARAM addresses the layer and
+the rest of MusyX pass each other after that are the console's `u32`: `SAMPLE_INFO`'s `addr`, `hwGetStreamPlayBuffer`'s
+result and `hwSetVirtualSampleLoopBuffer`'s `addr`.
 `sonar/kit/musyx/layout_check.h` checks the rest of the port's MusyX declarations as the Dolphin SDK kit's does
 ([Checking the layouts](#checking-the-layouts)): one unit of the port includes it after the port's MusyX headers, with
 `SL_MUSYX_CHECK_NO_INTERFACE`, `SL_MUSYX_CHECK_NO_LAYER` or `SL_MUSYX_CHECK_NO_SYNTH` defined for a group of records

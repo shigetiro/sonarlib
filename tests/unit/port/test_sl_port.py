@@ -36,6 +36,7 @@ from slport import cwnames  # noqa: E402
 from slport import decomp as dc  # noqa: E402
 from slport import folders  # noqa: E402
 from slport import host64  # noqa: E402
+from slport import layout  # noqa: E402
 from slport.decomp import Error  # noqa: E402
 from slport import rewrite  # noqa: E402
 from slport.locate import locate  # noqa: E402
@@ -1671,6 +1672,20 @@ class Layout(unittest.TestCase):
         result = subprocess.run([cxx, "-o", program, main + ".o", source + ".o"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(subprocess.run([program], capture_output=True, text=True).stdout, "layout 1\n")
+
+    def test_record_named_in_any_unit_order(self):
+        # A C unit's facts name the record with its keyword, a C++ unit's without; whichever comes first, the record
+        # keeps the first unit's facts and the C++ name, so port.toml's entries match in any order of the units.
+        c = ("REC", "c:@S@Model@x.h:3", "struct Model", False, (), False, False, None, ("c",))
+        cxx = ("REC", "c:@S@Model@x.h:3", "Model", False, (), False, False, None, ("cxx",))
+        for facts in ((c, cxx), (cxx, c)):
+            records = {}
+            for fact in facts:
+                layout._keep_record(records, fact)
+            self.assertEqual(records["c:@S@Model@x.h:3"], facts[0][:2] + ("Model",) + facts[0][3:])
+        records = {}
+        layout._keep_record(records, c)
+        self.assertEqual(records["c:@S@Model@x.h:3"][2], "struct Model")
 
     def test_unknown_key_refused(self):
         ws = fixture_workspace(self, LAYOUT, LAYOUT_SPLITS, LAYOUT_TABLE)

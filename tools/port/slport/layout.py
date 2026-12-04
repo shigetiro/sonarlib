@@ -201,6 +201,21 @@ def _usr(key):
     return key.rsplit("@", 1)[0]
 
 
+def _keep_record(records, fact):
+    """Keeps a REC fact in records by its key: the first unit's, named as a C++ unit spells it where any unit does.
+    A C unit spells a tag with its keyword ("struct NJS_CNK_MODEL"), a C++ unit without, so the name a report and
+    port.toml's entries use must not depend on which unit's facts come first."""
+    found = records.get(fact[1])
+    if found is None:
+        records[fact[1]] = fact
+    elif _tagged(found[2]) and fact[2] and not _tagged(fact[2]):
+        records[fact[1]] = found[:2] + (fact[2],) + found[3:]
+
+
+def _tagged(name):
+    return name.startswith(("struct ", "union ", "enum ", "class "))
+
+
 def _data_entry(entry):
     """((file, function, what), type) of a [rewrite.layout] data entry, or None."""
     parts = entry.rsplit(" as ", 1)
@@ -2770,7 +2785,7 @@ def solve(facts, conf):
     named = set()
     for fact in facts:
         if fact[0] == "REC":
-            records.setdefault(fact[1], fact)
+            _keep_record(records, fact)
         elif fact[0] == "SITE":
             sites.setdefault((fact[1], fact[2], fact[3]), fact)
         elif fact[0] == "SIZE":

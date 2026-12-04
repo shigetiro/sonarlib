@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Arenas: guards, fill patterns, the state-dump directory, heap high-water marks and guard corruption, scale
-// factors and the console sizes a pool reads.
+// Arenas: guards, fill patterns, placement, the state-dump directory, heap high-water marks and guard corruption,
+// scale factors and the console sizes a pool reads.
 #include <sonar/mem.h>
 #include <sonar/dev/mem.h>
 
 #include "sl_test.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <thread>
@@ -106,6 +107,100 @@ TEST_CASE("an arena without guards or fill") {
     sl_mem_arena_desc empty{};
     CHECK_EQ(sl_mem_arena_create(&empty).id, 0u);
     CHECK_EQ(sl_mem_arena_create(nullptr).id, 0u);
+}
+
+TEST_CASE("a placed arena's first byte lies its offset past a multiple of its alignment") {
+    sl_mem_arena_desc desc{};
+    desc.size = 1024 * 1024 + 8;
+    desc.guard_size = 100;
+    desc.fill = 1;
+    desc.place_align = uint64_t{1} << 20;
+    desc.place_offset = 0x40;
+    const sl_mem_arena arena = sl_mem_arena_create(&desc);
+    REQUIRE(arena.id != 0);
+    sl_mem_arena_info info{};
+    REQUIRE(sl_mem_arena_get_info(arena, &info) == SL_OK);
+    auto* base = static_cast<unsigned char*>(info.base);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(base) % (uintptr_t{1} << 20), uintptr_t{0x40});
+    CHECK_EQ(info.size, desc.size);
+    CHECK(all_bytes(base, info.size, 0xCD));
+    CHECK(all_bytes(base - 128, 128, 0xFD));
+    CHECK(all_bytes(base + info.size, 128, 0xFD));
+    CHECK_EQ(sl_mem_arena_find(base + info.size - 1).id, arena.id);
+    CHECK_EQ(sl_mem_arena_check(arena), SL_OK);
+    base[info.size] = 0;
+    CHECK_EQ(sl_mem_arena_check(arena), SL_ERROR_IO);
+    base[info.size] = 0xFD;
+    sl_mem_arena_destroy(arena);
+    CHECK_EQ(sl_mem_arena_find(base).id, 0u);
+}
+
+TEST_CASE("on a 64-bit host an arena placed at 2^32 has the console's low 32 bits, two at once") {
+    if (sizeof(void*) < 8)
+        return; // a 32-bit host cannot reserve 2^32 bytes: the arena comes from the allocator (the fallback case)
+    sl_mem_arena_desc desc{};
+    desc.size = 64 * 1024 * 1024;
+    desc.guard_size = 64;
+    desc.place_align = uint64_t{1} << 32;
+    desc.place_offset = 0x80000000u;
+    for (int round = 0; round < 2; ++round) { // the second round places again where the first released
+        const sl_mem_arena first = sl_mem_arena_create(&desc);
+        const sl_mem_arena second = sl_mem_arena_create(&desc);
+        REQUIRE(first.id != 0);
+        REQUIRE(second.id != 0);
+        sl_mem_arena_info a{};
+        sl_mem_arena_info b{};
+        REQUIRE(sl_mem_arena_get_info(first, &a) == SL_OK);
+        REQUIRE(sl_mem_arena_get_info(second, &b) == SL_OK);
+        CHECK_EQ(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(a.base)), 0x80000000u);
+        CHECK_EQ(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(b.base)), 0x80000000u);
+        CHECK(a.base != b.base);
+        auto* base = static_cast<unsigned char*>(a.base);
+        std::memset(base, 0x5A, a.size); // every page committed
+        CHECK_EQ(base[a.size - 1], static_cast<unsigned char>(0x5A));
+        CHECK_EQ(sl_mem_arena_check(first), SL_OK);
+        CHECK_EQ(sl_mem_arena_find(base + a.size - 1).id, first.id);
+        sl_mem_arena_destroy(second);
+        sl_mem_arena_destroy(first);
+    }
+}
+
+TEST_CASE("an arena the host cannot place comes from the allocator, unplaced") {
+    sl_mem_arena_desc desc{};
+    desc.size = 4096;
+    desc.fill = 1;
+    desc.place_align = uint64_t{1} << 62; // more address space than any host gives
+    const sl_mem_arena arena = sl_mem_arena_create(&desc);
+    REQUIRE(arena.id != 0);
+    sl_mem_arena_info info{};
+    REQUIRE(sl_mem_arena_get_info(arena, &info) == SL_OK);
+    CHECK_EQ(reinterpret_cast<uintptr_t>(info.base) % 64, uintptr_t{0});
+    CHECK(all_bytes(static_cast<unsigned char*>(info.base), info.size, 0xCD));
+    CHECK_EQ(sl_mem_arena_check(arena), SL_OK);
+    sl_mem_arena_destroy(arena);
+}
+
+TEST_CASE("an arena's placement must be a power of two of at least 64 and an offset of 64s below it") {
+    sl_mem_arena_desc desc{};
+    desc.size = 4096;
+    const uint64_t bad[][2] = {
+        {3, 0}, {32, 0}, {96, 0}, {uint64_t{1} << 20, uint64_t{1} << 20}, {uint64_t{1} << 20, 0x20}};
+    for (const auto& [align, offset] : bad) {
+        desc.place_align = align;
+        desc.place_offset = offset;
+        CHECK_EQ(sl_mem_arena_create(&desc).id, 0u);
+    }
+    desc.place_align = 0; // no placement: the offset is not read
+    desc.place_offset = 0x20;
+    const sl_mem_arena unplaced = sl_mem_arena_create(&desc);
+    CHECK(unplaced.id != 0);
+    sl_mem_arena_destroy(unplaced);
+    // A caller built before the placement fields were appended passes a shorter struct: they read as 0.
+    desc.struct_size = static_cast<uint32_t>(offsetof(sl_mem_arena_desc, place_align));
+    desc.place_align = 3;
+    const sl_mem_arena old = sl_mem_arena_create(&desc);
+    CHECK(old.id != 0);
+    sl_mem_arena_destroy(old);
 }
 
 TEST_CASE("heaps keep high-water marks and their guards catch overruns") {

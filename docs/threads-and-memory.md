@@ -194,6 +194,11 @@ pattern that `sl_mem_arena_check` verifies, logging the first damaged byte and i
 fills the arena with a pattern at creation, and blocks freed through `sl_mem_arena_note_free`, so reads of memory
 nobody wrote stand out.
 
+`place_align` and `place_offset` put the arena's first byte at a host address that is `place_offset` past a multiple
+of `place_align`, so its low bits are the same on every run. The arena is then reserved from the host's address
+space and only its own pages are committed, so it costs no more memory. Where the host cannot reserve that much, as a
+32-bit host cannot for 2^32, the arena comes from the allocator, unplaced.
+
 A port's heap code registers each heap it carves with `sl_mem_heap_register`, reports its use with
 `sl_mem_heap_note_used`, and on failure logs what `sl_mem_heap_describe_failure` gives: the heap, its size, its
 high-water mark and the request.

@@ -1,18 +1,45 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Arenas and the heaps games carve from them: one block per arena from the allocator, guard bytes around the arena and
-// after each registered heap, heap high-water marks, and the directory state dumps read.
+// Arenas and the heaps games carve from them: one block per arena from the allocator, or placed in a reservation of the
+// host's address space, guard bytes around the arena and after each registered heap, heap high-water marks, and the
+// directory state dumps read.
 #include "mem/arena.hpp"
 
 #include <sonar/alloc.h>
+#include <sonar/base/config.h>
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/sized.h>
 #include <sonar/log.h>
 #include <sonar/mem.h>
 #include <sonar/dev/mem.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+
+#if defined(SL_PLATFORM_WINDOWS)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+#if defined(__SANITIZE_ADDRESS__)
+#define SL_ARENA_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SL_ARENA_ASAN 1
+#endif
+#endif
+#ifdef SL_ARENA_ASAN
+#include <sanitizer/asan_interface.h>
+#endif
 
 extern "C" {
 sl_mem_directory sl_mem_arena_directory = {SL_MEM_DIRECTORY_MAGIC, 1, 0, 0, {}};
@@ -31,6 +58,8 @@ struct Arena {
     bool live = false;
     unsigned char* block = nullptr;
     size_t block_size = 0;
+    unsigned char* reserved = nullptr; // a placed arena's reservation of address space, holding the block
+    size_t reserved_size = 0;
     unsigned char* base = nullptr;
     size_t size = 0;
     size_t guard = 0;
@@ -101,6 +130,81 @@ size_t round_up(size_t value, size_t multiple) {
                                              : (value + multiple - 1) / multiple * multiple;
 }
 
+// The host's page, the unit a reservation's pages are committed in.
+size_t page_size() {
+#if defined(SL_PLATFORM_WINDOWS)
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    return info.dwPageSize;
+#else
+    const long page = sysconf(_SC_PAGESIZE);
+    return page > 0 ? static_cast<size_t>(page) : 4096;
+#endif
+}
+
+// A placed block in its reservation, which release() gives back whole.
+struct Placed {
+    unsigned char* block = nullptr;
+    unsigned char* reserved = nullptr;
+    size_t reserved_size = 0;
+};
+
+void release(unsigned char* reserved, size_t reserved_size) {
+#if defined(SL_PLATFORM_WINDOWS)
+    (void)reserved_size;
+    VirtualFree(reserved, 0, MEM_RELEASE);
+#else
+    munmap(reserved, reserved_size);
+#endif
+}
+
+enum class Place { placed, too_narrow, refused };
+
+// Reserves address space for a block of block_size bytes whose byte `guard` lies `offset` past a multiple of `align`,
+// and commits the block's pages alone. On POSIX the reservation's pages outside the block's are given back at once;
+// Windows keeps them reserved, as it releases a reservation only whole. too_narrow when the host's addresses cannot
+// hold the reservation, refused when the host would not make it.
+Place place_block(size_t block_size, size_t guard, uint64_t align, uint64_t offset, Placed& out) {
+    const size_t page = page_size();
+    if (align > SIZE_MAX / 2 || block_size > SIZE_MAX / 2 - static_cast<size_t>(align) - 2 * page)
+        return Place::too_narrow;
+    const size_t reserve = round_up(block_size + static_cast<size_t>(align) + page, page);
+#if defined(SL_PLATFORM_WINDOWS)
+    auto* reserved = static_cast<unsigned char*>(VirtualAlloc(nullptr, reserve, MEM_RESERVE, PAGE_NOACCESS));
+    if (!reserved)
+        return Place::refused;
+#else
+    void* mapped = mmap(nullptr, reserve, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mapped == MAP_FAILED)
+        return Place::refused;
+    auto* reserved = static_cast<unsigned char*>(mapped);
+#endif
+    const uint64_t lowest = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(reserved) + guard);
+    unsigned char* block = reserved + ((offset - lowest) & (align - 1));
+    const uintptr_t first = reinterpret_cast<uintptr_t>(block) / page * page;
+    const uintptr_t end = (reinterpret_cast<uintptr_t>(block) + block_size + page - 1) / page * page;
+    auto* commit = reinterpret_cast<unsigned char*>(first);
+    const size_t committed = static_cast<size_t>(end - first);
+#if defined(SL_PLATFORM_WINDOWS)
+    if (!VirtualAlloc(commit, committed, MEM_COMMIT, PAGE_READWRITE)) {
+        release(reserved, reserve);
+        return Place::refused;
+    }
+    out = {block, reserved, reserve};
+#else
+    if (mprotect(commit, committed, PROT_READ | PROT_WRITE) != 0) {
+        release(reserved, reserve);
+        return Place::refused;
+    }
+    if (commit > reserved)
+        munmap(reserved, static_cast<size_t>(commit - reserved));
+    if (commit + committed < reserved + reserve)
+        munmap(commit + committed, static_cast<size_t>(reserved + reserve - (commit + committed)));
+    out = {block, commit, committed};
+#endif
+    return Place::placed;
+}
+
 // The first byte in [p, p + size) that is not the guard pattern, or nullptr.
 const unsigned char* damaged(const unsigned char* p, size_t size) {
     for (size_t i = 0; i < size; ++i)
@@ -140,8 +244,18 @@ extern "C" {
 
 sl_mem_arena sl_mem_arena_create(const sl_mem_arena_desc* desc) {
     sl_mem_arena_desc scratch;
-    if (!desc || !(desc = SL_SIZED_READ(sl_mem_arena_desc, desc, &scratch)) || !desc->size)
+    if (!desc || !(desc = SL_SIZED_READ_GROWN(sl_mem_arena_desc, place_align, desc, &scratch)) || !desc->size)
         return {};
+    const uint64_t align = desc->place_align;
+    const uint64_t offset = desc->place_offset;
+    if (align && (align < arena_align || (align & (align - 1)) || offset >= align || offset % arena_align)) {
+        SL_ERROR("os",
+                 "arena '%s': place_align 0x%llx is not a power of two of at least 64, or place_offset 0x%llx "
+                 "not a multiple of 64 below it",
+                 desc->name ? desc->name : "", static_cast<unsigned long long>(align),
+                 static_cast<unsigned long long>(offset));
+        return {};
+    }
     const size_t guard = desc->guard_size ? round_up(desc->guard_size, arena_align) : 0;
     const size_t size = desc->size;
     if (guard > (SIZE_MAX - size) / 2 - arena_align)
@@ -159,7 +273,16 @@ sl_mem_arena sl_mem_arena_create(const sl_mem_arena_desc* desc) {
         SL_ERROR("os", "no room for arena '%s': at most %d arenas", desc->name ? desc->name : "", SL_MEM_DIRECTORY_MAX);
         return {};
     }
-    auto* block = static_cast<unsigned char*>(sl_mem_alloc(block_size, arena_align));
+    Placed placed;
+    if (align) {
+        const Place place = place_block(block_size, guard, align, offset, placed);
+        if (place == Place::refused)
+            SL_WARN("os",
+                    "arena '%s': the host refused %zu bytes of address space to place it; it comes from the "
+                    "allocator, unplaced",
+                    desc->name ? desc->name : "", block_size + static_cast<size_t>(align));
+    }
+    auto* block = placed.block ? placed.block : static_cast<unsigned char*>(sl_mem_alloc(block_size, arena_align));
     if (!block) {
         SL_ERROR("os", "out of memory for arena '%s' of %zu bytes", desc->name ? desc->name : "", size);
         return {};
@@ -168,6 +291,8 @@ sl_mem_arena sl_mem_arena_create(const sl_mem_arena_desc* desc) {
     arena->live = true;
     arena->block = block;
     arena->block_size = block_size;
+    arena->reserved = placed.reserved;
+    arena->reserved_size = placed.reserved_size;
     arena->base = block + guard;
     arena->size = size;
     arena->guard = guard;
@@ -202,9 +327,17 @@ void sl_mem_arena_destroy(sl_mem_arena handle) {
         if (count < 64)
             break;
     }
-    sl_mem_free(arena->block, arena->block_size, arena_align);
+    if (arena->reserved) {
+#ifdef SL_ARENA_ASAN
+        ASAN_UNPOISON_MEMORY_REGION(arena->block, arena->block_size); // a kit's heap poisoned its cells
+#endif
+        release(arena->reserved, arena->reserved_size);
+    } else {
+        sl_mem_free(arena->block, arena->block_size, arena_align);
+    }
     arena->live = false;
-    arena->block = arena->base = nullptr;
+    arena->block = arena->base = arena->reserved = nullptr;
+    arena->reserved_size = 0;
     publish_directory();
 }
 

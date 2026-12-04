@@ -58,6 +58,14 @@ int sl_test_os_c(void) {
     sl_mem_console_size_done();
     failures += sl_mem_console_size(48, 2) == 48 ? 0 : 1;
     failures += sl_mem_console_size_overruns() == 0 ? 0 : 1;
+
+    sl_mem_arena_desc placed = {SL_SIZE(sl_mem_arena_desc), .size = 4096, .place_align = 1u << 20,
+                                .place_offset = 0x40};
+    sl_mem_arena arena = sl_mem_arena_create(&placed);
+    sl_mem_arena_info info = {SL_SIZE(sl_mem_arena_info)};
+    failures += arena.id && sl_mem_arena_get_info(arena, &info) == SL_OK ? 0 : 1;
+    failures += (uintptr_t)info.base % (1u << 20) == 0x40 ? 0 : 1;
+    sl_mem_arena_destroy(arena);
     sl_os_stop();
     return failures;
 }

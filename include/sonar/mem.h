@@ -4,7 +4,7 @@
    the Wii's MEM1 and MEM2, with the heaps carved from them, their guards and use, and a directory a state dump reads
    to find them. They need no sl_init. An arena's block comes from the allocator installed when it is made (sl_init's,
    or the system allocator outside it) and goes back to the one installed when it is destroyed, so an arena lives
-   within one of them. Any thread. */
+   within one of them; a placed arena's comes from the host's address space instead. Any thread. */
 #ifndef SONAR_MEM_H
 #define SONAR_MEM_H
 
@@ -43,6 +43,16 @@ typedef struct sl_mem_arena_desc {
         sl_mem_arena_note_free, so reads of memory nobody wrote show up. A debug option. */
     int32_t fill;
     const char* name; /**< copied, up to 31 bytes; NULL is an empty name */
+    /** Nonzero places the first usable byte at a host address that is `place_offset` past a multiple of
+        `place_align`, a power of two of at least 64, so the address's low bits are the same on every run and host:
+        an alignment of 2^32 makes a pointer into the arena, cast to 32 bits, a console's address. The arena is then
+        reserved from the host's address space, its size and guards plus `place_align` bytes, and only its own pages
+        are committed, so it uses no more memory; it does not come from the allocator. Where the host cannot reserve
+        that much address space, as a 32-bit host cannot for 2^32, the arena comes from the allocator as with 0,
+        with a warning when a 64-bit host refused the reservation. 0, the default, is the allocator's block. */
+    uint64_t place_align;
+    /** Where the first usable byte lies past a multiple of `place_align`: a multiple of 64 below it. */
+    uint64_t place_offset;
 } sl_mem_arena_desc;
 
 /** An arena's layout and use, filled by sl_mem_arena_get_info. */
@@ -56,10 +66,11 @@ typedef struct sl_mem_arena_info {
     const char* name;    /**< the arena's name, owned by the arena and valid until it is destroyed */
 } sl_mem_arena_info;
 
-/** The one large block the game's own heap code runs inside, allocated through sl_mem_alloc. Arenas are listed in
-    sl_mem_arena_directory (sonar/dev/mem.h), so a state dump finds them. Returns the zero handle when desc is NULL
-    or its size is 0, when the size with its guards does not fit in a size_t, when eight arenas, the directory's
-    room, already exist, or when the allocation fails. Any thread. */
+/** The one large block the game's own heap code runs inside, allocated through sl_mem_alloc unless it is placed.
+    Arenas are listed in sl_mem_arena_directory (sonar/dev/mem.h), so a state dump finds them. Returns the zero handle
+    when desc is NULL or its size is 0, when the size with its guards does not fit in a size_t, when a nonzero
+    place_align is not a power of two of at least 64 or place_offset is not a multiple of 64 below it, when eight
+    arenas, the directory's room, already exist, or when the allocation fails. Any thread. */
 SL_API sl_mem_arena sl_mem_arena_create(const sl_mem_arena_desc* desc);
 /** Frees the arena; its heaps go with it. A zero or stale handle does nothing. Any thread. */
 SL_API void sl_mem_arena_destroy(sl_mem_arena arena);

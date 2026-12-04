@@ -2576,9 +2576,11 @@ TEST_CASE("hidden classes") {
 
 TEST_CASE("what reflects: level water, and a glossy surface at any angle") {
     // While reflections are drawn, an opaque part of the world reflects where its maker gave it a shine, an
-    // environment map, or its paint is smooth, a floor or a wall alike, a texture made before reflections were wanted
-    // as one made after; busy paint does not. Only the floors have a plane to mirror, each emitted with a polished
-    // surface's f0; the walls read the screen, a step rougher.
+    // environment map, or its paint is smooth, a floor, a wall or a ceiling alike, a texture made before reflections
+    // were wanted as one made after; busy paint does not. One that stands, a wall or a ceiling over the eye, reflects
+    // at its paint's roughness, as one whose paint cannot be measured does, where a floor of that paint does not. Only
+    // the floors have a plane to mirror, each emitted with a polished surface's f0; the walls and the ceiling read the
+    // screen, a step rougher.
     Scene scene("classes_polished");
     const sl_texture t_early = make_paint(8, false);
     classes_want(classes_want_goldens | classes_want_reflections, true);
@@ -2586,15 +2588,29 @@ TEST_CASE("what reflects: level water, and a glossy surface at any angle") {
     const sl_mesh upright = make_mesh(square_desc(upright_square_vertices));
     const sl_material opaque = make_material(SL_BLEND_OPAQUE);
     const sl_material shiny = env_material();
-    const sl_texture t_smooth = make_paint(8, false), t_busy = make_paint(8, true);
+    const sl_texture t_smooth = make_paint(8, false), t_busy = make_paint(8, true),
+                     t_plain = make_texels(clear_texel, 1);
     const sl_texture_binding smooth_tex[1] = {binding(t_smooth)}, busy_tex[1] = {binding(t_busy)},
-                             early_tex[1] = {binding(t_early)};
+                             early_tex[1] = {binding(t_early)}, plain_tex[1] = {binding(t_plain)};
 
-    enum : uint32_t { d_smooth, d_busy, d_shiny, d_wall, d_early, d_busy_wall, d_shiny_wall, d_count };
+    enum : uint32_t {
+        d_smooth,
+        d_busy,
+        d_shiny,
+        d_wall,
+        d_early,
+        d_busy_wall,
+        d_shiny_wall,
+        d_plain_wall,
+        d_plain_floor,
+        d_ceiling,
+        d_count
+    };
     Recorder r;
     const sl_view w = r.view(world_view(0.0f));
-    const auto place = [&](uint32_t index, sl_mesh mesh, sl_material material, const sl_texture_binding* tex, float x) {
-        const sl_xform xf[1] = {r.place(xid(200 + index), x)};
+    const auto place = [&](uint32_t index, sl_mesh mesh, sl_material material, const sl_texture_binding* tex, float x,
+                           float y = 0.0f) {
+        const sl_xform xf[1] = {r.place(xid(200 + index), x, y)};
         sl_draw_desc d = draw_of(mesh, material, xf, 1);
         d.textures = tex;
         d.texture_count = 1;
@@ -2607,6 +2623,9 @@ TEST_CASE("what reflects: level water, and a glossy surface at any angle") {
     place(d_early, flat, opaque, early_tex, 50.0f);
     place(d_busy_wall, upright, opaque, busy_tex, 60.0f);
     place(d_shiny_wall, upright, shiny, busy_tex, 70.0f);
+    place(d_plain_wall, upright, opaque, plain_tex, 80.0f);
+    place(d_plain_floor, flat, opaque, plain_tex, 90.0f);
+    place(d_ceiling, flat, opaque, smooth_tex, 100.0f, 5.0f);
     r.submit();
 
     REQUIRE(r.f->classes.size() >= d_count);
@@ -2617,30 +2636,40 @@ TEST_CASE("what reflects: level water, and a glossy surface at any angle") {
     CHECK_CLASS(r.f, d_early, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | f_reflective);
     CHECK_CLASS(r.f, d_busy_wall, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives);
     CHECK_CLASS(r.f, d_shiny_wall, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | f_reflective);
+    CHECK_CLASS(r.f, d_plain_wall, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | f_reflective);
+    CHECK_CLASS(r.f, d_plain_floor, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives);
+    CHECK_CLASS(r.f, d_ceiling, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | f_reflective);
     CHECK_EQ(r.f->classes[d_smooth].plane, uint8_t{1});
     CHECK_EQ(r.f->classes[d_shiny].plane, uint8_t{1});
     CHECK_EQ(r.f->classes[d_early].plane, uint8_t{1});
     CHECK_EQ(r.f->classes[d_wall].plane, uint8_t{0});
     CHECK_EQ(r.f->classes[d_shiny_wall].plane, uint8_t{0});
+    CHECK_EQ(r.f->classes[d_plain_wall].plane, uint8_t{0});
+    CHECK_EQ(r.f->classes[d_ceiling].plane, uint8_t{0});
     // A wall is a step rougher than a floor of its paint, to the roughest.
     const auto rougher = [](uint8_t step) {
         return static_cast<uint8_t>(step + 1 < sonar::render::reflect_rough_steps ? step + 1 : step);
     };
     CHECK_EQ(r.f->classes[d_wall].rough, rougher(r.f->classes[d_smooth].rough));
+    CHECK_EQ(r.f->classes[d_ceiling].rough, rougher(r.f->classes[d_smooth].rough));
+    CHECK_EQ(r.f->classes[d_plain_wall].rough, uint8_t{3});
     CHECK_EQ(r.f->classes[d_shiny].rough, uint8_t{1});
     CHECK_EQ(r.f->classes[d_shiny_wall].rough, uint8_t{2});
     // Each at the strength its data gives, a dielectric's f0: the smoothest paint and a surface all environment map
-    // take all of it, a floor its polish, 1 less its roughness, of that, a wall all; busy paint none.
+    // take all of it, a floor its polish, 1 less its roughness, of that, a wall and a ceiling all; paint that cannot
+    // be measured, at 0.6, all of it on a wall; busy paint none.
     for (const uint32_t k : {d_smooth, d_shiny, d_early}) {
         CHECK_NEAR(r.f->classes[k].strength, 1.0f - sonar::render::reflect_roughness[r.f->classes[k].rough], 1e-6);
         CHECK_EQ(r.f->classes[k].f0, sonar::render::polished_f0);
     }
-    for (const uint32_t k : {d_wall, d_shiny_wall}) {
+    for (const uint32_t k : {d_wall, d_shiny_wall, d_plain_wall, d_ceiling}) {
         CHECK_NEAR(r.f->classes[k].strength, 1.0, 1e-6);
         CHECK_EQ(r.f->classes[k].f0, sonar::render::polished_f0);
     }
-    CHECK_EQ(r.f->classes[d_busy].strength, 0.0f);
-    CHECK_EQ(r.f->classes[d_busy].f0, 0.0f);
+    for (const uint32_t k : {d_busy, d_busy_wall, d_plain_floor}) {
+        CHECK_EQ(r.f->classes[k].strength, 0.0f);
+        CHECK_EQ(r.f->classes[k].f0, 0.0f);
+    }
     REQUIRE_EQ(r.f->reflectors.size(), size_t{3});
     CHECK_EQ(r.f->reflectors[0].draw, uint32_t{d_smooth});
     CHECK_EQ(r.f->reflectors[1].draw, uint32_t{d_shiny});

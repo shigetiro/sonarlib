@@ -1689,15 +1689,30 @@ void Classes::classify(Frame& f, Resources& r) {
         };
         const float* const shape_ras = shape.colored ? shape.color : nullptr;
 
+        // A floor: level, and seen from above, its plane under the eye. A flat level surface over the eye, a ceiling
+        // or an overhang's underside, stands for what it reflects, as a wall does; one not flat, ground with hills,
+        // stays a floor wherever the eye is.
+        bool underfoot = level;
+        if (level && flat) {
+            float at[3] = {shape.center[0], shape.center[1], shape.center[2]};
+            at[shape.axis] = shape.level;
+            const float height = xf ? xf->world.m[1][0] * at[0] + xf->world.m[1][1] * at[1] +
+                                          xf->world.m[1][2] * at[2] + xf->world.m[1][3]
+                                    : at[1];
+            underfoot = s.view_camera[size_t{v} * 3 + 1] >= height;
+        }
+
         // What reflects (17k.2, reflections.hpp), each at the gloss its own data gives, the share of Fresnel's it
         // takes: flat, level water, sharp at all of it; and an opaque part of the world, at any angle, a floor, a
-        // wall, a pillar or a machine's panel alike, by its maker's gloss where its maker gave it one, the share of
-        // what it shows that its environment maps and specular channels give (maker_gloss), else by how smooth its
-        // paint is (paint_gloss), polish rather than a mirror: a maker's gloss at the glossiest step, a paint at its
-        // own roughness (roughness_step), never as glossy as a shine its maker gave. Not one that reads a copy of the
-        // frame, which shows the game's own reflection or refraction there. Like water, only a mesh with a shape,
-        // which every retained mesh has from its kept data (Mesh::data), whenever it was made.
-        float maker = 0.0f, gloss = 0.0f;
+        // wall, a ceiling, a pillar or a machine's panel alike, by its maker's gloss where its maker gave it one, the
+        // share of what it shows that its environment maps and specular channels give (maker_gloss), else by its
+        // paint, polish rather than a mirror: a maker's gloss at the glossiest step, a paint at its own roughness
+        // (roughness_step), never as glossy as a shine its maker gave. A floor by how smooth its paint is
+        // (paint_gloss); one that stands, every surface pso-rewritten has not reviewed, at its paint's roughness
+        // (paint_roughness), 0.6 where it cannot be measured. Not one that reads a copy of the frame, which shows the
+        // game's own reflection or refraction there. Like water, only a mesh with a shape, which every retained mesh
+        // has from its kept data (Mesh::data), whenever it was made.
+        float maker = 0.0f, gloss = 0.0f, stood = 0.0f;
         uint8_t rough = 0;
         if (copied == 0 && cls == SL_DRAW_CLASS_WATER && flat && level) {
             gloss = 1.0f;
@@ -1709,11 +1724,14 @@ void Classes::classify(Frame& f, Resources& r) {
                 rough = 1;
             } else if (const Texture* paint =
                            d.textures && d.texture_count ? r.texture(d.textures[0].texture.id, f.serial) : nullptr) {
-                gloss = paint_gloss(paint->paint_detail);
-                rough = gloss > 0.0f ? roughness_step(paint->paint_detail) : uint8_t{0};
+                if (underfoot)
+                    gloss = paint_gloss(paint->paint_detail);
+                else
+                    stood = paint_roughness(paint->paint_detail);
+                rough = gloss > 0.0f || stood > 0.0f ? roughness_step(paint->paint_detail) : uint8_t{0};
             }
         }
-        if (gloss > 0.0f || maker > 0.0f)
+        if (gloss > 0.0f || maker > 0.0f || stood > 0.0f)
             flags |= SL_DRAW_REFLECTIVE;
         if (tracked ? !ever : !xf && !own)
             flags |= SL_DRAW_STATIC;
@@ -1755,26 +1773,31 @@ void Classes::classify(Frame& f, Resources& r) {
         out.cls = static_cast<uint8_t>(cls);
         out.reason = static_cast<uint8_t>(reason);
         out.rough = (flags & SL_DRAW_REFLECTIVE) ? rough : uint8_t{0};
-        // A plane to mirror, for a reflective draw that is flat and level, or flat and sharp, a mirror a rule file
-        // marks at any angle. Any other reflective draw, a glossy wall, a pillar or a draw with no shape that a rule
-        // file marks, reads the screen.
-        out.plane = (flags & SL_DRAW_REFLECTIVE) && flat && (level || out.rough == 0) ? 1 : 0;
+        // A plane to mirror, for a reflective draw that is a flat floor, or flat and sharp, a mirror a rule file marks
+        // at any angle. Any other reflective draw, a glossy wall, a ceiling, a pillar or a draw with no shape that a
+        // rule file marks, reads the screen.
+        out.plane = (flags & SL_DRAW_REFLECTIVE) && flat && (underfoot || out.rough == 0) ? 1 : 0;
         // A polished one with no plane a step rougher than a floor of its paint, to the roughest: a wall shows the
         // march as a trace, blurred and weaker, where a floor shows its mirror.
         if (!out.plane && out.rough != 0 && out.rough + 1 < reflect_rough_steps)
             ++out.rough;
         // Its Fresnel reflectance, water's or a dielectric's, and its strength: a draw a rule file marks reflective
-        // takes all of the share, as water does; a glossy one its paint's gloss, or the share that makes its maker's
-        // gloss what it reflects at a grazing angle, its most (grazing_share), at most all of it. A polished level one
-        // gives its polish, 1 less its roughness, of that, polish over paint rather than glass under the eye; one that
-        // stands, a wall, a pillar or a machine, all of it, as pso-rewritten's walls take theirs. One whose most is
-        // under what shows (visible_share) reflects nothing: it would cost the reflections' draws and show none.
+        // takes all of the share, as water does; a glossy floor its paint's gloss; one that stands the share that
+        // makes what it reflects at a grazing angle, its most (grazing_share), its paint's at its own roughness
+        // (grazing_at), and one its maker made glossy the share that makes it its maker's gloss, each at most all of
+        // it. A polished floor gives its polish, 1 less its roughness, of that, polish over paint rather than glass
+        // under the eye; one that stands, a wall, a ceiling, a pillar or a machine, all of it, as pso-rewritten's walls
+        // take theirs. One whose most is under what shows (visible_share) reflects nothing: it would cost the
+        // reflections' draws and show none; a standing one whose paint is rougher than about 0.79.
         if (flags & SL_DRAW_REFLECTIVE) {
             const bool marked = rule_index != UINT32_MAX && (s.rules.rules[rule_index].add & SL_DRAW_REFLECTIVE);
             out.f0 = cls == SL_DRAW_CLASS_WATER ? reflect_f0 : polished_f0;
-            const float polish = level && out.rough != 0 ? 1.0f - reflect_roughness[out.rough] : 1.0f;
+            const float polish = underfoot && out.rough != 0 ? 1.0f - reflect_roughness[out.rough] : 1.0f;
             const float most = grazing_share(out.f0, out.rough) * polish;
-            const float share = marked ? 1.0f : gloss > 0.0f ? gloss : std::min(1.0f, maker / most);
+            const float share = marked ? 1.0f
+                                : gloss > 0.0f
+                                    ? gloss
+                                    : std::min(1.0f, (stood > 0.0f ? grazing_at(out.f0, stood) : maker) / most);
             out.strength = share * polish;
             if (!marked && share * most < visible_share) {
                 flags &= ~uint32_t{SL_DRAW_REFLECTIVE};

@@ -302,7 +302,10 @@ float maker_gloss(const Material& material, const sl_draw_desc& d, const Texture
 }
 
 float grazing_share(float f0, uint8_t rough) {
-    const float r = reflect_roughness[rough < reflect_rough_steps ? rough : 0];
+    return grazing_at(f0, reflect_roughness[rough < reflect_rough_steps ? rough : 0]);
+}
+
+float grazing_at(float f0, float r) {
     // reflected()'s terms at a cosine of 0, where 2^(-9.28 n.v) is 1.
     const float x = 1.0f - r;
     const float a004 = std::min(x * x, 1.0f) * x + 0.0425f - 0.0275f * r;

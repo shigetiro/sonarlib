@@ -780,6 +780,7 @@ TEST_CASE("the levels a reflection makes") {
 TEST_CASE("a surface's own shine") {
     using sonar::render::detail_unmeasured;
     using sonar::render::env_textures;
+    using sonar::render::grazing_at;
     using sonar::render::grazing_share;
     using sonar::render::maker_gloss;
     using sonar::render::Material;
@@ -810,6 +811,14 @@ TEST_CASE("a surface's own shine") {
         CHECK(grazing_share(0.04f, r) > grazing_share(0.04f, static_cast<uint8_t>(r + 1)));
     CHECK(grazing_share(0.04f, reflect_rough_steps - 1) > visible_share);
     CHECK(grazing_share(0.02f, 1) < grazing_share(0.04f, 1));
+    // At any roughness, a step's at its own: the glossiest paint's 0.2, 0.6's 0.09; what is drawn only up to about
+    // 0.79, so a standing surface of paint rougher than that reflects nothing.
+    for (uint8_t r = 0; r < reflect_rough_steps; ++r)
+        CHECK(grazing_at(0.04f, sonar::render::reflect_roughness[r]) == grazing_share(0.04f, r));
+    CHECK_NEAR(grazing_at(0.04f, 0.45f), 0.1973, 1e-3);
+    CHECK_NEAR(grazing_at(0.04f, 0.6f), 0.0909, 1e-3);
+    CHECK(grazing_at(0.04f, 0.78f) > visible_share);
+    CHECK(grazing_at(0.04f, 0.8f) < visible_share);
 
     // A floor's paint, grey 96, and an environment map, grey 32, read at coordinates made from the normals and added:
     // a quarter of what it shows is the map's.

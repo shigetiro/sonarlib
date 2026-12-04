@@ -119,8 +119,9 @@ constexpr uint8_t polished_detail = 39;
 // never as glossy as a maker's shine (step 1) or pso-rewritten's polished class (0.08 to 0.3), whose floors read as
 // glass. Its step (reflect_roughness): the nearest of 0.45 and 0.6 to paint_roughness, 2 or 3.
 uint8_t roughness_step(uint8_t detail);
-// A paint's gloss, the share of Fresnel's at its step a surface of it takes: all of it at the glossiest paint's
-// roughness, 0.45, falling as its roughness rises to none at 0.75, polished_detail's; none unmeasured.
+// A paint's gloss, the share of Fresnel's at its step a floor of it takes: all of it at the glossiest paint's
+// roughness, 0.45, falling as its roughness rises to none at 0.75, polished_detail's; none unmeasured. A surface that
+// stands reflects at its paint's roughness itself (classes.cpp, grazing_at).
 float paint_gloss(uint8_t detail);
 
 // The textures a material's stages read at coordinates made from the normals, its environment maps: bit t for the
@@ -138,6 +139,8 @@ float maker_gloss(const Material& material, const sl_draw_desc& d, const Texture
 // `rough` (reflect_roughness), as material_lowering.cpp's reflected() takes it before a draw's strength: Karis's
 // analytic environment BRDF at a cosine of 0.
 float grazing_share(float f0, uint8_t rough);
+// The same at any roughness from 0 to 1.
+float grazing_at(float f0, float roughness);
 // A share of the reflection under this, at its most, is not drawn: under 8 of 255 steps against the most contrast.
 constexpr float visible_share = 1.0f / 32.0f;
 

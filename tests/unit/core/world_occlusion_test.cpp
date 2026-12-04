@@ -35,6 +35,11 @@ using sonar::render::XformRecord;
 constexpr uint32_t grid = 17; // the floor's vertices a side: 4 m by 4 m, a quarter of a meter apart, at y = 0
 constexpr float step = 0.25f;
 
+// A wait on the worker ends when its bake lands or a minute on: a gate on a loaded machine runs the worker, and the
+// pack's synced write, many times slower than the milliseconds they take alone.
+using Clock = std::chrono::steady_clock;
+Clock::time_point worker_deadline() { return Clock::now() + std::chrono::minutes(1); }
+
 // The floor's vertex at x, z.
 uint32_t floor_vertex(float x, float z) {
     return static_cast<uint32_t>((z + 2.0f) / step + 0.5f) * grid + static_cast<uint32_t>((x + 2.0f) / step + 0.5f);
@@ -202,7 +207,7 @@ TEST_CASE("a mover leaves the baked occlusion for good, and the floor fades over
     // worker baked it without the box; then it fades from that to open.
     float y = 0.0f;
     bool rebaked = false;
-    for (int i = 0; i < 2000 && !rebaked; ++i) {
+    for (const Clock::time_point end = worker_deadline(); !rebaked && Clock::now() < end;) {
         y += 0.5f;
         w.move_box(at(0.0f, y, 0.0f));
         w.submit(false);
@@ -249,7 +254,7 @@ namespace {
 // A run's submits, a couple of milliseconds apart, until the floor shows its values in full.
 void show_floor(World& w) {
     w.submit(false);
-    for (int i = 0; i < 4000 && (w.words[0] == 0 || w.fade() < 255u); ++i) {
+    for (const Clock::time_point end = worker_deadline(); (w.words[0] == 0 || w.fade() < 255u) && Clock::now() < end;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         w.submit(false);
     }

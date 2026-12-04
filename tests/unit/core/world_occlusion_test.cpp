@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The still world's baked ambient occlusion as the game thread keeps it (render/world_occlusion.hpp): a floor and a
 // box on it, the box moving away, after which the floor bakes again without it and fades over from what it showed,
-// and the box coming to rest elsewhere, where it occludes again once it has rested quiet_submits submits.
+// and the box coming to rest elsewhere, where it occludes again once it has rested quiet_submits submits; and the box
+// as a cut-out, which occludes where its alpha passes.
 #include "render/world_occlusion.hpp"
 
 #include "sl_test.hpp"
@@ -14,10 +15,13 @@
 
 namespace {
 
+using sonar::render::CutoutRecord;
 using sonar::render::DrawClass;
 using sonar::render::Frame;
 using sonar::render::Mesh;
+using sonar::render::OcclusionCut;
 using sonar::render::OcclusionDraw;
+using sonar::render::RayCover;
 using sonar::render::Resources;
 using sonar::render::WorldOcclusion;
 using sonar::render::XformRecord;
@@ -39,8 +43,8 @@ uint32_t floor_mesh(Resources& r) {
     std::vector<uint8_t> data;
     for (uint32_t j = 0; j < grid; ++j)
         for (uint32_t i = 0; i < grid; ++i) {
-            const float v[6] = {-2.0f + step * static_cast<float>(i), 0.0f, -2.0f + step * static_cast<float>(j),
-                                0.0f, 1.0f, 0.0f};
+            const float v[6] = {
+                -2.0f + step * static_cast<float>(i), 0.0f, -2.0f + step * static_cast<float>(j), 0.0f, 1.0f, 0.0f};
             put(data, v, sizeof v);
         }
     uint32_t count = 0;
@@ -104,6 +108,8 @@ struct World {
                               {sonar::render::occlusion_solid, 0}};
     uint32_t words[2] = {};
     WorldOcclusion occlusion;
+    WorldOcclusion::CutFn cut = nullptr;
+    void* cut_user = nullptr;
 
     World() {
         const uint32_t floor = floor_mesh(resources), box = box_mesh(resources);
@@ -148,7 +154,7 @@ struct World {
         frame.classes[1].flags &= ~SL_DRAW_STATIC; // a draw that moved is never still again (classes.cpp)
     }
     void submit(bool wait) {
-        occlusion.submit(frame, resources, draws, wait, [](void*, uint32_t) { return true; }, nullptr, words);
+        occlusion.submit(frame, resources, draws, wait, [](void*, uint32_t) { return true; }, cut, cut_user, words);
     }
     // The floor's word for vertex v, 0 where it reads none.
     uint32_t floor_word(uint32_t v) const {
@@ -233,4 +239,60 @@ TEST_CASE("a mover leaves the baked occlusion, fades over and joins again where 
     CHECK_EQ(w.floor_word(near_b) >> 16, 65535u); // faded from open
     CHECK_EQ(w.fade(), 255u);
     w.occlusion.stop();
+}
+
+namespace {
+
+// The box as a cut-out: its cover, and a 4 by 4 mask of one alpha that passes at 128 and over.
+struct Cutout {
+    RayCover cover;
+    uint32_t mask[4];
+};
+
+void cut_box(void* user, uint32_t draw, OcclusionCut& out) {
+    const Cutout& c = *static_cast<const Cutout*>(user);
+    REQUIRE_EQ(draw, 1u);
+    out.cover = c.cover;
+    CutoutRecord& r = out.record;
+    r = {};
+    r.mask = 0;
+    r.size = 4u | 4u << 16;
+    r.flags = 255u << 8;
+    r.matrix[0][0] = r.matrix[1][1] = 1.0f;
+    for (uint32_t a = 128; a < 256; ++a)
+        r.pass[a >> 5] |= 1u << (a & 31);
+    out.mask = c.mask;
+    out.mask_words = 4;
+}
+
+// The floor's openness beside the box at rest, baked at once, with the box drawn as the draw flags say.
+uint32_t beside_box(uint32_t box_flags, Cutout* cut) {
+    World w;
+    w.draws[1].flags = box_flags;
+    if (cut) {
+        w.cut = &cut_box;
+        w.cut_user = cut;
+    }
+    w.submit(true);
+    const uint32_t open = w.floor_word(floor_vertex(0.75f, 0.0f)) & 0xFFFFu;
+    w.occlusion.stop();
+    return open;
+}
+
+} // namespace
+
+TEST_CASE("a cut-out box occludes the floor where its alpha passes") {
+    const uint32_t solid = beside_box(sonar::render::occlusion_solid, nullptr);
+    CHECK(solid < 62000u);
+    // Alpha 255 everywhere: as the solid box. Alpha 0 everywhere, or a cover rays cannot follow: none.
+    Cutout whole{RayCover::cutout, {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu}};
+    Cutout clear{RayCover::cutout, {0u, 0u, 0u, 0u}};
+    Cutout unseen{RayCover::cutout_unseen, {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu}};
+    Cutout constant{RayCover::cutout_whole, {0u, 0u, 0u, 0u}};
+    CHECK_EQ(beside_box(sonar::render::occlusion_cut, &whole), solid);
+    CHECK_EQ(beside_box(sonar::render::occlusion_cut, &clear), 65535u);
+    CHECK_EQ(beside_box(sonar::render::occlusion_cut, &unseen), 65535u);
+    CHECK_EQ(beside_box(sonar::render::occlusion_cut, &constant), solid);
+    // Without a CutFn a cut-out stops no ray.
+    CHECK_EQ(beside_box(sonar::render::occlusion_cut, nullptr), 65535u);
 }

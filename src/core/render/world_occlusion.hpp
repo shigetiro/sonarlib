@@ -9,13 +9,16 @@
 // range, and found again by that key in the frames after: the vertices its range names, the lowest to the highest
 // (its span), and its triangles are copied from the mesh once, under a budget of elements a submit. A placement takes
 // part as a receiver, the sink's draws of it reading the occlusion (occlusion_receives), and as an occluder, its
-// triangles stopping rays (occlusion_solid, and DrawClass::occludes without DrawClass::layer); each part, once on,
-// stays on while it stays put. A placement whose transform moves from where it was first seen (its translation by
-// more than a tenth of a meter, or of a unit without one, or its other parts by more than a hundredth) leaves both, its
-// occlusion fading out, and the receivers near it bake again without it; once it rests (to a hundredth of that) for
-// quiet_submits submits, it is captured again where it rests and joins as before, a door or a platform that stopped
-// occluding again. A placement unseen for unseen_limit submits, or whose mesh is released, is dropped, and the
-// receivers near an occluder dropped bake again.
+// triangles stopping rays (occlusion_solid, and DrawClass::occludes without DrawClass::layer), or stopping them where
+// its alpha test passes (occlusion_cut, as its CutFn finds it at its capture: its texture's alpha at the hit's
+// coordinates times its vertices' and its constant, by the test rays shadow by, ray_cutouts.hpp); each part, once on,
+// stays on while it stays put. A cut-out's alpha is taken as at its capture: a texture matrix or a constant that
+// changes after it does not change what it stops. A placement whose transform moves from where it was first seen (its
+// translation by more than a tenth of a meter, or of a unit without one, or its other parts by more than a hundredth)
+// leaves both, its occlusion fading out, and the receivers near it bake again without it; once it rests (to a hundredth
+// of that) for quiet_submits submits, it is captured again where it rests and joins as before, a door or a platform
+// that stopped occluding again. A placement unseen for unseen_limit submits, or whose mesh is released, is dropped, and
+// the receivers near an occluder dropped bake again.
 //
 // Bakes. Once a placement has been added or a part turned on, and the placements seen have stayed the same for
 // quiet_submits submits, every one captured, the worker bakes: it turns each new placement's vertices into the world,
@@ -50,6 +53,8 @@
 #pragma once
 
 #include "render/frame.hpp"
+#include "render/ray_cutouts.hpp"
+#include "render/ray_place.hpp"
 #include "render/sink.hpp"
 
 #include "fs/path.hpp"
@@ -64,14 +69,26 @@
 
 namespace sonar::render {
 
-// A draw's part in the occlusion, as the sink finds it: it reads it (its pipeline can), and its triangles stop rays.
-constexpr uint32_t occlusion_receives = 1, occlusion_solid = 2;
+// A draw's part in the occlusion, as the sink finds it: it reads it (its pipeline can), its triangles stop rays, or
+// they stop them where its alpha test passes, as CutFn finds at its capture.
+constexpr uint32_t occlusion_receives = 1, occlusion_solid = 2, occlusion_cut = 4;
 
 // A draw, as the sink gives it to submit: its parts, and the vertex its vertex index counts from (the draw's base
 // vertex where the vertex index counts it, else 0).
 struct OcclusionDraw {
     uint32_t flags;
     uint32_t base;
+};
+
+// A cut-out draw's part as an occluder, as the sink finds it at its capture (WorldOcclusion::CutFn): its cover
+// (cutout_draw_cover): opaque or cutout_whole stop rays as a solid draw's, cutout by its record, any other none. For
+// cutout, its record (cutout_draw_record), whose mask is 0 with mask's words or hit_none without, and the places of
+// its mesh unused.
+struct OcclusionCut {
+    RayCover cover = RayCover::cutout_unseen;
+    CutoutRecord record{};
+    const uint32_t* mask = nullptr;
+    uint32_t mask_words = 0;
 };
 
 struct ContactUniforms;
@@ -96,6 +113,9 @@ class WorldOcclusion {
   public:
     // Whether the pipeline that reads the occlusion is made for a draw, so that its fade may rise.
     using ReadyFn = bool (*)(void* user, uint32_t draw);
+    // A cut-out draw's part as an occluder (occlusion_cut), asked once, at its capture; the words it points to are
+    // copied.
+    using CutFn = void (*)(void* user, uint32_t draw, OcclusionCut& out);
     // Hands the words, count of them, the version they are at and the clears before them.
     using ReadFn = void (*)(void* user, const uint32_t* words, uint32_t count, uint64_t version, uint64_t clears);
 
@@ -109,9 +129,10 @@ class WorldOcclusion {
     void configure(const char* directory, float meter);
     // Walks the frame's draws, adopts a bake done and starts one due, and writes each draw's word into words
     // (draw_count of them, draws as many). wait: a goldens run's, which captures without a budget, bakes on this
-    // thread as soon as anything changed and shows the result at once.
+    // thread as soon as anything changed and shows the result at once. user: ready's and cut's; cut null: a cut-out
+    // stops no ray.
     void submit(const Frame& frame, const Resources& resources, const OcclusionDraw* draws, bool wait, ReadyFn ready,
-                void* user, uint32_t* words);
+                CutFn cut, void* user, uint32_t* words);
     // Forgets every placement and region and waits for a bake running, keeping the disk's index; the words are word 0
     // alone.
     void clear();
@@ -138,6 +159,7 @@ class WorldOcclusion {
     static constexpr uint64_t directory_limit = uint64_t{32} << 20;
 
     struct Shape;
+    struct Mask;
     struct Placement;
     struct Job;
 
@@ -155,7 +177,11 @@ class WorldOcclusion {
     };
 
     uint32_t add(const Frame& frame, uint32_t draw, uint64_t key);
-    bool capture(const Frame& frame, const Resources& resources, uint32_t draw, Placement& p);
+    bool capture(const Frame& frame, const Resources& resources, uint32_t draw, Placement& p, bool holes, CutFn cut,
+                 void* user);
+    void capture_cut(const Mesh& mesh, uint32_t lowest, const OcclusionCut& cut, Shape& s);
+    Mask* keep_mask(const uint32_t* words, uint32_t count);
+    void drop_shape(Shape* s);
     void start_job(bool wait);
     void adopt();
     uint32_t allocate(uint32_t count);
@@ -168,6 +194,7 @@ class WorldOcclusion {
     Vector<Placement*> placements_;
     HashMap<uint64_t, uint32_t> index_; // key to placements_
     Vector<DrawCache> draw_cache_;      // by draw, the last submit's
+    HashMap<uint64_t, Mask*> masks_;    // the cut-outs' masks, by their hash, shared by their shapes
     // The words, the first open; the free ranges by first; and those freed once the frames drawn with them are done.
     Vector<uint32_t> words_;
     Vector<Range> free_;

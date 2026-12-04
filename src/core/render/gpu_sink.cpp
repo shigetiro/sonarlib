@@ -717,6 +717,9 @@ struct MaterialMirror {
     // Opaque, writing its color, and keeping every fragment, whatever its alpha: its draws' triangles stop the baked
     // occlusion's rays (occlusion_parts()).
     bool solid = false;
+    // Opaque, writing its color, and keeping fragments by an alpha test or cutoff rays follow: its draws' triangles
+    // stop the baked occlusion's rays where it keeps them (occlusion_parts(), occlusion_holes()).
+    bool holes = false;
 };
 
 // CombinerUniforms::inputs for a draw: what a mesh layout has, and what a material's generators and channels make
@@ -2265,7 +2268,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // once its classes are made: a retained rigid triangle mesh's, neither morphed nor the frame's own, of the world in
     // a view lights_view takes. It receives where its specialized combiner material lights a channel, or lights none
     // and covers what is behind it (covers()), a prelit color being darkened; it is solid where its material is
-    // (MaterialMirror::solid). WorldOcclusion takes only those still in the world (SL_DRAW_STATIC).
+    // (MaterialMirror::solid), or stops rays where its alpha test passes where it keeps fragments by one rays follow
+    // (MaterialMirror::holes). WorldOcclusion takes only those still in the world (SL_DRAW_STATIC).
     uint32_t occlusion_parts(const Frame& frame, uint32_t i, const MeshMirror& mesh,
                              const MaterialMirror& material) const {
         const sl_draw_desc& d = frame.draws[i].desc;
@@ -2278,7 +2282,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
             return 0;
         const bool receives = material.specialization != 0 && material.combiner && material.channel_count != 0 &&
                               (material.lit || covers(material));
-        return (receives ? occlusion_receives : 0u) | (material.solid ? occlusion_solid : 0u);
+        const uint32_t stops = material.solid ? occlusion_solid : material.holes ? occlusion_cut : 0u;
+        return (receives ? occlusion_receives : 0u) | stops;
     }
     // A draw's own pipeline in the mirror: unshadowed, without the added lights or the edges' moves, and without
     // coverage, as the mirror has one sample.
@@ -2625,8 +2630,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     struct OcclusionReady {
         const GpuSink* sink;
         const Frame* frame;
+        const Resources* resources;
     };
     static bool occlusion_ready(void* user, uint32_t draw);
+    // WorldOcclusion::CutFn, its user an OcclusionReady: a cut-out draw's cover and record as rays test it, by its
+    // mesh's attributes and its texture's mask kept (ray_masks_). Game thread, under change_lock_.
+    static void occlusion_holes(void* user, uint32_t draw, OcclusionCut& out);
     // The frame's transforms up, when it has a skinned draw or, with rays, the scene of rays skins one.
     void copy_transforms(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current,
                          bool rays = false);
@@ -3188,8 +3197,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool rays_refused_ = false;                    // use_shadows logged that rays draw as medium
     uint32_t rays_meshes_ = 0;                     // the meshes a scene holds: init's max_meshes
     uint32_t rays_textures_ = 0;                   // and textures: init's max_textures
-    // Game thread, on a device with ray queries: each live texture's alpha as cutout_mask made it at its creation, by
-    // handle index, which a scene of rays made then or later takes (RayScene::texture_mask).
+    // Game thread, on a device with ray queries or the native materials: each live texture's alpha as cutout_mask made
+    // it at its creation, by handle index, which a scene of rays made then or later takes (RayScene::texture_mask) and
+    // the baked occlusion's cut-outs read (occlusion_holes()).
     struct KeptMask {
         uint32_t id = 0; // its texture's handle while kept; 0: none
         uint32_t width = 0, height = 0;
@@ -4151,7 +4161,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     rays_capable_ = device_->caps().ray_queries;
     rays_meshes_ = max_meshes;
     rays_textures_ = max_textures;
-    if (rays_capable_ && !ray_masks_.resize(max_textures))
+    // Kept for the baked occlusion's cut-outs too, which the native materials draw.
+    if ((rays_capable_ || (device_->caps().shader_formats & gpu::shader_spirv)) && !ray_masks_.resize(max_textures))
         return SL_ERROR_OUT_OF_MEMORY;
     if (rays_wanted && !rays_capable_) {
         SL_WARN("render", "%s: the GPU sink runs without the scene's ray structures", rays_missing_reason());
@@ -4520,8 +4531,9 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
         const sl_combiner_desc& c = material.combiner;
         cutout_pass(material.has_combiner && c.alpha_test, c.alpha_comp, c.alpha_ref, c.alpha_op, material.alpha_cutoff,
                     pass);
-        m.solid = material.blend == SL_BLEND_OPAQUE && !(material.flags & SL_MATERIAL_NO_COLOR_WRITE) &&
-                  std::all_of(pass, pass + 8, [](uint32_t w) { return w == UINT32_MAX; });
+        const bool writes = material.blend == SL_BLEND_OPAQUE && !(material.flags & SL_MATERIAL_NO_COLOR_WRITE);
+        m.solid = writes && std::all_of(pass, pass + 8, [](uint32_t w) { return w == UINT32_MAX; });
+        m.holes = writes && !m.solid && m.rays.followed;
     }
     if (!material.has_combiner)
         return;
@@ -7783,10 +7795,10 @@ void GpuSink::classified(const Frame& frame, const Resources& resources) {
             if (!occlusion_logged_.exchange(true, std::memory_order_relaxed))
                 SL_WARN("render", "the baked ambient occlusion is not drawn: out of memory");
         } else {
-            OcclusionReady ready{this, &frame};
+            OcclusionReady ready{this, &frame, &resources};
             slot.clears = occlusion_.clears();
             occlusion_.submit(frame, resources, occlusion_draws_.data(), shader_wait_.load(std::memory_order_relaxed),
-                              &occlusion_ready, &ready, slot.words.data());
+                              &occlusion_ready, &occlusion_holes, &ready, slot.words.data());
             slot.on = std::any_of(slot.words.begin(), slot.words.begin() + frame.draw_count,
                                   [](uint32_t w) { return w != 0; });
         }
@@ -7817,6 +7829,47 @@ bool GpuSink::occlusion_ready(void* user, uint32_t draw) {
         if (!sink.find_pipeline(specialized_key(passes[p].key, own | own_occlusion)))
             return false;
     return true;
+}
+
+void GpuSink::occlusion_holes(void* user, uint32_t draw, OcclusionCut& out) {
+    const OcclusionReady& r = *static_cast<const OcclusionReady*>(user);
+    const GpuSink& sink = *r.sink;
+    const Frame& frame = *r.frame;
+    const sl_draw_desc& d = frame.draws[draw].desc;
+    const CutoutRecipe& recipe = sink.materials_[handle_index(d.material.id)].rays;
+    const Mesh* mesh = r.resources->mesh(d.mesh.id, frame.serial);
+    if (!mesh)
+        return;
+    const auto has = [mesh](sl_vertex_semantic s) {
+        return mesh_attribute(mesh->attributes, mesh->attribute_count, s) != nullptr;
+    };
+    const CutoutMeshFacts facts{has(SL_VERTEX_TEXCOORD), has(SL_VERTEX_COLOR), has(SL_VERTEX_COLOR1)};
+    // The mask of the texture its alpha takes, as rays keep it: none where its texture was not made, which the draw
+    // samples as white.
+    const uint32_t slot = cutout_slot(recipe, d, facts.uv);
+    const KeptMask* kept = nullptr;
+    if (slot != CutoutRecipe::none) {
+        const uint32_t id = d.textures[slot].texture.id, i = handle_index(id);
+        if (id && i < sink.ray_masks_.size() && sink.ray_masks_[i].id == id)
+            kept = &sink.ray_masks_[i];
+    }
+    out.cover = cutout_draw_cover(recipe, d, facts, kept ? &kept->mask : nullptr, true, false);
+    if (out.cover != RayCover::cutout)
+        return;
+    uint32_t ids[2];
+    cutout_generator_xforms(recipe, d, ids);
+    const float (*rows[2])[4] = {nullptr, nullptr};
+    for (uint32_t k = 0; k < 2; ++k)
+        if (ids[k] && ids[k] <= frame.xform_count)
+            rows[k] = frame.xforms[ids[k] - 1].world.m;
+    out.record = cutout_draw_record(recipe, d, slot, cutout_constant(recipe, d.combiner_params, d.color),
+                                    kept ? &kept->mask : nullptr, kept ? kept->width : 0u, kept ? kept->height : 0u,
+                                    rows[0], rows[1]);
+    if (kept && kept->mask.kind == CutoutMaskKind::mask && !kept->words.empty()) {
+        out.record.mask = 0;
+        out.mask = kept->words.data();
+        out.mask_words = static_cast<uint32_t>(kept->words.size());
+    }
 }
 
 // The frame's own meshes, mirrored at the places their data has in the slot's buffer, which grows to hold them.

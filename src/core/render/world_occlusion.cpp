@@ -3,6 +3,7 @@
 
 #include "fs/host_io.hpp"
 #include "render/classes.hpp"
+#include "render/hit_records.hpp"
 #include "render/lights.hpp"
 #include "render/occlusion_bake.hpp"
 #include "render/shadows.hpp"
@@ -176,6 +177,12 @@ struct WorldOcclusion::Shape {
     bool cull_front = false;
     Vector<uint8_t> vertices;   // the span's
     Vector<uint32_t> triangles; // three of the span's vertices each
+    // A cut-out's (occlusion_cut): its record, its mask (null: none) and its span's vertices' s, t and alpha (0 to
+    // 255), three floats each; or one that stops no ray.
+    bool cut = false, unseen = false;
+    CutoutRecord record{};
+    Mask* mask = nullptr;
+    Vector<float> cut_attributes;
     // Made by the bake.
     bool made = false, broken = false, mirrored = false, undecided = false;
     Vector<float> positions; // the span's, in the world
@@ -191,6 +198,12 @@ struct WorldOcclusion::Shape {
         vertices.reset();
     }
     void build();
+};
+
+struct WorldOcclusion::Mask {
+    uint64_t hash = 0;
+    uint32_t users = 0;
+    Vector<uint32_t> words;
 };
 
 struct WorldOcclusion::Placement {
@@ -327,6 +340,12 @@ void WorldOcclusion::Shape::build() {
     sl_hash_update(&h, sides.data(), sides.size());
     const uint8_t flags[2] = {mirrored ? uint8_t{1} : uint8_t{0}, cull_front ? uint8_t{1} : uint8_t{0}};
     sl_hash_update(&h, flags, sizeof flags);
+    if (cut) {
+        const uint64_t mask_hash = mask ? mask->hash : 0u;
+        sl_hash_update(&h, &record, sizeof record);
+        sl_hash_update(&h, &mask_hash, sizeof mask_hash);
+        sl_hash_update(&h, cut_attributes.data(), cut_attributes.size() * sizeof(float));
+    }
     content = sl_hash_digest(&h);
 }
 
@@ -573,11 +592,22 @@ void WorldOcclusion::Job::bake() {
     if (!missed.empty()) {
         Vector<float> triangles;
         size_t floats = 0;
+        bool any_cut = false;
         for (const Item& item : items)
-            if (item.occluder && !item.shape->broken)
+            if (item.occluder && !item.shape->broken) {
                 floats += item.shape->triangles.size() * 3;
+                any_cut = any_cut || item.shape->cut;
+            }
         OcclusionScene scene;
-        if (!triangles.reserve(floats)) {
+        // With cut-outs among them, each triangle's record or none and its vertices' attributes, and each cut-out's
+        // record, its mask's words once.
+        Vector<uint32_t> cuts;
+        Vector<float> attributes;
+        Vector<CutoutRecord> records;
+        Vector<uint32_t> words;
+        Vector<const Mask*> masks;
+        Vector<uint32_t> mask_at;
+        if (!triangles.reserve(floats) || (any_cut && (!cuts.reserve(floats / 9) || !attributes.resize(floats)))) {
             problem = "out of memory";
             return;
         }
@@ -585,15 +615,61 @@ void WorldOcclusion::Job::bake() {
             const Shape& s = *item.shape;
             if (!item.occluder || s.broken)
                 continue;
+            const uint32_t first = static_cast<uint32_t>(triangles.size() / 9);
             for (const uint32_t v : s.triangles)
                 for (int k = 0; k < 3; ++k)
                     (void)triangles.push_back(s.positions[size_t{v} * 3 + static_cast<size_t>(k)]);
+            if (!any_cut)
+                continue;
+            uint32_t record = occlusion_uncut;
+            if (s.cut) {
+                CutoutRecord r = s.record;
+                if (s.mask) {
+                    size_t m = 0;
+                    while (m < masks.size() && masks[m] != s.mask)
+                        ++m;
+                    if (m == masks.size()) {
+                        const size_t at = words.size();
+                        if (!masks.push_back(s.mask) || !mask_at.push_back(static_cast<uint32_t>(at)) ||
+                            !words.resize(at + s.mask->words.size())) {
+                            problem = "out of memory";
+                            return;
+                        }
+                        std::copy(s.mask->words.begin(), s.mask->words.end(), words.begin() + at);
+                    }
+                    r.mask = mask_at[m];
+                }
+                record = static_cast<uint32_t>(records.size());
+                if (!records.push_back(r)) {
+                    problem = "out of memory";
+                    return;
+                }
+            }
+            const uint32_t count = static_cast<uint32_t>(s.triangles.size() / 3);
+            for (uint32_t t = 0; t < count; ++t) {
+                (void)cuts.push_back(record);
+                if (record == occlusion_uncut)
+                    continue;
+                float* out = attributes.data() + (size_t{first} + t) * 9;
+                for (int k = 0; k < 3; ++k)
+                    std::copy_n(s.cut_attributes.data() + size_t{s.triangles[size_t{t} * 3 + k]} * 3, 3, out + k * 3);
+            }
         }
-        if (!scene.build(triangles.data(), static_cast<uint32_t>(triangles.size() / 9))) {
+        OcclusionCutouts cutouts;
+        cutouts.records = records.data();
+        cutouts.record_count = static_cast<uint32_t>(records.size());
+        cutouts.words = words.data();
+        cutouts.word_count = static_cast<uint32_t>(words.size());
+        cutouts.triangle_cutouts = cuts.data();
+        cutouts.triangle_attributes = attributes.data();
+        if (!scene.build(triangles.data(), static_cast<uint32_t>(triangles.size() / 9), any_cut ? &cutouts : nullptr)) {
             problem = "out of memory";
             return;
         }
         triangles.reset();
+        cuts.reset();
+        attributes.reset();
+        words.reset();
         scene_triangles = scene.triangle_count();
         Vector<uint8_t> sides;
         Vector<float> open;
@@ -646,9 +722,34 @@ void WorldOcclusion::read(ReadFn fn, void* user) const {
        clears_.load(std::memory_order_relaxed));
 }
 
+WorldOcclusion::Mask* WorldOcclusion::keep_mask(const uint32_t* words, uint32_t count) {
+    const uint64_t hash = mix(sl_hash_xxh3(words, size_t{count} * sizeof(uint32_t), hash_seed), count);
+    if (Mask** found = masks_.find(hash)) {
+        ++(*found)->users;
+        return *found;
+    }
+    Mask* m = mem_new<Mask>();
+    if (!m || !m->words.assign(words, count) || !masks_.insert(hash, m).inserted) {
+        mem_delete(m);
+        return nullptr;
+    }
+    m->hash = hash;
+    m->users = 1;
+    return m;
+}
+
+// Never while a bake runs, which reads the shapes and their masks.
+void WorldOcclusion::drop_shape(Shape* s) {
+    if (s && s->mask && --s->mask->users == 0) {
+        (void)masks_.erase(s->mask->hash);
+        mem_delete(s->mask);
+    }
+    mem_delete(s);
+}
+
 void WorldOcclusion::delete_shapes() {
     for (Placement* p : placements_) {
-        mem_delete(p->shape);
+        drop_shape(p->shape);
         mem_delete(p);
     }
     placements_.clear();
@@ -755,7 +856,40 @@ void WorldOcclusion::fade_out(Placement& p) {
     version_.fetch_add(1, std::memory_order_release);
 }
 
-bool WorldOcclusion::capture(const Frame& frame, const Resources& resources, uint32_t draw, Placement& p) {
+void WorldOcclusion::capture_cut(const Mesh& mesh, uint32_t lowest, const OcclusionCut& cut, Shape& s) {
+    if (cut.cover == RayCover::opaque || cut.cover == RayCover::cutout_whole)
+        return;
+    s.unseen = true;
+    const uint32_t span = static_cast<uint32_t>(s.vertices.size() / s.stride);
+    if (cut.cover != RayCover::cutout || !s.cut_attributes.resize(size_t{span} * 3))
+        return;
+    // Each vertex's first coordinates and color 0's alpha, white without, as the rays' words hold them.
+    const HitVertexFormat format = hit_vertex_format(mesh, false);
+    for (uint32_t v = 0; v < span; ++v) {
+        uint8_t bytes[hit_vertex_bytes];
+        hit_vertex(format, mesh.data.data() + size_t{lowest + v} * mesh.vertex_stride, bytes);
+        float* out = s.cut_attributes.data() + size_t{v} * 3;
+        uint32_t packed;
+        std::memcpy(out, bytes + 12, 8);
+        std::memcpy(&packed, bytes + 20, 4);
+        out[2] = static_cast<float>(packed >> 24);
+    }
+    s.record = cut.record;
+    s.record.mask = hit_none;
+    if (cut.record.mask != hit_none && cut.mask && cut.mask_words) {
+        s.mask = keep_mask(cut.mask, cut.mask_words);
+        if (!s.mask) {
+            s.cut_attributes.reset();
+            return;
+        }
+        s.record.mask = 0;
+    }
+    s.cut = true;
+    s.unseen = false;
+}
+
+bool WorldOcclusion::capture(const Frame& frame, const Resources& resources, uint32_t draw, Placement& p, bool holes,
+                             CutFn cut, void* user) {
     p.captured = true;
     p.broken = true;
     const sl_draw_desc& d = frame.draws[draw].desc;
@@ -823,6 +957,12 @@ bool WorldOcclusion::capture(const Frame& frame, const Resources& resources, uin
     s->normal_offset = normal ? normal->offset : 0u;
     s->normal_format = normal ? raw(normal->format) : 0u;
     s->cull_front = raw(material->cull) == SL_CULL_FRONT;
+    if (holes) {
+        OcclusionCut c;
+        if (cut)
+            cut(user, draw, c);
+        capture_cut(*mesh, lowest, c, *s);
+    }
     p.shape = s;
     p.lowest = lowest;
     p.span = span;
@@ -961,7 +1101,7 @@ void WorldOcclusion::evict(const Frame& frame, const Resources& resources) {
             last_change_ = submits_;
         }
         free_later({p->region, p->span});
-        mem_delete(p->shape);
+        drop_shape(p->shape);
         mem_delete(p);
         placements_.swap_remove(i);
         removed = true;
@@ -976,7 +1116,7 @@ void WorldOcclusion::evict(const Frame& frame, const Resources& resources) {
 }
 
 void WorldOcclusion::submit(const Frame& frame, const Resources& resources, const OcclusionDraw* draws, bool wait,
-                            ReadyFn ready, void* user, uint32_t* words) {
+                            ReadyFn ready, CutFn cut, void* user, uint32_t* words) {
     ++submits_;
     std::fill(words, words + frame.draw_count, 0u);
     if (words_.empty()) {
@@ -1023,7 +1163,7 @@ void WorldOcclusion::submit(const Frame& frame, const Resources& resources, cons
         }
         key = mix(mix(mix(key, d.mesh.id), d.range.first), d.range.count);
         // A placement is made of a draw never moved (SL_DRAW_STATIC); once made, it takes part while it stays put.
-        const bool occluder = (flags & occlusion_solid) && cls.occludes && !cls.layer;
+        bool occluder = (flags & (occlusion_solid | occlusion_cut)) && cls.occludes && !cls.layer;
         const bool receiver = (flags & occlusion_receives) != 0;
         uint32_t p = c.key == key ? c.placement : none;
         if (p == none) {
@@ -1045,7 +1185,7 @@ void WorldOcclusion::submit(const Frame& frame, const Resources& resources, cons
             }
             if (running_ || submits_ - pl.rest_since < quiet_submits)
                 continue;
-            mem_delete(pl.shape);
+            drop_shape(pl.shape);
             pl.shape = nullptr;
             pl.world = world;
             pl.captured = pl.broken = pl.moving = false;
@@ -1073,11 +1213,13 @@ void WorldOcclusion::submit(const Frame& frame, const Resources& resources, cons
                 continue;
             }
             captured_one = true;
-            (void)capture(frame, resources, i, pl);
+            (void)capture(frame, resources, i, pl, (flags & occlusion_cut) != 0, cut, user);
             budget -= std::min(budget, elements);
         }
         if (pl.broken)
             continue;
+        // A cut-out whose alpha its capture could not follow stops no ray, unless a solid draw shares its placement.
+        occluder = occluder && ((flags & occlusion_solid) || !pl.shape->unseen);
         if ((occluder && !pl.occluder) || (receiver && !pl.receiver)) {
             pl.occluder = pl.occluder || occluder;
             pl.receiver = pl.receiver || receiver;

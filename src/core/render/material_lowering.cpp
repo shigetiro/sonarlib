@@ -2535,7 +2535,8 @@ Value FragmentLowering::contact(const F3& eye, const F3& normal) {
         }
         n[k] = turned;
     }
-    const Value count = g_.extract(g_.uniform_load(0, g_.cu(contact_count_row)), 0);
+    // At most max_contacts, whatever the block holds.
+    const Value count = g_.min(g_.extract(g_.uniform_load(0, g_.cu(contact_count_row)), 0), g_.cu(max_contacts));
     // Each contact, in the space where its ellipsoid is the unit sphere: d the way to its center over its half
     // sides, the normal there n times them, so that the cosine is n.v / (|n h| |d|).
     const Value i = g_.loop_begin(count);

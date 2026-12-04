@@ -11218,10 +11218,11 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     device_->set_viewport(pass, vp);
     // A view of the world's receivers read the cascades' block, of no cascades where it is not the one fitted.
     // While reflections are on, the mirror's block follows (ReflectBlock), of no plane where none was drawn; while
-    // ambient occlusion is on, the contacts' after it (ContactBlock).
+    // ambient occlusion is on, the contacts' after it (ContactBlock). It follows the frame's occlusion, as its
+    // pipelines do (prepare_view()), not the live setting: a frame drawn as it turns off still reads the contacts.
     const bool shadowed = shadow_level_ && target == 0 && lights_view(view);
     const bool reflecting = reflections_ && target == 0 && lights_view(view);
-    const bool contacting = occlusion_on_.load(std::memory_order_relaxed) && target == 0 && lights_view(view);
+    const bool contacting = occlusion_slots_[current.slot].on && target == 0 && lights_view(view);
     const auto shadow_block = [&]() -> const void* {
         return shadow_.fitted != v            ? static_cast<const void*>(&shadow_.empty)
                : shadow_level_ == shadow_rays ? static_cast<const void*>(&shadow_.rays)

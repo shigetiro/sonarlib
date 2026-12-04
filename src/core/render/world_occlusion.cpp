@@ -5,6 +5,7 @@
 #include "render/classes.hpp"
 #include "render/lights.hpp"
 #include "render/occlusion_bake.hpp"
+#include "render/shadows.hpp"
 
 #include <sonar/base/byte_buffer.hpp>
 #include <sonar/base/memory.hpp>
@@ -89,6 +90,81 @@ bool read_normal(const uint8_t* p, uint32_t format, float (&n)[3]) {
 }
 
 } // namespace
+
+bool place_contacts(const Frame& current, const Frame* previous, float alpha, Vector<FrameContact>& out) {
+    out.clear();
+    const size_t before = previous ? previous->contacts.size() : 0;
+    if (!out.reserve(current.contacts.size() + before))
+        return false;
+    alpha = std::clamp(alpha, 0.0f, 1.0f);
+    // Both by owner (classes.cpp), walked together; those gone kept apart, after current's.
+    FrameContact gone[max_contacts];
+    uint32_t gone_count = 0;
+    const auto leave = [&](const FrameContact& was) {
+        if (was.owner != 0 && gone_count < max_contacts && was.fade * (1.0f - alpha) > 0.0f) {
+            gone[gone_count] = was;
+            gone[gone_count++].fade *= 1.0f - alpha;
+        }
+    };
+    size_t p = 0;
+    for (const FrameContact& c : current.contacts) {
+        for (; p < before && previous->contacts[p].owner < c.owner; ++p)
+            leave(previous->contacts[p]);
+        FrameContact placed = c;
+        if (c.owner != 0 && p < before && previous->contacts[p].owner == c.owner) {
+            const FrameContact& was = previous->contacts[p++];
+            float d2 = 0.0f, largest = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                d2 += (c.center[k] - was.center[k]) * (c.center[k] - was.center[k]);
+                largest = std::max(largest, std::max(c.half[k], was.half[k]));
+            }
+            if (d2 <= 16.0f * largest * largest) {
+                for (int k = 0; k < 3; ++k) {
+                    placed.center[k] = was.center[k] + (c.center[k] - was.center[k]) * alpha;
+                    placed.half[k] = was.half[k] + (c.half[k] - was.half[k]) * alpha;
+                }
+                placed.fade = was.fade + (c.fade - was.fade) * alpha;
+            }
+        } else if (c.owner != 0 && previous) {
+            placed.fade *= alpha;
+        }
+        if (placed.fade > 0.0f)
+            (void)out.push_back(placed);
+    }
+    for (; p < before; ++p)
+        leave(previous->contacts[p]);
+    for (uint32_t g = 0; g < gone_count && out.size() < max_contacts; ++g)
+        (void)out.push_back(gone[g]);
+    return true;
+}
+
+void contact_uniforms(const sl_mat34& view, const FrameContact* contacts, uint32_t count, ContactUniforms& out) {
+    std::memset(&out, 0, sizeof out);
+    Mat34 world;
+    if (!inverse_affine(Mat34(view), world))
+        return;
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 4; ++k) {
+            out.world[r][k] = world.m[r][k];
+            // A normal goes to eye space by the inverse transpose of the view's rotation, so back by its transpose.
+            out.normal[r][k] = k < 3 ? view.m[k][r] : 0.0f;
+        }
+    count = std::min(count, max_contacts);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const FrameContact& c = contacts[i];
+        if (!(std::min(c.half[0], std::min(c.half[1], c.half[2])) > 0.0f) || !(c.fade > 0.0f))
+            continue;
+        float (&rows)[3][4] = out.contacts[n++];
+        for (int k = 0; k < 3; ++k) {
+            rows[0][k] = c.center[k];
+            rows[1][k] = 1.0f / c.half[k];
+            rows[2][k] = c.half[k] * c.half[k];
+        }
+        rows[0][3] = contact_strength * std::min(c.fade, 1.0f);
+    }
+    out.count[0] = n;
+}
 
 struct WorldOcclusion::Shape {
     // Captured on the game thread.

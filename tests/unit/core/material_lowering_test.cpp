@@ -1949,10 +1949,10 @@ TEST_CASE("a vertex program with terms reads its vertex's entry by its vertex in
 
 TEST_CASE("an occluded vertex program reads its vertex's word by its vertex index at storage buffer 5") {
     // Beside the same variant without: six storage buffers, the last the words, as the sink binds them. Where a lit or
-    // darkened color is kept, the one load of a word by the vertex's index, and where the vertices light it the same
-    // fragment program; where none is (no channel, or none the combiner reads), the same operations, less constants
-    // left unread and a fragment lit at its pixels declaring its unread normal four wide. And it is refused where the
-    // sink never gives it.
+    // darkened color is kept, the one load of a word by the vertex's index, and a fragment program that takes the
+    // contacts near its points (world_occlusion.hpp); where none is (no channel, or none the combiner reads), the
+    // same operations, less constants left unread and a fragment lit at its pixels declaring its unread normal four
+    // wide. And it is refused where the sink never gives it.
     const auto operations = [](const ir::Program& program) {
         size_t count = 0;
         for (const ir::Instruction& in : program.instructions()) {
@@ -1995,12 +1995,9 @@ TEST_CASE("an occluded vertex program reads its vertex's word by its vertex inde
             CHECK(c.special.channel_count != 0);
             CHECK_EQ(indices, 1u);
             CHECK(bytes(x.vertex) != bytes(y.vertex));
-            if (c.variant.lighting == lighting_vertices) {
-                CHECK(bytes(x.fragment) == bytes(y.fragment));
-                ++lit;
-            } else {
-                at_pixels += bytes(x.fragment) != bytes(y.fragment) ? 1 : 0;
-            }
+            // The fragment takes the contacts near its points, by the shares the vertices pass where they light.
+            CHECK(bytes(x.fragment) != bytes(y.fragment));
+            ++(c.variant.lighting == lighting_vertices ? lit : at_pixels);
         }
         print_case(c, before);
         if (sonar::test::case_failures() != before) {

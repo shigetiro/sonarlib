@@ -158,8 +158,12 @@ struct ShaderVariant {
     // holds the vertex's openness, 0 to 1 in 65535ths, in its low half and the openness shown before it in its high
     // half, mixed by the fade in 255ths. The openness scales the ambient light of the channels that light their color,
     // and the colors of those that light nothing by occlusion_prelit_strength of it, before the added lights; where
-    // they are lit at each pixel the vertex passes it in location 14's w. Refused skinned, blended, a particle's, of
-    // points, a caster's or a mirrored one's.
+    // they are lit at each pixel the vertex passes it in location 14's w. The characters near the cameras darken it
+    // further at each pixel (shadows.hpp, ContactUniforms, after the reflects variant's block in fragment uniform
+    // slot 0): lit at each pixel, the openness times what they leave; where the vertices light the channels, they
+    // pass each channel's share of the ambient light in the w of locations 13 (the eye position) and 14 (the normal),
+    // and the fragment takes that share of what the contacts take from its colors. Refused skinned, blended, a
+    // particle's, of points, a caster's or a mirrored one's.
     bool occlusion;
 };
 enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added, lighting_vertices_added };

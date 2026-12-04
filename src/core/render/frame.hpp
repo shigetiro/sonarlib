@@ -247,6 +247,17 @@ struct FrameCaster {
     uint64_t owner; // its draws' owner (owner_prefix of their transform's id), the same while it lives; 0: none
 };
 
+constexpr uint32_t max_contacts = 8;
+
+// An owner's draws of characters that cast shadows, by the ellipsoid in the box around them in the world: what darkens
+// the still world's ambient light near it (world_occlusion.hpp, ContactUniforms), while ambient occlusion is on.
+struct FrameContact {
+    uint64_t owner;  // as FrameCaster::owner
+    float center[3]; // the box's center in the world
+    float half[3];   // its half sides along the world's axes, the ellipsoid's
+    float fade;      // 0 to 1: less for the last of the nearest max_contacts, where more are near (classes.cpp)
+};
+
 } // namespace sonar::render
 
 struct sl_frame {
@@ -374,6 +385,10 @@ struct sl_frame {
     // While the GPU sink draws shadows (sl_render_set_shadows), after the classes: the casting characters of the views
     // of the world, an owner's draws together, the first max_shadow_casters by owner; empty otherwise.
     sonar::Vector<sonar::render::FrameCaster> shadow_casters;
+    // While the GPU sink draws ambient occlusion (sl_render_set_ambient_occlusion), after the classes: the casting
+    // characters of the views of the world nearest a view's camera, an owner's draws together, at most max_contacts by
+    // owner; empty otherwise.
+    sonar::Vector<sonar::render::FrameContact> contacts;
     sonar::Vector<uint8_t> copy_ok; // per copy, from the sink: its texture and source passed the checks
     uint64_t hash = 0;
     uint32_t problems = 0;

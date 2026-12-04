@@ -71,6 +71,24 @@ struct OcclusionDraw {
     uint32_t base;
 };
 
+struct ContactUniforms;
+
+// Contacts (sl_frame::contacts): the characters near the cameras darken the ambient light of the still world's
+// receivers near them as a sphere's occlusion does, each by the ellipsoid in its box, so that no two presents differ
+// but by where the characters stand. At a point with normal n, a contact with center c and half sides h gives
+// occ = max(0, cos) / d^2 in its unit sphere's space, where d is the distance to c over h and cos the angle between n
+// and the way to c there, up to 1, faded out as d reaches 4; the ambient light keeps 1 - strength * occ of each.
+constexpr float contact_strength = 0.8f;
+
+// Places the current frame's contacts at a present, an owner's between its place in previous and in current by alpha
+// (sl_resolved_frame::alpha): one in current alone fades in by alpha, one in previous alone fades out, and one that
+// moved further than four times its largest half side between them is at its current place. Owner 0 is current's
+// alone. previous null: as current holds them. False when out of memory.
+bool place_contacts(const Frame& current, const Frame* previous, float alpha, Vector<FrameContact>& out);
+// The block of a view of the world (eye from world view) with count contacts, at most max_contacts of them. A view
+// whose eye from world cannot be inverted has count 0.
+void contact_uniforms(const sl_mat34& view, const FrameContact* contacts, uint32_t count, ContactUniforms& out);
+
 class WorldOcclusion {
   public:
     // Whether the pipeline that reads the occlusion is made for a draw, so that its fade may rise.

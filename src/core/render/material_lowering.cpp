@@ -1043,6 +1043,17 @@ bool reads_occlusion(const Specialization& special, const ShaderVariant& variant
     return variant.occlusion && special.channel_count != 0 && lit_per_pixel(special, variant);
 }
 
+// Whether a variant's fragment darkens the ambient light by the contacts near its points (ContactUniforms): an
+// occlusion variant's with a channel. Lit per pixel, its lighting takes them with the baked occlusion; where its
+// vertices light the channels, they pass each channel's share of its color parts that the ambient light gives
+// (shares_contacts), which the contacts take from at each pixel.
+bool reads_contacts(const Specialization& special, const ShaderVariant& variant) {
+    return variant.occlusion && special.channel_count != 0;
+}
+bool shares_contacts(const Specialization& special, const ShaderVariant& variant) {
+    return reads_contacts(special, variant) && !lit_per_pixel(special, variant);
+}
+
 // The share of a prelit color an openness leaves: occlusion_prelit_strength of its darkening.
 Value prelit_openness(Graph& g, Value open) {
     const Value one = g.cf(1.0f);
@@ -1149,6 +1160,11 @@ class ChannelLighting {
     // How far the added lights took channel 0's color past its clamp at 255 (1 in floats): the sum over the clamped
     // color, 1 or more, in each color part; none where they add to no channel 0.
     const F3* past_clamp() const { return has_past_ ? &past_ : nullptr; }
+    // From here on, each sum of channel j's color parts (sum) notes share(j): the share of them that the ambient light
+    // gives after the baked occlusion, 0 to 1, the part the contacts darken (shares_contacts); a channel that lights
+    // nothing, the share its occlusion takes from (occlusion_prelit_strength) of what its occlusion leaves.
+    void record_shares() { record_shares_ = true; }
+    Value share(uint32_t j) const { return shares_[j]; }
 
     // The point lit, in eye space, and its unit normal there.
     F3 eye_position{}, eye_normal{};
@@ -1235,7 +1251,8 @@ class ChannelLighting {
     Value specular_seen_{};
     bool has_specular_seen_ = false;
     Value visibility_{}, stand_in_{}, ambient_{}, open_{}, prelit_open_{};
-    bool added_on_ = false, scale_unlit_ = false, shadowed_ = false, occluded_ = false;
+    bool added_on_ = false, scale_unlit_ = false, shadowed_ = false, occluded_ = false, record_shares_ = false;
+    std::array<Value, 2> shares_{};
     F3 past_{};
     bool has_past_ = false;
     // start_rays': the rays' start in the world, with 0 for their least length; the rows that take an eye-space point
@@ -1452,6 +1469,12 @@ F4 ChannelLighting::sum(uint32_t j, uint32_t part, const F4& vtx) {
         for (uint32_t k = 0; occluded_ && part == 0 && k < 3; ++k) {
             l[k] = g_.mul(l[k], open_);
         }
+        const bool shares = record_shares_ && part == 0 && j < 2;
+        Value ambient{};
+        if (shares) {
+            ambient = g_.add(l[0], l[1]);
+            ambient = g_.add(ambient, l[2]);
+        }
         for (uint32_t i = 0; i < 8; ++i) {
             if (((c >> (8 + i)) & 1) == 0) {
                 continue;
@@ -1473,12 +1496,26 @@ F4 ChannelLighting::sum(uint32_t j, uint32_t part, const F4& vtx) {
                 l[k] = g_.sel(on, g_.add(l[k], g_.mul(color[k], k < 3 ? color_scale : scale)), l[k]);
             }
         }
+        if (shares) {
+            // The ambient light's share of the sum, which the lights may take below 0 where they face away.
+            Value total = g_.add(l[0], l[1]);
+            total = g_.add(total, l[2]);
+            const Value whole = g_.max(total, g_.cf(1.0f));
+            const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+            shares_[j] = g_.clamp(g_.div(ambient, whole), zero, one);
+        }
     } else if (occluded_ && part == 0) {
         // A channel that lights nothing: its colors darkened as a light short of white would.
         const Value occluded = g_.mul(white, prelit_open_);
         for (uint32_t k = 0; k < 3; ++k) {
             l[k] = occluded;
         }
+        if (record_shares_ && j < 2) {
+            const Value darkened = g_.mul(open_, g_.cf(occlusion_prelit_strength));
+            shares_[j] = g_.div(darkened, prelit_open_);
+        }
+    } else if (record_shares_ && part == 0 && j < 2) {
+        shares_[j] = g_.cf(0.0f);
     }
     return l;
 }
@@ -1606,6 +1643,12 @@ constexpr uint32_t reflect_eye_row = shadow_uniform_rows + offsetof(ReflectUnifo
                    reflect_trace_row = shadow_uniform_rows + offsetof(ReflectUniforms, trace) / 16,
                    reflect_uniform_rows = shadow_uniform_rows + sizeof(ReflectUniforms) / 16;
 static_assert(march_result_slot == reflect_texture_slot + 1);
+// A contacts variant's block, after ReflectUniforms (shadows.hpp, ContactUniforms).
+constexpr uint32_t contact_world_row = reflect_uniform_rows + offsetof(ContactUniforms, world) / 16,
+                   contact_normal_row = reflect_uniform_rows + offsetof(ContactUniforms, normal) / 16,
+                   contact_count_row = reflect_uniform_rows + offsetof(ContactUniforms, count) / 16,
+                   contact_first_row = reflect_uniform_rows + offsetof(ContactUniforms, contacts) / 16,
+                   contact_uniform_rows = reflect_uniform_rows + sizeof(ContactUniforms) / 16;
 
 // The cosine and sine of the turn of a receiver's disc at a pixel: an interleaved gradient noise of the pixel's
 // position, a fraction from -1/2 to 1/2 of a turn.
@@ -2071,6 +2114,26 @@ class FragmentLowering {
     // over the last 14 degrees toward a surface edge-on to the light and is not on one turned away, whose shade is
     // in its colors.
     void read_prelit(const F3& eye);
+    // The share of the ambient light the contacts near a point leave, 0 to 1 (ContactUniforms, world_occlusion.hpp):
+    // at its eye position, by its normal in eye space of any length, the product over the block's contacts of
+    // 1 - strength * occ * window. 1 exactly where the block has none.
+    Value contact(const F3& eye, const F3& normal);
+    // The normal the contacts take at a point: the face's where the mesh has none, made or its own (face_normal).
+    F3 contact_normal(const F3& eye, const F3& normal);
+    // Where the vertices light the channels (shares_contacts): what the contacts leave of channel j's color parts,
+    // 1 less its share (ChannelLighting::share) of what they take; and the color c, 0 to 1, with its color parts
+    // times that.
+    Value contact_share(Value contact, Value share) {
+        const Value one = g_.cf(1.0f);
+        const Value taken = g_.sub(one, contact);
+        return g_.sub(one, g_.mul(share, taken));
+    }
+    Value contacted(Value c, uint32_t j);
+    std::array<Value, 2> contact_left_{};
+    bool contact_shares_ = false;
+    // Where the vertices light the channels, the eye position the contacts read, which eye_from_clip gives.
+    F3 contact_eye_{};
+    bool has_contact_eye_ = false;
     // A lit receiver's visibility of the key light, 0 to 1, where its face turns from the light: as a prelit one's
     // (read_prelit), the shadow by 4 times the cosine of its face's unit normal (face_normal) to the light's
     // direction, held to 0 and 1, so that none is on a face turned away. The maps see the faces, which the light
@@ -2328,6 +2391,9 @@ F3 FragmentLowering::eye_from_clip(uint32_t first) {
     if (lighting_) {
         return lighting_->eye_position;
     }
+    if (has_contact_eye_) {
+        return contact_eye_;
+    }
     // Its record has no eye rows: its eye position from its clip x, y and w, which location 13 holds
     // (MeshVertex::run), by the block's eye rows.
     const Value clip = g_.varying(13, of(f32, 3), Interpolation::smooth);
@@ -2358,8 +2424,25 @@ void FragmentLowering::read_row() {
                                   g_.div(g_.extract(depth, 0), g_.extract(depth, 1)), g_.extract(frag, 3)});
     }
     const bool prelit = prelit_receiver(special_, variant_);
+    // Where the vertices light the channels, the contacts' share of each (shares_contacts): the eye position and the
+    // first channel's share at location 13, the normal and the second's at 14.
+    const bool shares = shares_contacts(special_, variant_);
     if (!reads_eye_point(special_, variant_)) {
         base_ = g_.mul(g_.varying(row_location, of(u32), Interpolation::flat), g_.cu(4));
+        if (shares) {
+            const Value p = g_.varying(13, of(f32, 4), Interpolation::smooth);
+            const Value n = g_.varying(14, of(f32, 4), Interpolation::smooth);
+            F3 normal{};
+            for (uint32_t k = 0; k < 3; ++k) {
+                contact_eye_[k] = g_.extract(p, k);
+                normal[k] = g_.extract(n, k);
+            }
+            has_contact_eye_ = true;
+            const Value left = contact(contact_eye_, contact_normal(contact_eye_, normal));
+            contact_left_[0] = contact_share(left, g_.extract(p, 3));
+            contact_left_[1] = contact_share(left, g_.extract(n, 3));
+            contact_shares_ = true;
+        }
         if (prelit) {
             read_prelit(eye_from_clip(shadow_eye_row));
         }
@@ -2370,20 +2453,29 @@ void FragmentLowering::read_row() {
     base_ = g_.mul(g_.extract(rows, 0), g_.cu(4));
     lighting_.emplace(g_, special_);
     lighting_->load(g_.mul(g_.extract(rows, 1), g_.cu(4)));
-    const Value p = g_.varying(13, of(f32, 3), Interpolation::smooth);
+    const Value p = g_.varying(13, of(f32, shares ? 4 : 3), Interpolation::smooth);
     const bool occluded = reads_occlusion(special_, variant_);
-    const Value n = g_.varying(14, of(f32, occluded ? 4 : 3), Interpolation::smooth);
+    const Value n = g_.varying(14, of(f32, occluded || shares ? 4 : 3), Interpolation::smooth);
     for (uint32_t k = 0; k < 3; ++k) {
         lighting_->eye_position[k] = g_.extract(p, k);
         lighting_->eye_normal[k] = g_.extract(n, k);
     }
     lighting_->normalize_nonzero(lighting_->eye_normal);
-    if (occluded) {
-        const Value open = g_.extract(n, 3);
-        lighting_->occlude(open, prelit_openness(g_, open));
-    }
     if (variant_.made_normals) {
         lighting_->face_eye();
+    }
+    if (occluded || shares) {
+        // The baked occlusion's openness, times what the contacts leave.
+        const F3 normal = contact_normal(lighting_->eye_position, lighting_->eye_normal);
+        const Value left = contact(lighting_->eye_position, normal);
+        if (occluded) {
+            const Value open = g_.mul(g_.extract(n, 3), left);
+            lighting_->occlude(open, prelit_openness(g_, open));
+        } else {
+            contact_left_[0] = contact_share(left, g_.extract(p, 3));
+            contact_left_[1] = contact_share(left, g_.extract(n, 3));
+            contact_shares_ = true;
+        }
     }
     if (added) {
         // Its normal, or its face's where it has none (lit_by_face); GX's lights keep its own.
@@ -2405,8 +2497,87 @@ void FragmentLowering::read_row() {
     }
 }
 
+Value FragmentLowering::contacted(Value c, uint32_t j) {
+    if (!contact_shares_) {
+        return c;
+    }
+    std::array<Value, 4> parts{};
+    for (uint32_t k = 0; k < 4; ++k) {
+        const Value part = g_.extract(c, k);
+        parts[k] = k < 3 ? g_.mul(part, contact_left_[j]) : part;
+    }
+    return g_.construct(parts);
+}
+
+F3 FragmentLowering::contact_normal(const F3& eye, const F3& normal) {
+    const bool none = !variant_.made_normals && (variant_.vertex_inputs & 0x400) == 0;
+    return none ? face_normal(g_, eye) : normal;
+}
+
+Value FragmentLowering::contact(const F3& eye, const F3& normal) {
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const auto row = [this](Value r) { return g_.cast(g_.uniform_load(0, r), f32); };
+    // The point and its normal in the world.
+    F3 p{}, n{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value m = row(g_.cu(contact_world_row + k));
+        Value at = g_.mul(g_.extract(m, 0), eye[0]);
+        for (uint32_t c = 1; c < 3; ++c) {
+            const Value term = g_.mul(g_.extract(m, c), eye[c]);
+            at = g_.add(at, term);
+        }
+        p[k] = g_.add(at, g_.extract(m, 3));
+        const Value r = row(g_.cu(contact_normal_row + k));
+        Value turned = g_.mul(g_.extract(r, 0), normal[0]);
+        for (uint32_t c = 1; c < 3; ++c) {
+            const Value term = g_.mul(g_.extract(r, c), normal[c]);
+            turned = g_.add(turned, term);
+        }
+        n[k] = turned;
+    }
+    const Value count = g_.extract(g_.uniform_load(0, g_.cu(contact_count_row)), 0);
+    // Each contact, in the space where its ellipsoid is the unit sphere: d the way to its center over its half
+    // sides, the normal there n times them, so that the cosine is n.v / (|n h| |d|).
+    const Value i = g_.loop_begin(count);
+    const Value left = g_.loop_carry(one);
+    const Value first = g_.cu(contact_first_row);
+    const Value at = g_.add(first, g_.mul(i, g_.cu(3)));
+    const Value center = row(at);
+    const Value inverse = row(g_.add(at, g_.cu(1)));
+    const Value squared = row(g_.add(at, g_.cu(2)));
+    F3 v{}, d{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        v[k] = g_.sub(g_.extract(center, k), p[k]);
+        d[k] = g_.mul(v[k], g_.extract(inverse, k));
+    }
+    Value dd = g_.mul(d[0], d[0]);
+    Value nv = g_.mul(n[0], v[0]);
+    const Value n0 = g_.mul(n[0], n[0]);
+    Value nn = g_.mul(n0, g_.extract(squared, 0));
+    for (uint32_t k = 1; k < 3; ++k) {
+        const Value d2 = g_.mul(d[k], d[k]);
+        dd = g_.add(dd, d2);
+        const Value nvk = g_.mul(n[k], v[k]);
+        nv = g_.add(nv, nvk);
+        const Value n2 = g_.mul(n[k], n[k]);
+        const Value nnk = g_.mul(n2, g_.extract(squared, k));
+        nn = g_.add(nn, nnk);
+    }
+    const Value lengths = g_.mul(dd, nn);
+    const Value cosine = g_.mul(nv, g_.rsqrt(g_.max(lengths, g_.cf(1e-12f))));
+    const Value facing = g_.max(cosine, zero);
+    const Value occ = g_.clamp(g_.div(facing, g_.max(dd, g_.cf(1e-4f))), zero, one);
+    const Value window = g_.clamp(g_.sub(one, g_.mul(dd, g_.cf(1.0f / 16.0f))), zero, one);
+    const Value strong = g_.mul(g_.extract(center, 3), occ);
+    const Value taken = g_.mul(strong, window);
+    g_.loop_next(left, g_.mul(left, g_.sub(one, taken)));
+    g_.loop_end();
+    return left;
+}
+
 Value FragmentLowering::pixel_channel(uint32_t j, uint32_t location) {
-    const Value c = g_.clamp(g_.varying(location, of(f32, 4), Interpolation::smooth), g_.cf(0.0f), g_.cf(1.0f));
+    const Value clamped = g_.clamp(g_.varying(location, of(f32, 4), Interpolation::smooth), g_.cf(0.0f), g_.cf(1.0f));
+    const Value c = contacted(clamped, j);
     F4 vtx{};
     for (uint32_t k = 0; k < 4; ++k) {
         vtx[k] = floats_ ? g_.extract(c, k) : g_.round_even(g_.mul(g_.extract(c, k), g_.cf(255.0f)));
@@ -2698,7 +2869,16 @@ void FragmentLowering::run() {
             return pixel_channel(bit - 1, location);
         }
         const Value c = g_.varying(location, of(f32, 4), Interpolation::smooth);
-        return g_.to(g_.round_even(g_.mul(g_.clamp(c, g_.cf(0.0f), g_.cf(1.0f)), g_.cf(255.0f))), i32);
+        if (!contact_shares_) {
+            // As it was before the contacts, so that each compiler makes the same module as before.
+            return g_.to(g_.round_even(g_.mul(g_.clamp(c, g_.cf(0.0f), g_.cf(1.0f)), g_.cf(255.0f))), i32);
+        }
+        const Value zero = g_.cf(0.0f);
+        const Value one = g_.cf(1.0f);
+        const Value clamped = g_.clamp(c, zero, one);
+        const Value lit = contacted(clamped, bit - 1);
+        const Value scale = g_.cf(255.0f);
+        return g_.to(g_.round_even(g_.mul(lit, scale)), i32);
     };
     const Value color0 = rasterized(1, 0), color1 = rasterized(2, 2);
 
@@ -3232,7 +3412,7 @@ void FragmentLowering::run_floats() {
         if (lighting_) {
             return pixel_channel(bit - 1, location);
         }
-        return saturate(g_.varying(location, f4, Interpolation::smooth));
+        return contacted(saturate(g_.varying(location, f4, Interpolation::smooth)), bit - 1);
     };
     const Value color0 = rasterized(1, 0), color1 = rasterized(2, 2);
 
@@ -3794,6 +3974,11 @@ void MeshVertex::run() {
         open = g_.add(shown, faded);
         lighting_.occlude(open, prelit_openness(g_, open));
     }
+    // Where it lights the channels and the fragment takes the contacts, the ambient light's share of each.
+    const bool shares = shares_contacts(special_, variant_);
+    if (shares) {
+        lighting_.record_shares();
+    }
     F4 input_color = components(g_.attribute(1, of(f32, 4)), 4);
     F4 input_color1 = components(g_.attribute(3, of(f32, 4)), 4);
     if (blended && variant_.blended_color) {
@@ -3979,14 +4164,26 @@ void MeshVertex::run() {
         out(10, current);
         out(11, previous);
     }
+    // The channels' shares of the ambient light (ChannelLighting::share), in the w of the point and the normal.
+    const auto share = [&](uint32_t j) { return j < channel_count ? lighting_.share(j) : zero; };
+    if (shares) {
+        const F4 eye_share{eye_position[0], eye_position[1], eye_position[2], share(0)};
+        const F4 normal_share{eye_normal_unnormalized[0], eye_normal_unnormalized[1], eye_normal_unnormalized[2],
+                              share(1)};
+        out(13, eye_share);
+        out(14, normal_share);
+    }
     if (per_pixel || kept) {
-        out(13, eye_position);
-        if (reads_occlusion(special_, variant_)) {
+        if (shares) {
+            // Written above.
+        } else if (reads_occlusion(special_, variant_)) {
             // The openness in the normal's w, for the fragment's lighting.
+            out(13, eye_position);
             const F4 normal_open{eye_normal_unnormalized[0], eye_normal_unnormalized[1], eye_normal_unnormalized[2],
                                  open};
             out(14, normal_open);
         } else {
+            out(13, eye_position);
             out(14, eye_normal_unnormalized);
         }
         // The row of fragment blocks, the light block's for the fragment's channels, and with added lights the view's
@@ -3998,8 +4195,9 @@ void MeshVertex::run() {
         fragment_row_ = g_.construct(std::span<const Value>(rows.data(), row_count));
         out(row_location, std::span<const Value>(rows.data(), row_count));
     } else {
-        // A prelit receiver's fragment program makes its eye position from these (ShadowUniforms::eye).
-        if (prelit_receiver(special_, variant_) || variant_.reflects != reflects_none) {
+        // A prelit receiver's fragment program makes its eye position from these (ShadowUniforms::eye), where the
+        // contacts' share does not give it.
+        if (!shares && (prelit_receiver(special_, variant_) || variant_.reflects != reflects_none)) {
             out(13, clip_xyw);
         }
         fragment_row_ = g_.extract(table, 1);
@@ -4483,10 +4681,12 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     // and a prelit one read them.
     const bool receiver = variant.shadows != 0 && !variant.caster && !variant.particles;
     // A reflects variant's block follows the receiver's, whether or not it receives: the sink pushes both.
-    const uint32_t fragment_rows = variant.reflects != reflects_none ? reflect_uniform_rows
-                                   : receiver                        ? shadow_uniform_rows
-                                   : variant.blocker                 ? sizeof(BlockerRow) / 16
-                                                                     : 0;
+    // A contacts variant's follows the reflects variant's: the sink pushes all three for it.
+    const uint32_t fragment_rows = reads_contacts(special, variant)    ? contact_uniform_rows
+                                   : variant.reflects != reflects_none ? reflect_uniform_rows
+                                   : receiver                          ? shadow_uniform_rows
+                                   : variant.blocker                   ? sizeof(BlockerRow) / 16
+                                                                       : 0;
     // At SL_SHADOWS_RAYS no maps, but the scene of rays.
     const bool rays = ray_receiver(variant);
     // The records, and the added lights' buffer for a variant that adds them (lights.hpp); a ray receiver's declares

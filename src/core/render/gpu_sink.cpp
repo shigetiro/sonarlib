@@ -2968,6 +2968,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         ReflectUniforms reflect;
     };
     static_assert(sizeof(ReflectBlock) == sizeof(ShadowUniforms) + sizeof(ReflectUniforms));
+    // A view of the world's fragment block while ambient occlusion is on: the reflections' (ReflectBlock), as
+    // draw_view() pushes it or the shadows' alone, then the contacts' (ContactUniforms) placed at the present.
+    struct ContactBlock {
+        ReflectBlock base;
+        ContactUniforms contacts;
+    };
+    static_assert(sizeof(ContactBlock) == sizeof(ReflectBlock) + sizeof(ContactUniforms));
     // A view of the world's fragment block while reflections are on (ReflectBlock): the shadows' as draw_view() pushes
     // them, and the mirror's of the present's plane, or of none where no mirror was drawn.
     void reflect_block(const sl_view_desc& view, uint32_t v, const Mapping& map, ReflectBlock& out) const;
@@ -3581,6 +3588,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     Vector<OcclusionDraw> occlusion_draws_;
     std::atomic<bool> occlusion_on_{false};
     std::atomic<bool> occlusion_logged_{false};
+    Vector<FrameContact> contacts_placed_; // the present's contacts (place_contacts), while ambient occlusion is on
     // The transforms of the frame presented last, six rows each, the transform's and then its normal matrix's, and
     // with motion vectors the last present's in previous, three rows each: copied at each present whose frame has a
     // skinned draw. Main thread.
@@ -3941,6 +3949,7 @@ GpuSink::~GpuSink() {
     classes_want(classes_want_reflections, false);
     classes_want(classes_want_reflections_chosen, false);
     classes_want(classes_want_effects, false);
+    classes_want(classes_want_contacts, false);
     // The writer finishes a write it runs, so the list written at the end is the last.
     list_writer_.stop();
     jobs_.stop();
@@ -5382,6 +5391,7 @@ void GpuSink::set_effects(const Effects& effects) {
     const std::lock_guard<std::mutex> drawing(draw_mutex_);
     effects_ = effects;
     classes_want(classes_want_effects, effects.bloom != SL_BLOOM_OFF || effects.occlusion);
+    classes_want(classes_want_contacts, effects.occlusion);
     occlusion_on_.store(effects.occlusion, std::memory_order_relaxed);
     // The device defers each release until the GPU is done with it.
     if (!effects.on() && effects_chain_)
@@ -9644,6 +9654,9 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         if (shown != UINT64_MAX)
             mirror_.shown_ns = shown;
     }
+    if (!occlusion_on_.load(std::memory_order_relaxed) ||
+        !place_contacts(current, previous, frame.alpha, contacts_placed_))
+        contacts_placed_.clear();
     // The draws rays see, for the build in the command buffer that draws it.
     take_rays();
     rays_placed_ =
@@ -9799,6 +9812,8 @@ void GpuSink::draw_unpresented(const sl_resolved_frame& frame, const Frame& curr
         merge_lights(added_.placed);
     if (reflections_ && !place_reflectors(frame, current, nullptr, nullptr, mirror_.placed))
         mirror_.placed.clear();
+    if (!occlusion_on_.load(std::memory_order_relaxed) || !place_contacts(current, nullptr, 1.0f, contacts_placed_))
+        contacts_placed_.clear();
     draw_main(finished ? device_->acquire_command_buffer() : nullptr, frame, current, views, false);
     layer_frame_ = layer_frame;
     layer_current_ = layer_current;
@@ -11215,18 +11230,31 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     }
     device_->set_viewport(pass, vp);
     // A view of the world's receivers read the cascades' block, of no cascades where it is not the one fitted.
-    // While reflections are on, the mirror's block follows (ReflectBlock), of no plane where none was drawn.
+    // While reflections are on, the mirror's block follows (ReflectBlock), of no plane where none was drawn; while
+    // ambient occlusion is on, the contacts' after it (ContactBlock).
     const bool shadowed = shadow_level_ && target == 0 && lights_view(view);
     const bool reflecting = reflections_ && target == 0 && lights_view(view);
-    if (reflecting) {
+    const bool contacting = occlusion_on_.load(std::memory_order_relaxed) && target == 0 && lights_view(view);
+    const auto shadow_block = [&]() -> const void* {
+        return shadow_.fitted != v            ? static_cast<const void*>(&shadow_.empty)
+               : shadow_level_ == shadow_rays ? static_cast<const void*>(&shadow_.rays)
+                                              : &shadow_.uniforms;
+    };
+    if (contacting) {
+        ContactBlock block{};
+        if (reflecting)
+            reflect_block(view, v, main_pass_.map, block.base);
+        else if (shadowed)
+            std::memcpy(&block.base.shadows, shadow_block(), sizeof(ShadowUniforms));
+        contact_uniforms(view.camera.view, contacts_placed_.data(), static_cast<uint32_t>(contacts_placed_.size()),
+                         block.contacts);
+        device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &block, sizeof block);
+    } else if (reflecting) {
         ReflectBlock block;
         reflect_block(view, v, main_pass_.map, block);
         device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &block, sizeof block);
     } else if (shadowed) {
-        const void* block = shadow_.fitted != v            ? static_cast<const void*>(&shadow_.empty)
-                            : shadow_level_ == shadow_rays ? static_cast<const void*>(&shadow_.rays)
-                                                           : &shadow_.uniforms;
-        device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, block, sizeof(ShadowUniforms));
+        device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, shadow_block(), sizeof(ShadowUniforms));
     }
     // Ray receivers query the scene of rays, bound once a pass: the top level the build recorded or the last one.
     if (shadowed && rays_traced()) {

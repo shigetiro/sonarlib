@@ -1113,10 +1113,14 @@ class ChannelLighting {
     // is, to the bit, where none reaches.
     Value add_specular(Value color, bool floats);
     // The key light's visibility at the point, 0 to 1: a light whose distance row has 1 in its fourth component is the
-    // key, and its share of the color parts is scaled by it; and the ambient light's scale there, which the sky's
-    // shadow takes from (ShadowUniforms::info).
-    void shadow(Value visibility, Value ambient) {
+    // key, and its share of the color parts is scaled by it; stand_in, the scale of a light with 2 there, a far light
+    // that stands in for the key on a draw none of whose lights is the key's, as a game that lights each of its
+    // characters by a light of its own gives them (shadows.hpp, far_light): of its light, the share the key would give
+    // where the maps shadow it, the cosine of the point's normal to the key; and the ambient light's scale there, which
+    // the sky's shadow takes from (ShadowUniforms::info).
+    void shadow(Value visibility, Value stand_in, Value ambient) {
         visibility_ = visibility;
+        stand_in_ = stand_in;
         ambient_ = ambient;
         shadowed_ = true;
     }
@@ -1208,7 +1212,7 @@ class ChannelLighting {
     F3 specular_fixed_{}, specular_moving_{};
     Value specular_seen_{};
     bool has_specular_seen_ = false;
-    Value visibility_{}, ambient_{};
+    Value visibility_{}, stand_in_{}, ambient_{};
     bool added_on_ = false, scale_unlit_ = false, shadowed_ = false;
     F3 past_{};
     bool has_past_ = false;
@@ -1430,11 +1434,15 @@ F4 ChannelLighting::sum(uint32_t j, uint32_t part, const F4& vtx) {
             const Value on = g_.ne(g_.band(w, g_.cu(1u << (8 + i))), g_.cu(0));
             const F4 color = light(i * 5 + 2);
             const Value scale = light_scale(i, c);
-            // The key light's share of the color, where the maps shadow it; its alpha and the others' as they are.
+            // The key light's share of the color, where the maps shadow it, and a stand-in's (shadow()); its alpha
+            // and the others' as they are.
             Value color_scale = scale;
             if (shadowed_ && part == 0) {
-                const Value key = g_.gt(light(i * 5 + 4)[3], g_.cf(0.5f));
-                color_scale = g_.mul(scale, g_.sel(key, visibility_, g_.cf(1.0f)));
+                const Value mark = light(i * 5 + 4)[3];
+                const Value key = g_.gt(mark, g_.cf(0.5f));
+                const Value stands = g_.gt(mark, g_.cf(1.5f));
+                const Value seen = g_.sel(stands, stand_in_, visibility_);
+                color_scale = g_.mul(scale, g_.sel(key, seen, g_.cf(1.0f)));
             }
             for (uint32_t k = 0; k < 4; ++k) {
                 l[k] = g_.sel(on, g_.add(l[k], g_.mul(color[k], k < 3 ? color_scale : scale)), l[k]);
@@ -2039,6 +2047,10 @@ class FragmentLowering {
     // face does not: a box's sides by normals smoothed across its corners, a wall's by its slope's. Where both face the
     // light, the shadow is the maps'.
     Value facing_visibility(Value visibility);
+    // The scale of a far light that stands in for the key (ChannelLighting::shadow), from the key's visibility as
+    // facing_visibility gives it: 1 less the shadow times the cosine of the point's unit normal, by which GX lights it,
+    // to the key's direction, held to 0 and 1.
+    Value stand_in(Value seen);
     // A color of 0 to 255, or 0 to 1 in floats, times a prelit receiver's share.
     Value prelit(Value color);
     // The TEV's color scaled by how far the added lights took channel 0 past its clamp (ChannelLighting::past_clamp),
@@ -2237,6 +2249,21 @@ Value FragmentLowering::facing_visibility(Value visibility) {
     return g_.sub(one, g_.mul(facing, shadowed));
 }
 
+Value FragmentLowering::stand_in(Value seen) {
+    // One builder call a statement, as in read_prelit.
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const Value key = g_.cast(g_.uniform_load(0, g_.cu(shadow_key_row)), f32);
+    Value cosine = zero;
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value toward = g_.extract(key, k);
+        const Value term = g_.mul(lighting_->eye_normal[k], toward);
+        cosine = k == 0 ? term : g_.add(cosine, term);
+    }
+    const Value share = g_.clamp(cosine, zero, one);
+    const Value shadowed = g_.sub(one, seen);
+    return g_.sub(one, g_.mul(share, shadowed));
+}
+
 Value FragmentLowering::prelit(Value color) {
     if (!has_prelit_) {
         return color;
@@ -2334,7 +2361,8 @@ void FragmentLowering::read_row() {
         // The sky's share of the ambient light, where its shadow falls; 0 under a key light.
         const Value sky = g_.extract(g_.cast(g_.uniform_load(0, g_.cu(shadow_info_row)), f32), 1);
         const Value ambient = g_.sub(g_.cf(1.0f), g_.mul(sky, g_.sub(g_.cf(1.0f), visibility)));
-        lighting_->shadow(facing_visibility(visibility), ambient);
+        const Value seen = facing_visibility(visibility);
+        lighting_->shadow(seen, stand_in(seen), ambient);
     }
 }
 

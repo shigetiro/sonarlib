@@ -138,12 +138,6 @@ namespace {
 
 V3 position(const KeyCandidate& l) { return {l.position[0], l.position[1], l.position[2]}; }
 
-// A light at the reach, its luminance above 0: a candidate where it also rises enough.
-bool far_light(const KeyCandidate& l, const KeyReach& reach) {
-    const V3 d = position(l) - V3{reach.camera[0], reach.camera[1], reach.camera[2]};
-    return color_luminance(l.color) > 0.0 && dot(d, d) >= reach.reach * reach.reach;
-}
-
 bool rises(const KeyCandidate& l, const KeyReach& reach) {
     const V3 d = position(l) - V3{reach.camera[0], reach.camera[1], reach.camera[2]};
     return d.y >= min_key_rise * length(d);
@@ -220,6 +214,11 @@ uint32_t KeyLight::choose(const KeyCandidate* lights, uint32_t count, const KeyR
     const uint32_t key = kept != UINT32_MAX && !(best_lum > 1.25 * kept_lum) ? kept : best;
     identity_ = key == UINT32_MAX ? 0 : lights[key].identity;
     return key;
+}
+
+bool far_light(const KeyCandidate& l, const KeyReach& reach) {
+    const V3 d = position(l) - V3{reach.camera[0], reach.camera[1], reach.camera[2]};
+    return color_luminance(l.color) > 0.0 && dot(d, d) >= reach.reach * reach.reach;
 }
 
 bool same_key(const KeyCandidate& light, const KeyCandidate& key, const KeyReach& reach) {

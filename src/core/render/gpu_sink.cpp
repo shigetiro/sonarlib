@@ -3734,14 +3734,15 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t size = 0, cascades = 0;
         KeyLight key;
         Vector<KeyCandidate> candidates; // the frame's lights, by id - 1
-        Vector<uint8_t> marks;           // the frame's lights, by id - 1: 1 for the key and the key given again
-        uint64_t serial = 0;             // the frame the key was chosen for; 0: none
-        uint32_t chosen = UINT32_MAX;    // its key, as a light's id - 1; UINT32_MAX: none
-        bool sky = false;                // no key, but a far light too level to be one: the sky stands in
-        ShadowShade shade;               // the frame's shares, and the present's filter radius
-        FirstSplit first;                // the last present's first cascade's fit (first_split)
-        RadiusBlend radius;              // the radius its filter and offsets read, blended (blend_radius)
-        uint32_t fitted = UINT32_MAX;    // the present's fitted view; UINT32_MAX: none
+        Vector<uint8_t> marks; // the frame's lights, by id - 1: 1 for the key and the key given again, 2 for another
+                               // far light (far_light), which stands in for it on a draw none of whose lights it is
+        uint64_t serial = 0;   // the frame the key was chosen for; 0: none
+        uint32_t chosen = UINT32_MAX; // its key, as a light's id - 1; UINT32_MAX: none
+        bool sky = false;             // no key, but a far light too level to be one: the sky stands in
+        ShadowShade shade;            // the frame's shares, and the present's filter radius
+        FirstSplit first;             // the last present's first cascade's fit (first_split)
+        RadiusBlend radius;           // the radius its filter and offsets read, blended (blend_radius)
+        uint32_t fitted = UINT32_MAX; // the present's fitted view; UINT32_MAX: none
         CascadeFit fit;
         ShadowUniforms uniforms; // the fitted view's receivers'
         RayShadowUniforms rays;  // the same at shadow_rays, which no cascades are fitted for
@@ -6210,7 +6211,9 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
     const uint32_t light = shadow_.sky ? level : shadow_.chosen;
     const KeyCandidate& key = shadow_.candidates[light];
     for (uint32_t i = 0; !shadow_.sky && i < current.light_count; ++i)
-        shadow_.marks[i] = same_key(shadow_.candidates[i], key, reach) ? 1 : 0;
+        shadow_.marks[i] = same_key(shadow_.candidates[i], key, reach) ? 1
+                           : far_light(shadow_.candidates[i], reach)   ? 2
+                                                                       : 0;
 
     // The shares, from the ambient of the draws the light lights: the register ambient of their lit color channel 0.
     double ambient = 0.0;
@@ -6231,7 +6234,7 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
             const uint32_t i = desc.lights[k].id - 1;
             carries = i < current.light_count &&
                       (shadow_.sky ? std::memcmp(shadow_.candidates[i].color, key.color, sizeof key.color) == 0
-                                   : shadow_.marks[i] != 0);
+                                   : shadow_.marks[i] == 1);
         }
         if (!carries)
             continue;
@@ -10447,6 +10450,14 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
             const sl_draw_desc& d = frame.draws[batch[0]].desc;
             uint32_t present = 0;
             std::memset(light.lights, 0, sizeof light.lights);
+            // Each light's mark in its distance row's w: 1 for the key's; on a draw none of whose lights is the key's,
+            // 2 for its far lights, which stand in for it (ChannelLighting::shadow); else 0.
+            const auto mark = [&](uint32_t id) -> uint8_t {
+                return shadow_level_ && id && id - 1 < shadow_.marks.size() ? shadow_.marks[id - 1] : 0;
+            };
+            bool keyed = false;
+            for (uint32_t i = 0; i < d.light_count && !keyed; ++i)
+                keyed = mark(d.lights[i].id) == 1;
             for (uint32_t i = 0; i < d.light_count; ++i) {
                 const uint32_t id = d.lights[i].id;
                 if (!id || id > frame.light_count)
@@ -10463,7 +10474,9 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                      static_cast<float>(l.color[3])},
                     {l.angle_attenuation[0], l.angle_attenuation[1], l.angle_attenuation[2], 0.0f},
                     {l.distance_attenuation[0], l.distance_attenuation[1], l.distance_attenuation[2],
-                     shadow_level_ && id - 1 < shadow_.marks.size() && shadow_.marks[id - 1] ? 1.0f : 0.0f}};
+                     mark(id) == 1             ? 1.0f
+                     : !keyed && mark(id) == 2 ? 2.0f
+                                               : 0.0f}};
                 std::memcpy(light.lights[i], rows, sizeof rows);
                 light_ids[i] = id;
                 light_xforms[i] = placed ? l.xform.id - 1 : blend_none;

@@ -2104,6 +2104,7 @@ constexpr uint32_t shadow_target = 128;
 constexpr float shadow_near = 0.5f, shadow_far = 100.0f;
 constexpr double tip = 0.70710678118654752; // the cosine and sine of 45°
 constexpr uint8_t key_color = 200;
+constexpr uint8_t own_color = 150; // ShadowScene::own's
 constexpr uint8_t prelit_color[4] = {201, 151, 90, 255};
 // sl_effects_tuning::shadow_prelit's default, 0, takes the key light's share of the light of the lit draws it lights;
 // the caster lights no channel, and a prelit floor has no light, so it is a half.
@@ -2131,6 +2132,9 @@ struct ShadowScene {
     bool low_key = false;
     // The caster of the world, the game's lit: the box lit by the key light, its normals straight up.
     bool world = false;
+    // The floor lit not by the key light, which no draw takes, but by a far light of its own 45° from overhead over -x,
+    // its color own_color, below the key's; black where the key is: as a game lights each of its characters.
+    bool own = false;
 };
 enum : uint8_t { slab_none, slab_under, slab_over };
 
@@ -2537,6 +2541,18 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
             if (!s.prelit) {
                 d.lights = lights;
                 d.light_count = s.second ? 2 : 1;
+            }
+            sl_light own{};
+            if (s.own) {
+                const uint8_t o = s.key ? own_color : 0;
+                const sl_light_desc own_desc = {.xform = rival_xf,
+                                                .color = {o, o, o, 255},
+                                                .angle_attenuation = {1, 0, 0},
+                                                .distance_attenuation = {1, 0, 0}};
+                own = sl_frame_light(frame, &own_desc);
+                REQUIRE(own.id != 0);
+                d.lights = &own;
+                d.light_count = 1;
             }
             REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
             sl_draw_desc cdraw{};
@@ -3120,6 +3136,47 @@ TEST_CASE("material lowering: under the sky's stand-in only characters cast") {
             CHECK_EQ(frames.stats.shadow_casters, uint64_t{0});
             CHECK_EQ(unlike, 0u);
         }
+    }
+}
+
+TEST_CASE("material lowering: a draw lit by a far light of its own takes the key light's shadow") {
+    // The box over the floor lit by a far light of its own (ShadowScene::own), the key light overhead, in the first and
+    // the last cascade of each level. The light stands in for the key on a draw none of whose lights is the key, by the
+    // share the key would give, the cosine of the floor's normal to it: all of it, overhead. So the shadow takes the
+    // floor's light where the maps shadow the key's, as check_shadow classes each pixel, and the floor is as it is
+    // without shadows elsewhere, bit for bit.
+    struct Case {
+        ShadowScene scene;
+        uint32_t cascade;
+    };
+    std::vector<Case> cases;
+    for (const sl_shadows level : {SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH})
+        for (const uint32_t c : {0u, render::shadow_cascades(level) - 1}) {
+            ShadowScene s{level, cascade_w(level, c), false, false, true, false, false, 0.0f, slab_none};
+            s.own = true;
+            cases.push_back({s, c});
+        }
+    std::vector<ShadowScene> scenes;
+    for (const Case& c : cases) {
+        ShadowScene off = c.scene;
+        off.level = SL_SHADOWS_OFF;
+        ShadowScene black = off;
+        black.key = false;
+        scenes.insert(scenes.end(), {c.scene, off, black});
+    }
+    const ShadowFrames frames = draw_shadows(scenes);
+    REQUIRE_EQ(frames.pixels.size(), scenes.size());
+    CHECK_EQ(frames.stats.shadow_keyless, uint64_t{0});
+    for (size_t i = 0; i < cases.size(); ++i) {
+        const ShadowScene& s = cases[i].scene;
+        const ShadowCheck r = check_shadow(s, frames.pixels[i * 3], frames.pixels[i * 3 + 1], frames.pixels[i * 3 + 2]);
+        std::printf(
+            "  level %u, cascade %u, w %.2f: %u deep (cascades %#x, brightest %d), %u lit, %u between, %u off\n",
+            unsigned{s.level}, cases[i].cascade, s.w, r.deep, r.deep_cascades, r.brightest_deep, r.lit, r.edge, r.off);
+        CHECK_EQ(r.off, 0u);
+        CHECK(r.deep >= 8);
+        CHECK_EQ(r.deep_cascades, 1u << cases[i].cascade);
+        CHECK(r.brightest_deep <= 20);
     }
 }
 

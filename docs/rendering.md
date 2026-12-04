@@ -980,15 +980,21 @@ What casts a shadow and what receives one follows how the game lit each draw:
   draws it lights, its luminance against their mean ambient's, or a half where none are, unless
   `sl_effects_tuning.shadow_prelit` sets it. So a character's shadow falls on a prelit floor as it does on a lit one,
   as dark as the scene's own lighting makes it.
+- **A draw lit by distant lights other than the key** receives through them. A game may light each of its characters
+  by a distant light of its own rather than by the scene's, as Phantasy Star Online lights its players, its people
+  and its enemies. Where none of a draw's lights is the key, each of its distant lights stands in for the key: it
+  loses, where the maps shadow the key light, the share the key would give, the cosine of the surface's normal to the
+  key light. So a person standing in a building's shadow or another's darkens as the ground does, a face turned from
+  the key light keeps its light, and a near light, a lamp's, is never shadowed.
 
 The key light is a distant one that rises at least about 12 degrees over the camera's level. It stays the key from frame
 to frame until another is 1.25 times brighter, also across a frame drawn only up to a copy that no present shows, so a
-light a little brighter does not take its place when a frame is dropped. A scene lit only from the side or below, such
-as a cave, has the sky stand in for it: a light straight down, whose shadow takes 0.6 of a lit draw's ambient light and
-0.6 of the ambient's share of a prelit one's color, so that characters keep a soft shadow on the ground they stand on.
-Under the stand-in only characters cast: the world around such a scene, its walls, rocks and roofs, encloses it, and
-its shade is the game's; its shadow straight down would lie over the floor and the far walls as a dark shape that
-slides as the cascades follow the camera.
+light a little brighter does not take its place when a frame is dropped. A scene whose distant lights all lie to its
+side or below, such as Phantasy Star Online's Dragon arena, has the sky stand in for it: a light straight down, whose
+shadow takes 0.6 of a lit draw's ambient light and 0.6 of the ambient's share of a prelit one's color, so that
+characters keep a soft shadow on the ground they stand on. Under the stand-in only characters cast: the world around
+such a scene, its walls, rocks and roofs, encloses it, and its shade is the game's; its shadow straight down would lie
+over the floor and the far walls as a dark shape that slides as the cascades follow the camera.
 
 The first cascade fits the casting character nearest the camera whose center is in view, so that a character the camera
 stands in or passes beside does not shrink it around the camera (only where none is centered, the nearest whose bounds

@@ -108,6 +108,11 @@ double color_luminance(const float (&color)[3]);
 // is the key's.
 bool same_key(const KeyCandidate& light, const KeyCandidate& key, const KeyReach& reach);
 
+// Whether a light is at the reach from the camera, its luminance above 0: a candidate for the key where it also rises
+// enough. A far light that is not the key stands in for it on a draw none of whose lights is the key, as a game that
+// lights each of its characters by a light of its own gives them (ChannelLighting::shadow, material_lowering.cpp).
+bool far_light(const KeyCandidate& l, const KeyReach& reach);
+
 // A cascade: a square on the light's plane around the bounding sphere of its slice of the view, its center snapped
 // to a whole texel, and its depth across the sphere along the light.
 struct Cascade {

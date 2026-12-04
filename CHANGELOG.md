@@ -924,6 +924,12 @@ change is listed with what callers have to do.
   part of a tick ahead of the world and jumped back at each tick, left and right as the player strafed. Such a
   sprite, given its scene camera (`scene_view` above), now moves with the world
   ([Kits and formats](docs/kits-and-formats.md)).
+- Characters took no shadow: a person standing in a building's shadow or another's stayed fully lit while the ground
+  around them darkened. A game may light each character by a distant light of its own, not the scene's key light, as
+  Phantasy Star Online lights its players, people and enemies, and only the key light's share was shadowed. Where none
+  of a draw's lights is the key, its distant lights now stand in for it, each losing the share the key would give, the
+  cosine of the surface's normal to the key light, where the maps shadow it; a draw the key lights, and a near light,
+  are as before, and with shadows off nothing changes ([Rendering](docs/rendering.md)).
 - A giant dark shape lay over the floor, walls and sky of a scene lit only from its side, such as the Dragon's arena,
   and slid as the player moved: where no far light rises enough to be the key and the sky stands in for it straight
   down, the world the game lights, rocks and roofs enclosing the scene, cast with the characters. Under the sky's

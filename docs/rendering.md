@@ -451,16 +451,20 @@ or a sprite the game projects itself. Draws classed as HUD in the scene's views 
 takes only what is over a threshold, so lamps and sparks glow and a light wall stays as it was.
 
 Ambient occlusion has no screen pass, so it can't shimmer as the camera moves and costs the GPU almost nothing. The
-still world's occlusion is baked into its vertices on a CPU worker, off the frame's time. Once a scene's still draws of
-the world have stayed the same for 8 frames, each vertex gets its openness from cosine-weighted rays against the opaque
-still world within 1.5 m (by `sl_render_desc.world_meter`). Those draws darken their ambient light by it, read by vertex
-index from a buffer, so no mesh layout changes. A bake fades in over 0.6 seconds, and a draw that starts moving fades
-back to open, so nothing pops. Cut-outs such as fences and leaves occlude where their alpha passes, as the ray shadows
-read them. The characters that cast shadows darken the ground near them, each by an ellipsoid around it, and take the
-world's openness above them into their own ambient light, so one under a roof or in a corner is darker too; the value is
-one a submitted frame from 16 rays, and a change fades over the same 0.6 seconds. The planar mirror draws the same
-occlusion. Bakes are kept by content beside the pipeline list ([File formats](file-formats.md#baked-occlusion)) and hold
-for any GPU. With the occlusion off nothing is baked or read.
+still world's occlusion is baked into its vertices on a CPU worker, off the frame's time: no frame waits for it. A still
+draw of the world takes part 45 frames after it is first seen, and each vertex gets its openness from cosine-weighted
+rays against the opaque still world within 1.5 m (by `sl_render_desc.world_meter`). Those draws darken their ambient
+light by it, read by vertex index from a buffer, so no mesh layout changes. The draws seen together are one world, and
+what was seen of the current one stays in it whatever the view, so turning the camera, resizing the window or a setting
+that doesn't change the world bakes nothing. A bake fades in over 0.6 seconds, and a draw that moves from where it was
+first seen (a door, a turning prop) leaves the bake for good and fades back to open, so nothing pops. Cut-outs such as
+fences and leaves occlude where their alpha passes, as the ray shadows read them. The characters that cast shadows
+darken the ground near them, each by an ellipsoid around it, and take the world's openness above them into their own
+ambient light, so one under a roof or in a corner is darker too; the value is one a submitted frame from 16 rays, and a
+change fades over the same 0.6 seconds. The planar mirror draws the same occlusion. Bakes are kept by content beside the
+pipeline list ([File formats](file-formats.md#baked-occlusion)) and hold for any GPU: a draw baked once reads its values
+when it is seen again, on a second visit or in the next run, and bakes again only for a neighbor it was baked without.
+Each world logs its first bake at info, the rest at debug. With the occlusion off nothing is baked or read.
 
 `sl_render_set_effects_tuning` tunes bloom's threshold and strengths and the reflections' strength for a game, from
 the next present; a field of 0 keeps its default.

@@ -6,31 +6,40 @@
 //
 // Placements. The game thread walks each classed frame's draws (submit). A still draw of the world (SL_DRAW_STATIC,
 // the world's class, a view lights_view takes) is a placement, keyed by its first transform's id, its mesh and its
-// range, and found again by that key in the frames after: the vertices its range names, the lowest to the highest
-// (its span), and its triangles are copied from the mesh once, under a budget of elements a submit. A placement takes
-// part as a receiver, the sink's draws of it reading the occlusion (occlusion_receives), and as an occluder, its
-// triangles stopping rays (occlusion_solid, and DrawClass::occludes without DrawClass::layer), or stopping them where
-// its alpha test passes (occlusion_cut, as its CutFn finds it at its capture: its texture's alpha at the hit's
-// coordinates times its vertices' and its constant, by the test rays shadow by, ray_cutouts.hpp); each part, once on,
-// stays on while it stays put. A cut-out's alpha is taken as at its capture: a texture matrix or a constant that
-// changes after it does not change what it stops. A placement whose transform moves from where it was first seen (its
-// translation by more than a tenth of a meter, or of a unit without one, or its other parts by more than a hundredth)
-// leaves both, its occlusion fading out, and the receivers near it bake again without it; once it rests (to a hundredth
-// of that) for quiet_submits submits, it is captured again where it rests and joins as before, a door or a platform
-// that stopped occluding again. A placement unseen for unseen_limit submits, or whose mesh is released, is dropped, and
-// the receivers near an occluder dropped bake again.
+// range, and found again by that key in the frames after. A placement takes part as a receiver, the sink's draws of it
+// reading the occlusion (occlusion_receives), and as an occluder, its triangles stopping rays (occlusion_solid, and
+// DrawClass::occludes without DrawClass::layer), or stopping them where its alpha test passes (occlusion_cut, as its
+// CutFn finds it at its capture: its texture's alpha at the hit's coordinates times its vertices' and its constant, by
+// the test rays shadow by, ray_cutouts.hpp). Once settle_submits submits have passed since its first sight, the
+// vertices its range names, the lowest to the highest (its span), and its triangles are copied from the mesh, under a
+// budget of elements a submit, and its parts turn on, each staying on. A cut-out's alpha is taken as at its capture. A
+// placement whose transform moves from where it was first seen (its translation by more than a tenth of a meter, or of
+// a unit without one, or its other parts by more than a hundredth) leaves for good, its occlusion fading out: a door, a
+// platform or a turning prop occludes nothing; most move before they settle and never take part.
 //
-// Bakes. Once a placement has been added or a part turned on, and the placements seen have stayed the same for
-// quiet_submits submits, every one captured, the worker bakes: it turns each new placement's vertices into the world,
-// decides the side each triangle shows (its vertices' normals, or for one without them the side the meshes' normals
-// face with their winding by most of their area, flipped for a mirrored transform or a cull of the front), builds one
-// scene of the occluders' triangles (occlusion_bake.hpp) and bakes each receiver whose key is not the one its values
-// have. A receiver's key is the hash of the bake's settings, its triangles in the world and the sides they show, and
-// the occluders whose boxes come within the bake's reach of its own; a key found on disk is read, not baked.
+// Groups. The placements seen together are one world: a frame's placements join the group it shows most of (a few of
+// another's, a model two worlds share, join none), and groups a frame shows enough of become one. The current group,
+// the one seen last, is baked; its placements stay while their meshes do, seen or not, so that what was seen of the
+// world stays in it whatever the view. Another group's placement unseen for unseen_limit submits, or one whose mesh is
+// released, is dropped.
+//
+// Bakes. Once the current group changed (a part turned on, an occluder left, groups met or another became current)
+// and nothing changed for quiet_submits submits, every placement due captured, the worker takes the group's
+// placements: it turns each new one's vertices into the world, decides the side each triangle shows (its vertices'
+// normals, or for one without them the side the group's meshes' normals face with their winding by most of their area
+// at its first bake, flipped for a mirrored transform or a cull of the front), and finds each receiver's record. A
+// receiver's key is the hash of the bake's settings, its triangles in the world and the sides they show; its
+// neighbors are the occluders whose boxes come within the bake's reach of its own. A record (records_a_key a key, the
+// newest first) holds the values baked with the neighbors it names; it fits a receiver whose neighbors are all among
+// them and none of whose others left (moved away, and not seen again). A receiver whose shown record fits is left; else
+// the newest record that fits is read; else it is baked against one scene of the occluders (occlusion_bake.hpp), the
+// one the game thread holds where the occluders are the same, and a record made. So a placement baked once reads its
+// values wherever it is seen again, in this run or the next; it bakes again only for a neighbor it was baked without.
+// Each group logs its first bake that baked or read any at info, the rest at debug.
 //
 // Settings. With the world's meter (sl_render_desc::world_meter), rays reach 1.5 m, 16 a point, 0.75 m apart, 32 a
 // triangle at most, starting 2.5 cm off the surface; without it, a 64th of the first bake's largest box side, half
-// that apart, a 60th off. They are fixed at the first bake after configure() or clear(), so that the keys stay.
+// that apart, a 60th off. They are fixed at the first bake after configure(), so that the keys stay.
 //
 // Words. Each baked placement holds a region of the words: one a vertex of its span, the vertex's openness in
 // 65535ths in the low half and the openness shown before in the high half. Word 0 is open, 0xFFFFFFFF. A draw's word
@@ -46,13 +55,15 @@
 // submit, as a vertex's (openness_above). The value shown moves toward it by at most the whole of it over fade_ms, so
 // that none pops; a contact the classes fade out (FrameContact::fade) takes as much less of it.
 //
-// Disk. <directory>/<sequence, 16 hex digits>.slao, a pack of the receivers a bake baked (docs/file-formats.md):
-// "SLAO", the format version, the entries' and the values' counts (u32 each), then each entry's key (u64), first value
-// and count (u32 each), then the values (u16 each), then sl_hash_xxh3 of everything before it. Read once, the first
-// bake after configure(), into an index; a damaged pack or one of another version is skipped. Written after a bake
-// that baked any; the oldest packs are removed while all of them hold more than directory_limit. The values depend on
-// nothing but the triangles, so they hold for any GPU, and deleting them costs only bakes. A goldens run's bakes
-// (submit's wait) neither read them nor write them.
+// Disk. <directory>/<sequence, 16 hex digits>.slao, a pack of the records a bake made (docs/file-formats.md): "SLAO",
+// the format version, the entries', the neighbors' and the values' counts (u32 each), then each entry's key (u64),
+// first neighbor, neighbor count, first value and value count (u32 each), then the neighbors' contents (u64 each), then
+// the values (u16 each), then sl_hash_xxh3 of everything before it. Read once, at the first bake, into an index; a
+// damaged pack or one of a later version is skipped, one of an earlier version removed. Written after a bake that baked
+// any; the oldest packs are removed while all of them hold more than directory_limit. Without a folder the records are
+// kept in memory. The values depend on nothing but the triangles, so they hold for any GPU, and deleting them costs
+// only bakes. A goldens run's bakes (submit's wait) neither read them nor write them, and take each placement at its
+// first sight.
 //
 // Threads: the game thread, but read() and version() on any thread; the bake on the object's own worker, which
 // touches only what a job snapshot hands it.
@@ -143,8 +154,8 @@ class WorldOcclusion {
     // Each of count contacts' openness under the world's occluders, into out in 65535ths, as the characters' header
     // above has it; 65535 for owner 0's, whose draws are not told apart. After submit, with its wait.
     void characters(const FrameContact* contacts, uint32_t count, bool wait, uint16_t* out);
-    // Forgets every placement and region and waits for a bake running, keeping the disk's index; the words are word 0
-    // alone.
+    // Forgets every placement and region and waits for a bake running, keeping the settings and the records; the words
+    // are word 0 alone.
     void clear();
     // Waits for a bake running and stops the worker; clear() follows.
     void stop();
@@ -157,9 +168,16 @@ class WorldOcclusion {
     // Calls fn with the words under the lock that their changes take. Any thread.
     void read(ReadFn fn, void* user) const;
 
+    // The receivers' values baked and read since configure(), for tests.
+    uint64_t baked() const { return baked_; }
+    uint64_t read_count() const { return read_; }
+
     // A submit's limits.
-    static constexpr uint32_t capture_budget = 16384; // elements copied a submit, past the first placement's
-    static constexpr uint32_t quiet_submits = 8;
+    static constexpr uint32_t capture_budget = 4096; // elements copied a submit, past the first placement's
+    static constexpr uint32_t settle_submits = 45;   // from a placement's first sight to its capture
+    static constexpr uint32_t quiet_submits = 15;
+    static constexpr uint32_t group_least = 8;   // a group's placements a frame shows to count, or an 8th of them
+    static constexpr uint32_t gone_limit = 4096; // the contents of the occluders that left, kept
     static constexpr uint32_t free_delay = 16;
     static constexpr uint32_t evict_every = 64;
     static constexpr uint32_t unseen_limit = 3600; // submits a placement is kept unseen
@@ -190,6 +208,9 @@ class WorldOcclusion {
         uint64_t owner;
         float open;
     };
+    struct GroupTally {
+        uint32_t group, count;
+    };
 
     uint32_t add(const Frame& frame, uint32_t draw, uint64_t key);
     bool capture(const Frame& frame, const Resources& resources, uint32_t draw, Placement& p, bool holes, CutFn cut,
@@ -203,6 +224,7 @@ class WorldOcclusion {
     void free_later(Range range);
     void free_due();
     void fade_out(Placement& p);
+    void release_movers();
     void evict(const Frame& frame, const Resources& resources);
     void delete_shapes();
 
@@ -221,9 +243,17 @@ class WorldOcclusion {
     fs::PathBuf directory_;
     float meter_ = 0.0f;
     uint64_t submits_ = 0;
-    uint64_t last_change_ = 0; // the submit that last added a placement or turned a part on
+    uint64_t last_change_ = 0; // the submit that last changed the current group
     uint64_t last_ns_ = 0;
     bool changed_ = false;
+
+    // The groups: the current one, the last made and the last logged; a submit's placements by group and those new to
+    // any; and the contents of the occluders that left.
+    uint32_t current_group_ = 0, groups_ = 0, logged_group_ = 0;
+    Vector<GroupTally> tally_;
+    Vector<uint32_t> fresh_;
+    Vector<uint64_t> gone_;
+    uint64_t baked_ = 0, read_ = 0;
 
     // The characters': the last bake's scene of the occluders and its reach, and by owner the openness shown.
     OcclusionScene scene_;

@@ -1,34 +1,21 @@
 # Getting started
 
-This page takes you from a checkout of sonarlib to a first program that opens a window and draws with it. It is for
-anyone about to write a port: read it first, then [Porting a game](porting.md). sonarlib is in early development:
-its API still changes between releases, so a port pins the version it builds on.
+This page builds sonarlib, runs its first example and walks through that program. Read it before
+[Porting a game](porting.md). sonarlib is at 0.x and its API changes between releases, so a port pins the version it
+builds on.
 
 ## What a port is
 
-A port compiles a decompiled GameCube game's code natively for the host and links it with sonarlib. The game keeps
-its own logic. What it did through the console's hardware, it does through sonarlib:
+A port compiles a decompiled game's code for the host and links sonarlib where the game used the console. The game
+keeps its own logic; where it met the hardware, the port calls the library at seams.
 
-- **Drawing.** The port replaces the game's rendering at seams. Kits replace the hardware-facing functions of the
-  middleware the game uses, such as JSystem, and the game files that call GX directly become seam files, which the
-  port substitutes with files of its own. Both draw with sonarlib's own renderer, `sonar/render.h`, directly or
-  through a kit. sonarlib does not translate, emulate or interpret GX: each GX material compiles into native shaders
-  of its own ([How the GPU sink draws it](rendering.md#how-the-gpu-sink-draws-it)).
-- **The SDK's other libraries.** The Dolphin SDK kit, `sonar::kit_dolphin_sdk`, is the glue that defines the SDK's OS,
-  video, pad, memory card, disc and audio functions once, under their own names, on sonarlib's modules; it defines no
-  GX function. A port links it and writes none of that glue itself, and the game keeps calling these functions as the
-  decompilation has it. The MusyX kit, `sonar::kit_musyx`, does the same for MusyX's hardware layer, for a game whose
-  sound is MusyX.
-- **The rest.** The port's own glue starts the library, runs the game's ticks and mounts the game's data, which the
-  port's importer converts from the player's own disc.
-
-sonarlib owns the clock, the frame and the window, so every port gets the same presentation at any frame rate and
-window size, and the same enhancements, each with a setting that turns it off. [Why sonarlib](why-sonarlib.md) says
-what the library does for a port, and what it does not.
+Kits take the place of the hardware-facing code of the game's middleware, and the game's own files that call GX
+become seam files the port writes. Both draw with `sonar/render.h`, and nothing of GX is translated or interpreted.
+The Dolphin SDK kit, `sonar::kit_dolphin_sdk`, defines the SDK's OS, video, pad, card, disc and audio functions once,
+under their own names, so the game keeps calling them as its decompilation has it. The port's own code starts the
+library, runs the game's ticks and mounts the game's data, which its importer converts from the player's own disc.
 
 ## Trying it
-
-The `dev` preset builds the library, its tests and the examples, and runs the tests headless:
 
 ```sh
 cmake --preset dev
@@ -37,13 +24,12 @@ ctest --preset dev
 ./build/dev/examples/first
 ```
 
-`first` is the program of [A first program](#a-first-program) below: it opens a window and moves a quad across it
-until you close the window. `build/dev/examples/` also holds `game_thread`, the same quad in game-thread mode, and
-`saves`, files and the save store.
+The tests run headless. `first` is the program below: a window with a quad moving across it. `build/dev/examples/`
+also holds `game_thread`, the same quad in game-thread mode, and `saves`, which uses files and the save store.
 
-## Building and installing
+## Using the package
 
-To install the library for a port's build, on a 64-bit Linux host with the dependencies installed:
+To install the library for a port's build:
 
 ```sh
 cmake --preset release
@@ -51,14 +37,8 @@ cmake --build --preset release
 cmake --install build/release --prefix /opt/sonarlib
 ```
 
-[Building and packaging](building.md) lists what the build needs, every preset and option, the shared library and the
-host tools. sonarlib is tested on 64-bit Linux; Windows, macOS and 32-bit hosts are targets of the build but are not
-tested.
-
-## Using the package
-
-A program finds the installed package with `find_package` and links `sonar::sonar`, the whole stable library. A port
-can link the modules it uses one by one instead, such as `sonar::core` and the kits:
+A program finds it with `find_package` and links `sonar::sonar`, the whole library, or the modules it uses one by
+one, such as `sonar::core` and the kits:
 
 ```cmake
 cmake_minimum_required(VERSION 3.25)
@@ -69,16 +49,17 @@ add_executable(first main.c)
 target_link_libraries(first PRIVATE sonar::sonar)
 ```
 
-Configure it with `-DCMAKE_PREFIX_PATH=/opt/sonarlib`. The project enables C++ as well as C because the static
-libraries are C++ inside and link the C++ runtime. [The targets](building.md#the-targets) lists every target, and
-[the headers](building.md#the-headers) where each header lives. A build without CMake can use the `sonarlib`
-pkg-config file of the shared library ([The shared library](building.md#the-shared-library)).
+Configure it with `-DCMAKE_PREFIX_PATH=/opt/sonarlib`. The project enables C++ because the static libraries are C++
+inside. A build without CMake can use the shared library's `sonarlib` pkg-config file.
+[Building and packaging](building.md) has the presets, options and targets.
+
+sonarlib is tested only on 64-bit Linux with Vulkan. Windows, macOS, 32-bit, Direct3D 12 and Metal are build targets
+but untested.
 
 ## A first program
 
-This program starts the library, opens a window on the GPU and moves a quad across it, one step a tick. Each tick
-records a frame; the library blends the two latest frames for each image the display shows. It is the repository's
-`examples/first/main.c`, which the tests build and run:
+This program starts the library, opens a window on the GPU and moves a quad across it, one step a tick. It is the
+repository's `examples/first/main.c`, which the tests build and run:
 
 <!-- example: examples/first/main.c -->
 ```c
@@ -215,52 +196,34 @@ int main(int argc, char** argv) {
 
 ## What the program does
 
-**Start-up.** `sl_init` starts the library with its log and its crash handler. The window system
-starts before the renderer, so the GPU device shares its video driver, and the window is created after it, so it
-presents through the device from the start. Every descriptor is sized with `SL_SIZE`, and a zeroed field means its
-documented default.
+`sl_init` starts the library. The window system starts before the renderer, so the GPU device shares its video
+driver, and the window is made after the renderer, so it presents through the device from the start. Every
+descriptor is sized with `SL_SIZE`, and a zeroed field takes its documented default.
 
-**Resources.** The mesh and the material are made once, before the loop, and drawn by handle every tick. A material
-without a combiner draws with the fixed function: the vertex color times the draw's color. A port's materials come
-from the game's GX material state, each compiled into shaders of its own ([Rendering](rendering.md)).
+The mesh and the material are made once and drawn by handle every tick. A material without a combiner draws the
+vertex color times the draw's color. A port's materials come from the game's GX material state instead, each compiled
+to shaders of its own ([Rendering](rendering.md)).
 
-**The loop.** `sl_runtime_run` makes the calling thread the tick thread and calls back into the program:
+`sl_runtime_run` makes the calling thread the tick thread and calls the program back. `tick` runs once a tick: it
+advances the game and records its frame, a view, a transform and a draw, then `sl_frame_submit`. `present` runs once
+an image and draws the two latest frames blended at `alpha` with `sl_render_present`. `pump` drains the platform's
+events on each pass of the loop. The game advances at a fixed rate whatever the display does, and the transform's
+identity, `SL_ID(1, 0)`, pairs it with the last frame's, so the quad moves smoothly at 60, 144 or any other rate.
 
-| Callback | When | What it does here |
-|---|---|---|
-| `tick` | Once a tick, at the runtime's tick rate | Advances the game and records its frame: a view, a transform and a draw, then `sl_frame_submit`. |
-| `present` | Once an image, at the window's pacing | Draws the two latest frames blended at `alpha` with `sl_render_present`; the loop then shows the window. |
-| `pump` | Each pass of the loop | Drains the platform's events and quits when the window is closed. |
+A game that runs its own main loop and threads uses game-thread mode instead: its thread waits for each tick with
+`sl_tick_wait` while the main thread presents. `examples/game_thread` shows it, and
+[Ticks, frames and interpolation](time-and-frames.md) explains both modes.
 
-The game advances at a fixed rate whatever the display does. The transform's identity, `SL_ID(1, 0)`, lets the library
-match it with the previous frame's and blend between them, so the quad moves smoothly at 60, 144 or any other rate.
-[Ticks, frames and interpolation](time-and-frames.md) explains the clock, the identities and the pacing.
+A real program binds its window to the video settings with `sl_window_settings_bind`, which gives it the
+`sonar.video.*` settings and the fullscreen keys. At the end the program releases what it made, and `sl_shutdown`
+stops every module still running.
 
-A port whose game runs its own main loop and threads does not use callbacks: the game's thread waits for each tick with
-`sl_tick_wait` while the main thread presents. That is [game-thread mode](time-and-frames.md#game-thread-mode); this
-program uses [callback mode](time-and-frames.md#callback-mode). `examples/game_thread` draws the same quad in
-game-thread mode.
-
-**Settings.** A real program binds its window to the video settings with `sl_window_settings_bind`, which gives it the
-`sonar.video.*` settings and the fullscreen keys ([Binding a window](video-settings.md#binding-a-window)).
-
-**Shutdown.** The program releases what it made, then `sl_shutdown` stops every module still running, the runtime, the
-renderer and the window system among them, and destroys the window.
-
-**Runs without a desktop.** Given a number, as in `first 60`, the program quits after that many ticks and opens its
-window virtual (`SL_WINDOW_VIRTUAL`): the window presents through the device as any other does, but nothing appears on
-the desktop. That is how the tests run it. It exits 1 when no frame reached the window or the renderer refused a call,
-which `sl_render_get_stats` counts.
+Given a tick count, as in `first 60`, the program quits after that many ticks and opens its window virtual
+(`SL_WINDOW_VIRTUAL`): it presents through the device but shows nothing on the desktop. The tests run it that way, and
+it exits 1 when no frame reached the window or the renderer refused a call.
 
 ## Where to go next
 
-- [Porting a game](porting.md): how a port is laid out, where its seams go, and how the game's data and code move onto
-  the library.
-- [Ticks, frames and interpolation](time-and-frames.md): the clock, the two loop modes and presentation.
-- [Rendering](rendering.md): textures, meshes, materials and models, the frame a tick records, and the GPU sink.
-- [Video settings](video-settings.md): every `sonar.video.*` setting.
-- [Windows and input](windows-and-input.md) and [Files and saves](files-and-saves.md): the rest of the platform.
-- [Kits and formats](kits-and-formats.md): the kits a port's seams call.
-- [Testing a port](testing.md): headless runs, replays and golden images.
-- `examples/` in the repository: this program, `game_thread` in game-thread mode, and `saves` with files and the save
-  store, each a whole program the tests run.
+[Porting a game](porting.md) covers a port's layout, its seams and the rules for moving the game's code onto a 64-bit
+host. [Rendering](rendering.md) describes the renderer, and [Kits and formats](kits-and-formats.md) the kits a port's
+seams call. [Testing a port](testing.md) covers headless runs, replays and comparing frames with Dolphin.

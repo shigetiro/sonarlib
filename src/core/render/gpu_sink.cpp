@@ -3886,8 +3886,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // The scene the effect chain kept at this present, and the one the last present kept, which this one's reflective
     // draws march (17k.3).
     ScreenHistory screen_kept_, screen_history_;
-    // The surroundings the effect chain keeps from them (17k.5), and whether the last present's are still to be taken
-    // in (draw_surfaces).
+    // The surroundings the effect chain keeps from them (17k.5), made again after a change of choice, and whether the
+    // last present's are still to be taken in (draw_surfaces).
     Surroundings surround_;
     bool surround_pending_ = false;
     bool screen_kept() const {
@@ -6212,6 +6212,9 @@ void GpuSink::use_reflections(uint32_t mode) {
     mirror_.placed.clear();
     mirror_.chooser.reset();
     mirror_.drawn = false;
+    // The surroundings hold what the last choice's frames showed, its reflections too: made again from the next kept
+    // scene, not read for up to surround_still_presents more presents while they show another choice's.
+    surround_ = {};
     empty_receiver_uniforms(shadow_.empty); // the block of the views shadows do not fit
 }
 

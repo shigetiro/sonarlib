@@ -387,10 +387,10 @@ typedef enum sl_reflections {
    of a dielectric for any other, faded where the ray leaves what was kept, times the strengths
    (sl_render_stats.reflect_screen_presents). The share that leaves takes the kept surroundings: a cube of six faces of
    128 texels about the kept camera, of what each kept scene showed each way and how far, made again when the kept view
-   changes or every 8 presents while it stands, the faces before carried over by their distances where the camera moved
-   under a tenth of its far plane's distance; a ray is followed through their distances to what it passes behind, a
-   rough one that reflects little read by its direction alone. With SL_REFLECTIONS_RAYS that pass casts a ray instead,
-   from each texel's surface, reflected about its face, through the scene of rays (SL_RAY_MASK_WORLD |
+   or the choice changes or every 8 presents while it stands, the faces before carried over by their distances where the
+   camera moved under a tenth of its far plane's distance; a ray is followed through their distances to what it passes
+   behind, a rough one that reflects little read by its direction alone. With SL_REFLECTIONS_RAYS that pass casts a ray
+   instead, from each texel's surface, reflected about its face, through the scene of rays (SL_RAY_MASK_WORLD |
    SL_RAY_MASK_CHARACTER, the closest hit), and shows what it meets shaded by the hit draw's own material: its texture's
    small copy, at a level by the ray's cone, times its rasterized color and constant, its lit channels lit by its
    ambient and the key light (docs/rendering.md, Ray tracing); a ray that meets nothing shows the kept surroundings in

@@ -664,7 +664,7 @@ void WorldOcclusion::Job::bake() {
                 if (record == occlusion_uncut)
                     continue;
                 float* out = attributes.data() + (size_t{first} + t) * 9;
-                for (int k = 0; k < 3; ++k)
+                for (size_t k = 0; k < 3; ++k)
                     std::copy_n(s.cut_attributes.data() + size_t{s.triangles[size_t{t} * 3 + k]} * 3, 3, out + k * 3);
             }
         }

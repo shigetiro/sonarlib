@@ -2753,7 +2753,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // A tested cut-out draw's record (render/ray_cutouts.hpp), from the current frame's values.
     CutoutRecord cutout_record(const sl_resolved_frame& frame, const RayDraw& r) const;
     // A placed draw's hit record (render/hit_records.hpp), from the current frame's values: its texture's layer where
-    // its small copy is ready, else none.
+    // its small copy is ready or recorded in the command buffer being recorded, else none.
     HitRecord hit_record_of(const sl_resolved_frame& frame, const RayDraw& r) const;
     // Stages a mesh's vertices, or with terms its weights buffer's rows, then its morph targets' position deltas and
     // normal deltas, three floats an element (a vertex, or a term), for the copy to its morph buffer. Game thread.
@@ -2785,9 +2785,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // The reflections' small copies of the textures (render/hit_textures.hpp, M6 step 17m.1), while reflections are
     // rays: each texture made since gets a layer of the array and its copy is queued, those live when they turned on
     // at once (feed_hits); the copies queued are recorded after the staged ones, their array made, or made again
-    // twice as deep with its layers copied, first (record_hit_copies); and once submitted each layer stands for its
-    // texture in the hit records from the next present (staged_done). A texture destroyed frees its layer, and its
-    // copy goes; reflections not rays, every layer, and the array at the next command buffer.
+    // twice as deep with its layers copied, first (record_hit_copies); and once recorded each layer stands for its
+    // texture in the hit records draw_main makes after it, in that command buffer, and, once it is submitted, after
+    // (staged_done; not submitted, the copy is recorded again). A texture destroyed frees its layer, and its copy goes;
+    // reflections not rays, every layer, and the array at the next command buffer.
     void feed_hits();
     void queue_hit_copy(TextureMirror& t);           // game thread, holding staged_.mutex
     void record_hit_copies(gpu::CommandBuffer* cmd); // main thread, holding staged_.mutex
@@ -3461,7 +3462,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Texture* array = nullptr;
         uint32_t array_layers = 0;
         bool failed = false; // the array could not be made: logged once, none is made again until hits turn off
-        // By the texture's handle index: its handle, and its layer from bit 32, once its copy is submitted.
+        // By the texture's handle index: its handle, and its layer from bit 32, once its copy is recorded.
         Vector<uint64_t> ready;
     };
     HitCopies hits_;
@@ -5337,7 +5338,12 @@ void GpuSink::record_hit_copies(gpu::CommandBuffer* cmd) {
             b.load = gpu::LoadOp::dont_care;
             ok = device_->blit(cmd, b);
         }
+        // Recorded, its layer stands for its texture in what the command buffer records after it (staged_done takes
+        // it back if the command buffer is not submitted). Out of memory, its hits read white.
         c.recorded = ok;
+        const size_t index = handle_index(c.id);
+        if (ok && (index < hits_.ready.size() || hits_.ready.resize(textures_.size(), uint64_t{0})))
+            hits_.ready[index] = uint64_t{c.id} | uint64_t{c.layer} << 32;
     }
 }
 
@@ -5345,19 +5351,20 @@ void GpuSink::staged_done(bool submitted) {
     const std::lock_guard<std::mutex> lock(staged_.mutex);
     const uint32_t recorded = staged_.recorded, recorded_bytes = staged_.recorded_bytes;
     staged_.recorded = staged_.recorded_bytes = 0;
-    // The small copies recorded: submitted, their layers stand for their textures; not, recorded again.
+    // The small copies recorded: submitted, done, their layers standing for their textures from their recording on;
+    // not, recorded again, and read white until then.
     for (size_t i = hits_.copies.size(); i-- > 0;) {
         HitCopy& c = hits_.copies[i];
         if (!c.recorded)
             continue;
         c.recorded = false;
-        if (!submitted)
+        if (submitted) {
+            hits_.copies.erase(i);
             continue;
-        // Out of memory, its hits read white.
+        }
         const size_t index = handle_index(c.id);
-        if (index < hits_.ready.size() || hits_.ready.resize(textures_.size(), uint64_t{0}))
-            hits_.ready[index] = uint64_t{c.id} | uint64_t{c.layer} << 32;
-        hits_.copies.erase(i);
+        if (index < hits_.ready.size() && static_cast<uint32_t>(hits_.ready[index]) == c.id)
+            hits_.ready[index] = 0;
     }
     for (Replacement& r : staged_.replacements)
         if (r.making == Making::recording)
@@ -10000,18 +10007,10 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         for (uint32_t i = 0; i < tested; ++i)
             rays_->cutout_records()[i] = cutout_record(frame, rays_->draws()[i]);
     }
-    // And each draw's hit record, at its custom index too, for reflections by rays.
+    // And each draw's hit record, at its custom index too, for reflections by rays: made by draw_main, after the
+    // copies its command buffer records first.
     if (rays_)
         rays_->want_hits(rays_placed_ && reflections_ == SL_REFLECTIONS_RAYS);
-    if (rays_placed_ && reflections_ == SL_REFLECTIONS_RAYS) {
-        Vector<HitRecord>& hits = rays_->hit_records();
-        const Vector<RayDraw>& draws = rays_->draws();
-        if (hits.resize(draws.size())) {
-            for (size_t i = 0; i < draws.size(); ++i)
-                hits[i] = hit_record_of(frame, draws[i]);
-        } else
-            hits.clear(); // out of memory: the build uploads none, and the march stands in
-    }
     // A present whose wait failed is not drawn, its fence left for the next to wait for. One a bound window presents
     // is drawn by that window's present.
     if (finished && hold_) {
@@ -10442,6 +10441,17 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         // The scene's ray structures, the skinned draws' by the transforms just written.
         if (rays_ && presented && rays_placed_) {
             rays_done(false); // a held build never submitted
+            // Each draw's hit record, for reflections by rays, once the small copies this command buffer records are
+            // there (record_hit_copies): the first present after a live choice shades its hits as a start's does.
+            if (reflections_ == SL_REFLECTIONS_RAYS) {
+                Vector<HitRecord>& hits = rays_->hit_records();
+                const Vector<RayDraw>& draws = rays_->draws();
+                if (hits.resize(draws.size())) {
+                    for (size_t i = 0; i < draws.size(); ++i)
+                        hits[i] = hit_record_of(frame, draws[i]);
+                } else
+                    hits.clear(); // out of memory: the build uploads none, and the march stands in
+            }
             const bool skins = ray_skins && (gpu ? recorded && transform_count : skin_transforms_.ready);
             rays_building_ =
                 rays_->build(cmd, skins ? r.skins : nullptr, skins ? transform_count : 0, ray_morphs(current));

@@ -32,6 +32,8 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   console's bytes (`sl_mem_console_size_next`); a port's checks of its byte-order puns (`sl_port.py puns`) and of
   declarations that disagree between units (`sonar_port_declarations`); and `sl_port.py census` and `update`
   following units the decompilation renames.
+- Overrides of an object's definition, as of a function's (`sl_port.py new` at a data address), so a seam sets a
+  global's first value.
 - CodeWarrior's runtime helpers (`sonar_legacy_runtime`), static initializers (`SL_CW_CTOR`), and its fused
   multiply-add intrinsics (`__fmadds` and the rest), rounded once as the console's instruction rounds.
 - The Dolphin SDK kit: ARAM's host memory (`sl_dolphin_sdk_get_aram`), the SDK's low-memory globals, a seam for a game

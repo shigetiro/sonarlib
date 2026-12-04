@@ -25,18 +25,20 @@ and the `sonar/dev/` API) are not in the installed package.
 ### Edits
 
 A port changes the game's code in three sizes. A replaced unit, named in `[units] replace`, compiles from the port's
-own file. An overridden function is a file in `override/` holding one function's whole definition after a tag line;
+own file. An overridden function or object is a file in `override/` holding its whole definition after a tag line;
 the build compiles it inside the original's unit in place of the original, so it sees the unit's includes, statics and
-macros. A shadowed header is a copy under `include/`, at its include path, compiled in place of the decompilation's.
+macros. An object is one at file or namespace scope declared alone: a declaration that defines several is a replaced
+unit's to change. A shadowed header is a copy under `include/`, at its include path, compiled in place of the
+decompilation's.
 
 ```c
 // sonar-override: main 0x80012345 portability
 // sonar-shadow: portability
 ```
 
-An override's tag names the module (the DOL or a REL), the function's address, which finds the original however
-upstream renames, splits or merges its file, and the edit's kind. A shadow's tag gives the kind alone. An edit that
-keeps the match belongs upstream in the decompilation instead.
+An override's tag names the module (the DOL or a REL), the function's or object's address, which finds the original
+however upstream renames, splits or merges its file, and the edit's kind. A shadow's tag gives the kind alone. An edit
+that keeps the match belongs upstream in the decompilation instead.
 
 | Kind | For |
 |---|---|
@@ -90,7 +92,7 @@ python3 sonarlib/tools/port/sl_port.py --port . status
 | `configure`, `rewrite` | Write the overlays, `sl_port.cmake`, each unit's file with its edits, and the passes' reports. The build runs both. |
 | `check`, `lock` | Prove the decompilation is at the pin, unmodified, with each edit's base the lock's; write `port.lock` from its HEAD |
 | `update` | Moves the pin, merging upstream's changes into each edit three ways, and keeps it only when the gate passes |
-| `new`, `shadow`, `show` | Start an override or a shadow from the original's text, or print a function's unit and definition |
+| `new`, `shadow`, `show` | Start an override or a shadow from the original's text, or print a function's or object's unit and definition |
 | `status` | Prints the units' readiness and the edits by kind |
 | `headers`, `libm`, `sdk`, `declarations`, `puns` | Checks, each described below where it applies |
 | `census` | Builds past failures and lists the failing units, the undefined names and the static initializers that differ from the console's. ELF objects only. |

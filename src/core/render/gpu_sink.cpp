@@ -5599,6 +5599,8 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
                  : pixel_lit                                 ? lighting_pixels
                                                              : lighting_vertices;
     v.made_normals = key.normal_format == made_normal;
+    // An opaque draw's, a cutout's too, takes its paint's relief by them; a blended layer's keeps them smooth.
+    v.relief = v.made_normals && key.blend == SL_BLEND_OPAQUE;
     v.motion = motion_vectors_ && main;
     v.depth_color = depth_colors_ && main;
     v.particles = key.primitive == SL_PRIMITIVE_PARTICLES;

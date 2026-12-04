@@ -972,11 +972,12 @@ bool prelit_receives(const Specialization& special, const ShaderVariant& variant
 }
 
 // Whether a variant's made normals take its paint's relief for the added lights (FragmentLowering::relief): a prelit
-// receiver's, the map's, that blends nothing. pso-rewritten's own rule (SceneShading.hlsli, paintRelief): the map's
-// geometry has no normals of its maker's and its paint stands for its surface, while a character's or an object's,
-// lit by the game, carries its shape in its normals and paints eyes and folds, which are not height.
+// receiver's, the map's, drawn opaque (ShaderVariant::relief), whose vertices blend nothing. pso-rewritten's own rule
+// (SceneShading.hlsli, paintRelief): the map's geometry has no normals of its maker's and its paint stands for its
+// surface, while a character's or an object's, lit by the game, carries its shape in its normals and paints eyes and
+// folds, which are not height; and a blended layer's paint is a glow's or a picture's, not a surface's.
 bool reliefs(const Specialization& special, const ShaderVariant& variant) {
-    return variant.made_normals && !variant.blended && prelit_receives(special, variant);
+    return variant.made_normals && variant.relief && !variant.blended && prelit_receives(special, variant);
 }
 
 // The relief's height, in its paint's texels, from its darkest paint to its brightest: pso-rewritten's
@@ -4867,6 +4868,10 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     if (variant.reflects == reflects_surface && (variant.motion || variant.depth_color || variant.coverage != 0)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
+    // The relief's: made normals'.
+    if (variant.relief && !variant.made_normals) {
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
     // The baked occlusion's: a rigid mesh's of triangles, drawn as it is, in the main view or the mirror.
     if (variant.occlusion &&
         (variant.skinned || variant.particles || variant.points || variant.blended || variant.caster)) {
@@ -5002,11 +5007,12 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
                                                                  : 1u)
                                       : 0u,
                       unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
-    // The fields after the eleven, as many as the last one not 0 needs: the lighting and the made normals; the
-    // caster, 2 for a blocker, and the shadows; smooth_text; edges; the coverage; the mirror and reflects;
-    // reflect_rough.
+    // The fields after the eleven, as many as the last one not 0 needs: the lighting and the made normals, 2 with
+    // their relief; the caster, 2 for a blocker, and the shadows; smooth_text; edges; the coverage; the mirror and
+    // reflects; reflect_rough.
     const unsigned caster = variant.blocker ? 2u : unsigned{variant.caster};
-    const unsigned extra[10] = {variant.lighting,    variant.made_normals, caster,           variant.shadows,
+    const unsigned made_normals_written = variant.made_normals ? (variant.relief ? 2u : 1u) : 0u;
+    const unsigned extra[10] = {variant.lighting,    made_normals_written, caster,           variant.shadows,
                                 variant.smooth_text, variant.edges,        variant.coverage, variant.mirrored,
                                 variant.reflects,    variant.reflect_rough};
     const uint32_t extras = variant.reflect_rough != 0                                      ? 10
@@ -5056,10 +5062,10 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         field = static_cast<uint32_t>(value);
         text = end;
     }
-    // The lighting and the made normals, when either is not 0; then the caster, 2 for a blocker, and the shadows, when
-    // either is not 0; then smooth_text, when it is 1, after all four; then edges, when it is 1, after all five; then
-    // the coverage, when it is not 0, after all six; then the mirror and reflects, when either is not 0, after all
-    // seven; then reflect_rough, when it is not 0, after all nine.
+    // The lighting and the made normals, 2 with their relief, when either is not 0; then the caster, 2 for a blocker,
+    // and the shadows, when either is not 0; then smooth_text, when it is 1, after all four; then edges, when it is 1,
+    // after all five; then the coverage, when it is not 0, after all six; then the mirror and reflects, when either is
+    // not 0, after all seven; then reflect_rough, when it is not 0, after all nine.
     uint32_t extra[10] = {lighting_vertices, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     uint32_t extras = 0;
     while (extras < 10 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
@@ -5071,7 +5077,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         extra[extras++] = static_cast<uint32_t>(value);
         text = end;
     }
-    if (extras == 1 || extras == 3 || extra[0] > lighting_vertices_added || extra[1] > 1 || extra[2] > 2 ||
+    if (extras == 1 || extras == 3 || extra[0] > lighting_vertices_added || extra[1] > 2 || extra[2] > 2 ||
         extra[3] > shadow_rays || (extras == 2 && extra[0] == lighting_vertices && extra[1] == 0) ||
         (extras == 4 && extra[2] == 0 && extra[3] == 0) || (extras == 5 && extra[4] != 1) ||
         (extras == 6 && (extra[4] > 1 || extra[5] != 1)) ||
@@ -5115,6 +5121,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->floats = fields[10] != 0;
     variant->lighting = static_cast<uint8_t>(extra[0]);
     variant->made_normals = extra[1] != 0;
+    variant->relief = extra[1] == 2;
     variant->caster = extra[2] != 0;
     variant->blocker = extra[2] == 2;
     variant->shadows = static_cast<uint8_t>(extra[3]);

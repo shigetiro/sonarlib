@@ -480,10 +480,11 @@ default reaches are in meters, and a scene light with a radius of 0 needs it.
 An added light fades in over six frames when it appears and out over eight when it goes, so a lamp the game stops
 recording far away doesn't pop; an effect's light comes at once, with its flash. A light's highlight is as sharp as
 the surface's texture is smooth, and a surface the game gives an environment map or a specular channel shines as a
-metal does, in its own color. With made normals the world's surfaces take the relief of their textures, three texels
-deep from darkest to brightest; characters, which the game lights by their own normals, keep them smooth. The light
-baked into the world takes that relief too: its bumps catch the sky from above and, with shadows on, the key light
-from its side, and over a texture they average to the baked light as it was.
+metal does, in its own color. With made normals the world's opaque surfaces, cutouts too, take the relief of their
+textures, three texels deep from darkest to brightest; characters, which the game lights by their own normals, keep
+them smooth, and so do blended layers such as glows and screens. The light baked into the world takes that relief
+too: its bumps catch the sky from above and, with shadows on, the key light from its side, and over a texture they
+average to the baked light as it was.
 
 A character always casts a shadow, and so does a part of the world the game lights. A prelit part of the world, which
 its maker already shaded, doesn't cast map shadows unless a rule file adds `+casts_shadows`; `-receives_shadows` keeps

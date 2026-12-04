@@ -85,13 +85,15 @@ bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Fr
                   Vector<PlacedLight>& out);
 
 // Merges placed lights in place, as pso-rewritten's clusters, so that one glow drawn in several layers, a fixture's
-// halos or an effect's sparks give one light and not one for each: in their order, each joins the first light kept
-// before it of its view, kind and owner whose place, the mean of its lights' places weighted by their power (their
-// brightest part times their coverage), is within half the smaller of their reaches, the smaller of the kept light's
-// lights' reaches, or is kept. A kept light's color is its lights' colors times their coverages, summed, over their
-// coverages' sum or 1 where that is less, so that sparks light as much together as their area does; its reach the
-// largest of theirs, its coverage 1, and its size the sphere about its place that holds each of its lights' own, an
-// area light as wide as the glows it stands for. At most max_given_lights are merged; any past them are dropped.
+// halos or an effect's sparks give one light and not one for each: in the order of their places along a fixed slant,
+// then of the rest of what they are, and not the order they come in, which a camera's move changes, so that the same
+// lights give the same lights wherever the camera is, each joins the first light kept before it of its view, kind and
+// owner whose place, the mean of its lights' places weighted by their power (their brightest part times their
+// coverage), is within half the smaller of their reaches, the smaller of the kept light's lights' reaches, or is kept.
+// A kept light's color is its lights' colors times their coverages, summed, over their coverages' sum or 1 where that
+// is less, so that sparks light as much together as their area does; its reach the largest of theirs, its coverage 1,
+// and its size the sphere about its place that holds each of its lights' own, an area light as wide as the glows it
+// stands for. At most max_given_lights are merged; any past them are dropped.
 void merge_lights(Vector<PlacedLight>& lights);
 
 // The near and far distances, as w, of a projection whose depth is 0 at near and w at far (sl_camera); false

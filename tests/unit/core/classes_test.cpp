@@ -2045,7 +2045,8 @@ TEST_CASE("lights near each other are one") {
     // smaller reach of the first kept before them are one, at their places' mean by power (their brightest part times
     // their coverage), their colors times their coverages over the coverages' sum or 1, reaching as far as the farthest
     // reaching of them, as wide as the sphere about their place that holds each of theirs; others are kept as they
-    // are, in their order.
+    // are. Each kept in the order of its lights' places along a slant, here along x, then the rest of what they are:
+    // the actor's light, at the glow's place and darker, first; another view's before a fixed light, both at 0.5.
     using sonar::render::merge_lights;
     using sonar::render::PlacedLight;
     sonar::Vector<PlacedLight> lights;
@@ -2065,30 +2066,97 @@ TEST_CASE("lights near each other are one") {
     REQUIRE(lights.push_back(PlacedLight{{0.0f, 0.0f, 0.0f}, 4.0f, {0.1f, 0.1f, 0.1f}, 0.0f, 0, 1.0f, 1}));
     merge_lights(lights);
     REQUIRE_EQ(lights.size(), size_t{6});
-    CHECK_EQ(lights[5].owner, 1u);
-    CHECK_EQ(lights[5].color[0], 0.1f);
+    CHECK_EQ(lights[0].owner, 1u);
+    CHECK_EQ(lights[0].color[0], 0.1f);
     // The mean by power: (0 * 0.8 + 1.5 * 0.4) / 1.2; the colors' sum over the three lights' coverages.
-    CHECK(std::fabs(lights[0].position[0] - 0.5f) < 1e-6f);
-    CHECK(std::fabs(lights[0].color[0] - 0.4f) < 1e-6f);
-    CHECK(std::fabs(lights[0].color[1] - 0.4f / 3.0f) < 1e-6f);
-    CHECK_EQ(lights[0].color[2], 0.0f);
-    CHECK_EQ(lights[0].reach, 8.0f);
-    CHECK_EQ(lights[0].coverage, 1.0f);
+    CHECK(std::fabs(lights[1].position[0] - 0.5f) < 1e-6f);
+    CHECK(std::fabs(lights[1].color[0] - 0.4f) < 1e-6f);
+    CHECK(std::fabs(lights[1].color[1] - 0.4f / 3.0f) < 1e-6f);
+    CHECK_EQ(lights[1].color[2], 0.0f);
+    CHECK_EQ(lights[1].reach, 8.0f);
+    CHECK_EQ(lights[1].coverage, 1.0f);
     // As wide as its farthest edge from its place: the third light's, 1 from it and 2 wide.
-    CHECK(std::fabs(lights[0].size - 3.0f) < 1e-6f);
-    CHECK_EQ(lights[1].size, 0.0f);
-    CHECK_EQ(lights[2].size, 0.75f);
-    CHECK_EQ(lights[0].view, 0u);
-    CHECK_EQ(lights[1].view, 1u);
-    CHECK_EQ(lights[2].kind, 1.0f);
-    CHECK_EQ(lights[3].position[0], 3.0f);
-    CHECK_EQ(lights[3].reach, 4.0f);
-    // The sparks light by their coverages, under 1 together: (0.8 * 0.25, 0.8 * 0.5), at (20 * 0.2 + 21 * 0.4) / 0.6.
-    CHECK(std::fabs(lights[4].position[0] - 62.0f / 3.0f) < 1e-5f);
-    CHECK(std::fabs(lights[4].color[0] - 0.2f) < 1e-6f);
-    CHECK(std::fabs(lights[4].color[1] - 0.4f) < 1e-6f);
+    CHECK(std::fabs(lights[1].size - 3.0f) < 1e-6f);
+    CHECK_EQ(lights[2].size, 0.0f);
+    CHECK_EQ(lights[3].size, 0.75f);
+    CHECK_EQ(lights[1].view, 0u);
+    CHECK_EQ(lights[2].view, 1u);
+    CHECK_EQ(lights[3].kind, 1.0f);
+    CHECK_EQ(lights[4].position[0], 3.0f);
     CHECK_EQ(lights[4].reach, 4.0f);
-    CHECK(std::fabs(lights[4].size - (62.0f / 3.0f - 20.0f + 0.5f)) < 1e-5f);
+    // The sparks light by their coverages, under 1 together: (0.8 * 0.25, 0.8 * 0.5), at (20 * 0.2 + 21 * 0.4) / 0.6.
+    CHECK(std::fabs(lights[5].position[0] - 62.0f / 3.0f) < 1e-5f);
+    CHECK(std::fabs(lights[5].color[0] - 0.2f) < 1e-6f);
+    CHECK(std::fabs(lights[5].color[1] - 0.4f) < 1e-6f);
+    CHECK_EQ(lights[5].reach, 4.0f);
+    CHECK(std::fabs(lights[5].size - (62.0f / 3.0f - 20.0f + 0.5f)) < 1e-5f);
+}
+
+TEST_CASE("lights merge the same in any order") {
+    // The classes give lights by how bright each is at the camera, which a step or a turn reorders. Three in a row,
+    // each within half its reach of the next but the ends not: the middle one joined whichever end came first, and the
+    // light it gave jumped from one end to the other between two presents, flickering on what it lit (the Hunter's
+    // Guild's counter in Phantasy Star Online). Merged in the order of their places, it joins the first end, there,
+    // whatever their order; with them, an effect's sparks and another view's light, all merged alike in each order.
+    using sonar::render::merge_lights;
+    using sonar::render::PlacedLight;
+    const PlacedLight given[] = {
+        {{0.0f, 2.0f, 5.0f}, 4.0f, {0.6f, 0.5f, 0.2f}, 1.0f, 0, 1.0f, 0, 0.5f},
+        {{1.8f, 2.0f, 5.0f}, 4.0f, {0.6f, 0.5f, 0.2f}, 1.0f, 0, 1.0f, 0, 0.5f},
+        {{3.6f, 2.0f, 5.0f}, 4.0f, {0.6f, 0.5f, 0.2f}, 1.0f, 0, 1.0f, 0, 0.5f},
+        {{20.0f, 0.0f, 0.0f}, 4.0f, {0.8f, 0.0f, 0.0f}, 0.0f, 0, 0.25f, 0, 0.5f},
+        {{21.0f, 0.0f, 0.0f}, 4.0f, {0.0f, 0.8f, 0.0f}, 0.0f, 0, 0.5f, 0, 0.5f},
+        {{1.8f, 2.0f, 5.0f}, 4.0f, {0.6f, 0.5f, 0.2f}, 1.0f, 1, 1.0f, 0, 0.5f},
+    };
+    constexpr size_t n = std::size(given);
+    size_t order[n];
+    for (size_t i = 0; i < n; ++i)
+        order[i] = i;
+    sonar::Vector<PlacedLight> first;
+    int orders = 0;
+    do {
+        sonar::Vector<PlacedLight> lights;
+        for (size_t i : order)
+            REQUIRE(lights.push_back(given[i]));
+        merge_lights(lights);
+        if (orders++ == 0) {
+            first = std::move(lights);
+            continue;
+        }
+        REQUIRE_EQ(lights.size(), first.size());
+        for (size_t k = 0; k < lights.size(); ++k)
+            CHECK(std::memcmp(&lights[k], &first[k], sizeof(PlacedLight)) == 0);
+    } while (std::next_permutation(order, order + n));
+    CHECK_EQ(orders, 720);
+    // The row's first two at their mean, the third apart; the sparks one; the other view's light its own.
+    REQUIRE_EQ(first.size(), size_t{4});
+    CHECK(std::fabs(first[0].position[0] - 0.9f) < 1e-6f);
+    CHECK(std::fabs(first[0].color[0] - 0.6f) < 1e-6f);
+    CHECK(std::fabs(first[0].size - 1.4f) < 1e-6f);
+    CHECK_EQ(first[1].view, 1u);
+    CHECK_EQ(first[2].position[0], 3.6f);
+    CHECK(std::fabs(first[3].position[0] - 62.0f / 3.0f) < 1e-5f);
+}
+
+TEST_CASE("lights a level lines up merge the same at any rounding") {
+    // Three in a column, each within half its reach of the next but the ends not, as a level lines up a fixture's
+    // lights: one x but for a rounding, which a present's blend of a fixed light's transforms changes. Ordered by x
+    // first, the rounding would choose the end the middle one joins, from one present to the next; along the slant,
+    // the lowest comes first at any rounding, and the middle joins it.
+    using sonar::render::merge_lights;
+    using sonar::render::PlacedLight;
+    const float at = 228.0f, below = std::nextafter(at, 0.0f), above = std::nextafter(at, 512.0f);
+    const float xs[][3] = {{at, at, at}, {at, at, below}, {above, at, at}, {above, below, at}, {at, above, below}};
+    for (const auto& x : xs) {
+        sonar::Vector<PlacedLight> lights;
+        for (int k = 0; k < 3; ++k)
+            REQUIRE(lights.push_back(
+                PlacedLight{{x[k], 1.6f * static_cast<float>(k), 291.0f}, 4.0f, {0.5f, 0.5f, 0.5f}, 1.0f, 0}));
+        merge_lights(lights);
+        REQUIRE_EQ(lights.size(), size_t{2});
+        CHECK(std::fabs(lights[0].position[1] - 0.8f) < 1e-5f);
+        CHECK(std::fabs(lights[1].position[1] - 3.2f) < 1e-5f);
+    }
 }
 
 TEST_CASE("the color a draw shows") {

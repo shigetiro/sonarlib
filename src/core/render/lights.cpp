@@ -10,6 +10,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 
 namespace sonar::render {
 namespace {
@@ -445,6 +446,54 @@ void merge_lights(Vector<PlacedLight>& lights) {
     // Each light's group, for its size.
     uint16_t group_of[max_given_lights];
     const uint32_t count = static_cast<uint32_t>(std::min<size_t>(lights.size(), max_given_lights));
+    // In the order of their places along a slant, then of the rest of what they are, and not in the order they come
+    // in: the classes sort them by how bright each is at the camera, which a step or a turn reorders, and a light that
+    // joined the first group within its reach would join another, the groups' places jumping between presents, a
+    // flicker on what they light. Along a slant and not by x, then y, then z: lights a level lines up share a
+    // coordinate but for a rounding that a present's blend changes, which would reorder them from one present to the
+    // next. The slant is the plastic number g's 1/g, 1/g^2 and 1/g^3, which no row of a level in whole units lies
+    // square to. Each value by its bits, as a total order: two lights in the same place are each other's.
+    const auto key = [](float v) {
+        const int32_t bits = std::bit_cast<int32_t>(v);
+        return bits ^ ((bits >> 31) & INT32_MAX);
+    };
+    float along[max_given_lights];
+    uint16_t order[max_given_lights];
+    for (uint32_t i = 0; i < count; ++i) {
+        const float* p = lights[i].position;
+        along[i] = 0.75487767f * p[0] + 0.56984029f * p[1] + 0.43015971f * p[2];
+        order[i] = static_cast<uint16_t>(i);
+    }
+    std::sort(order, order + count, [&](uint16_t i, uint16_t j) {
+        if (key(along[i]) != key(along[j]))
+            return key(along[i]) < key(along[j]);
+        const PlacedLight &a = lights[i], &b = lights[j];
+        const float x[] = {a.position[0], a.position[1], a.position[2], a.reach,    a.color[0],
+                           a.color[1],    a.color[2],    a.kind,        a.coverage, a.size};
+        const float y[] = {b.position[0], b.position[1], b.position[2], b.reach,    b.color[0],
+                           b.color[1],    b.color[2],    b.kind,        b.coverage, b.size};
+        for (size_t k = 0; k < std::size(x); ++k)
+            if (key(x[k]) != key(y[k]))
+                return key(x[k]) < key(y[k]);
+        return a.view != b.view ? a.view < b.view : a.owner < b.owner;
+    });
+    // Each light to its place in that order, cycle by cycle: the light order[j] names goes to j.
+    for (uint32_t i = 0; i < count; ++i) {
+        if (order[i] == i)
+            continue;
+        const PlacedLight held = lights[i];
+        uint32_t j = i;
+        for (;;) {
+            const uint32_t from = order[j];
+            order[j] = static_cast<uint16_t>(j);
+            if (from == i) {
+                lights[j] = held;
+                break;
+            }
+            lights[j] = lights[from];
+            j = from;
+        }
+    }
     uint32_t kept = 0;
     const auto place = [&](const Group& g, uint32_t i) {
         const PlacedLight& first = lights[i];

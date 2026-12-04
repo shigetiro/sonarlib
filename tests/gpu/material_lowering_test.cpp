@@ -2126,6 +2126,11 @@ struct ShadowScene {
     // and a tenth above it after; and the middle frame copies an orthographic view of the main target before its
     // view of the world and is replaced unpresented, so it is drawn only up to the copy. The key stays the first's.
     bool rival = false;
+    // The key light over +x rising a tenth, too little to be the key (shadows.hpp, min_key_rise): the sky stands in.
+    // Slanted and turned then mean nothing.
+    bool low_key = false;
+    // The caster of the world, the game's lit: the box lit by the key light, its normals straight up.
+    bool world = false;
 };
 enum : uint8_t { slab_none, slab_under, slab_over };
 
@@ -2161,6 +2166,12 @@ render::FrameCaster caster_sphere(const ShadowCaster& c) {
 }
 
 void shadow_toward(const ShadowScene& s, double (&out)[3]) {
+    if (s.low_key) {
+        out[0] = std::sqrt(0.99);
+        out[1] = 0.1;
+        out[2] = 0.0;
+        return;
+    }
     out[0] = s.slanted && !s.turned ? tip : 0.0;
     out[1] = s.slanted || s.turned ? tip : 1.0;
     out[2] = s.turned ? -tip : 0.0;
@@ -2541,12 +2552,14 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
                 cdraw.textures = &cut_binding;
                 cdraw.texture_count = 1;
             }
-            if (s.turned) {
+            if (s.turned || s.world) {
                 cdraw.mesh = up_box;
                 cdraw.material = lit;
                 cdraw.lights = lights;
                 cdraw.light_count = 1;
             }
+            if (s.world)
+                cdraw.cls = SL_DRAW_CLASS_WORLD;
             REQUIRE_EQ(sl_frame_draw(frame, view, &cdraw), SL_OK);
             if (s.slab != slab_none) {
                 sl_draw_desc sdraw{};
@@ -3061,6 +3074,52 @@ TEST_CASE("material lowering: a lit face turned from the key light takes no shad
         CHECK_EQ(r.off, 0u);
         CHECK(r.deep >= 8);
         CHECK(front >= 16);
+    }
+}
+
+TEST_CASE("material lowering: under the sky's stand-in only characters cast") {
+    // The key light too low (ShadowScene::low_key), so the sky stands in straight down, over the box of the world, lit
+    // by it, at each level: no caster batch is drawn and the frame is as it is without shadows, bit for bit. The world
+    // around a scene lit from its side or below encloses it, and its shade is the game's; its maps' shadow of that
+    // world, straight down, is a dark shape over it that slides as the cascades follow the camera. The box of a
+    // character keeps its shadow under the stand-in, and the box of the world casts under a key light that rises.
+    struct Run {
+        const char* name;
+        bool low_key, world;
+        bool casts; // caster batches drawn and the frame unlike the one without shadows
+    };
+    const Run runs[] = {{"the world under the sky", true, true, false},
+                        {"a character under the sky", true, false, true},
+                        {"the world under a key light", false, true, true}};
+    for (const Run& run : runs) {
+        std::vector<ShadowScene> scenes;
+        for (const sl_shadows level : {SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH}) {
+            ShadowScene s{level, cascade_w(level, 0), true, false, true, false, false, 0.0f, slab_none};
+            s.low_key = run.low_key;
+            s.world = run.world;
+            ShadowScene off = s;
+            off.level = SL_SHADOWS_OFF;
+            scenes.insert(scenes.end(), {s, off});
+        }
+        const ShadowFrames frames = draw_shadows(scenes);
+        REQUIRE_EQ(frames.pixels.size(), scenes.size());
+        uint32_t unlike = 0;
+        for (size_t i = 0; i < scenes.size(); i += 2)
+            unlike += frames.pixels[i] != frames.pixels[i + 1] ? 1u : 0u;
+        std::printf("  %s: %llu presents with shadows, %llu without a key, %llu caster batches, %u of 3 frames unlike "
+                    "those without shadows\n",
+                    run.name, static_cast<unsigned long long>(frames.stats.shadow_presents),
+                    static_cast<unsigned long long>(frames.stats.shadow_keyless),
+                    static_cast<unsigned long long>(frames.stats.shadow_casters), unlike);
+        CHECK_EQ(frames.stats.shadow_presents, uint64_t{9});
+        CHECK_EQ(frames.stats.shadow_keyless, uint64_t{0});
+        if (run.casts) {
+            CHECK(frames.stats.shadow_casters > 0);
+            CHECK_EQ(unlike, 3u);
+        } else {
+            CHECK_EQ(frames.stats.shadow_casters, uint64_t{0});
+            CHECK_EQ(unlike, 0u);
+        }
     }
 }
 

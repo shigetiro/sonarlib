@@ -986,6 +986,9 @@ to frame until another is 1.25 times brighter, also across a frame drawn only up
 light a little brighter does not take its place when a frame is dropped. A scene lit only from the side or below, such
 as a cave, has the sky stand in for it: a light straight down, whose shadow takes 0.6 of a lit draw's ambient light and
 0.6 of the ambient's share of a prelit one's color, so that characters keep a soft shadow on the ground they stand on.
+Under the stand-in only characters cast: the world around such a scene, its walls, rocks and roofs, encloses it, and
+its shade is the game's; its shadow straight down would lie over the floor and the far walls as a dark shape that
+slides as the cascades follow the camera.
 
 The first cascade fits the casting character nearest the camera whose center is in view, so that a character the camera
 stands in or passes beside does not shrink it around the camera (only where none is centered, the nearest whose bounds

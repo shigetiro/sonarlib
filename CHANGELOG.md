@@ -924,6 +924,11 @@ change is listed with what callers have to do.
   part of a tick ahead of the world and jumped back at each tick, left and right as the player strafed. Such a
   sprite, given its scene camera (`scene_view` above), now moves with the world
   ([Kits and formats](docs/kits-and-formats.md)).
+- A giant dark shape lay over the floor, walls and sky of a scene lit only from its side, such as the Dragon's arena,
+  and slid as the player moved: where no far light rises enough to be the key and the sky stands in for it straight
+  down, the world the game lights, rocks and roofs enclosing the scene, cast with the characters. Under the sky's
+  stand-in only characters cast now, so a character keeps its soft shadow on the ground; under a key light nothing
+  changes, and with shadows off nothing is drawn ([Rendering](docs/rendering.md)).
 - Huge wedges and boxes of shadow fell over floors and walls of caves, mines and ruins: a lit model the game parks inside the
   prelit world, a door shut into a wall or a gate's leaf in its frame, cast its shadow through the wall onto the floor
   beside it, where the console shows only the wall's baked light. The prelit world, which casts no shadow, now stops

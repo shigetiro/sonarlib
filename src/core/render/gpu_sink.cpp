@@ -993,8 +993,10 @@ struct PreparedBatch {
     bool unspecialized = false; // a combiner material's, drawn by the general shader with specialized shaders on
     bool made_normals = false;  // its specialized pipelines read the mesh's made normals from vertex buffer 1
     // Shadows: it casts, its pass drawn into the maps by caster once that is made; it receives, its specialized
-    // pipeline reading the maps at texture slot 8.
+    // pipeline reading the maps at texture slot 8. A caster casts under the sky's stand-in too when its draws are
+    // characters', as the frame classes its first (draw_shadows).
     bool casts = false;
+    bool sky_casts = false;
     bool receives = false;
     gpu::GraphicsPipeline* caster = nullptr;
     // It is drawn into the blocker map (GpuSink::blocks) by blocker once that is made.
@@ -6364,8 +6366,11 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                 const RecordCall& call = r.calls[k];
                 const PreparedBatch& entry = prepared.batches[call.batch];
                 const uint32_t run = std::max(call.run, 1u);
-                if (call.pass != 0 || !entry.casts || !entry.caster) {
-                    if (c == 0 && call.pass == 0 && entry.casts)
+                // Under the sky's stand-in, only characters: the world around a scene lit from its side or below
+                // encloses it, and its shade is the game's (docs/rendering.md).
+                const bool casting = entry.casts && (!sky || entry.sky_casts);
+                if (call.pass != 0 || !casting || !entry.caster) {
+                    if (c == 0 && call.pass == 0 && casting)
                         unmade += run;
                     k += run - 1;
                     continue;
@@ -8442,6 +8447,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                 last_caster = find_pipeline(key);
             }
             batch->casts = true;
+            batch->sky_casts = frame.classes[order[head]].cls == SL_DRAW_CLASS_CHARACTER;
             batch->caster = last_caster;
         } else if (shadowed && own && pass_count == 1 && blocks(frame, order[head], mesh, material)) {
             const PipelineKey key = blocker_key(passes[0].key, own);

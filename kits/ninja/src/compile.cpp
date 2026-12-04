@@ -137,8 +137,8 @@ class Compiler {
     void run_model(uint32_t node, uint32_t address);
     void run_vertex_list(uint32_t node, uint32_t address);
     void write(uint32_t node, uint32_t slot, Term term, const uint32_t* colour);
-    void run_polygon_list(uint32_t node, uint32_t owner, uint32_t address, uint32_t depth);
-    uint32_t strip(uint32_t node, uint32_t at, uint16_t header, bool after_texture);
+    void run_polygon_list(uint32_t node, uint32_t owner, uint32_t base, uint32_t address, uint32_t depth);
+    uint32_t strip(uint32_t node, uint32_t at, uint16_t header, bool after_texture, Place place);
     Slot* slot(uint32_t index);
 
     bool build();
@@ -179,10 +179,14 @@ class Compiler {
     uint8_t wrap_s_ = 1, wrap_t_ = 1;
     uint32_t texture_node_ = none; // the owner of the list that holds the last texture chunk
     uint32_t mirror_ = 0;          // strip_mirror_*: its flip bits under its clamps
+    // Where the chunks that set the diffuse colour, the blend and the texture were read, and the first two's types.
+    Place material_at_, blend_at_, texture_at_;
+    uint8_t material_type_ = 0, blend_type_ = 0;
     bool lit_ = false;
     bool material_vtx_ = false;
     uint32_t cp_[cp_slots] = {};
     uint32_t cp_owner_[cp_slots] = {};        // the node whose list each cached part is in
+    uint32_t cp_base_[cp_slots] = {};         // the start of that node's polygon list
     HashMap<uint32_t, uint32_t> model_owner_; // a model's address to the first node that draws it
     bool cp_set_[cp_slots] = {};
     // With SL_NINJA_COMPILE_ALL_NODES, per value: the hidden node whose write is in its chain, none, or several.
@@ -212,6 +216,11 @@ sl_result Compiler::run(uint32_t address) {
     m_.end.wrap_s = wrap_s_;
     m_.end.wrap_t = wrap_t_;
     m_.end.texture_node = texture_node_;
+    m_.end.material_at = material_at_;
+    m_.end.blend_at = blend_at_;
+    m_.end.texture_at = texture_at_;
+    m_.end.material_type = material_type_;
+    m_.end.blend_type = blend_type_;
     m_.end.bits = (blend_set_ ? strip_blend_set : 0u) | (material_set_ ? strip_material_set : 0u) |
                   (material_chunk_ ? strip_material_chunk : 0u) | mirror_;
     if (failed_ || !build())
@@ -254,7 +263,7 @@ void Compiler::run_model(uint32_t node, uint32_t address) {
         return;
     }
     if (polygons && !failed_)
-        run_polygon_list(node, *owner.value, polygons, 0);
+        run_polygon_list(node, *owner.value, polygons, polygons, 0);
 }
 
 Slot* Compiler::slot(uint32_t index) {
@@ -407,8 +416,8 @@ void Compiler::run_vertex_list(uint32_t node, uint32_t address) {
 }
 
 // dispatch_chunk_polygon_list: 16-bit chunks until 0x00FF. node draws the list; owner is the first node that draws
-// the model whose polygon list the chunks are in, which a write to that list is kept under.
-void Compiler::run_polygon_list(uint32_t node, uint32_t owner, uint32_t address, uint32_t depth) {
+// the model whose polygon list the chunks are in, which a write to that list is kept under, and base that list's start.
+void Compiler::run_polygon_list(uint32_t node, uint32_t owner, uint32_t base, uint32_t address, uint32_t depth) {
     bool after_texture = false; // the chunk before was a type 8 texture chunk
     for (uint32_t n = 0; n < chunk_limit && !failed_; ++n) {
         const uint8_t* p = read_.bytes(address, 2);
@@ -422,6 +431,7 @@ void Compiler::run_polygon_list(uint32_t node, uint32_t owner, uint32_t address,
             return;
         }
         const uint32_t at = address;
+        const Place place{owner, at - base};
         address += 2;
         const uint32_t type = header & 0xFFu;
         const uint32_t index = (header >> 8) & 0xFFu;
@@ -433,11 +443,14 @@ void Compiler::run_polygon_list(uint32_t node, uint32_t owner, uint32_t address,
                 blend_ = static_cast<uint16_t>(header & 0x3F00u);
                 blend_set_ = true;
                 blend_dirty_ = true;
+                blend_at_ = place;
+                blend_type_ = 1;
             } else if (type == 4) { // the rest of the list is kept for a draw chunk, and not drawn now
                 if (index >= cp_entries)
                     ++m_.counts.cp_overflows;
                 cp_[index] = address;
                 cp_owner_[index] = owner;
+                cp_base_[index] = base;
                 cp_set_[index] = true;
                 return;
             } else if (type == 5) {
@@ -446,7 +459,7 @@ void Compiler::run_polygon_list(uint32_t node, uint32_t owner, uint32_t address,
                 else if (depth >= dp_depth_limit)
                     ++m_.counts.unreadable;
                 else
-                    run_polygon_list(node, cp_owner_[index], cp_[index], depth + 1);
+                    run_polygon_list(node, cp_owner_[index], cp_base_[index], cp_[index], depth + 1);
             }
             continue;
         }
@@ -463,6 +476,7 @@ void Compiler::run_polygon_list(uint32_t node, uint32_t owner, uint32_t address,
             wrap_s_ = header & 0x2000u ? 0 : header & 0x8000u ? 2 : 1;
             wrap_t_ = header & 0x1000u ? 0 : header & 0x4000u ? 2 : 1;
             texture_node_ = type == 8 ? owner : none; // the write passes over the other types
+            texture_at_ = place;
             mirror_ = ((header & 0xA000u) == 0xA000u ? strip_mirror_s : 0u) |
                       ((header & 0x5000u) == 0x5000u ? strip_mirror_t : 0u);
             continue;
@@ -478,6 +492,8 @@ void Compiler::run_polygon_list(uint32_t node, uint32_t owner, uint32_t address,
             mix(static_cast<uint16_t>(size));
             blend_ = static_cast<uint16_t>(header & 0x3F00u);
             blend_set_ = blend_dirty_ = material_chunk_ = true;
+            blend_at_ = place;
+            blend_type_ = static_cast<uint8_t>(type);
             if (type >= 0x38)
                 ++m_.counts.volume_chunks;
             if ((type - 0x10u) & 1u) {
@@ -495,6 +511,8 @@ void Compiler::run_polygon_list(uint32_t node, uint32_t owner, uint32_t address,
                 material_[2] = static_cast<uint8_t>(gb);
                 material_[3] = static_cast<uint8_t>(ar >> 8);
                 material_set_ = true;
+                material_at_ = place;
+                material_type_ = static_cast<uint8_t>(type);
             }
             if (size < 0) {
                 ++m_.counts.unreadable;
@@ -503,7 +521,7 @@ void Compiler::run_polygon_list(uint32_t node, uint32_t owner, uint32_t address,
             address += 2u * static_cast<uint32_t>(size);
             continue;
         }
-        address = strip(node, at, header, follows);
+        address = strip(node, at, header, follows, place);
         if (address == 0)
             return;
     }
@@ -512,7 +530,7 @@ void Compiler::run_polygon_list(uint32_t node, uint32_t owner, uint32_t address,
 
 // One strip chunk at at: its header, size and info, then its strips; returns the next chunk's address, 0 to end
 // the list.
-uint32_t Compiler::strip(uint32_t node, uint32_t at, uint16_t header, bool after_texture) {
+uint32_t Compiler::strip(uint32_t node, uint32_t at, uint16_t header, bool after_texture, Place place) {
     const uint8_t* p = read_.bytes(at + 2, 4);
     if (!p) {
         ++m_.counts.unreadable;
@@ -542,6 +560,12 @@ uint32_t Compiler::strip(uint32_t node, uint32_t at, uint16_t header, bool after
     s.wrap_s = wrap_s_;
     s.wrap_t = wrap_t_;
     s.texture_node = texture_node_;
+    s.header = place;
+    s.material_at = material_at_;
+    s.blend_at = blend_at_;
+    s.texture_at = texture_at_;
+    s.material_type = material_type_;
+    s.blend_type = blend_type_;
     s.bits = (blend_set_ ? strip_blend_set : 0u) | (material_set_ ? strip_material_set : 0u) |
              (material_chunk_ ? strip_material_chunk : 0u) | (has_vc_ ? strip_has_vc : 0u) | (lit_ ? strip_lit : 0u) |
              (material_vtx_ ? strip_material_vtx : 0u) | (first_strip_ ? strip_first : 0u) |
@@ -862,6 +886,11 @@ bool same_section(const Section& a, const Strip& s) {
            a.texture_node == s.texture_node;
 }
 
+// Strips a write of the lists reaches alike: their colour, blend and texture read from the same chunks.
+bool same_places(const Strip& a, const Strip& b) {
+    return a.material_at == b.material_at && a.blend_at == b.blend_at && a.texture_at == b.texture_at;
+}
+
 // Appends a strip's runs to section: its vertices welded, each run's triangles in GX's winding, those of two equal
 // vertices left out. False when the section's joints would pass a section's, leaving section as it was.
 bool Compiler::add_strip(Section& section, const Strip& strip, HashMap<uint32_t, uint32_t>& local,
@@ -964,8 +993,8 @@ bool Compiler::make_sections() {
         Strip& s = m_.strips[i];
         if (s.path == Path::ignored || s.run_count == 0)
             continue;
-        if (!open || !same_section(*open, s) || open->first_strip + open->strip_count != i ||
-            !add_strip(*open, s, local, weld)) {
+        if (!open || !same_section(*open, s) || !same_places(m_.strips[open->first_strip], s) ||
+            open->first_strip + open->strip_count != i || !add_strip(*open, s, local, weld)) {
             if (failed_)
                 return false;
             Section next;

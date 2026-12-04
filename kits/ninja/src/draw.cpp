@@ -11,6 +11,7 @@
 #include <sonar/base/sized.h>
 #include <sonar/fmt/gx/material.h>
 
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -167,6 +168,18 @@ bool valid_morph(const sl_ninja_model& model, const sl_ninja_chunk_desc& d) {
     return true;
 }
 
+// A desc's list writes: NULL only with none, each of a node of the model, with a mask of its bytes and reserved 0.
+bool valid_list_writes(const sl_ninja_list_write* writes, uint32_t count, size_t nodes) {
+    if (!writes)
+        return count == 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const sl_ninja_list_write& w = writes[i];
+        if (w.node >= nodes || w.mask == 0 || w.mask > 0xF || w.reserved[0] || w.reserved[1] || w.reserved[2])
+            return false;
+    }
+    return true;
+}
+
 bool valid(const sl_ninja_model& model, const sl_ninja_chunk_desc& d) {
     const uint32_t fog_function = d.fog & 7u;
     return valid_morph(model, d) && d.matrices && d.matrix_count == model.nodes.size() &&
@@ -175,6 +188,7 @@ bool valid(const sl_ninja_model& model, const sl_ninja_chunk_desc& d) {
            d.fog <= (SL_FOG_ORTHO | SL_FOG_REVEXP2) && fog_function != 1 && fog_function != 3 && d.fog_range <= 1 &&
            (d.pass & ~known_pass) == 0 && (d.flags & ~known_flags) == 0 && (d.ginja_flags & ~known_ginja_flags) == 0 &&
            valid_uv_offsets(d.uv_offsets, d.uv_offset_count, model.nodes.size()) &&
+           valid_list_writes(d.list_writes, d.list_write_count, model.nodes.size()) &&
            valid_motion(d.motion_frame, d.motion_frames) && valid_swap(d.swapped, d.ras_swap, d.texture_swap);
 }
 
@@ -185,8 +199,108 @@ namespace {
 
 using sonar::ninja::Key;
 using sonar::ninja::Path;
+using sonar::ninja::Place;
 using sonar::ninja::State;
 using sonar::ninja::Strip;
+
+// The desc's list writes as a draw meets them: each one's written_node, the bits of its mask the draw followed, and
+// per section the flags its strips have after the writes, mixed when they differ.
+struct ListWrites {
+    const sl_ninja_list_write* writes = nullptr;
+    uint32_t count = 0;
+    const uint32_t* written = nullptr;
+    uint8_t* taken = nullptr;
+    uint32_t* headers = nullptr;
+};
+constexpr uint32_t mixed = 0x10000;
+
+// Lays the writes of the list kept under place.list over bytes, the n the compile read from place.at on, in the
+// order made; marks each byte it lays as followed when follow is set.
+void lay(const ListWrites& w, Place place, uint8_t* bytes, uint32_t n, bool follow) {
+    if (place.list == sonar::ninja::none)
+        return;
+    for (uint32_t i = 0; i < w.count; ++i) {
+        if (w.written[i] != place.list)
+            continue;
+        const sl_ninja_list_write& e = w.writes[i];
+        for (uint32_t k = 0; k < 4; ++k) {
+            const uint64_t at = uint64_t{e.offset} + k;
+            if (!(e.mask >> k & 1u) || at < place.at || at >= uint64_t{place.at} + n)
+                continue;
+            bytes[at - place.at] = e.bytes[k];
+            if (follow)
+                w.taken[i] = static_cast<uint8_t>(w.taken[i] | 1u << k);
+        }
+    }
+}
+
+// A material chunk of type at place: its ambient and specular colours, which the console's draw does not read, so
+// that a write of them changes nothing and is followed.
+void lay_unread_colours(const ListWrites& w, Place place, uint32_t type) {
+    const uint32_t bits = type - 16u;
+    const uint32_t first = 4u + (bits & 1u ? 4u : 0u);
+    const uint32_t size = (bits & 2u ? 4u : 0u) + (bits & 4u ? 4u : 0u);
+    uint8_t unread[8] = {};
+    if (size != 0)
+        lay(w, Place{place.list, place.at + first}, unread, size, true);
+}
+
+// A strip chunk's header with the desc's writes laid over its flags, its first byte; follow marks them followed.
+uint16_t written_header(const ListWrites& w, const Strip& s, bool follow) {
+    uint8_t flags = static_cast<uint8_t>(s.wire >> 8);
+    lay(w, s.header, &flags, 1, follow);
+    return static_cast<uint16_t>(flags << 8 | (s.wire & 0xFFu));
+}
+
+// What a strip or the end reads from the lists' chunks before it, with the desc's writes laid over the compile's: the
+// diffuse colour, the blend bits, and the texture chunk's wraps and flips.
+struct Held {
+    uint8_t material[4] = {};
+    uint16_t blend = 0;
+    uint8_t wrap_s = 1, wrap_t = 1;
+    bool mirror_s = false, mirror_t = false; // a clamp's flip, which a write of the uv offsets that unclamps keeps
+};
+Held held(const ListWrites& w, const Strip& s) {
+    using namespace sonar::ninja;
+    Held h;
+    std::memcpy(h.material, s.material, 4);
+    h.blend = s.blend;
+    h.wrap_s = s.wrap_s;
+    h.wrap_t = s.wrap_t;
+    h.mirror_s = (s.bits & strip_mirror_s) != 0;
+    h.mirror_t = (s.bits & strip_mirror_t) != 0;
+    if (w.count == 0)
+        return h;
+    // submit_chunk_material_color's diffuse colour: GB at +4, AR at +6.
+    if (s.material_at.list != none) {
+        uint8_t gbar[4] = {s.material[1], s.material[2], s.material[3], s.material[0]};
+        lay(w, Place{s.material_at.list, s.material_at.at + 4}, gbar, 4, true);
+        const uint8_t rgba[4] = {gbar[3], gbar[0], gbar[1], gbar[2]};
+        std::memcpy(h.material, rgba, 4);
+        lay_unread_colours(w, s.material_at, s.material_type);
+    }
+    // The blend bits, the first byte's 0x3F; the console's draw reads no other bit of it.
+    if (s.blend_at.list != none) {
+        uint8_t blend = static_cast<uint8_t>(s.blend >> 8);
+        lay(w, s.blend_at, &blend, 1, true);
+        h.blend = static_cast<uint16_t>((blend & 0x3Fu) << 8);
+        if (s.blend_type >= 16)
+            lay_unread_colours(w, s.blend_at, s.blend_type);
+    }
+    // apply_chunk_texture_command's wraps: clamp 0x20 and 0x10 before flip 0x80 and 0x40, the first byte's; the
+    // console's draw reads no other bit of it.
+    if (s.texture_at.list != none) {
+        uint8_t texture = static_cast<uint8_t>((s.wrap_s == 0 ? 0x20u : 0u) | (s.wrap_t == 0 ? 0x10u : 0u) |
+                                               (s.wrap_s == 2 || h.mirror_s ? 0x80u : 0u) |
+                                               (s.wrap_t == 2 || h.mirror_t ? 0x40u : 0u));
+        lay(w, s.texture_at, &texture, 1, true);
+        h.wrap_s = texture & 0x20u ? 0 : texture & 0x80u ? 2 : 1;
+        h.wrap_t = texture & 0x10u ? 0 : texture & 0x40u ? 2 : 1;
+        h.mirror_s = (texture & 0xA0u) == 0xA0u;
+        h.mirror_t = (texture & 0x50u) == 0x50u;
+    }
+    return h;
+}
 
 // What the desc's uv offsets do to the strips whose texture a type 8 chunk of index texture set in a list kept under
 // node: the steps' sum, and whether a write cleared the chunk's clamps. written holds each offset's written_node.
@@ -213,8 +327,8 @@ UvWrite uv_write(const sl_ninja_chunk_desc& d, const uint32_t* written, uint32_t
 
 // The state each section's first strip draws with, and the state the draw leaves, as the console's globals follow
 // the strips from desc.start.
-void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, const uint32_t* written, State* states,
-              sl_ninja_draw_state& end) {
+void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, const uint32_t* written, const ListWrites& lists,
+              State* states, sl_ninja_draw_state& end) {
     using namespace sonar::ninja;
     const bool shadow = (d.ginja_flags & SL_NINJA_GINJA_SHADOW) != 0;
     const float alpha = d.material_color[3];
@@ -226,17 +340,40 @@ void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, const uint3
     int32_t prev = 0, dirty = -1;
     bool lit = false, material_vtx = false;
     uint8_t reference = d.start.alpha_reference;
+    // A section's strips draw with one state: a write of their flags is followed while they keep the same flags, as
+    // the compile joined them.
+    for (uint32_t i = 0; lists.count != 0 && i < m.strips.size(); ++i) {
+        const Strip& s = m.strips[i];
+        if (s.section < 0)
+            continue;
+        const uint32_t header = written_header(lists, s, false);
+        uint32_t& shared = lists.headers[s.section];
+        if (m.sections[static_cast<size_t>(s.section)].first_strip == i)
+            shared = header;
+        else if (shared != header)
+            shared = mixed;
+    }
     for (uint32_t i = 0; i < m.strips.size(); ++i) {
         const Strip& s = m.strips[i];
+        const bool begins = s.section >= 0 && m.sections[static_cast<size_t>(s.section)].first_strip == i;
+        const Held h = held(lists, s);
+        uint16_t header = s.wire;
+        bool follow = false;
+        if (lists.count != 0) {
+            header = written_header(lists, s, false);
+            follow = s.section < 0 || lists.headers[s.section] != mixed;
+        }
+        const uint16_t listed = header;
         if (!node_drawn(d.drawn_nodes, s.node)) { // the console runs no list of a node its walk does not draw
-            if (s.section >= 0 && m.sections[static_cast<size_t>(s.section)].first_strip == i) {
+            if (follow)
+                written_header(lists, s, true);
+            if (begins) {
                 State& st = states[s.section];
                 st = State{};
                 st.skip = st.hidden = true;
             }
             continue;
         }
-        uint16_t header = s.wire;
         if (d.flags & SL_NINJA_DRAW_MASK)
             header = static_cast<uint16_t>((header & d.and_mask) | d.or_mask);
         const int32_t flags = static_cast<int16_t>(header) >> 8;
@@ -248,11 +385,19 @@ void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, const uint3
             lit = !has_vc && !(flags & il_flag);
             material_vtx = has_vc;
         }
+        // A write that lights a strip whose section the compile kept no normals for draws with the compile's
+        // lighting: it is not followed.
+        if (follow && lit && s.section >= 0 && ((listed ^ s.wire) >> 8 & il_flag) != 0) {
+            const Section& section = m.sections[static_cast<size_t>(s.section)];
+            follow = (section.bits & strip_cpu) != 0 || needs_normal(section.path, section.bits);
+        }
+        if (follow)
+            written_header(lists, s, true);
         if (s.path == Path::ignored)
             continue;
 
         // set_chunk_blend_depth_mode, with the texture the strip binds.
-        const uint16_t blend = s.bits & strip_blend_set ? s.blend : d.start.blend;
+        const uint16_t blend = s.bits & strip_blend_set ? h.blend : d.start.blend;
         const uint8_t src = static_cast<uint8_t>((blend & 0x3800u) >> 11);
         const uint8_t dst = static_cast<uint8_t>((blend & 0x700u) >> 8);
         const int32_t texture = s.texture >= 0 ? s.texture : d.start.texture;
@@ -289,7 +434,7 @@ void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, const uint3
         if (d.flags & SL_NINJA_DRAW_NO_DEPTH_WRITE)
             write = false;
 
-        if (s.section < 0 || m.sections[static_cast<size_t>(s.section)].first_strip != i)
+        if (!begins)
             continue;
         const Section& section = m.sections[static_cast<size_t>(s.section)];
         State& st = states[s.section];
@@ -327,17 +472,17 @@ void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, const uint3
         if (shadow)
             std::memcpy(st.material, s.bits & strip_material_chunk ? shadow_material : d.start.material, 4);
         else if (s.bits & strip_material_set)
-            material_register(d, s.material, st.material);
+            material_register(d, h.material, st.material);
         else
             std::memcpy(st.material, d.start.material, 4);
         st.texture = texture;
-        st.wrap_s = s.texture >= 0 ? s.wrap_s : d.start.wrap_s;
-        st.wrap_t = s.texture >= 0 ? s.wrap_t : d.start.wrap_t;
+        st.wrap_s = s.texture >= 0 ? h.wrap_s : d.start.wrap_s;
+        st.wrap_t = s.texture >= 0 ? h.wrap_t : d.start.wrap_t;
         if (d.uv_offset_count != 0) {
             const UvWrite w = uv_write(d, written, s.texture_node, s.texture);
             if (w.unclamp) {
-                st.wrap_s = unclamped(st.wrap_s, (s.bits & strip_mirror_s) != 0);
-                st.wrap_t = unclamped(st.wrap_t, (s.bits & strip_mirror_t) != 0);
+                st.wrap_s = unclamped(st.wrap_s, h.mirror_s);
+                st.wrap_t = unclamped(st.wrap_t, h.mirror_t);
             }
             if (w.found && (s.bits & strip_uv_moves) && path_has_uv(s.path)) {
                 st.moved = true;
@@ -350,21 +495,22 @@ void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, const uint3
 
     // What the lists leave, and end_chunk_draw's reference.
     const Strip& e = m.end;
+    const Held eh = held(lists, e);
     end = sl_ninja_draw_state{};
     if (shadow)
         std::memcpy(end.material, e.bits & strip_material_chunk ? shadow_material : d.start.material, 4);
     else if (e.bits & strip_material_set)
-        material_register(d, e.material, end.material);
+        material_register(d, eh.material, end.material);
     else
         std::memcpy(end.material, d.start.material, 4);
-    end.blend = e.bits & strip_blend_set ? e.blend : d.start.blend;
+    end.blend = e.bits & strip_blend_set ? eh.blend : d.start.blend;
     end.alpha_reference = 0;
     end.texture = e.texture >= 0 ? e.texture : d.start.texture;
-    end.wrap_s = e.texture >= 0 ? e.wrap_s : d.start.wrap_s;
-    end.wrap_t = e.texture >= 0 ? e.wrap_t : d.start.wrap_t;
+    end.wrap_s = e.texture >= 0 ? eh.wrap_s : d.start.wrap_s;
+    end.wrap_t = e.texture >= 0 ? eh.wrap_t : d.start.wrap_t;
     if (d.uv_offset_count != 0 && uv_write(d, written, e.texture_node, e.texture).unclamp) {
-        end.wrap_s = unclamped(end.wrap_s, (e.bits & strip_mirror_s) != 0);
-        end.wrap_t = unclamped(end.wrap_t, (e.bits & strip_mirror_t) != 0);
+        end.wrap_s = unclamped(end.wrap_s, eh.mirror_s);
+        end.wrap_t = unclamped(end.wrap_t, eh.mirror_t);
     }
 }
 
@@ -424,11 +570,23 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     sl_ninja_chunk_result out{};
     out.struct_size = sizeof out;
     const auto section_count = static_cast<uint32_t>(model->sections.size());
-    if (!draw->states.resize(section_count) || !draw->written_nodes.resize(d.uv_offset_count))
+    if (!draw->states.resize(section_count) ||
+        !draw->written_nodes.resize(size_t{d.uv_offset_count} + d.list_write_count) ||
+        !draw->taken.resize(d.list_write_count) || (d.list_write_count != 0 && !draw->headers.resize(section_count)))
         return SL_ERROR_OUT_OF_MEMORY;
     for (uint32_t i = 0; i < d.uv_offset_count; ++i)
         draw->written_nodes[i] = written_node(*model, d.uv_offsets[i].node);
-    simulate(*model, d, draw->written_nodes.data(), draw->states.data(), out.end);
+    for (uint32_t i = 0; i < d.list_write_count; ++i) {
+        draw->written_nodes[d.uv_offset_count + i] = written_node(*model, d.list_writes[i].node);
+        draw->taken[i] = 0;
+    }
+    const ListWrites lists{d.list_writes, d.list_write_count, draw->written_nodes.data() + d.uv_offset_count,
+                           draw->taken.data(), draw->headers.data()};
+    simulate(*model, d, draw->written_nodes.data(), lists, draw->states.data(), out.end);
+    for (uint32_t i = 0; i < d.list_write_count; ++i) {
+        const auto unfollowed = static_cast<unsigned>(d.list_writes[i].mask & ~draw->taken[i] & 0xF);
+        out.unfollowed_writes += static_cast<uint32_t>(std::popcount(unfollowed));
+    }
     if (section_count == 0) {
         if (result)
             SL_SIZED_WRITE_GROWN(sl_ninja_chunk_result, hidden_sections, result, out);

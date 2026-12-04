@@ -1918,9 +1918,9 @@ TEST_CASE("kit ninja: the store writes a Ginja tree as these bytes, its hidden n
     const std::vector<uint8_t> bytes = ginja_bytes(c.model);
     const std::vector<uint8_t> all_bytes = ginja_bytes(all.model);
     CHECK_EQ(bytes.size(), size_t{700});
-    CHECK_EQ(ginja_fnv(bytes), 0xb78c366a859c23a7ull);
+    CHECK_EQ(ginja_fnv(bytes), 0xf690d991d52e1d5aull);
     CHECK_EQ(all_bytes.size(), size_t{788});
-    CHECK_EQ(ginja_fnv(all_bytes), 0x04551211e9d7abbcull);
+    CHECK_EQ(ginja_fnv(all_bytes), 0x3f1715105e033c05ull);
     if (sonar::test::case_failures() != 0)
         std::printf("ginja store: %zu bytes fnv 0x%016llxull, ALL %zu bytes fnv 0x%016llxull\n", bytes.size(),
                     static_cast<unsigned long long>(ginja_fnv(bytes)), all_bytes.size(),

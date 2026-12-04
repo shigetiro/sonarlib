@@ -332,10 +332,12 @@ with the nodes' eye-space matrices, the view matrix, the texture list the game b
 the state the previous draw left (`sl_ninja_draw_state`). Each draw records one instance and returns the state it
 leaves for the next. What the game changes about a model without changing what the compile read, the seam keeps as a
 value and passes in the draw's desc: the nodes the game's walk drew (`drawn_nodes`), texture scrolls and writes
-(`uv_offsets`, `texture_writes`), a looping motion's frame (`motion_frame`), so a wrap does not blend backward, GX's
-swap tables (`swapped`), and the TEV and indirect stages the game sets around a draw (`SL_NINJA_DRAW_EXTRA_STAGES`,
-`indirects`). A model that blends several models' vertices, such as a character's proportions, or one of Ninja's shape
-motions, is drawn as a morph on the GPU (`sl_ninja_morph_create`, `sl_ninja_shape_create`).
+(`uv_offsets`, `texture_writes`), the bytes it writes in a model's polygon lists, such as a material's colours or a
+strip's flags (`list_writes`, each byte the draw cannot follow counted in `unfollowed_writes`), a looping motion's
+frame (`motion_frame`), so a wrap does not blend backward, GX's swap tables (`swapped`), and the TEV and indirect
+stages the game sets around a draw (`SL_NINJA_DRAW_EXTRA_STAGES`, `indirects`). A model that blends several models'
+vertices, such as a character's proportions, or one of Ninja's shape motions, is drawn as a morph on the GPU
+(`sl_ninja_morph_create`, `sl_ninja_shape_create`).
 
 `sonar/kit/ninja/screen.h` records the 2D a game draws straight to GX around Ninja: sprites, fades, windows, text and
 lines. The port's seam substitutes the game's screen draws and passes `sl_ninja_screen_draw` the vertices, the

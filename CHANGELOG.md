@@ -17,6 +17,9 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   shape motions on the GPU (`sl_ninja_morph_create`, `sl_ninja_shape_create`), with the game's 2D on its screen
   draws; `kits/musyx`, MusyX's hardware layer on core audio; and `kits/avetcp`, AVE-TCP on the new network module,
   `sonar/net.h`.
+- What a game writes in a Ninja model's polygon lists, such as a material's colours, a strip's flags or a texture's
+  clamps, drawn from values the seam passes (`sl_ninja_chunk_desc.list_writes`), with no recompile and no model
+  bytes read; a write the draw cannot follow is counted (`unfollowed_writes`).
 - Weighted skinning and morph targets in core's meshes.
 - Draws that pair with their own last frame whatever order the game draws in: keyed owners (`sl_owner_begin_keyed`)
   and stable view ids (`sl_view_ids`). Smooth motion for marked 2D (`SL_DRAW_SMOOTH_2D`) and for looping motions

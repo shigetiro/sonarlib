@@ -26,7 +26,7 @@ namespace {
 constexpr uint32_t magic = 0x4D4E4C53u; // "SLNM", as its bytes are read little-endian
 constexpr uint32_t count_words = 25;    // sl_ninja_model_counts after struct_size
 constexpr uint32_t kind_chunk = 0, kind_ginja = 1;
-constexpr uint32_t node_bytes = 72, term_bytes = 40, value_bytes = 16, strip_bytes = 40, section_bytes = 60,
+constexpr uint32_t node_bytes = 72, term_bytes = 40, value_bytes = 16, strip_bytes = 76, section_bytes = 60,
                    vertex_bytes = 24, part_bytes = 32, snapshot_bytes = 168, visit_bytes = 24, ginja_section_bytes = 20,
                    node_uv_bytes = 8;
 constexpr uint32_t texture_limit = 0x1FFF;   // a texture chunk's index
@@ -250,7 +250,17 @@ void put(Out& o, const Strip& s) {
     o.u32(s.run_count);
     o.i32(s.section);
     o.u32(s.texture_node);
+    for (const Place* p : {&s.header, &s.material_at, &s.blend_at, &s.texture_at}) {
+        o.u32(p->list);
+        o.u32(p->at);
+    }
+    o.u8(s.material_type);
+    o.u8(s.blend_type);
+    o.u16(0);
 }
+// A material chunk's type with a diffuse colour, and one that sets the blend: a blend chunk's or a material chunk's.
+constexpr bool diffuse_type(uint32_t t) { return t >= 16 && t < 64 && ((t - 16) & 1) != 0; }
+constexpr bool blend_type(uint32_t t) { return t == 1 || (t >= 16 && t < 64); }
 // Its fields as a compile makes them; the node and section are checked against the model.
 void get(In& in, Strip& s, uint32_t& bad) {
     s.node = in.u32();
@@ -268,6 +278,16 @@ void get(In& in, Strip& s, uint32_t& bad) {
     s.run_count = in.u32();
     s.section = in.i32();
     s.texture_node = in.u32();
+    for (Place* p : {&s.header, &s.material_at, &s.blend_at, &s.texture_at}) {
+        p->list = in.u32();
+        p->at = in.u32();
+        bad |= p->list == none && p->at != 0;
+    }
+    s.material_type = static_cast<uint8_t>(in.u8());
+    s.blend_type = static_cast<uint8_t>(in.u8());
+    const uint32_t pad2 = in.u16();
+    bad |= pad2 != 0 || (s.material_at.list == none ? s.material_type != 0 : !diffuse_type(s.material_type)) ||
+           (s.blend_at.list == none ? s.blend_type != 0 : !blend_type(s.blend_type));
     bad |= path >= path_count || s.wrap_s > 2 || s.wrap_t > 2 || pad != 0 || (s.blend & ~blend_bits) != 0 ||
            s.texture < -1 || s.texture > static_cast<int32_t>(texture_limit) || (s.bits & ~strip_bits) != 0;
 }
@@ -617,11 +637,18 @@ bool check_chunk(const sl_ninja_model& m) {
     // naming none; the sections' vertices, indices and joint maps the lists' in order, end to end.
     const auto strips = static_cast<uint32_t>(m.strips.size());
     const auto sections = static_cast<uint32_t>(m.sections.size());
+    const auto listed = [&](const Strip& s) {
+        for (const Place* p : {&s.header, &s.material_at, &s.blend_at, &s.texture_at})
+            if (p->list != none && p->list >= nodes)
+                return false;
+        return true;
+    };
     for (const Strip& s : m.strips)
         if (s.node >= nodes || s.section < -1 || s.section >= static_cast<int32_t>(sections) ||
-            (s.texture_node != none && s.texture_node >= nodes))
+            (s.texture_node != none && s.texture_node >= nodes) || s.header.list == none || !listed(s))
             return false;
-    if (m.end.node >= nodes || m.end.section != -1 || (m.end.texture_node != none && m.end.texture_node >= nodes))
+    if (m.end.node >= nodes || m.end.section != -1 || (m.end.texture_node != none && m.end.texture_node >= nodes) ||
+        m.end.header.list != none || !listed(m.end))
         return false;
     uint64_t next_strip = 0, vertex = 0, index = 0, joint = 0, part = 0;
     uint32_t triangles = 0, cpu = 0, termed = 0;

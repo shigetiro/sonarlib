@@ -14,7 +14,8 @@ round lround llround trunc fmod remainder remquo copysign nan nextafter nexttowa
 """.split()
 # The helpers glibc's classification macros call when the compiler gives no builtin.
 _GLIBC = "__fpclassify __isnan __isinf __finite __signbit __issignaling __iseqsig".split()
-# SL_FMADD's, the one fused operation the exact-sim rules allow.
+# fma and fmaf, which sl_fp_madds and its kin call on a host without the instruction: the one fused operation the
+# exact-sim rules allow.
 _ALLOWED = {"fma", "fmaf"}
 
 HOST_LIBM = {name + suffix for name in _C17 + _GLIBC for suffix in ("", "f", "l")} - _ALLOWED

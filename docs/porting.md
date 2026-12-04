@@ -94,7 +94,7 @@ python3 sonarlib/tools/port/sl_port.py --port . status
 | `update` | Moves the pin, merging upstream's changes into each edit three ways, and keeps it only when the gate passes |
 | `new`, `shadow`, `show` | Start an override or a shadow from the original's text, or print a function's or object's unit and definition |
 | `status` | Prints the units' readiness and the edits by kind |
-| `headers`, `libm`, `sdk`, `declarations`, `puns` | Checks, each described below where it applies |
+| `headers`, `libm`, `symbols`, `sdk`, `declarations`, `puns` | Checks, each described below where it applies |
 | `census` | Builds past failures and lists the failing units, the undefined names and the static initializers that differ from the console's. ELF objects only. |
 
 `update` also retires an edit that reads as its new original after the merge, and leaves conflicts in
@@ -673,6 +673,11 @@ kinds are `transitional` (still calls the API until its seam is written), `list`
 `reference` (built only into a test's reference program), `types` (names the API's types or headers and calls
 nothing), `unsupported` (built but never run), `sdk` (one of the SDK's own units) and `glue` (the port's). The audit
 exits 1 on an unlisted file, a call in a `types` file or a stale entry, and 2 on bad arguments or an unreadable input.
+
+The audit reads the port's sources. `sl_port.py symbols --none <regex> <file>...` reads what the build made: it fails
+when an object, a library or the program defines or uses a symbol the pattern finds, by the toolchain's `nm`
+(`--nm`). A port that reaches an API only through seams runs it on everything it links, such as
+`symbols --none '^GX[A-Z]'` for GX, so a stub or an SDK header's inline code linked back in fails the build's tests.
 
 ## Goldens, measured runs and profile-guided builds
 

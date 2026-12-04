@@ -947,6 +947,48 @@ class Libm(unittest.TestCase):
         self.assertIn("cannot run no-such-nm", result.stderr)
 
 
+class Symbols(unittest.TestCase):
+    """sl_port.py symbols on objects the host's C compiler compiles and an archive of one; it reads no port."""
+
+    def objects(self, sources):
+        return compile_objects(self, "sl_port-symbols-", sources, ("-O0",))
+
+    def symbols(self, *args):
+        return subprocess.run([sys.executable, TOOL, "symbols", "--nm", NM, *args], capture_output=True, text=True,
+                              cwd=TMP_ROOT)
+
+    def test_passes_and_fails(self):
+        # good names GX only in a constant, a string and a name that does not start with it; bad defines GX's FIFO
+        # and calls one of its functions.
+        good, bad = self.objects({
+            "good": "int GX_TRUE_ = 1;\nconst char* s = \"GXBegin\";\nvoid sGXNotOne(void) {}\n",
+            "bad": "volatile unsigned GXWGFifo;\nvoid GXSetZMode(int, int, int);\n"
+                   "void f(void) { GXSetZMode(1, 3, 1); GXWGFifo = 0; }\n"})
+        result = self.symbols("--none", "^GX[A-Z]", good)
+        self.assertEqual((result.returncode, result.stdout),
+                         (0, "sl_port: symbols passed, 1 file with no symbol ^GX[A-Z] finds\n"), result.stderr)
+        result = self.symbols("--none", "^GX[A-Z]", good, bad)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("1 of 2 files define or use a symbol ^GX[A-Z] finds", result.stderr)
+        self.assertIn(f"  {bad}: GXSetZMode, GXWGFifo\n", result.stderr)
+
+        # An archive's members are read together.
+        ar = shutil.which(os.environ.get("SL_TEST_AR") or "ar")
+        if ar:
+            archive = os.path.join(os.path.dirname(bad), "libbad.a")
+            subprocess.run([ar, "rcs", archive, good, bad], check=True)
+            result = self.symbols("--none", "^GX[A-Z]", archive)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(f"  {archive}: GXSetZMode, GXWGFifo\n", result.stderr)
+
+        result = self.symbols("--none", "^GX[", good)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("is not a regular expression", result.stderr)
+        result = self.symbols("--none", "^GX[A-Z]", "--nm", "no-such-nm", good)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("cannot run no-such-nm", result.stderr)
+
+
 # The fixture's SDK for sl_port.py sdk: two units, os and gx, their functions in the symbols, a label at one's address
 # as the SDK's interrupt functions have, a header's macro on one, and a game unit that calls three, one through the macro and none in its comments or strings.
 SDK_SPLITS = ("main/legacy.c:\n\t.text       start:0x80003600 end:0x80003700\n",

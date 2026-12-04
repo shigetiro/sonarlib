@@ -52,6 +52,8 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   millisecond, and the surround fold with Dolby Pro Logic II's rears (`SL_AUDIO_MODE_SURROUND_REARS`).
 - `sl-capture`: `trace` plays a port's pads into the original in Dolphin and `compare-trace` finds the first tick
   where the two part; `compare` takes `--region`, `--port-reference` and `--uniform-rows`.
+- `sl_port.py symbols`, which fails when an object, library or program a port links defines or uses a symbol a
+  pattern finds, such as GX's in a port whose every GX call is a seam.
 
 ### Changed
 

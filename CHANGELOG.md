@@ -40,6 +40,7 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - Import: `formats/prs` and `formats/afs`; the schema walker (`sl_schema_walk`) with pointer targets, `order le` and
   `align N`, and the bytes a file's root does not reach (`sl_schema_walk_gaps`); and files an importer leaves out,
   with the reason (`sl_import_leave`, `sl_fs_left_out`).
+- `sl_gx_project`, `GXProject`'s arithmetic, so a seam that keeps the view a game set needs no GX state.
 - Audio: a voice's loop changed while it plays (`sl_voice_set_loop`), changes within a frame at the console's
   millisecond, and the surround fold with Dolby Pro Logic II's rears (`SL_AUDIO_MODE_SURROUND_REARS`).
 - `sl-capture`: `trace` plays a port's pads into the original in Dolphin and `compare-trace` finds the first tick

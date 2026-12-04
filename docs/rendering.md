@@ -293,7 +293,8 @@ draw's transform and normal matrix. Coordinate generators run per vertex too, em
 
 A kit meets GX state as data: the display lists and register writes its middleware builds. The `formats/gx` module
 decodes them and keeps no state of its own: `sl_gx_dl_decode` reads a display list, `sl_gx_material_decode` and
-`sl_gx_material_params_decode` turn register state into a combiner and its per-draw values, and
+`sl_gx_material_params_decode` turn register state into a combiner and its per-draw values, `sl_gx_project`
+projects a point as `GXProject` does for a seam that keeps the game's view in place of GX's state, and
 `sl_gx_texture_cache_get` makes textures from GX texture data. [Kits and formats](kits-and-formats.md) describes the
 module.
 

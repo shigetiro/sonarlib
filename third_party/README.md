@@ -13,5 +13,4 @@ Code in this folder, and in the dependencies the build downloads, keeps its own 
 - FreeType: the FreeType License.
 - glslang, SPIRV-Cross, SPIRV-Headers and SPIRV-Tools: the build only.
 
-The FSR 1 shaders are adapted from AMD's FidelityFX SDK (MIT), and the ambient occlusion from Intel's XeGTAO (MIT),
-with their notices kept in the sources. The XeGTAO occlusion is to be replaced: it does not fit the renderer well.
+The FSR 1 shaders are adapted from AMD's FidelityFX SDK (MIT), with its notice kept in the sources.

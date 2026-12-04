@@ -11,6 +11,7 @@ manager, and the grammar of the text formats a port writes: replay scripts, devi
 | [Package](#package-format) | `SLPACK` | 1 | `sonar/import.h` and `sonar/fs.h` |
 | [Pipeline list](#pipeline-list) | `SLPL` | 2 | the GPU sink |
 | [Pipeline cache](#pipeline-cache) | `SLPD` | 1 | the GPU sink |
+| [Baked occlusion](#baked-occlusion) | `SLAO` | 1 | the GPU sink |
 | [Input recording](#input-recordings) | `SLIR` | 2 | `sonar/input.h` |
 
 Integers in these formats are little-endian on every host; bytes in the console's layout, such as a card file, are
@@ -189,6 +190,28 @@ wrote it, so the file carries their identity. The sink replaces it as it does th
 
 A file that is missing, damaged or of another version is left out, and the driver takes the data only when it names
 the same GPU, driver cache and driver version. Otherwise the cache starts empty and the run compiles what it lacks.
+
+## Baked occlusion
+
+The baked occlusion holds the openness of the still world's vertices ([Rendering](rendering.md#bloom-and-ambient-occlusion)),
+so a scene seen before reads its values instead of baking them again. The values depend only on the triangles, so
+they hold for any GPU, and deleting the packs costs only bakes. The packs live in `occlusion/` beside the pipeline
+list, one `<sequence>.slao` written after each bake that baked anything; past 32 MiB in all the oldest go. A goldens
+run (`sl_render_set_shader_wait`) neither reads nor writes them.
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | `u8[4]` | magic: `SLAO` |
+| 4 | `u32` | format version: 1 |
+| 8 | `u32[2]` | entry count, value count |
+| 16 | 16-byte entries | each a key (`u64`), its first value (`u32`) and its value count (`u32`) |
+| after the entries | `u16` values | each a vertex's openness, 0 closed to 65535 open |
+| end minus 8 | `u64` | hash, seed `0x534C414F`, of every byte before it |
+
+An entry is one placement of a mesh as a bake saw it. Its key hashes the format version, the bake's settings, the
+placement's triangles in the world with their sides, and the occluders within reach, so the same key gives the same
+values: the vertices from the lowest to the highest its draw names. A damaged pack or one of another version is left
+out, and a later pack's entry replaces an earlier one's with the same key.
 
 ## Input recordings
 

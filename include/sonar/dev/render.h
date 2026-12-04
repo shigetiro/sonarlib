@@ -213,21 +213,22 @@ SL_DEV_API sl_result sl_render_set_anisotropy(uint32_t samples);
    gradients, as one whose own bias passes it. Kept in hundredths of a level, rounded to nearest.
    SL_ERROR_INVALID_ARGUMENT for a bias that is not finite or is past +-2. */
 SL_DEV_API sl_result sl_render_set_lod_bias(float levels);
-/* The effects, of the Liberty tier: each off at sl_render_init, and with both off nothing a frame draws changes. They
-   are drawn into the main target once a main pass, at its effect point: before the first view marked SL_VIEW_2D that
+/* The effects, of the Liberty tier: each off at sl_render_init, and with both off nothing a frame draws changes. Bloom
+   is drawn into the main target once a main pass, at its effect point: before the first view marked SL_VIEW_2D that
    comes after one marked neither that nor SL_VIEW_OVER_SCENE, among the frame's views of the main target the sink
    draws, or after the last view with no such one; the views marked SL_VIEW_OVER_SCENE before it are drawn after them
    (frame.h), and with them, in their views' order, the draws the frame classes as the HUD's (SL_DRAW_CLASS_HUD) in the
    views marked none of those and SL_VIEW_SHADOW_MAP, from the first on: from a view's clear in one that clears, and
-   past what a copy holds or a fade across the scene covers, so no HUD draw takes the scene's bloom or occlusion
-   wherever its view sits. They read the scene view, the last view before the point that is marked neither and whose
-   projection's w depends on the depth, and apply within its pixels; a main pass with none draws neither
-   (sl_render_stats::effects_unplaced). While one is on, the main target, sl_render_read_pixels and copies after the
-   point hold it; frames and their hashes do not change, nor does what is simulated. Goldens hold both off while they
-   run but for a display's settings (goldens.h). Each applies from the next sl_render_present; SL_ERROR_BUSY while the
-   target follows a window, whose sonar.video.bloom and sonar.video.ambient_occlusion set them (sl_window_settings_bind,
-   window.h); SL_ERROR_UNSUPPORTED on the null sink; SL_ERROR_NOT_INITIALIZED while stopped. Main thread. A device that
-   cannot make what one needs draws without it, logged once. */
+   past what a copy holds or a fade across the scene covers, so no HUD draw takes the scene's bloom wherever its view
+   sits. It reads the scene view, the last view before the point that is marked neither and whose projection's w depends
+   on the depth, and applies within its pixels; a main pass with none draws none (sl_render_stats::effects_unplaced).
+   Ambient occlusion has no pass: the native materials' programs read it (sl_render_set_ambient_occlusion). While one is
+   on, the main target, sl_render_read_pixels and copies after the point hold it; frames and their hashes do not change,
+   nor does what is simulated. Goldens hold both off while they run but for a display's settings (goldens.h). Each
+   applies from the next sl_render_present; SL_ERROR_BUSY while the target follows a window, whose sonar.video.bloom and
+   sonar.video.ambient_occlusion set them (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink;
+   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. A device that cannot make what one needs draws without it,
+   logged once. */
 typedef enum sl_bloom {
     SL_BLOOM_OFF = 0,
     SL_BLOOM_SUBTLE = 1, /* sl_effects_tuning::bloom_subtle's strength */
@@ -239,15 +240,20 @@ typedef enum sl_bloom {
    it nothing, blurred over 6 levels from half the drawn region's size, at most 1280 pixels on its longer side, and
    added to the target times the strength. SL_ERROR_INVALID_ARGUMENT for another value. */
 SL_DEV_API sl_result sl_render_set_bloom(sl_bloom bloom);
-/* Ambient occlusion, on or off: ground-truth ambient occlusion (Jimenez, Wu, Pesce and Jarabo, 2016) from the main
-   depth, at half the drawn region's size, at most 1280 pixels on its longer side, its radius a share of the scene
-   view's height at every depth, blurred across and down by depth, and multiplied into the target's color. Faces
-   that meet at a shallow angle do not darken each other. Where a see-through draw, blended without writing the
-   depth, lies well in front of what it darkens, the darkening is lessened by the share of what is behind that the
-   draw's blend hides. It fades out from a share of the projection's far distance to the far distance, and never
-   darkens a pixel at the far depth. Turning it on or off makes the main target and the pipelines that draw into it
-   again, as a change of samples does (sl_render_set_shader_wait). A device that samples neither the depth nor,
-   multisampled, a resolved copy of it draws none, logged once. */
+/* Ambient occlusion, on or off, with no pass of its own: the native materials' programs read it, so a device without
+   them (SL_RENDER_FEATURE_NATIVE_MATERIALS) draws none. The GPU sink bakes the still world's occlusion at its vertices,
+   on a worker of its own once the scene's still draws of the world (SL_DRAW_STATIC) have stayed the same for a few
+   frames: each vertex's openness under the world's opaque triangles within a reach (sl_render_desc::world_meter), a
+   nearer one darkening more, multiplied into the ambient light of its specialized combiner material's lit channels, and
+   into the color of a prelit one's at 0.6 of its strength, in the planar mirror too. A cut-out's triangles occlude
+   where its alpha passes its test, read as the ray shadows read it. The 8 characters that cast shadows nearest a camera
+   (SL_DRAW_CLASS_CHARACTER, SL_DRAW_CASTS_SHADOWS) darken the still world near them, each by an ellipsoid in the box
+   around it, and take the still world's openness above their box's center into their lit channels' ambient color (the
+   material's register, not a vertex color), fading to a new value over the same 0.6 seconds. The scene's classes are
+   wanted while it is on. A bake fades in over 0.6 seconds once the pipelines that read it are made, a new one from the
+   one shown, and a draw that moves fades back to none; the bakes are kept on disk by their triangles beside the
+   pipeline list (sl_render_desc::pipeline_cache), at most 32 MiB of them, the oldest removed first. Turning it off
+   forgets the scene's. Frames and their hashes do not change, nor the main target. */
 SL_DEV_API sl_result sl_render_set_ambient_occlusion(int on);
 
 /* sl_render_set_lighting's flags. */
@@ -387,9 +393,11 @@ typedef enum sl_reflections {
 SL_DEV_API sl_result sl_render_set_reflections(sl_reflections mode);
 /* Whether the GPU sink waits for its specialized pipelines, on or off; off at sl_render_init. On, sl_frame_submit
    returns only once every specialized pipeline its frame and every earlier one asked for is made or has failed,
-   and an sl_render_present that changes the main target's samples only once those it made again are: what a run
-   draws then never depends on how fast the background compiles, which a test or a capture needs and a game does
-   not. SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped. Any thread. */
+   and an sl_render_present that changes the main target's samples only once those it made again are, and the
+   baked ambient occlusion is baked on the submitting thread as soon as its scene changes, without its packs on
+   disk, and shown without fading in: what a run draws then never depends on how fast the background works or on
+   what an earlier run kept, which a test or a capture needs and a game does not. SL_ERROR_UNSUPPORTED on the null sink,
+   SL_ERROR_NOT_INITIALIZED while stopped. Any thread. */
 SL_DEV_API sl_result sl_render_set_shader_wait(int on);
 
 /* Sets the GPU sink's render scale, 1 to 16, from the start of the next sl_render_present, as one change: the main

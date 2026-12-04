@@ -129,11 +129,11 @@ typedef struct sl_render_stats {
     uint64_t pack_levels_replaced;
     uint64_t pack_levels_wait_frames; /**< frames submitted between those two hand-overs, summed over them */
     /** The effects (sonar.video.bloom and ambient_occlusion, window.h): the main passes the GPU sink drew with
-        bloom, and with ambient occlusion; and those with either on that had no scene view before the effect point,
-        so drew neither. 0 on the null sink. */
+        bloom, and with ambient occlusion; and those with bloom or the reflections' kept scene on that had no scene
+        view before the effect point, so drew neither. 0 on the null sink. */
     uint64_t bloom_presents;
-    uint64_t occlusion_presents; /**< main passes drawn with ambient occlusion */
-    uint64_t effects_unplaced;   /**< main passes with either on and no scene view before the effect point */
+    uint64_t occlusion_presents; /**< main passes presented with ambient occlusion on */
+    uint64_t effects_unplaced;   /**< main passes with bloom on and no scene view before the effect point */
     /** The scene's classes (the overlay's Classes page, goldens): the frames classed;
         the draws of views of the world classed without their mesh's shape, one of a mesh with no data, summed
         over them; the textures given names (sl_texture_set_names); and, of the rule files loaded last, the

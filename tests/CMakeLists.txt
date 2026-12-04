@@ -229,7 +229,8 @@ sl_add_test(core_audio_os TIER unit SOURCES unit/core/audio_os_test.cpp LIBRARIE
 sl_add_test(core_render TIER unit SOURCES unit/core/render_test.cpp unit/core/render_c.c unit/core/texture_pack_test.cpp
             unit/core/classes_test.cpp unit/core/normals_test.cpp unit/core/shadows_test.cpp
             unit/core/reflections_test.cpp unit/core/ray_scene_test.cpp
-            unit/core/hit_records_test.cpp unit/core/ray_cutouts_test.cpp
+            unit/core/hit_records_test.cpp unit/core/ray_cutouts_test.cpp unit/core/occlusion_bake_test.cpp
+            unit/core/world_occlusion_test.cpp
             LIBRARIES sonar_core_internal)
 # The texture pack cases make user directories below the build directory; PNG files are read only through SDL3.
 if(TARGET core_render)

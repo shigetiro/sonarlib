@@ -24,15 +24,10 @@ constexpr Expected expected_shaders[] = {
     {"clear.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"copy.frag", SL_SHADER_BLOB_FRAGMENT, {2, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"effects_bright.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
-    {"effects_composite.frag", SL_SHADER_BLOB_FRAGMENT, {2, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
-    {"effects_occlusion.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
-    {"effects_occlusion_blur.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
-    {"effects_occlusion_depth.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
-    {"effects_occlusion_temporal.frag", SL_SHADER_BLOB_FRAGMENT, {2, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
-    {"effects_occlusion_w.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
+    {"effects_composite.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
+    {"effects_kept_w.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"effects_reflect.frag", SL_SHADER_BLOB_FRAGMENT, {4, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"effects_tent.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
-    {"effects_upsample.frag", SL_SHADER_BLOB_FRAGMENT, {3, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"fsr_easu.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"fsr_rcas.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"fullscreen.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 0, 0, 0, {0, 0, 0}, 0}},
@@ -141,13 +136,9 @@ constexpr Expected expected_shaders[] = {
     {"smaa_weights.frag", SL_SHADER_BLOB_FRAGMENT, {3, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"smaa_weights_ultra.frag", SL_SHADER_BLOB_FRAGMENT, {3, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"solid_color.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
-    {"solid_color_cover.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"solid_color_motion.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
-    {"solid_color_motion_cover.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"solid_color_motion_ms.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
-    {"solid_color_motion_ms_cover.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"solid_color_ms.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
-    {"solid_color_ms_cover.frag", SL_SHADER_BLOB_FRAGMENT, {0, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"textured.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 0, 0, 0, {0, 0, 0}, 0}},
     {"transform.vert", SL_SHADER_BLOB_VERTEX, {0, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"ui.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 0, 0, 0, {0, 0, 0}, 0}},
@@ -239,7 +230,7 @@ TEST_CASE("SPIR-V blobs are aligned whole words that start with the magic number
 }
 
 TEST_CASE("source formats are NUL-terminated text with the expected header") {
-    // GLSL and ESSL must start with their #version line, ESSL 310 for the one shader that gathers. MSL may put pragmas
+    // GLSL and ESSL must start with their #version line. MSL may put pragmas
     // before its include.
     struct Source {
         sl_shader_blob_format format;
@@ -263,9 +254,7 @@ TEST_CASE("source formats are NUL-terminated text with the expected header") {
             CHECK_EQ(blob->data[blob->size], uint8_t{0});
             CHECK_EQ(std::strlen(reinterpret_cast<const char*>(blob->data)), blob->size);
             const std::string_view text = text_of(blob);
-            const bool gathers = std::string_view(expected.name) == "effects_occlusion_depth.frag";
-            const std::string_view header =
-                source.format == SL_SHADER_BLOB_ESSL && gathers ? std::string_view("#version 310 es\n") : source.header;
+            const std::string_view header = source.header;
             if (source.first_line)
                 CHECK(text.substr(0, header.size()) == header);
             else

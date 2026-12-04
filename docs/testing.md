@@ -49,7 +49,7 @@ tree:
 | `sl-symbols` | Writes a build's symbol manifest, which `sl-dump-compare` reads | ELF |
 | `sl-dump-compare` | Names the variables that differ between two state dumps | ELF |
 | `sl-replay` | Builds an input recording from a script, and prints a recording | all |
-| `sl-capture` | Captures the original's frames and state in Dolphin, and compares a port's with them | Unix, with SDL 3 |
+| `sl-capture` | Captures the original's frames and state in Dolphin, and compares a port's with them | all, with SDL 3; `dolphin` and `trace` on Linux and macOS |
 | `gpu_timestamps` | A Vulkan layer and a script that time a program's GPU work | Linux |
 
 `sl-seam-audit` is different: it installs with the package's `Tools` component

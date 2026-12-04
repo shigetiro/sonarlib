@@ -16,6 +16,12 @@ documentation. [Getting started](getting-started.md) walks through a first port'
 sonarlib is developed and tested on 64-bit Linux. Windows, macOS and 32-bit hosts are targets of the build but are not
 tested yet.
 
+The build, the tests and the tools are CMake, C++ and Python, with no shell scripts, so they run on each host. A few
+need a particular one: `sl-symbols`, `sl-dump-compare` and `sl_port.py census` read ELF objects, on Linux;
+`gpu_timestamps` is a Vulkan layer for Linux; `sl-capture dolphin` and `sl-capture trace` drive Dolphin through its
+MemoryWatcher and pipe input, which Dolphin has on Linux and macOS only. On Linux the tests that run again on Mesa's
+lavapipe find its driver in `/usr/share/vulkan/icd.d`, or where `-DSONAR_LAVAPIPE_ICD=<file>` names it.
+
 ### Dependencies
 
 SDL 3.4, RmlUi, FreeType and the shader tools are taken from the system when CMake finds them. Otherwise the build

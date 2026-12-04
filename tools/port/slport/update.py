@@ -15,7 +15,7 @@ from .decomp import Error
 from .locate import idle, locate, take
 from .manifest import (empty_lock, load_manifest, lock_text, parse_manifest, parse_override, read_override,
                        read_shadow, split_first_line, write_if_changed)
-from .port import check, entry_of, include_path, original_header, run_configure, sha256
+from .port import check, entry_of, host_command, include_path, original_header, run_configure, sha256
 
 MARKERS = (b"<<<<<<< ", b"=======", b">>>>>>> ")
 
@@ -89,7 +89,26 @@ def link_disc(root, tree):
             target = os.path.join(tree, os.path.relpath(source, root))
             if not os.path.lexists(target):
                 os.makedirs(os.path.dirname(target), exist_ok=True)
-                os.symlink(source, target)
+                _link(source, target)
+
+
+def _link(source, target):
+    """A symbolic link to the file or folder; where the host refuses one, as Windows does without developer mode, a
+    hard link to each file, or else a copy."""
+    folder = os.path.isdir(source)
+    try:
+        os.symlink(source, target, target_is_directory=folder)
+        return
+    except OSError:
+        if not folder:
+            try:
+                os.link(source, target)
+            except OSError:
+                shutil.copy2(source, target)
+            return
+    os.makedirs(target, exist_ok=True)
+    for name in os.listdir(source):
+        _link(os.path.join(source, name), os.path.join(target, name))
 
 
 def renames(root, old, new):
@@ -488,7 +507,8 @@ def move(port, ref, dry_run, resolved):
         os.makedirs(state, exist_ok=True)
         log = os.path.join(state, "gate.log")
         with open(log, "wb") as handle:
-            gate = subprocess.run(manifest.gate, cwd=manifest.root, stdout=handle, stderr=subprocess.STDOUT)
+            gate = subprocess.run(host_command(manifest.gate), cwd=manifest.root, stdout=handle,
+                                  stderr=subprocess.STDOUT)
         if gate.returncode != 0:
             restore()
             raise Error(f"the gate failed with {gate.returncode}, everything restored; its output is in "

@@ -51,6 +51,8 @@ os.environ.update({
 })
 
 TMP_ROOT = os.environ.get("SL_TEST_TMP_DIR") or None
+# The toolchain's nm, which reads the objects the host's C compiler makes.
+NM = os.environ.get("SL_TEST_NM") or "nm"
 if TMP_ROOT:
     os.makedirs(TMP_ROOT, exist_ok=True)
 
@@ -727,7 +729,9 @@ class Asm(unittest.TestCase):
         self.assertNotIn("asm\n", overlay.split("#ifdef __MWERKS__")[0])
         self.assertIn("#ifdef __MWERKS__\nasm int asm_guarded(int x)\n", overlay)
 
-        compiler = os.environ.get("SL_TEST_C_COMPILER") or "cc"
+        compiler = host_compiler(False)
+        if not compiler:
+            self.skipTest("no GCC or Clang C compiler")
         includes = cmake_variables(read(os.path.join(out, "sl_port.cmake")).decode())["FX_PORT_INCLUDE_DIRS"]
         command = [compiler, "-fsyntax-only", "-DFIXTURE=1"] + ["-I" + d for d in includes.split(";")]
         result = subprocess.run(command + [os.path.join(out, "tree", "src", "main", "calc.c")], capture_output=True,
@@ -827,22 +831,31 @@ class Headers(unittest.TestCase):
                  "check")
 
 
+def compile_objects(test, prefix, sources, flags=()):
+    """The C sources compiled by the host's C compiler into objects in a folder of their own; the test skipped when
+    there is no GCC or Clang."""
+    cc = host_compiler(False)
+    if not cc:
+        test.skipTest("no GCC or Clang C compiler")
+    folder = tempfile.mkdtemp(prefix=prefix, dir=TMP_ROOT)
+    test.addCleanup(shutil.rmtree, folder, True)
+    paths = []
+    for name, text in sources.items():
+        source = os.path.join(folder, name + ".c")
+        write(source, text)
+        paths.append(os.path.join(folder, name + ".o"))
+        subprocess.run([cc, *flags, "-c", "-o", paths[-1], source], check=True)
+    return paths
+
+
 class Libm(unittest.TestCase):
-    """sl_port.py libm on objects the host's cc compiles; it reads no port."""
+    """sl_port.py libm on objects the host's C compiler compiles; it reads no port."""
 
     def objects(self, sources):
-        folder = tempfile.mkdtemp(prefix="sl_port-libm-", dir=TMP_ROOT)
-        self.addCleanup(shutil.rmtree, folder, True)
-        paths = []
-        for name, text in sources.items():
-            source = os.path.join(folder, name + ".c")
-            write(source, text)
-            paths.append(os.path.join(folder, name + ".o"))
-            subprocess.run(["cc", "-O0", "-fno-builtin", "-c", "-o", paths[-1], source], check=True)
-        return paths
+        return compile_objects(self, "sl_port-libm-", sources, ("-O0", "-fno-builtin"))
 
     def libm(self, *args):
-        return subprocess.run([sys.executable, TOOL, "libm", *args], capture_output=True, text=True,
+        return subprocess.run([sys.executable, TOOL, "libm", "--nm", NM, *args], capture_output=True, text=True,
                               cwd=TMP_ROOT)
 
     def test_passes_and_fails(self):
@@ -885,18 +898,10 @@ SDK_TABLE = '\n[sdk]\nunits = ["fixture/sdk/*"]\nlater = ["*/gx"]\n'
 
 
 class Sdk(unittest.TestCase):
-    """sl_port.py sdk on the fixture port given an SDK, against glue objects the host's cc compiles."""
+    """sl_port.py sdk on the fixture port given an SDK, against glue objects the host's C compiler compiles."""
 
     def glue(self, sources):
-        folder = tempfile.mkdtemp(prefix="sl_port-sdk-", dir=TMP_ROOT)
-        self.addCleanup(shutil.rmtree, folder, True)
-        paths = []
-        for name, text in sources.items():
-            source = os.path.join(folder, name + ".c")
-            write(source, text)
-            paths.append(os.path.join(folder, name + ".o"))
-            subprocess.run(["cc", "-c", "-o", paths[-1], source], check=True)
-        return paths
+        return compile_objects(self, "sl_port-sdk-", sources)
 
     def test_missing_and_ok(self):
         ws = workspace(self)
@@ -911,16 +916,16 @@ class Sdk(unittest.TestCase):
             "none": "int glue_none(void) { return 0; }\n",
             "report": "void OSReport(const char* text) { (void)text; }\n",
             "alloc": "void* OSAllocFromHeap(int heap, unsigned size) { (void)heap; (void)size; return (void*)0; }\n"})
-        ws.fails(self, "port.toml has no [sdk] units", "sdk", report)
+        ws.fails(self, "port.toml has no [sdk] units", "sdk", "--nm", NM, report)
         write(ws.path("port.toml"), read(ws.path("port.toml")).decode() + SDK_TABLE)
-        result = ws.fails(self, "2 of the 2 SDK functions the game calls are not defined", "sdk", none)
+        result = ws.fails(self, "2 of the 2 SDK functions the game calls are not defined", "sdk", "--nm", NM, none)
         self.assertEqual(result.stdout, "missing OSReport 2\nmissing OSAllocFromHeap 1\nok 0\n")
-        result = ws.fails(self, "1 of the 2 SDK functions the game calls are not defined", "sdk", report)
+        result = ws.fails(self, "1 of the 2 SDK functions the game calls are not defined", "sdk", "--nm", NM, report)
         self.assertEqual(result.stdout, "missing OSAllocFromHeap 1\nok 1\n")
-        result = ws.ok(self, "sdk", report, alloc)
+        result = ws.ok(self, "sdk", "--nm", NM, report, alloc)
         self.assertEqual(result.stdout, "ok 2\n")
         ws.edit("port.toml", 'later = ["*/gx"]', 'later = []')
-        result = ws.fails(self, "1 of the 3 SDK functions", "sdk", "--nm", "nm", report, alloc)
+        result = ws.fails(self, "1 of the 3 SDK functions", "sdk", "--nm", NM, report, alloc)
         self.assertEqual(result.stdout, "missing GXBegin 1\nok 2\n")
         ws.fails(self, "cannot run no-such-nm", "sdk", "--nm", "no-such-nm", report)
 
@@ -1260,7 +1265,10 @@ class Update(unittest.TestCase):
             write(os.path.join(disc, "sys", "main.dol"), "main")
             write(os.path.join(disc, "sys", "apploader.img"), "apploader")
             write(os.path.join(elsewhere, "files", "game.rel"), "rel")
-            os.symlink(os.path.join(elsewhere, "files"), os.path.join(disc, "files"))  # a disc extracted elsewhere
+            try:  # a disc extracted elsewhere
+                os.symlink(os.path.join(elsewhere, "files"), os.path.join(disc, "files"), target_is_directory=True)
+            except OSError:
+                self.skipTest("this host makes no symbolic links")
             write(os.path.join(tree, "orig", "GFXE01", "sys", "main.dol"), "its own")
             link_disc(root, tree)
             linked = os.path.join(tree, "orig", "GFXE01")

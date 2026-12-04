@@ -112,7 +112,7 @@ command = ["python3", "gate.py"]
 |---|---|
 | `port.name`, `port.prefix` | The port's name, and the prefix of the CMake variables `sonar_port_read` sets. Required. |
 | `decomp.path`, `decomp.config` | The decompilation's folder, and its decomp-toolkit config from there. Required. |
-| `decomp.configure` | The decompilation's configure command, or a list of commands, which writes its `objdiff.json`. Required. |
+| `decomp.configure` | The decompilation's configure command, or a list of commands, which writes its `objdiff.json`. Required. A command that starts with `python3` or `python` runs with the Python that runs `sl_port.py`, on every host. |
 | `decomp.remote`, `decomp.branch` | Where `sl_port.py update` fetches from: `origin` by default, or `.` to follow a branch of the decompilation itself. |
 | `decomp.include` | The decompilation's include roots. |
 | `decomp.resolve_flags` | Extra compiler flags for reading the decompilation's sources when an edit is located. |
@@ -135,7 +135,7 @@ command = ["python3", "gate.py"]
 | `rewrite.convert.fctiwz_include` | The header each file with such a wrapped conversion includes for it, `sonar/legacy/fp.h` by default. |
 | `rewrite.convert.fctiwz_reviewed` | The functions a review found the console converts by `fctiwz` another way, each `<file> <function> <the console's fctiwz>`, which `rewrite --faults` passes. |
 | `puns.copies`, `puns.host_order`, `puns.units`, `puns.macros` | The game's copy helpers, by name, destination first, which `sl_port.py puns` reads as copies; the unions and structures the port declares in the host's order, by name, whose members' reads are no `union` finding; the port's directories whose own units it walks too (`seam`, `adapter` and `importer` by default); and the macros the port has made the host's, a table of each one's name and reason, whose text is no finding ([Byte-order puns](#byte-order-puns)). |
-| `gate.command` | The command that must pass before `update` keeps a new pin. |
+| `gate.command` | The command that must pass before `update` keeps a new pin, run as `decomp.configure`'s are. |
 | `sdk.units`, `sdk.later` | The SDK's units by pattern, for `sl_port.py sdk`, and those whose functions the check leaves out, such as GX's. |
 
 An entry of `replace`, `leave_out` or `stand_ins` that starts with `!` takes back what an earlier entry took, as in a

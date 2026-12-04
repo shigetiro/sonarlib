@@ -21,6 +21,13 @@ _ALLOWED = {"fma", "fmaf"}
 HOST_LIBM = {name + suffix for name in _C17 + _GLIBC for suffix in ("", "f", "l")} - _ALLOWED
 
 
+def c_name(symbol):
+    """A symbol nm prints as the C name it stands for: without ELF's version (sinf@GLIBC_2.2.5), and without the
+    underscore Mach-O puts before each C name (_sinf), which no C name of the math library begins with."""
+    name = symbol.split("@")[0]
+    return name[1:] if name.startswith("_") and name[1:] in HOST_LIBM else name
+
+
 def undefined_symbols(nm, path):
     """The symbols the object at path uses and does not define, by nm."""
     try:
@@ -39,7 +46,7 @@ def check_libm(objects, nm="nm"):
         raise Error("libm: no objects to check")
     failures = []
     for path in objects:
-        calls = sorted(symbol for symbol in undefined_symbols(nm, path) if symbol.split("@")[0] in HOST_LIBM)
+        calls = sorted({c_name(symbol) for symbol in undefined_symbols(nm, path)} & HOST_LIBM)
         if calls:
             failures.append(f"{path} calls the host's math library: {', '.join(calls)}")
     if failures:

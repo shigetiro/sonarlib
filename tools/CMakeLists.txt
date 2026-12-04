@@ -25,8 +25,9 @@ add_executable(sl-replay replay/main.cpp replay/script.cpp)
 target_link_libraries(sl-replay PRIVATE sonar_core_internal)
 sl_target_defaults(sl-replay)
 # sl-capture: a game's frames from Dolphin, picked by the game's own variables, and a port's frames compared with
-# them. POSIX only, for MemoryWatcher's Unix socket; SDL3 reads and writes the PNGs.
-if(SONAR_WITH_SDL3 AND UNIX)
+# them. Its dolphin and trace commands run on POSIX hosts only, for MemoryWatcher's Unix socket; SDL3 reads and writes
+# the PNGs.
+if(SONAR_WITH_SDL3)
     add_executable(sl-capture capture/main.cpp capture/capture.cpp)
     target_link_libraries(sl-capture PRIVATE sonar::base ${SONAR_SDL3_TARGET})
     sl_target_defaults(sl-capture)

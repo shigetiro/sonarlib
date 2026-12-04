@@ -34,6 +34,14 @@ class Port:
         return os.path.join(self.manifest.root, relative)
 
 
+def host_command(command):
+    """A command of port.toml as this host runs it: one that starts with python3 or python runs with the Python running
+    sl_port, which every host has, where Windows has no python3 and macOS may have no python."""
+    if command and command[0] in ("python3", "python"):
+        return [sys.executable, *command[1:]]
+    return list(command)
+
+
 def run_configure(manifest, root, force=False):
     """Runs the manifest's configure commands in the decompilation at root when objdiff.json or
     compile_commands.json is missing or older than its HEAD or configure.py, or when forced."""
@@ -44,7 +52,7 @@ def run_configure(manifest, root, force=False):
         return False
     for command in manifest.configure:
         sys.stderr.write(f"sl_port: running {' '.join(command)} in {root}\n")
-        result = subprocess.run(command, cwd=root, stdout=sys.stderr)
+        result = subprocess.run(host_command(command), cwd=root, stdout=sys.stderr)
         if result.returncode != 0:
             raise Error(f"the decompilation's configure, {' '.join(command)}, failed with {result.returncode}")
     for path in outputs:

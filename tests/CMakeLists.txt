@@ -172,8 +172,9 @@ if(TARGET sl-replay)
     endif()
 endif()
 # sl-capture's scenes, its run of a stand-in Dolphin that sends scripted MemoryWatcher fields and dumps and reads
-# the pad pipe, its cache, its traces and its comparisons, on files written below the build directory.
-if(TARGET sl-capture)
+# the pad pipe, its cache, its traces and its comparisons, on files written below the build directory. The stand-in is
+# a POSIX program, as Dolphin's MemoryWatcher is.
+if(TARGET sl-capture AND UNIX)
     sl_add_test(tools_capture TIER unit SOURCES unit/tools/capture_test.cpp
                 "${PROJECT_SOURCE_DIR}/tools/capture/capture.cpp" LIBRARIES sonar::base ${SONAR_SDL3_TARGET})
     if(TARGET tools_capture)
@@ -680,7 +681,7 @@ if(Python3_Interpreter_FOUND)
                         "${CMAKE_CURRENT_SOURCE_DIR}/unit/port/test_sl_port.py")
             if(TEST tools_port)
                 set_tests_properties(tools_port PROPERTIES ENVIRONMENT
-                    "SL_TEST_CMAKE=${CMAKE_COMMAND};SL_TEST_GENERATOR=${CMAKE_GENERATOR};SL_TEST_C_COMPILER=${CMAKE_C_COMPILER};SL_TEST_CXX_COMPILER=${CMAKE_CXX_COMPILER};SL_TEST_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM};SL_TEST_TMP_DIR=${CMAKE_CURRENT_BINARY_DIR}/tmp/tools_port")
+                    "SL_TEST_CMAKE=${CMAKE_COMMAND};SL_TEST_GENERATOR=${CMAKE_GENERATOR};SL_TEST_C_COMPILER=${CMAKE_C_COMPILER};SL_TEST_CXX_COMPILER=${CMAKE_CXX_COMPILER};SL_TEST_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM};SL_TEST_NM=${CMAKE_NM};SL_TEST_TMP_DIR=${CMAKE_CURRENT_BINARY_DIR}/tmp/tools_port")
             endif()
         endif()
     endif()

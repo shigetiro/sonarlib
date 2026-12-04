@@ -12,11 +12,14 @@ import collections
 import os
 import re
 import subprocess
+import sys
 
 from . import overlay
 from .decomp import Error
 from .locate import take
 
+# Mach-O puts an underscore before each C name; ELF and 64-bit Windows do not.
+_MACHO = sys.platform == "darwin"
 _STRIP = re.compile(r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'", re.S)
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _DEFINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_][A-Za-z0-9_]*)(.*)$", re.M)
@@ -100,7 +103,8 @@ def game_uses(manifest, decomp, functions):
 
 
 def defined_symbols(nm, paths):
-    """The global symbols the libraries or objects at paths define, by nm."""
+    """The C names the libraries or objects at paths define globally, by nm: on macOS each symbol without the underscore
+    Mach-O puts before a C name."""
     defined = set()
     for path in paths:
         try:
@@ -110,7 +114,10 @@ def defined_symbols(nm, paths):
             raise Error(f"cannot run {nm}: {error}") from None
         if result.returncode != 0:
             raise Error(f"{nm} failed on {path}:\n{result.stderr.strip()}")
-        defined.update(line.strip() for line in result.stdout.splitlines() if line.strip())
+        for line in result.stdout.splitlines():
+            symbol = line.strip()
+            if symbol:
+                defined.add(symbol[1:] if _MACHO and symbol.startswith("_") else symbol)
     return defined
 
 

@@ -711,6 +711,15 @@ change is listed with what callers have to do.
 
 ### Changed
 
+- The tools work on Windows and macOS as on Linux, where the host has what they read. `sl-capture` builds on every
+  host with SDL 3, its `compare` and `compare-trace` everywhere and its `dolphin` and `trace` on POSIX hosts, as
+  Dolphin's MemoryWatcher is; elsewhere those two exit 2 and say why. `sl_port.py libm` and `sdk` read the names
+  Mach-O's nm prints with an underscore before them, `sl_port.py update` links a disc's files by hard links or
+  copies where the host makes no symbolic links, a `port.toml` command that starts with `python3` or `python` runs
+  with the Python that runs `sl_port.py`, and the rewrite passes find libclang's resource directory beside the
+  library they loaded. `sl_port.py census`, `sl-symbols`, `sl-dump-compare` and `gpu_timestamps` run on Linux only
+  ([Building](docs/building.md#what-the-build-needs)).
+
 - The MusyX kit's ARAM addresses are the console's `u32`, as a decompilation declares them: `sl_musyx_sample_info`'s
   `addr` (was `void*`), `hwGetStreamPlayBuffer`'s result and `hwSetVirtualSampleLoopBuffer`'s `addr` (were `uaddr`). A
   port whose `SAMPLE_INFO` keeps a pointer there fails `layout_check.h`; it declares the field `u32`, as the console

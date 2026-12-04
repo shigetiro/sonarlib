@@ -88,23 +88,26 @@ def load():
     lib.clang_EvalResult_dispose.restype = None
     version = lib.clang_getClangVersion()
     version = version if isinstance(version, str) else ci._CXString.from_result(version)
-    _loaded = (ci, version, _resource_dir(version))
+    _loaded = (ci, version, _resource_dir(version, getattr(lib, "_name", None)))
     return _loaded
 
 
-def _resource_dir(version):
-    """The resource directory of the libclang this process loaded: <its directory>/clang/<major>, else what
-    `clang -print-resource-dir` says."""
+def _resource_dir(version, loaded=None):
+    """The resource directory of the libclang this process loaded: clang/<major> beside it, or in the lib folder
+    beside its bin folder on Windows, else what `clang -print-resource-dir` says. The library is found by the path it
+    was loaded from, or on Linux in the process's map."""
     major = re.search(r"(\d+)\.\d+", version)
+    libraries = {loaded} if loaded and os.path.isabs(loaded) else set()
     try:
         with open("/proc/self/maps") as maps:
-            libraries = {line.split()[-1] for line in maps if "libclang" in line and "/" in line}
+            libraries |= {line.split()[-1] for line in maps if "libclang" in line and "/" in line}
     except OSError:
-        libraries = set()
+        pass
     for library in sorted(libraries):
-        if major:
-            candidate = os.path.join(os.path.dirname(library), "clang", major.group(1))
-            if os.path.isdir(os.path.join(candidate, "include")):
+        folder = os.path.dirname(library)
+        for candidate in (os.path.join(folder, "clang"), os.path.join(folder, os.pardir, "lib", "clang")):
+            candidate = os.path.normpath(os.path.join(candidate, major.group(1))) if major else None
+            if candidate and os.path.isdir(os.path.join(candidate, "include")):
                 return candidate
     try:
         found = subprocess.run(["clang", "-print-resource-dir"], capture_output=True, text=True).stdout.strip()

@@ -21,6 +21,17 @@
 #include <utility>
 #include <vector>
 
+// dolphin and trace run Dolphin, whose MemoryWatcher sends to a Unix datagram socket and whose pad reads a named pipe,
+// both on POSIX hosts only. On Windows sl-capture compares.
+#ifndef SL_CAPTURE_DOLPHIN
+#ifdef _WIN32
+#define SL_CAPTURE_DOLPHIN 0
+#else
+#define SL_CAPTURE_DOLPHIN 1
+#endif
+#endif
+
+#if SL_CAPTURE_DOLPHIN
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -32,6 +43,7 @@
 #include <unistd.h>
 
 extern char** environ;
+#endif
 
 namespace sonar::capture {
 namespace {
@@ -91,6 +103,7 @@ constexpr std::string_view usage =
     "\n"
     "Exit status: 0 done, 1 a failed capture or scene, 2 wrong arguments or an input it cannot read.\n";
 
+#if SL_CAPTURE_DOLPHIN
 // The settings every run gives Dolphin, so a run is the console's as Dolphin plays it, at 1x with enhancements off.
 constexpr const char* dolphin_settings[] = {
     "Dolphin.DSP.Backend=No Audio Output",
@@ -135,6 +148,8 @@ constexpr const char* pad_settings[] = {
     "Dolphin.Input.BackgroundInput=True",
 };
 
+#endif
+
 // ---- text ----
 
 bool read_text(const std::string& path, std::string& out) {
@@ -150,6 +165,7 @@ bool read_text(const std::string& path, std::string& out) {
     return ok;
 }
 
+#if SL_CAPTURE_DOLPHIN
 bool write_text(const std::string& path, std::string_view text) {
     std::FILE* file = std::fopen(path.c_str(), "wb");
     if (!file)
@@ -158,6 +174,7 @@ bool write_text(const std::string& path, std::string_view text) {
     ok = std::fclose(file) == 0 && ok;
     return ok;
 }
+#endif
 
 // A blank-separated list's words.
 std::vector<std::string_view> words(std::string_view text) {
@@ -240,6 +257,7 @@ std::string place_text(Place place) {
     return part == 0 ? hex(tick) : decimal(part) + ":" + hex(tick);
 }
 
+#if SL_CAPTURE_DOLPHIN
 bool parse_place(std::string_view text, Place& out) {
     uint32_t part = 0, tick = 0;
     const size_t colon = text.find(':');
@@ -250,6 +268,7 @@ bool parse_place(std::string_view text, Place& out) {
     out = place_of(part, tick);
     return true;
 }
+#endif
 
 // The places of a trace's ticks in their order.
 class Parts {
@@ -413,6 +432,7 @@ bool matches(const std::vector<Key>& keys, const std::vector<std::string>& names
 
 // ---- frames.tsv ----
 
+#if SL_CAPTURE_DOLPHIN
 std::string frames_text(const std::vector<std::string>& names, const std::vector<Frame>& frames) {
     std::string text = "frame\tfield";
     for (const std::string& name : names)
@@ -426,6 +446,7 @@ std::string frames_text(const std::vector<std::string>& names, const std::vector
     }
     return text;
 }
+#endif
 
 bool parse_frames(std::string_view text, std::vector<std::string>& names, std::vector<Frame>& frames,
                   std::string& error) {
@@ -477,6 +498,7 @@ bool parse_frames(std::string_view text, std::vector<std::string>& names, std::v
 
 // ---- the command line ----
 
+#if SL_CAPTURE_DOLPHIN
 // The values a flag takes: the words after it up to the next that starts with "--".
 std::vector<std::string> flag_values(int argc, const char* const* argv, int& i) {
     std::vector<std::string> values;
@@ -484,6 +506,7 @@ std::vector<std::string> flag_values(int argc, const char* const* argv, int& i) 
         values.emplace_back(argv[++i]);
     return values;
 }
+#endif
 
 // A MemoryWatcher location, "<hex address> [<hex offset> ...]", as the canonical line sl-capture writes to
 // Locations.txt: upper-case hex without 0x, one space apart. MemoryWatcher names a location by its line.
@@ -534,6 +557,7 @@ class Locations {
     std::vector<std::string> lines_;
 };
 
+#if SL_CAPTURE_DOLPHIN
 // "NAME[:BITS]=LOCATION[-LOCATION]", its locations added. False when it is not one or names one of `reserved`.
 bool parse_watch(std::string_view text, Locations& locations, const std::vector<std::string_view>& reserved,
                  Watch& watch) {
@@ -944,7 +968,9 @@ class Socket {
         }
         address.sun_family = AF_UNIX;
         std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-        fd_ = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        fd_ = socket(AF_UNIX, SOCK_DGRAM, 0); // SOCK_CLOEXEC is not macOS's
+        if (fd_ >= 0)
+            fcntl(fd_, F_SETFD, FD_CLOEXEC);
         if (fd_ < 0 || bind(fd_, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0) {
             error = "cannot bind " + path + ": " + std::strerror(errno);
             if (fd_ >= 0)
@@ -1264,6 +1290,8 @@ int dolphin_command(int argc, const char* const* argv, std::string& out, std::st
     return run_capture(o, scenes, o.out, err);
 }
 
+#endif // SL_CAPTURE_DOLPHIN
+
 // ---- sl-capture trace ----
 
 // A trace: its columns' names, the first the tick's, and its rows, each a tick's values as text, with their places.
@@ -1325,6 +1353,7 @@ bool load_table(const std::string& path, Table& out, std::string& err) {
     return true;
 }
 
+#if SL_CAPTURE_DOLPHIN
 // A row of --pad's file: its place and the words 0 and 1 of PADStatus the game reads at the end of the row before.
 struct PadRow {
     Place place = 0;
@@ -1639,6 +1668,8 @@ int trace_command(int argc, const char* const* argv, std::string& out, std::stri
         err += "sl-capture: " + failure + "\n";
     return failures.empty() ? 0 : 1;
 }
+
+#endif // SL_CAPTURE_DOLPHIN
 
 // ---- sl-capture compare-trace ----
 
@@ -2182,10 +2213,19 @@ int compare_command(int argc, const char* const* argv, std::string& out, std::st
 } // namespace
 
 int run(int argc, const char* const* argv, std::string& out, std::string& err) {
+#if SL_CAPTURE_DOLPHIN
     if (argc >= 1 && std::strcmp(argv[0], "dolphin") == 0)
         return dolphin_command(argc, argv, out, err);
     if (argc >= 1 && std::strcmp(argv[0], "trace") == 0)
         return trace_command(argc, argv, out, err);
+#else
+    if (argc >= 1 && (std::strcmp(argv[0], "dolphin") == 0 || std::strcmp(argv[0], "trace") == 0)) {
+        err += std::string("sl-capture: ") + argv[0] +
+               " runs Dolphin on POSIX hosts only, as Dolphin's MemoryWatcher and pipe input are POSIX only; compare "
+               "and compare-trace run here\n";
+        return 2;
+    }
+#endif
     if (argc >= 1 && std::strcmp(argv[0], "compare") == 0)
         return compare_command(argc, argv, out, err);
     if (argc >= 1 && std::strcmp(argv[0], "compare-trace") == 0)

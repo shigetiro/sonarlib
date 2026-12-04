@@ -851,7 +851,7 @@ struct BlendJob {
     bool constant;     // a combiner block's pass writes the constant alpha
     bool ranged;       // its fog range center is mapped
     uint32_t draw;     // the draw whose values it takes
-    uint32_t uniforms; // its PreparedDraws entry
+    uint32_t uniforms; // its PreparedDraws entry; a colors job's, a character's openness (prepare_view's light_block)
     uint32_t view;
     uint32_t dither; // CombinerUniforms::fog's bits 24 and 25
     uint32_t row;    // its first row in the present's rows, after the views'
@@ -979,6 +979,17 @@ bool generates(const MeshMirror& mesh, const MaterialMirror& material) {
 // Four RGBA8 bytes as one word, red in the low byte.
 uint32_t pack_rgba8(const uint8_t (&c)[4]) {
     return uint32_t{c[0]} | uint32_t{c[1]} << 8 | uint32_t{c[2]} << 16 | uint32_t{c[3]} << 24;
+}
+
+// An RGBA8 word's red, green and blue times open, in 65535ths, as the baked occlusion's programs take a lit channel's
+// ambient color (ChannelLighting::occlude); its alpha as it is.
+uint32_t darken_rgb(uint32_t rgba, uint16_t open) {
+    if (open == 0xFFFFu)
+        return rgba;
+    uint32_t out = rgba & 0xFF000000u;
+    for (uint32_t k = 0; k < 3; ++k)
+        out |= ((((rgba >> (8 * k)) & 0xFFu) * open + 32767u) / 65535u) << (8 * k);
+    return out;
 }
 
 // Whether two uniform blocks, which have no padding, or two sampler sets are the same.
@@ -3512,10 +3523,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // walked by classified on the game thread, and by the frame's slot each draw's word (its records' word 2, 0 for
     // none), with the bake's words copied by prepare to the slot's buffer, which grows to hold them, when they changed
     // since its last copy. on: the frame has a word and its buffer holds the words they name, so that its batches with
-    // a word take their pipelines that read them (prepare_view). The draws, by index, are the walk's.
+    // a word take their pipelines that read them (prepare_view). The draws, by index, are the walk's. characters: by
+    // draw, a character's openness in 65535ths (WorldOcclusion::characters), which its light block's ambient colors
+    // take (prepare_view); characters_on: the frame has one below 65535.
     struct OcclusionSlot {
         Vector<uint32_t> words; // by draw
+        Vector<uint16_t> characters;
         bool on = false;
+        bool characters_on = false;
         uint64_t clears = 0;  // the bake's clears when its words were made
         uint64_t version = 0; // of the words copied to data; 0: none
         gpu::Buffer* data = nullptr;
@@ -3523,6 +3538,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t capacity = 0; // bytes of both
     };
     OcclusionSlot occlusion_slots_[frame_slots];
+    // The characters' openness of a frame, after its walk (WorldOcclusion::characters), to its slot.
+    void occlusion_characters(const Frame& frame, bool wait, OcclusionSlot& slot);
     WorldOcclusion occlusion_;
     Vector<OcclusionDraw> occlusion_draws_;
     std::atomic<bool> occlusion_on_{false};
@@ -7546,6 +7563,7 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
     classes_want(classes_want_reflections_chosen, reflections_chosen_ != 0);
     // The baked occlusion's words, which classified() sets; turned off, its bake is forgotten.
     occlusion_slots_[frame.slot].on = false;
+    occlusion_slots_[frame.slot].characters_on = false;
     if (!occlusion_on_.load(std::memory_order_relaxed) && !occlusion_.empty())
         occlusion_.clear();
     feed_rays(resources);
@@ -7796,11 +7814,13 @@ void GpuSink::classified(const Frame& frame, const Resources& resources) {
                 SL_WARN("render", "the baked ambient occlusion is not drawn: out of memory");
         } else {
             OcclusionReady ready{this, &frame, &resources};
+            const bool wait = shader_wait_.load(std::memory_order_relaxed);
             slot.clears = occlusion_.clears();
-            occlusion_.submit(frame, resources, occlusion_draws_.data(), shader_wait_.load(std::memory_order_relaxed),
-                              &occlusion_ready, &occlusion_holes, &ready, slot.words.data());
+            occlusion_.submit(frame, resources, occlusion_draws_.data(), wait, &occlusion_ready, &occlusion_holes,
+                              &ready, slot.words.data());
             slot.on = std::any_of(slot.words.begin(), slot.words.begin() + frame.draw_count,
                                   [](uint32_t w) { return w != 0; });
+            occlusion_characters(frame, wait, slot);
         }
     }
     if (special_claimed_.empty())
@@ -7809,6 +7829,31 @@ void GpuSink::classified(const Frame& frame, const Resources& resources) {
     list_stale_ = true;
     lock.unlock();
     queue_specialized(special_claimed_);
+}
+
+void GpuSink::occlusion_characters(const Frame& frame, bool wait, OcclusionSlot& slot) {
+    // Each contact's openness, which its owner's character draws take.
+    const auto count = static_cast<uint32_t>(std::min<size_t>(frame.contacts.size(), max_contacts));
+    uint16_t open[max_contacts];
+    occlusion_.characters(frame.contacts.data(), count, wait, open);
+    if (!count || (slot.characters.size() < frame.draw_count && !slot.characters.resize(frame.draw_count)))
+        return;
+    const FrameContact* const first = frame.contacts.data();
+    const FrameContact* const last = first + count;
+    for (uint32_t i = 0; i < frame.draw_count; ++i) {
+        slot.characters[i] = 0xFFFFu;
+        const sl_draw_desc& d = frame.draws[i].desc;
+        const uint32_t x = d.xform_count && d.xforms ? d.xforms[0].id : 0u;
+        if (!frame.draw_ok[i] || frame.classes[i].cls != SL_DRAW_CLASS_CHARACTER || x == 0 || x > frame.xform_count)
+            continue;
+        const uint64_t owner = owner_prefix(frame.xforms[x - 1].id);
+        const FrameContact* c =
+            std::lower_bound(first, last, owner, [](const FrameContact& a, uint64_t o) { return a.owner < o; });
+        if (owner == 0 || c == last || c->owner != owner)
+            continue;
+        slot.characters[i] = open[c - first];
+        slot.characters_on = slot.characters_on || open[c - first] != 0xFFFFu;
+    }
 }
 
 bool GpuSink::occlusion_ready(void* user, uint32_t draw) {
@@ -9189,10 +9234,13 @@ bool GpuSink::write_present_rows(Records& r, const sl_resolved_frame& frame, con
                                                        r.views[job.view].area, r.map);
             std::memcpy(to, &fs, sizeof fs);
         } else {
+            // Its uniforms: a character's openness (prepare_view's light_block).
             const sl_combiner_params* params = d.combiner_params;
-            const uint32_t colors[4] = {
-                params ? pack_rgba8(params->ambient[0]) : 0u, params ? pack_rgba8(params->ambient[1]) : 0u,
-                params ? pack_rgba8(params->material[0]) : 0u, params ? pack_rgba8(params->material[1]) : 0u};
+            const auto open = static_cast<uint16_t>(job.uniforms);
+            const uint32_t colors[4] = {params ? darken_rgb(pack_rgba8(params->ambient[0]), open) : 0u,
+                                        params ? darken_rgb(pack_rgba8(params->ambient[1]), open) : 0u,
+                                        params ? pack_rgba8(params->material[0]) : 0u,
+                                        params ? pack_rgba8(params->material[1]) : 0u};
             std::memcpy(to, colors, sizeof colors);
         }
     }
@@ -10689,11 +10737,12 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                 light.channels[c] = lighting->channels[c] & (0xFFu | present << 8);
         }
         // The light block of the batch's draws, or of blended draw j, whose registers may differ from its batch's:
-        // on the GPU its colors are a job's.
-        const auto light_block = [&](const sl_draw_desc* blended, uint32_t j) {
+        // on the GPU its colors are a job's. open: a character's openness (OcclusionSlot::characters), which its
+        // ambient colors take, 65535 for none.
+        const auto light_block = [&](const sl_draw_desc* blended, uint32_t j, uint16_t open) {
             const sl_combiner_params* params = (blended ? *blended : current.draws[batch[0]].desc).combiner_params;
             for (uint32_t c = 0; c < 2; ++c) {
-                light.colors[c] = params ? pack_rgba8(params->ambient[c]) : 0u;
+                light.colors[c] = params ? darken_rgb(pack_rgba8(params->ambient[c]), open) : 0u;
                 light.colors[2 + c] = params ? pack_rgba8(params->material[c]) : 0u;
             }
             if (light_row != UINT32_MAX && !blended && !light_blended &&
@@ -10710,7 +10759,7 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
             for (uint32_t i = 0; i < SL_COMBINER_MAX_LIGHTS; ++i)
                 if (light_ids[i] && !add_op({{op_light, light_row + 2 + 5 * i, light_xforms[i], v}, {}, {}}))
                     return UINT32_MAX;
-            if (blended && r.gpu && !add_job(job_colors, false, false, j, 0, light_row + 1))
+            if (blended && r.gpu && !add_job(job_colors, false, false, j, open, light_row + 1))
                 return UINT32_MAX;
             return light_row;
         };
@@ -10875,9 +10924,14 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         const uint32_t chunk =
             entry.pass_count == 2 ? (lighting ? std::min(per_push, max_lit_instances) : per_push) : UINT32_MAX;
         uint32_t records[max_instances];
-        const uint32_t lights = lighting ? light_block(nullptr, 0) : 0;
+        const uint32_t lights = lighting ? light_block(nullptr, 0, 0xFFFFu) : 0;
         if (lights == UINT32_MAX)
             return false;
+        // A character's openness, which its own light block takes.
+        const auto openness = [&](uint32_t j) -> uint16_t {
+            return lighting && occlusion.characters_on && j < occlusion.characters.size() ? occlusion.characters[j]
+                                                                                          : uint16_t{0xFFFFu};
+        };
         for (uint32_t b = 0; b < count;) {
             // The records of the call's instances, consecutive in the table.
             const auto first_entry = static_cast<uint32_t>(r.entries.size());
@@ -10886,7 +10940,9 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                 const uint32_t j = batch[b];
                 if (!current.draw_ok[j] || (blends && blends[j]))
                     continue;
-                const uint32_t record = add_record(j, lights);
+                const uint16_t open = openness(j);
+                const uint32_t own_lights = open == 0xFFFFu ? lights : light_block(nullptr, 0, open);
+                const uint32_t record = own_lights == UINT32_MAX ? UINT32_MAX : add_record(j, own_lights);
                 if (record == UINT32_MAX)
                     return false;
                 if (entry.pass_count == 2) {
@@ -10916,7 +10972,7 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
             if (!current.draw_ok[j] || !blends[j])
                 continue;
             const sl_draw_desc& instance = frame.draws[j].desc;
-            const uint32_t own_lights = lighting ? light_block(&instance, j) : 0;
+            const uint32_t own_lights = lighting ? light_block(&instance, j, openness(j)) : 0;
             const uint32_t record = own_lights == UINT32_MAX ? UINT32_MAX : add_record(j, own_lights);
             if (record == UINT32_MAX)
                 return false;

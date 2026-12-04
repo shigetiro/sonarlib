@@ -1077,7 +1077,8 @@ from within and is not traced. At every other level the added lights are unshado
 are the same.
 
 A cut-out caster, a leaf, a fence or a grate whose holes the game cuts by its alpha test, casts by its holes under
-rays as under the maps. Such a draw goes into the scene as not opaque, and a ray that meets it finds the alpha the
+rays as under the maps, also where the game tests its alpha after the depth (GX's early depth): its color keeps the
+depth of what the test discards, but the light passes the holes all the same. Such a draw goes into the scene as not opaque, and a ray that meets it finds the alpha the
 material's test would have read at that point and goes on through where the test fails. The alpha followed is a
 product, as the combiner's alpha units make it: at most one texture's alpha at the mesh's first coordinates, as they
 are or through a matrix, the vertex's alpha, and constants (a konst, a register's start, a channel's material alpha,

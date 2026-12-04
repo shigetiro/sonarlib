@@ -924,6 +924,11 @@ change is listed with what callers have to do.
   part of a tick ahead of the world and jumped back at each tick, left and right as the player strafed. Such a
   sprite, given its scene camera (`scene_view` above), now moves with the world
   ([Kits and formats](docs/kits-and-formats.md)).
+- A cut-out the game tests after GX's early depth, a leaf, a fence or a grate whose alpha test runs after its depth is
+  written, cast its shadow whole, its holes filled, under the shadow maps, where under rays the light passed them. A
+  shadow caster's depth is now written after its discards, so the maps keep its holes as the rays do; its color still
+  keeps the depth of what its test discards, as on the console, and with shadows off nothing changes
+  ([Rendering](docs/rendering.md)).
 - Characters took no shadow: a person standing in a building's shadow or another's stayed fully lit while the ground
   around them darkened. A game may light each character by a distant light of its own, not the scene's key light, as
   Phantasy Star Online lights its players, people and enemies, and only the key light's share was shadowed. Where none

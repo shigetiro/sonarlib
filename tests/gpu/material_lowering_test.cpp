@@ -2135,6 +2135,9 @@ struct ShadowScene {
     // The floor lit not by the key light, which no draw takes, but by a far light of its own 45° from overhead over -x,
     // its color own_color, below the key's; black where the key is: as a game lights each of its characters.
     bool own = false;
+    // The cut-out quad's alpha test after GX's early depth: the color's depth is written before the test, and the
+    // light's must not be, or the quad casts whole.
+    bool early = false;
 };
 enum : uint8_t { slab_none, slab_under, slab_over };
 
@@ -2423,6 +2426,10 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
     material.cull = SL_CULL_BACK;
     const sl_material cutout = sl_material_create(&material);
     REQUIRE(cutout.id != 0);
+    combiner.early_depth = 1;
+    const sl_material early_cutout = sl_material_create(&material);
+    REQUIRE(early_cutout.id != 0);
+    combiner.early_depth = 0;
     // The lamp: seen by neither the color nor the depth.
     sl_material_desc lamp_material{};
     lamp_material.cull = SL_CULL_NONE;
@@ -2557,7 +2564,7 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
             REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
             sl_draw_desc cdraw{};
             cdraw.mesh = s.cutout ? cut : box;
-            cdraw.material = s.cutout ? cutout : unlit;
+            cdraw.material = s.cutout ? (s.early ? early_cutout : cutout) : unlit;
             cdraw.xforms = &caster_xf;
             cdraw.xform_count = 1;
             cdraw.color = {1, 1, 1, 1};
@@ -2781,8 +2788,8 @@ double cascade_w(sl_shadows level, uint32_t cascade) {
 }
 
 TEST_CASE("material lowering: a shadow by numbers") {
-    // The box over the floor in each cascade at each level, the key light overhead and slanted 45°; the cut-out quad;
-    // and the box with a second light. Each scene drawn with shadows, without, and
+    // The box over the floor in each cascade at each level, the key light overhead and slanted 45°; the cut-out quad,
+    // also after GX's early depth; and the box with a second light. Each scene drawn with shadows, without, and
     // without with the key light black.
     struct Case {
         ShadowScene scene;
@@ -2797,6 +2804,11 @@ TEST_CASE("material lowering: a shadow by numbers") {
         const double w = cascade_w(SL_SHADOWS_MEDIUM, 1);
         cases.push_back({{SL_SHADOWS_MEDIUM, w, true, true, true, false, false, 0.0f, slab_none}, 1});
         cases.push_back({{SL_SHADOWS_MEDIUM, w, true, false, true, true, false, 0.0f, slab_none}, 1});
+    }
+    for (const sl_shadows level : {SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH}) {
+        ShadowScene early{level, cascade_w(level, 1), true, true, true, false, false, 0.0f, slab_none};
+        early.early = true;
+        cases.push_back({early, 1});
     }
     std::vector<ShadowScene> scenes;
     for (const Case& c : cases) {
@@ -2822,7 +2834,8 @@ TEST_CASE("material lowering: a shadow by numbers") {
         std::printf("  %s, level %u, cascade %u, w %.2f%s: %u deep (cascades %#x, brightest %d), %u lit, %u between, "
                     "%u through the hole, %u off\n",
                     s.slanted ? "slanted" : "overhead", unsigned{s.level}, cases[i].cascade, s.w,
-                    s.cutout   ? ", cut out"
+                    s.early    ? ", cut out after early depth"
+                    : s.cutout ? ", cut out"
                     : s.second ? ", a second light"
                                : "",
                     r.deep, r.deep_cascades, r.brightest_deep, r.lit, r.edge, r.hole, r.off);

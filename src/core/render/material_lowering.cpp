@@ -3049,8 +3049,9 @@ void FragmentLowering::finish(Value color, Value z) {
     }
     // A caster writes the maps' depth alone: its discards stay, and what they read. A blocker's fragment is kept only
     // beyond the nearest caster: its cascade's layer of the maps at its position, compared with its depth, shows a
-    // caster in front of it on any of the four texels it reads, whose corner its center is. Its depth is written after
-    // its discards.
+    // caster in front of it on any of the four texels it reads, whose corner its center is. Every caster's depth is
+    // written after its discards, also under GX's early depth: the color keeps the depth of what its alpha test
+    // discards, but the light passes a cut-out's holes in the maps as it does under rays (ray_cutouts.hpp).
     if (variant_.caster) {
         if (variant_.blocker) {
             const Value frag = g_.frag_coord();
@@ -3058,8 +3059,6 @@ void FragmentLowering::finish(Value color, Value z) {
             const Value at = g_.construct({g_.mul(g_.extract(frag, 0), g_.extract(row, 1)),
                                            g_.mul(g_.extract(frag, 1), g_.extract(row, 2)), g_.extract(row, 0)});
             g_.discard_if(g_.gt(g_.sample_compare(shadow_texture_slot, at, g_.extract(frag, 2)), g_.cf(0.999f)));
-        } else if (variant_.combiner == combiner_early_depth) {
-            g_.set_early_fragment_tests();
         }
         return;
     }

@@ -4630,8 +4630,7 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         (variant.reflect_rough != 0 && variant.reflects == reflects_none)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    if (variant.reflects == reflects_surface &&
-        (variant.motion || variant.depth_color || variant.coverage != 0)) {
+    if (variant.reflects == reflects_surface && (variant.motion || variant.depth_color || variant.coverage != 0)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     // The baked occlusion's: a rigid mesh's of triangles, drawn as it is.

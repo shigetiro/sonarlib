@@ -67,8 +67,8 @@ std::string describe(const ShaderVariant& v) {
         "blended_uv %d occlusion %d",
         unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color, v.particles,
         v.skinned, v.weighted, v.terms, v.blended, v.points, v.gradients, v.floats, unsigned{v.lighting},
-        v.made_normals, v.caster, v.blocker, unsigned{v.shadows}, v.smooth_text, v.edges,
-        unsigned{v.coverage}, v.mirrored, unsigned{v.reflects}, v.blended_color, v.blended_uv, v.occlusion);
+        v.made_normals, v.caster, v.blocker, unsigned{v.shadows}, v.smooth_text, v.edges, unsigned{v.coverage},
+        v.mirrored, unsigned{v.reflects}, v.blended_color, v.blended_uv, v.occlusion);
     return text;
 }
 
@@ -148,12 +148,11 @@ bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
     return a.vertex_inputs == b.vertex_inputs && a.inputs == b.inputs && a.combiner == b.combiner &&
            a.motion == b.motion && a.depth_color == b.depth_color && a.particles == b.particles &&
            a.skinned == b.skinned && a.weighted == b.weighted && a.terms == b.terms && a.blended == b.blended &&
-           a.points == b.points && a.gradients == b.gradients && a.floats == b.floats &&
-           a.lighting == b.lighting && a.made_normals == b.made_normals && a.caster == b.caster &&
-           a.blocker == b.blocker && a.shadows == b.shadows && a.smooth_text == b.smooth_text && a.edges == b.edges &&
-           a.coverage == b.coverage && a.mirrored == b.mirrored && a.reflects == b.reflects &&
-           a.reflect_rough == b.reflect_rough && a.blended_color == b.blended_color && a.blended_uv == b.blended_uv &&
-           a.occlusion == b.occlusion;
+           a.points == b.points && a.gradients == b.gradients && a.floats == b.floats && a.lighting == b.lighting &&
+           a.made_normals == b.made_normals && a.caster == b.caster && a.blocker == b.blocker &&
+           a.shadows == b.shadows && a.smooth_text == b.smooth_text && a.edges == b.edges && a.coverage == b.coverage &&
+           a.mirrored == b.mirrored && a.reflects == b.reflects && a.reflect_rough == b.reflect_rough &&
+           a.blended_color == b.blended_color && a.blended_uv == b.blended_uv && a.occlusion == b.occlusion;
 }
 
 // The unit's corpus drawn in floats.

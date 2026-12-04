@@ -7640,7 +7640,8 @@ class EffectScene {
   public:
     EffectScene()
         : floor_(floor_mesh()), wall_(quad(-4.0f, -1.0f, 4.0f, 3.0f, -6.0f)),
-          card_(quad(-0.5f, -1.0f, 0.5f, 0.0f, -4.0f)), corner_(quad(-1.0f, 0.5f, -0.5f, 1.0f, 0.5f)), opaque_(material(SL_BLEND_OPAQUE, SL_CULL_NONE)) {}
+          card_(quad(-0.5f, -1.0f, 0.5f, 0.0f, -4.0f)), corner_(quad(-1.0f, 0.5f, -0.5f, 1.0f, 0.5f)),
+          opaque_(material(SL_BLEND_OPAQUE, SL_CULL_NONE)) {}
 
     // Records the scene's views into `frame`; a copy of the scene view's pixels into `copy` when it is a texture.
     void record(sl_frame* frame, float shade, bool card, bool overlay, sl_texture copy = {0}) const {

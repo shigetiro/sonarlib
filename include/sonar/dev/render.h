@@ -250,7 +250,7 @@ SL_DEV_API sl_result sl_render_set_bloom(sl_bloom bloom);
    around it. The scene's classes are wanted while it is on. A bake fades in over 0.6 seconds once the pipelines that
    read it are made, a new one from the one shown, and a draw that moves fades back to none; the bakes are kept on disk
    by their triangles beside the pipeline list (sl_render_desc::pipeline_cache), at most 32 MiB of them, the oldest
-   removed first. Turning it off forgets the scene's. Frames and their hashes do not change, nor does the main target. */
+   removed first. Turning it off forgets the scene's. Frames and their hashes do not change, nor the main target. */
 SL_DEV_API sl_result sl_render_set_ambient_occlusion(int on);
 
 /* sl_render_set_lighting's flags. */

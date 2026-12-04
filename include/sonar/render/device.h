@@ -232,8 +232,8 @@ typedef struct sl_effects_tuning {
     /** How softly the glow starts over the threshold: a pixel `e` over it gives `e * e / (e + knee)`, nearly
         `e - knee` far over it; 0.1; 0 to 1. */
     float bloom_knee;
-    float bloom_subtle;       /**< sonar.video.bloom subtle's strength; 2; 0 to 8 */
-    float bloom_strong;       /**< strong's; 4; 0 to 8 */
+    float bloom_subtle; /**< sonar.video.bloom subtle's strength; 2; 0 to 8 */
+    float bloom_strong; /**< strong's; 4; 0 to 8 */
     /** The occlusion's three fields, unused: kept for the ABI since the screen's occlusion pass went, and still
         refused out of their ranges. */
     float occlusion_radius;   /**< unused; 0 to 0.25 */

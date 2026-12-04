@@ -37,7 +37,8 @@ int32_t console_shift_one(uint32_t n) {
     return n < 32 ? static_cast<int32_t>(1u << n) : 0;
 }
 
-// The console's (u32) of a float, CodeWarrior's runtime's __cvt_fp2unsigned, where the host's is undefined out of range.
+// The console's (u32) of a float, CodeWarrior's runtime's __cvt_fp2unsigned, where the host's is undefined out of
+// range.
 uint32_t console_u32(double x) {
     if (x < 0.0)
         return 0;
@@ -185,8 +186,8 @@ bool fields_read_registers(const sl_gx_fog& f) {
 
 const float inf = std::numeric_limits<float>::infinity();
 const float qnan = float_of(0x7FC00000u);
-const float depths[] = {-1e6f, -10.0f, -1.0f, -0.0f, 0.0f, 1e-40f, 1e-30f, 0.1f, 0.5f, 1.0f,
-                        2.0f,  10.0f,  100.0f, 1000.0f, 1e6f, 1e30f, inf, -inf, qnan};
+const float depths[] = {-1e6f, -10.0f, -1.0f,  -0.0f,   0.0f, 1e-40f, 1e-30f, 0.1f, 0.5f, 1.0f,
+                        2.0f,  10.0f,  100.0f, 1000.0f, 1e6f, 1e30f,  inf,    -inf, qnan};
 
 } // namespace
 
@@ -206,8 +207,8 @@ TEST_CASE("gx fog: GXSetFog's registers for every start, end, near and far, and 
                             std::printf("differs at %g %g %g %g: %08x %08x %08x %08x, the SDK's %08x %08x %08x %08x\n",
                                         static_cast<double>(startz), static_cast<double>(endz),
                                         static_cast<double>(nearz), static_cast<double>(farz), got.registers[0],
-                                        got.registers[1], got.registers[2], got.registers[3], want[0], want[1],
-                                        want[2], want[3]);
+                                        got.registers[1], got.registers[2], got.registers[3], want[0], want[1], want[2],
+                                        want[3]);
                     }
                 }
     std::printf("gx fog: %u cases, %u with a NaN the host makes\n", cases, nans);

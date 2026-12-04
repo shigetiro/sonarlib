@@ -3,11 +3,11 @@
    GX's fog as the SDK computes it: the registers GXSetFog writes from a fog's type and its start, end, near and far
    depths, the table GXInitFogAdjTable makes from a frame's width and a projection, and the registers
    GXSetFogRangeAdj writes from that table, for a seam that keeps a game's fog with no GX state. The values are the
-   SDK's bit for bit, in its order of operations and its single-precision arithmetic as the console's (sonar/legacy/fp.h),
-   and the fields are what the hardware reads of each register. This is the revision of the SDK that PSO's and Animal
-   Crossing's discs carry: its GXSetFog writes the projection bit 0, so an orthographic type is read as the perspective
-   one; a later revision's orthographic arithmetic is not covered. The functions are pure and thread-safe, and never
-   allocate. */
+   SDK's bit for bit, in its order of operations and its single-precision arithmetic as the console's
+   (sonar/legacy/fp.h), and the fields are what the hardware reads of each register. This is the revision of the SDK
+   that PSO's and Animal Crossing's discs carry: its GXSetFog writes the projection bit 0, so an orthographic type is
+   read as the perspective one; a later revision's orthographic arithmetic is not covered. The functions are pure and
+   thread-safe, and never allocate. */
 #ifndef SONAR_FMT_GX_FOG_H
 #define SONAR_FMT_GX_FOG_H
 

@@ -128,8 +128,7 @@ void sl_gx_fog_range_adjust(uint8_t enable, uint16_t center, const uint16_t tabl
                                 ((static_cast<uint32_t>(table[2 * i + 1]) << 12 | (table[2 * i] & 0xFFFu)) & 0xFFFFFFu);
     }
     // The center plus 342 with its bit 10 cleared, the enable's byte from bit 10.
-    out->registers[5] =
-        0xE8000000u | ((((center + 342u) & ~0x400u) | static_cast<uint32_t>(enable) << 10) & 0xFFFFFFu);
+    out->registers[5] = 0xE8000000u | ((((center + 342u) & ~0x400u) | static_cast<uint32_t>(enable) << 10) & 0xFFFFFFu);
     for (uint32_t i = 0; i < 5; ++i) {
         out->k[2 * i] = static_cast<uint16_t>(out->registers[i] & 0xFFFu);
         out->k[2 * i + 1] = static_cast<uint16_t>(out->registers[i] >> 12 & 0xFFFu);

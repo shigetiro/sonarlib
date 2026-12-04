@@ -271,12 +271,15 @@ inline constexpr sl_effects_tuning default_effects_tuning = {.bloom_threshold = 
 // on by its own setting.
 struct Effects {
     sl_bloom bloom = SL_BLOOM_OFF;
+    // The baked occlusion and the contacts (world_occlusion.hpp), which the native materials' programs read: no pass
+    // of the effects' own.
     bool occlusion = false;
     // The scene kept at the point for the next present's reflective draws (reflections.hpp, ScreenHistory): while
     // reflections are on.
     bool history = false;
     sl_effects_tuning tuning = default_effects_tuning;
-    bool on() const { return bloom != SL_BLOOM_OFF || occlusion || history; }
+    // Whether the effects' passes are drawn: the bloom, or the scene kept for the reflections.
+    bool on() const { return bloom != SL_BLOOM_OFF || history; }
     bool operator==(const Effects& other) const {
         const sl_effects_tuning &a = tuning, &b = other.tuning;
         return bloom == other.bloom && occlusion == other.occlusion && history == other.history &&

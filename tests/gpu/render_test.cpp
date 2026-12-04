@@ -7635,38 +7635,23 @@ sl_mat44 effects_projection() {
 }
 
 // A scene for the effects, in the view's own space: a floor, a wall behind it and a white card standing on the floor,
-// floor and wall at a grey `shade`; with `standing`, that mesh drawn white in place of the card; with `pane`'s
-// material, a pane after them, nearer, across the card's foot and the wall's, which covers pixels 24 to 39 across and
-// 36 to 44 down; then, with `overlay`, a 2D view drawing a white quad at the top left.
+// floor and wall at a grey `shade`; then, with `overlay`, a 2D view drawing a white quad at the top left.
 class EffectScene {
   public:
     EffectScene()
         : floor_(floor_mesh()), wall_(quad(-4.0f, -1.0f, 4.0f, 3.0f, -6.0f)),
-          card_(quad(-0.5f, -1.0f, 0.5f, 0.0f, -4.0f)), pane_(quad(-0.5f, -0.8f, 0.5f, -0.2f, -2.0f)),
-          corner_(quad(-1.0f, 0.5f, -0.5f, 1.0f, 0.5f)), opaque_(material(SL_BLEND_OPAQUE, SL_CULL_NONE)) {}
-
-    // The scene view from the next present on: one of its own, which goes on from no previous present, and seen
-    // through `eye`.
-    void cut() const { ++id_; }
-    void look(const sl_mat34& eye) const { eye_ = eye; }
+          card_(quad(-0.5f, -1.0f, 0.5f, 0.0f, -4.0f)), corner_(quad(-1.0f, 0.5f, -0.5f, 1.0f, 0.5f)), opaque_(material(SL_BLEND_OPAQUE, SL_CULL_NONE)) {}
 
     // Records the scene's views into `frame`; a copy of the scene view's pixels into `copy` when it is a texture.
-    void record(sl_frame* frame, float shade, bool card, bool overlay, sl_texture copy = {0}, sl_material pane = {0},
-                sl_mesh standing = {0}) const {
+    void record(sl_frame* frame, float shade, bool card, bool overlay, sl_texture copy = {0}) const {
         sl_view_desc scene = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0.05f, 0.05f, 0.1f, 1.0f});
-        scene.camera.view = eye_;
         scene.camera.projection = effects_projection();
-        scene.id = id_;
         const sl_view v = sl_frame_view(frame, &scene);
         const sl_vec4 grey{shade, shade, shade, 1.0f};
         draw(frame, v, {floor_, opaque_, grey});
         draw(frame, v, {wall_, opaque_, grey});
-        if (standing.id)
-            draw(frame, v, {standing, opaque_});
-        else if (card)
+        if (card)
             draw(frame, v, {card_, opaque_});
-        if (pane.id)
-            draw(frame, v, {pane_, pane});
         if (copy.id) {
             sl_copy_desc c{};
             c.view = v;
@@ -7679,11 +7664,10 @@ class EffectScene {
             draw(frame, sl_frame_view(frame, &ui), {corner_, opaque_});
         }
     }
-    void present(float shade, bool card, bool overlay, sl_texture copy = {0}, sl_material pane = {0},
-                 sl_mesh standing = {0}) const {
+    void present(float shade, bool card, bool overlay, sl_texture copy = {0}) const {
         sl_frame* frame = sl_frame_begin();
         REQUIRE(frame != nullptr);
-        record(frame, shade, card, overlay, copy, pane, standing);
+        record(frame, shade, card, overlay, copy);
         REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
         REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
     }
@@ -7694,10 +7678,8 @@ class EffectScene {
         const float v[] = {-4, -1, -1.2f, 4, -1, -1.2f, 4, -1, -12, -4, -1, -1.2f, 4, -1, -12, -4, -1, -12};
         return mesh(v, 6);
     }
-    sl_mesh floor_, wall_, card_, pane_, corner_;
+    sl_mesh floor_, wall_, card_, corner_;
     sl_material opaque_;
-    mutable uint64_t id_ = 0; // 0: the frame's first view, which goes on from the last present's first
-    mutable sl_mat34 eye_ = Mat34{};
 };
 
 sl_render_stats effect_stats() {
@@ -7729,17 +7711,13 @@ bool every_byte(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, bo
 
 TEST_CASE("gpu render: an effect turned on and then off draws the picture of the effects never on") {
     Library lib;
-    // An occlusion's reach the 64-pixel target shows: at the default the creases there are under a texel.
-    sl_effects_tuning reach{};
-    reach.occlusion_radius = 0.25f;
-    REQUIRE_EQ(sl_render_set_effects_tuning(&reach), SL_OK);
     const EffectScene scene;
     scene.present(0.3f, true, false);
     const std::vector<uint8_t> off = target_pixels();
     const uint64_t hash = sl_render_frame_hash();
     CHECK_EQ(effect_stats().bloom_presents, 0u);
 
-    // Bloom adds to every pixel, and ambient occlusion darkens; neither changes the alpha or the frame's hash.
+    // Bloom adds to every pixel without changing the alpha or the frame's hash.
     REQUIRE_EQ(sl_render_set_bloom(SL_BLOOM_STRONG), SL_OK);
     scene.present(0.3f, true, false);
     const std::vector<uint8_t> bloom = target_pixels();
@@ -7752,16 +7730,17 @@ TEST_CASE("gpu render: an effect turned on and then off draws the picture of the
     CHECK(every_byte(faint, off, true));
     CHECK(every_byte(faint, bloom, false));
     REQUIRE_EQ(sl_render_set_bloom(SL_BLOOM_OFF), SL_OK);
+    // Ambient occlusion has no pass of its own: it darkens the ambient light of the native materials' still world and
+    // near characters, and this scene of unlit draws has none, so it draws as off.
     REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
     scene.present(0.3f, true, false);
-    const std::vector<uint8_t> occlusion = target_pixels();
-    CHECK(every_byte(occlusion, off, false));
+    CHECK(target_pixels() == off);
+    CHECK_EQ(sl_render_frame_hash(), hash);
     REQUIRE_EQ(sl_render_set_bloom(SL_BLOOM_SUBTLE), SL_OK);
     scene.present(0.3f, true, false);
     const std::vector<uint8_t> both = target_pixels();
-    CHECK(both != off);
+    CHECK(every_byte(both, off, true));
     CHECK(both != bloom);
-    CHECK(both != occlusion);
     sl_render_stats stats = effect_stats();
     CHECK_EQ(stats.bloom_presents, 3u);
     CHECK_EQ(stats.occlusion_presents, 2u);
@@ -7784,7 +7763,6 @@ TEST_CASE("gpu render: an effect turned on and then off draws the picture of the
     tuning.bloom_threshold = 1.5f;
     CHECK_EQ(sl_render_set_effects_tuning(&tuning), SL_ERROR_INVALID_ARGUMENT);
     tuning.bloom_threshold = 0.9f;
-    tuning.occlusion_radius = 0.1f;
     CHECK_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
     CHECK_EQ(sl_render_set_effects_tuning(nullptr), SL_OK);
 }
@@ -7800,7 +7778,7 @@ TEST_CASE("gpu render: the game's 2D after the effect point takes no effect") {
     scene.present(0.2f, false, true);
     CHECK(target_pixels() == off);
     CHECK_EQ(effect_stats().bloom_presents, 1u);
-    // Ambient occlusion darkens the scene, but not the quad drawn over it.
+    // Nor ambient occlusion the quad drawn over the scene.
     REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
     scene.present(0.2f, false, true);
     const Pixels on;
@@ -7845,232 +7823,6 @@ TEST_CASE("gpu render: bloom takes only what a pixel has over the threshold") {
     CHECK_EQ(effect_stats().bloom_presents, 3u);
 }
 
-namespace {
-
-// Whether `a` and `b` hold the same pixels from (x0, y0) to (x1, y1), the far edges out.
-bool same_box(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, uint32_t x0, uint32_t y0, uint32_t x1,
-              uint32_t y1) {
-    for (uint32_t y = y0; y < y1; ++y)
-        for (uint32_t x = x0; x < x1; ++x)
-            for (uint32_t c = 0; c < 4; ++c)
-                if (a[(size_t{y} * size + x) * 4 + c] != b[(size_t{y} * size + x) * 4 + c])
-                    return false;
-    return true;
-}
-
-// The most any color byte of the box differs by between `a` and `b`.
-int box_apart(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, uint32_t x0, uint32_t y0, uint32_t x1,
-              uint32_t y1) {
-    int most = 0;
-    for (uint32_t y = y0; y < y1; ++y)
-        for (uint32_t x = x0; x < x1; ++x)
-            for (uint32_t c = 0; c < 3; ++c) {
-                const size_t i = (size_t{y} * size + x) * 4 + c;
-                most = std::max(most, std::abs(int{a[i]} - int{b[i]}));
-            }
-    return most;
-}
-
-} // namespace
-
-TEST_CASE("gpu render: a see-through draw hides the occlusion behind it by its share, from the first present on") {
-    Library lib;
-    // A native see-through pane, a grey of 3/4 at alpha 1 and written by no depth: it hides all of what is behind it,
-    // which the occlusion reads, so the occlusion leaves it alone.
-    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
-    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
-    sl_combiner_desc grey = stage_of(SL_CC_KONST, SL_CA_KONST);
-    grey.stages[0].konst_color = SL_KCSEL_3_4;
-    grey.stages[0].konst_alpha = SL_KCSEL_1;
-    sl_material_desc desc{};
-    desc.blend = SL_BLEND_ALPHA;
-    desc.cull = SL_CULL_NONE;
-    desc.flags = SL_MATERIAL_NO_DEPTH_WRITE | SL_MATERIAL_UNLIT;
-    desc.combiner = &grey;
-    const sl_material pane = sl_material_create(&desc);
-    REQUIRE(pane.id != 0);
-    // A reach the 64-pixel target shows: at the default the creases there are under a texel.
-    sl_effects_tuning tuning{};
-    tuning.occlusion_radius = 0.25f;
-    REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
-    const EffectScene scene;
-    scene.present(0.3f, true, false);
-    const std::vector<uint8_t> plain_off = target_pixels();
-    scene.present(0.3f, true, false, {0}, pane);
-    const std::vector<uint8_t> pane_off = target_pixels();
-
-    // The present that turns it on draws the pane as the others do: inside its edges the picture of it off, and
-    // darker past them. Without the pane, the creases there are darkened.
-    REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
-    scene.present(0.3f, true, false, {0}, pane);
-    const std::vector<uint8_t> pane_on = target_pixels();
-    CHECK(same_box(pane_on, pane_off, 25, 37, 39, 44));
-    CHECK(every_byte(pane_on, pane_off, false));
-    scene.present(0.3f, true, false);
-    const std::vector<uint8_t> plain_on = target_pixels();
-    CHECK(!same_box(plain_on, plain_off, 25, 37, 39, 44));
-    CHECK(every_byte(plain_on, plain_off, false));
-    const sl_render_stats stats = effect_stats();
-    CHECK_EQ(stats.occlusion_presents, 2u);
-    CHECK_EQ(stats.draws_unspecialized, 0u);
-}
-
-TEST_CASE("gpu render: the occlusion leaves open ground alone at any angle it is seen at") {
-    Library lib;
-    // The floor below the wall's crease is open out to the near plane, seen from 14 to 39 degrees down; within the
-    // reach of the crease it darkens, and nowhere past it.
-    sl_effects_tuning tuning{};
-    tuning.occlusion_radius = 0.25f;
-    REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
-    const EffectScene scene;
-    scene.present(0.3f, false, false);
-    const std::vector<uint8_t> off = target_pixels();
-    REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
-    scene.present(0.3f, false, false);
-    const std::vector<uint8_t> on = target_pixels();
-    CHECK(!same_box(on, off, 0, 28, 64, 39));
-    CHECK(same_box(on, off, 0, 40, 64, 64));
-    CHECK(every_byte(on, off, false));
-}
-
-TEST_CASE("gpu render: a cut-out moved by part of an occlusion texel darkens the ground in front of it as before") {
-    Library lib;
-    // A fence standing on the floor where the card stands, 4 from the eye: 8 slats a pixel wide and a pixel apart, as
-    // a cut-out's leaves with holes finer than the occlusion's texels, 2 pixels on a side at the 64-pixel target. At w
-    // 4 a pixel is 1/8 across, so the slats cover every other column from 24 + shift to 39 + shift, and rows 32 to 39.
-    sl_effects_tuning tuning{};
-    tuning.occlusion_radius = 0.25f;
-    REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
-    const auto fence = [](int shift) {
-        std::vector<float> v;
-        for (int k = 0; k < 8; ++k) {
-            const float x0 = static_cast<float>(2 * k + shift - 8) / 8.0f, x1 = x0 + 0.125f;
-            const float slat[] = {x0, -1, -4, x1, -1, -4, x1, 0, -4, x0, -1, -4, x1, 0, -4, x0, 0, -4};
-            v.insert(v.end(), std::begin(slat), std::end(slat));
-        }
-        return mesh(v.data(), static_cast<uint32_t>(v.size() / 3));
-    };
-    const sl_mesh at[2] = {fence(0), fence(1)};
-    const EffectScene scene;
-    scene.present(0.3f, false, false, {0}, {0}, at[0]);
-    const std::vector<uint8_t> off = target_pixels();
-    REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
-    // Each a view of its own, so each present shows its estimate alone, not blended with the last.
-    std::vector<uint8_t> on[2];
-    for (int shift = 0; shift < 2; ++shift) {
-        scene.cut();
-        scene.present(0.3f, false, false, {0}, {0}, at[shift]);
-        on[shift] = target_pixels();
-    }
-    // The floor in front of the fence's foot, rows 40 to 47, from 2 columns left of it to 2 right: the fence darkens
-    // it, and moved by half a texel, by as much within a level.
-    CHECK(!same_box(on[0], off, 22, 40, 42, 48));
-    CHECK(every_byte(on[0], off, false));
-    CHECK_NEAR(box_apart(on[0], on[1], 22, 40, 42, 48), 0, 1);
-}
-
-TEST_CASE("gpu render: leaves filling part of each occlusion texel darken by part as much, and as much moved") {
-    Library lib;
-    // A bar 4 from the eye, rows 10 to 12, in front of leaves 5 from it against the clear background, the wall's top 6
-    // from it below them: at w 5 a pixel is 5/32 across. The leaves fill rows 8 to 15 and columns 20 to 43, or are a
-    // pixel in each 2 by 2, a quarter of each occlusion texel, as at a canopy's edge, and that pixel moved by a column.
-    // The strongest occlusion, at a reach the 64-pixel target shows.
-    sl_effects_tuning tuning{};
-    tuning.occlusion_radius = 0.25f;
-    tuning.occlusion_strength = 4.0f;
-    REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
-    const auto leaves = [](bool sparse, int shift) {
-        std::vector<float> v;
-        const auto rect = [&v](float x0, float y0, float x1, float y1, float z) {
-            const float r[] = {x0, y0, z, x1, y0, z, x1, y1, z, x0, y0, z, x1, y1, z, x0, y1, z};
-            v.insert(v.end(), std::begin(r), std::end(r));
-        };
-        constexpr float s = 5.0f / 32.0f;
-        rect(-1.0f, 2.4f, 1.0f, 2.8f, -4.0f);
-        if (!sparse)
-            rect(-12.0f * s, 16.0f * s, 12.0f * s, 24.0f * s, -5.0f);
-        for (int r = 8; sparse && r < 16; r += 2)
-            for (int c = 20 + shift; c < 44; c += 2) {
-                const float x = static_cast<float>(c - 32), y = static_cast<float>(31 - r);
-                rect((x + 0.25f) * s, (y + 0.25f) * s, (x + 0.75f) * s, (y + 0.75f) * s, -5.0f);
-            }
-        return mesh(v.data(), static_cast<uint32_t>(v.size() / 3));
-    };
-    const sl_mesh at[3] = {leaves(false, 0), leaves(true, 0), leaves(true, 1)};
-    const EffectScene scene;
-    std::vector<uint8_t> off[3], on[3];
-    for (int k = 0; k < 3; ++k) {
-        scene.present(0.3f, false, false, {0}, {0}, at[k]);
-        off[k] = target_pixels();
-    }
-    REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
-    for (int k = 0; k < 3; ++k) {
-        scene.cut(); // its estimate alone
-        scene.present(0.3f, false, false, {0}, {0}, at[k]);
-        on[k] = target_pixels();
-    }
-    // The darkening summed over the leaves' pixels in row r from column 24 + shift to 38 + shift.
-    const auto darkening = [&](int k, int shift, int r) {
-        int sum = 0;
-        for (int c = 24 + shift; c < 40; c += 2) {
-            const size_t i = (static_cast<size_t>(r) * size + static_cast<size_t>(c)) * 4;
-            sum += int{off[k][i]} - int{on[k][i]};
-        }
-        return sum;
-    };
-    // Row 14, below the bar: the leaves filling it darken, those filling a quarter of each texel by part of that, where
-    // a texel taking its nearest w darkened them as much; moved by a column, by as much. Row 16, the wall's top below
-    // the leaves: they darken it by part of what filling it does, and as much moved.
-    for (const int r : {14, 16}) {
-        const int filled = darkening(0, 0, r), quarter = darkening(1, 0, r), moved = darkening(2, 1, r);
-        CHECK(filled > 300);
-        CHECK(quarter > 0);
-        CHECK(quarter * 3 < filled);
-        CHECK_NEAR(moved, quarter, filled / 16);
-    }
-}
-
-TEST_CASE("gpu render: the occlusion of a view that goes on keeps part of the last present's, and a cut none") {
-    Library lib;
-    sl_effects_tuning tuning{};
-    tuning.occlusion_radius = 0.25f;
-    REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
-    REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
-    const EffectScene scene;
-    // The scene alone, each a view of its own: from the eye, and from 1/20 to its right, under half a pixel at the
-    // card.
-    const sl_mat34 still = Mat34{}, moved = Mat34::from_translation(Vec3{-0.05f, 0.0f, 0.0f});
-    scene.cut();
-    scene.present(0.3f, true, false);
-    const std::vector<uint8_t> still_alone = target_pixels();
-    scene.look(moved);
-    scene.cut();
-    scene.present(0.3f, true, false);
-    const std::vector<uint8_t> moved_alone = target_pixels();
-
-    // A view that goes on with its camera still keeps the estimator's pattern: the picture alone, present after
-    // present, within a level of rounding.
-    scene.look(still);
-    scene.cut();
-    scene.present(0.3f, true, false);
-    for (int i = 0; i < 3; ++i) {
-        scene.present(0.3f, true, false);
-        CHECK(box_apart(target_pixels(), still_alone, 0, 0, size, size) <= 1);
-    }
-    // Its camera moved: the pattern turns and the kept occlusion blends in, so not the picture alone, but near it.
-    scene.look(moved);
-    scene.present(0.3f, true, false);
-    const std::vector<uint8_t> moved_on = target_pixels();
-    CHECK(moved_on != moved_alone);
-    const int apart = box_apart(moved_on, moved_alone, 0, 0, size, size);
-    CHECK(apart <= 12); // 9 on the host GPU
-    // A cut: the picture alone, byte for byte.
-    scene.cut();
-    scene.present(0.3f, true, false);
-    CHECK(target_pixels() == moved_alone);
-    CHECK_EQ(effect_stats().occlusion_presents, 8u);
-}
-
 TEST_CASE("gpu render: a frame with no scene view draws no effect, and counts it") {
     Library lib;
     const sl_mesh white = quad(-0.5f, -0.5f, 0.5f, 0.5f, 0.5f);
@@ -8095,7 +7847,7 @@ TEST_CASE("gpu render: a frame with no scene view draws no effect, and counts it
     const sl_render_stats stats = effect_stats();
     CHECK_EQ(stats.effects_unplaced, 1u);
     CHECK_EQ(stats.bloom_presents, 0u);
-    CHECK_EQ(stats.occlusion_presents, 0u);
+    CHECK_EQ(stats.occlusion_presents, 1u); // a present with it on, whatever it draws
 }
 
 TEST_CASE("gpu render: a copy before the effect point holds the picture of the effects off") {

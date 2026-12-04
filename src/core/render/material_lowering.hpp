@@ -62,10 +62,6 @@ struct Specialization {
 };
 static_assert(std::has_unique_object_representations_v<Specialization>);
 
-// What a see-through draw marks in the main target's cover as the share of what is behind it that it hides
-// (ShaderVariant::cover): none, its alpha, 1 - its alpha, its color's mean, 1 - that, or all of it.
-enum Cover : uint8_t { cover_none, cover_alpha, cover_inv_alpha, cover_color, cover_inv_color, cover_full };
-
 // The pipeline key's bits a module depends on.
 struct ShaderVariant {
     uint16_t vertex_inputs; // the layout's bits, as mesh.hlsli reads them: 0-7 uvs, 8-9 colors, 10-12 vectors
@@ -84,9 +80,6 @@ struct ShaderVariant {
     // The combiner, fog and alpha test in floats from 0 to 1 where floats_fit() takes the record; GX's 8-bit steps
     // otherwise, and where this is false.
     bool floats;
-    // With a cover on the main target, what the draw marks in it: a fragment output after the color, motion and depth
-    // color of (1 - z, the share), which a cover_none variant does not have.
-    uint8_t cover;
     // Where a material's channels are lit: 0 at its vertices; lighting_pixels at each pixel, by the game's lights;
     // lighting_added at each pixel, by the game's lights and the lights core adds; lighting_vertices_added at its
     // vertices by the game's lights, as the console lights them, and the lights core adds then added at each pixel
@@ -128,8 +121,8 @@ struct ShaderVariant {
     // A mesh's in the mirror (17k, sonar.video.reflections): its position the mirror's clip, the five rows of vertex
     // uniform slot 0 (gpu_sink.cpp, the mirror pass): four times the draw's own clip, then the view's depth range.
     // Its fragment program is the material's whole, at the main view's pixel and depth: the half-size target's pixel
-    // doubled, and the depth its own clip gives (location 10). No motion, depth color, cover, coverage or edges; never
-    // a caster's or a particle's.
+    // doubled, and the depth its own clip gives (location 10). No motion, depth color, coverage or edges; never a
+    // caster's or a particle's.
     bool mirrored;
     // A reflective mesh's share of the mirror (reflects_opaque or reflects_blended): its color mixed with the mirror's
     // at the pixel, by the block after ShadowUniforms in fragment uniform slot 0 (shadows.hpp, ReflectUniforms), the
@@ -137,7 +130,7 @@ struct ShaderVariant {
     // scene the previous present kept, the march's result at slot 11 (march_result_slot), read at the same place as
     // the mirror. reflects_surface: the same mesh in the surface pass, which writes for the march its eye position,
     // with w 1 off the plane and 0 on it, to color 0, and its face's normal toward the eye and roughness to color 1,
-    // and nothing else; no motion, depth color, cover or coverage. 0: none. Never a caster's, a particle's or a
+    // and nothing else; no motion, depth color or coverage. 0: none. Never a caster's, a particle's or a
     // mirrored one's.
     uint8_t reflects;
     // A reflective mesh's step of roughness (shadows.hpp, reflect_roughness): 0 sharp, water's and a shine's; 1 to 3
@@ -216,11 +209,10 @@ struct LoweredShaders {
 // A record and a variant as one line of text, for the sink's log and the tests' corpus: the record's words in their
 // order as 8 hex digits each, a space, then the variant's fields in hex, space-separated: vertex_inputs, inputs,
 // combiner, motion, depth_color, particles, skinned (2 where weighted, 3 with terms; 4 for a rigid one with occlusion),
-// blended (2 with blended_color, 3 with blended_uv too), points, gradients and floats, then cover where it is not
-// cover_none, or where lighting, made_normals, caster, shadows, smooth_text, edges or coverage is not 0, and then
-// lighting and made_normals where one of those is not 0, and then caster and shadows where caster, shadows,
-// smooth_text, edges or coverage is not 0, and then smooth_text where it is 1 or edges or coverage is not 0, and then
-// edges where it is 1 or coverage is not 0, and then coverage where it is not 0.
+// blended (2 with blended_color, 3 with blended_uv too), points, gradients and floats, then lighting and made_normals
+// where one of those or caster, shadows, smooth_text, edges or coverage is not 0, and then caster and shadows where
+// caster, shadows, smooth_text, edges or coverage is not 0, and then smooth_text where it is 1 or edges or coverage is
+// not 0, and then edges where it is 1 or coverage is not 0, and then coverage where it is not 0.
 constexpr size_t record_words = sizeof(Specialization) / 4;
 constexpr size_t native_text_size = 8 * record_words + 64; // with the terminator
 void format_native(const Specialization& special, const ShaderVariant& variant, char (&out)[native_text_size]);

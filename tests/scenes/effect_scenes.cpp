@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The effect scene: one frame of what bloom and ambient occlusion change (render.h, sl_render_set_bloom and
-// sl_render_set_ambient_occlusion), shown in a window with each effect, both, and both at 4 samples a pixel, and with
-// neither. Its goldens are of the Liberty tier and were
-// checked by eye once: the white quad glows and the grey one, the box and the 2D quad do not; the creases along the
-// box's and the quads' feet are darkened and the open floor is not.
+// The effect scene: one frame of what bloom changes (render.h, sl_render_set_bloom), shown in a window with bloom, with
+// bloom at 4 samples a pixel, and without. Its goldens are of the Liberty tier and were checked by eye once: the white
+// quad glows and the grey one, the box and the 2D quad do not. Ambient occlusion has no pass of its own: it is baked
+// into the still world's vertices on a worker (world_occlusion.hpp), which one frame does not wait for.
 #include "scene.hpp"
 
 #include <cmath>
@@ -92,11 +91,8 @@ static void sl_scene_effects() {
     });
 }
 
-// A window of 320 x 240, twice the logical size, its target the window's box: each effect, both, and both at 4
-// samples a pixel. A GPU without 4 is compared with the golden of the count it draws, effects_both at one. And the
-// effects off, the picture the others are looked at against.
+// A window of 320 x 240, twice the logical size, its target the window's box: bloom, bloom at 4 samples a pixel (a GPU
+// without 4 is compared with effects_bloom) and bloom off, the picture the others are looked at against.
 SCENE_SHOWN(effects, bloom, 320, 240, "sonar.video.bloom=strong")
-SCENE_SHOWN(effects, occlusion, 320, 240, "sonar.video.ambient_occlusion=true")
-SCENE_SHOWN(effects, both, 320, 240, "sonar.video.bloom=strong", "sonar.video.ambient_occlusion=true")
-SCENE_SAMPLED(effects, both, 4, 320, 240, "sonar.video.bloom=strong", "sonar.video.ambient_occlusion=true")
+SCENE_SAMPLED(effects, bloom, 4, 320, 240, "sonar.video.bloom=strong")
 SCENE_SHOWN(effects, off, 320, 240)

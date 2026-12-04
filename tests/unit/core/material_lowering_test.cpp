@@ -62,12 +62,12 @@ std::string describe(const ShaderVariant& v) {
     std::snprintf(
         text, sizeof text,
         "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
-        "weighted %d terms %d blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d "
+        "weighted %d terms %d blended %d points %d gradients %d floats %d lighting %u made_normals %d "
         "caster %d blocker %d shadows %u smooth_text %d edges %d coverage %u mirrored %d reflects %u blended_color %d "
         "blended_uv %d occlusion %d",
         unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color, v.particles,
-        v.skinned, v.weighted, v.terms, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover},
-        unsigned{v.lighting}, v.made_normals, v.caster, v.blocker, unsigned{v.shadows}, v.smooth_text, v.edges,
+        v.skinned, v.weighted, v.terms, v.blended, v.points, v.gradients, v.floats, unsigned{v.lighting},
+        v.made_normals, v.caster, v.blocker, unsigned{v.shadows}, v.smooth_text, v.edges,
         unsigned{v.coverage}, v.mirrored, unsigned{v.reflects}, v.blended_color, v.blended_uv, v.occlusion);
     return text;
 }
@@ -148,7 +148,7 @@ bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
     return a.vertex_inputs == b.vertex_inputs && a.inputs == b.inputs && a.combiner == b.combiner &&
            a.motion == b.motion && a.depth_color == b.depth_color && a.particles == b.particles &&
            a.skinned == b.skinned && a.weighted == b.weighted && a.terms == b.terms && a.blended == b.blended &&
-           a.points == b.points && a.gradients == b.gradients && a.floats == b.floats && a.cover == b.cover &&
+           a.points == b.points && a.gradients == b.gradients && a.floats == b.floats &&
            a.lighting == b.lighting && a.made_normals == b.made_normals && a.caster == b.caster &&
            a.blocker == b.blocker && a.shadows == b.shadows && a.smooth_text == b.smooth_text && a.edges == b.edges &&
            a.coverage == b.coverage && a.mirrored == b.mirrored && a.reflects == b.reflects &&
@@ -165,11 +165,10 @@ std::vector<Lowered> floats_corpus() {
     return out;
 }
 
-// material_records.hpp's records each marking the cover, its kinds in turn, with and without motion and depth color.
-std::vector<Lowered> cover_corpus() {
+// material_records.hpp's records with and without motion and depth color, in turn.
+std::vector<Lowered> targets_corpus() {
     std::vector<Lowered> out = corpus();
     for (size_t k = 0; k < out.size(); ++k) {
-        out[k].variant.cover = static_cast<uint8_t>(cover_alpha + k % cover_full);
         out[k].variant.motion = (k & 1) != 0;
         out[k].variant.depth_color = (k & 2) != 0;
     }
@@ -247,7 +246,7 @@ std::vector<Lowered> lit_full_corpus() {
 }
 
 // The shadow casters' variant: the unit's corpus's records but a particle's and one whose material writes its depth,
-// lit at each vertex, without motion, depth color or a cover, as the sink builds them, in GX's steps and in floats in
+// lit at each vertex, without motion or depth color, as the sink builds them, in GX's steps and in floats in
 // turn.
 std::vector<Lowered> caster_corpus() {
     std::vector<Lowered> out;
@@ -260,7 +259,6 @@ std::vector<Lowered> caster_corpus() {
         c.variant.made_normals = false;
         c.variant.motion = false;
         c.variant.depth_color = false;
-        c.variant.cover = cover_none;
         c.variant.floats = (out.size() & 1) != 0;
         out.push_back(std::move(c));
     }
@@ -268,7 +266,7 @@ std::vector<Lowered> caster_corpus() {
 }
 
 // The mirror's variant (17k.1): lit_full_corpus()'s records but a particle's and one whose material writes its depth,
-// without motion, depth color, a cover or added lights, as the sink builds them.
+// without motion, depth color or added lights, as the sink builds them.
 std::vector<Lowered> mirror_corpus() {
     std::vector<Lowered> out;
     for (Lowered& c : lit_full_corpus()) {
@@ -278,7 +276,6 @@ std::vector<Lowered> mirror_corpus() {
         c.variant.mirrored = true;
         c.variant.motion = false;
         c.variant.depth_color = false;
-        c.variant.cover = cover_none;
         if (c.variant.lighting == lighting_added) {
             c.variant.lighting = lighting_pixels;
         }
@@ -378,7 +375,7 @@ std::vector<Lowered> reflects_corpus() {
 }
 
 // The smoothed text's variant: the unit's corpus's records but the casters', in GX's steps and in floats in turn, every
-// third with a cover and every fifth lit at each pixel.
+// third with motion and every fifth lit at each pixel.
 std::vector<Lowered> smooth_corpus() {
     std::vector<Lowered> out;
     for (Lowered& c : full_corpus()) {
@@ -388,7 +385,7 @@ std::vector<Lowered> smooth_corpus() {
         c.variant.smooth_text = true;
         c.variant.floats = (out.size() & 1) != 0;
         if (out.size() % 3 == 0) {
-            c.variant.cover = cover_color;
+            c.variant.motion = true;
         }
         if (out.size() % 5 == 0 && lights_channels(c.special) && !c.variant.particles) {
             c.variant.lighting = lighting_pixels;
@@ -488,8 +485,8 @@ TEST_CASE("spirv-val accepts every module of the corpus") {
     REQUIRE(cases.size() > corpus().size()); // the scenes' records were read
     std::vector<Lowered> floats = floats_corpus();
     cases.insert(cases.end(), std::make_move_iterator(floats.begin()), std::make_move_iterator(floats.end()));
-    std::vector<Lowered> covers = cover_corpus();
-    cases.insert(cases.end(), std::make_move_iterator(covers.begin()), std::make_move_iterator(covers.end()));
+    std::vector<Lowered> targeted = targets_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(targeted.begin()), std::make_move_iterator(targeted.end()));
     std::vector<Lowered> lit = lighting_corpus();
     REQUIRE(!lit.empty());
     cases.insert(cases.end(), std::make_move_iterator(lit.begin()), std::make_move_iterator(lit.end()));
@@ -1770,7 +1767,6 @@ TEST_CASE("the mirror's vertex program reads its five rows, and a reflective sur
         shading.variant.coverage = 0;
         shading.variant.motion = false;
         shading.variant.depth_color = false;
-        shading.variant.cover = cover_none;
         Lowered c = shading;
         c.variant.reflects = sonar::render::reflects_surface;
         const int before = sonar::test::case_failures();
@@ -2147,17 +2143,16 @@ TEST_CASE("every failing allocation gives out of memory and leaks nothing") {
 
 TEST_CASE("a record and variant's text reads back as them") {
     std::vector<Lowered> cases = lit_full_corpus();
-    std::vector<Lowered> covers = cover_corpus();
-    cases.insert(cases.end(), std::make_move_iterator(covers.begin()), std::make_move_iterator(covers.end()));
-    // The lighting fields beside a cover, and made normals alone.
-    for (size_t k = 0; k < covers.size(); k += 3) {
-        Lowered c = covers[k];
+    std::vector<Lowered> targeted = targets_corpus();
+    cases.insert(cases.end(), std::make_move_iterator(targeted.begin()), std::make_move_iterator(targeted.end()));
+    // The lighting fields beside motion and depth color, and made normals alone.
+    for (size_t k = 0; k < targeted.size(); k += 3) {
+        Lowered c = targeted[k];
         c.variant.lighting = lighting_pixels;
         c.variant.made_normals = (k & 4) != 0;
         cases.push_back(c);
         c.variant.lighting = lighting_vertices;
         c.variant.made_normals = true;
-        c.variant.cover = cover_none;
         cases.push_back(c);
     }
     std::vector<Lowered> casters = caster_corpus();
@@ -2213,14 +2208,10 @@ TEST_CASE("a record and variant's text reads back as them") {
         CHECK(variant.caster);
         CHECK(variant.blocker);
     }
-    // A twelfth field is the cover, which is never cover_none there; a thirteenth is refused.
-    CHECK(!parse_native((std::string(text) + " 1 1").c_str(), &special, &variant));
+    // A twelfth field alone is refused.
     CHECK(!parse_native((std::string(text) + " 0").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 6").c_str(), &special, &variant));
-    REQUIRE(parse_native((std::string(text) + " 3").c_str(), &special, &variant));
-    CHECK_EQ(variant.cover, cover_color);
+    CHECK(!parse_native((std::string(text) + " 1").c_str(), &special, &variant));
     REQUIRE(parse_native(text, &special, &variant));
-    CHECK_EQ(variant.cover, cover_none);
     // Blended 2 is the blended colors' variant, refused with particles, joints or points.
     const Specialization flat = modulated();
     ShaderVariant colored = variant_of(flat, 0x0101, combiner_plain, false, false, Draw::blended);
@@ -2239,99 +2230,86 @@ TEST_CASE("a record and variant's text reads back as them") {
     colored.points = true;
     format_native(flat, colored, colored_text);
     CHECK(!parse_native(colored_text, &special, &variant));
-    // Three fields are the cover, cover_none among them, the lighting and made normals, one of the two not 0; a
-    // fourteenth is refused.
-    REQUIRE(parse_native((std::string(text) + " 0 1 0").c_str(), &special, &variant));
-    CHECK_EQ(variant.cover, cover_none);
+    // Two fields are the lighting and made normals, one of the two not 0; a fourteenth is refused.
+    REQUIRE(parse_native((std::string(text) + " 1 0").c_str(), &special, &variant));
     CHECK_EQ(variant.lighting, lighting_pixels);
     CHECK(!variant.made_normals);
-    REQUIRE(parse_native((std::string(text) + " 3 0 1").c_str(), &special, &variant));
-    CHECK_EQ(variant.cover, cover_color);
+    REQUIRE(parse_native((std::string(text) + " 0 1").c_str(), &special, &variant));
     CHECK_EQ(variant.lighting, lighting_vertices);
     CHECK(variant.made_normals);
-    CHECK(!parse_native((std::string(text) + " 0 0 0").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 3 0 0").c_str(), &special, &variant));
-    REQUIRE(parse_native((std::string(text) + " 0 2 1").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0").c_str(), &special, &variant));
+    REQUIRE(parse_native((std::string(text) + " 2 1").c_str(), &special, &variant));
     CHECK_EQ(variant.lighting, lighting_added);
     CHECK(variant.made_normals);
-    REQUIRE(parse_native((std::string(text) + " 0 3 0").c_str(), &special, &variant));
+    REQUIRE(parse_native((std::string(text) + " 3 0").c_str(), &special, &variant));
     CHECK_EQ(variant.lighting, lighting_vertices_added);
-    CHECK(!parse_native((std::string(text) + " 0 4 0").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 1 2").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 6 1 0").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 1 0 1").c_str(), &special, &variant));
-    // Five fields add the caster and the shadows, one of the two not 0; a seventeenth is refused.
-    REQUIRE(parse_native((std::string(text) + " 0 0 0 1 0").c_str(), &special, &variant));
-    CHECK_EQ(variant.cover, cover_none);
+    CHECK(!parse_native((std::string(text) + " 4 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 1 2").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 1 0 1").c_str(), &special, &variant));
+    // Four fields add the caster and the shadows, one of the two not 0; a sixteenth is refused.
+    REQUIRE(parse_native((std::string(text) + " 0 0 1 0").c_str(), &special, &variant));
     CHECK_EQ(variant.lighting, lighting_vertices);
     CHECK(variant.caster);
     CHECK_EQ(variant.shadows, 0u);
-    REQUIRE(parse_native((std::string(text) + " 3 1 1 0 3").c_str(), &special, &variant));
-    CHECK_EQ(variant.cover, cover_color);
+    REQUIRE(parse_native((std::string(text) + " 1 1 0 3").c_str(), &special, &variant));
     CHECK_EQ(variant.lighting, lighting_pixels);
     CHECK(variant.made_normals);
     CHECK(!variant.caster);
     CHECK_EQ(variant.shadows, 3u);
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 1 0 0 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 1 0 0 0").c_str(), &special, &variant));
     // A caster of 2 is a blocker, and one of 3 is refused.
-    REQUIRE(parse_native((std::string(text) + " 0 0 0 2 0").c_str(), &special, &variant));
+    REQUIRE(parse_native((std::string(text) + " 0 0 2 0").c_str(), &special, &variant));
     CHECK(variant.caster);
     CHECK(variant.blocker);
-    CHECK(!parse_native((std::string(text) + " 0 0 0 3 0").c_str(), &special, &variant));
-    REQUIRE(parse_native((std::string(text) + " 0 0 0 0 4").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 3 0").c_str(), &special, &variant));
+    REQUIRE(parse_native((std::string(text) + " 0 0 0 4").c_str(), &special, &variant));
     CHECK_EQ(variant.shadows, sonar::render::shadow_rays);
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 5").c_str(), &special, &variant));
-    // Six fields add the smoothed text, which is then 1, after the five.
-    REQUIRE(parse_native((std::string(text) + " 0 0 0 0 0 1").c_str(), &special, &variant));
-    CHECK_EQ(variant.cover, cover_none);
+    CHECK(!parse_native((std::string(text) + " 0 0 0 5").c_str(), &special, &variant));
+    // Five fields add the smoothed text, which is then 1, after the four.
+    REQUIRE(parse_native((std::string(text) + " 0 0 0 0 1").c_str(), &special, &variant));
     CHECK_EQ(variant.lighting, lighting_vertices);
     CHECK(!variant.made_normals);
     CHECK(!variant.caster);
     CHECK_EQ(variant.shadows, 0u);
     CHECK(variant.smooth_text);
-    REQUIRE(parse_native((std::string(text) + " 3 1 1 0 2 1").c_str(), &special, &variant));
-    CHECK_EQ(variant.cover, cover_color);
+    REQUIRE(parse_native((std::string(text) + " 1 1 0 2 1").c_str(), &special, &variant));
     CHECK_EQ(variant.shadows, 2u);
     CHECK(variant.smooth_text);
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 1 0 0").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 1 0 2").c_str(), &special, &variant));
-    // Seven fields add the edges, which are then 1, after the six, the smoothed text 0 or 1.
-    REQUIRE(parse_native((std::string(text) + " 0 0 0 0 0 0 1").c_str(), &special, &variant));
-    CHECK_EQ(variant.cover, cover_none);
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 1 0 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 1 0 2").c_str(), &special, &variant));
+    // Six fields add the edges, which are then 1, after the five, the smoothed text 0 or 1.
+    REQUIRE(parse_native((std::string(text) + " 0 0 0 0 0 1").c_str(), &special, &variant));
     CHECK(!variant.caster);
     CHECK(!variant.smooth_text);
     CHECK(variant.edges);
-    REQUIRE(parse_native((std::string(text) + " 3 1 1 0 2 1 1").c_str(), &special, &variant));
-    CHECK_EQ(variant.cover, cover_color);
+    REQUIRE(parse_native((std::string(text) + " 1 1 0 2 1 1").c_str(), &special, &variant));
     CHECK_EQ(variant.shadows, 2u);
     CHECK(variant.smooth_text);
     CHECK(variant.edges);
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 0").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 1 0").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 2 1").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 2").c_str(), &special, &variant));
-    // Eight fields add the coverage, which is then 2, 4, 8 or 16, after the seven, the edges 0 or 1; a twentieth is
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 1 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 2 1").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 2").c_str(), &special, &variant));
+    // Seven fields add the coverage, which is then 2, 4, 8 or 16, after the six, the edges 0 or 1; a nineteenth is
     // refused.
-    REQUIRE(parse_native((std::string(text) + " 0 0 0 0 0 0 0 4").c_str(), &special, &variant));
-    CHECK_EQ(variant.cover, cover_none);
+    REQUIRE(parse_native((std::string(text) + " 0 0 0 0 0 0 4").c_str(), &special, &variant));
     CHECK(!variant.smooth_text);
     CHECK(!variant.edges);
     CHECK_EQ(variant.coverage, 4u);
-    REQUIRE(parse_native((std::string(text) + " 3 1 1 0 2 1 1 10").c_str(), &special, &variant));
-    CHECK_EQ(variant.cover, cover_color);
+    REQUIRE(parse_native((std::string(text) + " 1 1 0 2 1 1 10").c_str(), &special, &variant));
     CHECK_EQ(variant.shadows, 2u);
     CHECK(variant.smooth_text);
     CHECK(variant.edges);
     CHECK_EQ(variant.coverage, 16u);
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 1 0").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 1 1").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 1 3").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 1 20").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 2 4").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 2 0 4").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 0 1 4 1").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 1 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 1 1").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 1 3").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 1 20").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 2 4").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 2 0 4").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 1 4 1").c_str(), &special, &variant));
     // The seventh field is the skinning: 0 rigid, 1 by a joint, 2 by weights, 3 by terms, which never come with made
     // normals, 4 a rigid mesh's with the baked occlusion, never a caster's; 5 is refused.
     const auto skinning = [&](const char* to) {
@@ -2351,11 +2329,11 @@ TEST_CASE("a record and variant's text reads back as them") {
         CHECK_EQ(variant.occlusion, to[0] == '4');
     }
     CHECK(!parse_native(skinning("5").c_str(), &special, &variant));
-    CHECK(parse_native((skinning("1") + " 0 0 0 1 0").c_str(), &special, &variant));
-    CHECK(!parse_native((skinning("4") + " 0 0 0 1 0").c_str(), &special, &variant));
-    CHECK(parse_native((skinning("2") + " 0 0 1").c_str(), &special, &variant));
-    CHECK(!parse_native((skinning("3") + " 0 0 1").c_str(), &special, &variant));
-    CHECK(parse_native((skinning("3") + " 0 1 0").c_str(), &special, &variant));
+    CHECK(parse_native((skinning("1") + " 0 0 1 0").c_str(), &special, &variant));
+    CHECK(!parse_native((skinning("4") + " 0 0 1 0").c_str(), &special, &variant));
+    CHECK(parse_native((skinning("2") + " 0 1").c_str(), &special, &variant));
+    CHECK(!parse_native((skinning("3") + " 0 1").c_str(), &special, &variant));
+    CHECK(parse_native((skinning("3") + " 1 0").c_str(), &special, &variant));
     REQUIRE(parse_native(text, &special, &variant));
     CHECK_EQ(variant.lighting, lighting_vertices);
     CHECK(!variant.made_normals);
@@ -2374,11 +2352,11 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK(!parse_native(flag.c_str(), &special, &variant));
 }
 
-TEST_CASE("a cover's mark is the fragment's last output, after its color, motion and depth color") {
-    for (const Lowered& c : cover_corpus()) {
-        for (const uint8_t cover : {uint8_t{cover_none}, c.variant.cover}) {
+TEST_CASE("a fragment's outputs are its color, then its motion and its depth color") {
+    for (const Lowered& c : targets_corpus()) {
+        for (const bool depth_color : {false, true}) {
             Lowered v = c;
-            v.variant.cover = cover;
+            v.variant.depth_color = depth_color;
             LoweredPrograms programs;
             if (!lower(v, &programs)) {
                 break;
@@ -2389,7 +2367,7 @@ TEST_CASE("a cover's mark is the fragment's last output, after its color, motion
                     targets.push_back(in.literals[0]);
                 }
             }
-            const uint32_t expected = 1u + v.variant.motion + v.variant.depth_color + (cover != cover_none);
+            const uint32_t expected = 1u + v.variant.motion + v.variant.depth_color;
             CHECK_EQ(targets.size(), expected);
             for (uint32_t t = 0; t < targets.size() && t < expected; ++t) {
                 CHECK_EQ(targets[t], t);

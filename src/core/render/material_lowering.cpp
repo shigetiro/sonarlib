@@ -3324,22 +3324,6 @@ void FragmentLowering::finish(Value color, Value z) {
     if (variant_.depth_color) {
         g_.color_out(z, variant_.motion ? 2 : 1);
     }
-    // The cover's mark: 1 - z, then the share of what is behind that the blend hides.
-    if (variant_.cover != cover_none) {
-        const Value one = g_.cf(1.0f);
-        Value hidden = one;
-        if (variant_.cover == cover_alpha || variant_.cover == cover_inv_alpha) {
-            hidden = g_.extract(color, 3);
-        } else if (variant_.cover == cover_color || variant_.cover == cover_inv_color) {
-            hidden = g_.mul(g_.add(g_.add(g_.extract(color, 0), g_.extract(color, 1)), g_.extract(color, 2)),
-                            g_.cf(1.0f / 3.0f));
-        }
-        if (variant_.cover == cover_inv_alpha || variant_.cover == cover_inv_color) {
-            hidden = g_.sub(one, hidden);
-        }
-        g_.color_out(g_.construct({g_.sub(one, z), hidden, g_.cf(0.0f), g_.cf(0.0f)}),
-                     1 + (variant_.motion ? 1 : 0) + (variant_.depth_color ? 1 : 0));
-    }
     if (variant_.combiner == combiner_early_depth) {
         g_.set_early_fragment_tests();
     }
@@ -4639,7 +4623,7 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         return SL_ERROR_INVALID_ARGUMENT;
     }
     if (variant.mirrored && (variant.reflects != reflects_none || variant.motion || variant.depth_color ||
-                             variant.cover != cover_none || variant.coverage != 0 || variant.edges)) {
+                             variant.coverage != 0 || variant.edges)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     if (variant.reflects > reflects_surface || variant.reflect_rough >= reflect_rough_steps ||
@@ -4647,7 +4631,7 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         return SL_ERROR_INVALID_ARGUMENT;
     }
     if (variant.reflects == reflects_surface &&
-        (variant.motion || variant.depth_color || variant.cover != cover_none || variant.coverage != 0)) {
+        (variant.motion || variant.depth_color || variant.coverage != 0)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     // The baked occlusion's: a rigid mesh's of triangles, drawn as it is.
@@ -4785,21 +4769,20 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
                                                                  : 1u)
                                       : 0u,
                       unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
-    // The fields after the eleven, as many as the last one not 0 needs: the cover; the lighting and the made normals;
-    // the caster, 2 for a blocker, and the shadows; smooth_text; edges; the coverage; the mirror and reflects;
+    // The fields after the eleven, as many as the last one not 0 needs: the lighting and the made normals; the
+    // caster, 2 for a blocker, and the shadows; smooth_text; edges; the coverage; the mirror and reflects;
     // reflect_rough.
     const unsigned caster = variant.blocker ? 2u : unsigned{variant.caster};
-    const unsigned extra[11] = {variant.cover,    variant.lighting,    variant.made_normals, caster,
-                                variant.shadows,  variant.smooth_text, variant.edges,        variant.coverage,
-                                variant.mirrored, variant.reflects,    variant.reflect_rough};
-    const uint32_t extras = variant.reflect_rough != 0                                      ? 11
-                            : variant.mirrored || variant.reflects != 0                     ? 10
-                            : variant.coverage != 0                                         ? 8
-                            : variant.edges                                                 ? 7
-                            : variant.smooth_text                                           ? 6
-                            : variant.caster || variant.shadows != 0                        ? 5
-                            : variant.lighting != lighting_vertices || variant.made_normals ? 3
-                            : variant.cover != cover_none                                   ? 1
+    const unsigned extra[10] = {variant.lighting,    variant.made_normals, caster,           variant.shadows,
+                                variant.smooth_text, variant.edges,        variant.coverage, variant.mirrored,
+                                variant.reflects,    variant.reflect_rough};
+    const uint32_t extras = variant.reflect_rough != 0                                      ? 10
+                            : variant.mirrored || variant.reflects != 0                     ? 9
+                            : variant.coverage != 0                                         ? 7
+                            : variant.edges                                                 ? 6
+                            : variant.smooth_text                                           ? 5
+                            : variant.caster || variant.shadows != 0                        ? 4
+                            : variant.lighting != lighting_vertices || variant.made_normals ? 2
                                                                                             : 0;
     for (uint32_t k = 0; k < extras; ++k) {
         at += static_cast<size_t>(std::snprintf(out + at, native_text_size - at, " %x", extra[k]));
@@ -4840,13 +4823,13 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         field = static_cast<uint32_t>(value);
         text = end;
     }
-    // The cover, when there is one, as a twelfth field; then the lighting and the made normals, when either is not 0;
-    // then the caster, 2 for a blocker, and the shadows, when either is not 0; then smooth_text, when it is 1, after
-    // all five; then edges, when it is 1, after all six; then the coverage, when it is not 0, after all seven; then the
-    // mirror and reflects, when either is not 0, after all eight; then reflect_rough, when it is not 0, after all ten.
-    uint32_t extra[11] = {cover_none, lighting_vertices, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    // The lighting and the made normals, when either is not 0; then the caster, 2 for a blocker, and the shadows, when
+    // either is not 0; then smooth_text, when it is 1, after all four; then edges, when it is 1, after all five; then
+    // the coverage, when it is not 0, after all six; then the mirror and reflects, when either is not 0, after all
+    // seven; then reflect_rough, when it is not 0, after all nine.
+    uint32_t extra[10] = {lighting_vertices, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     uint32_t extras = 0;
-    while (extras < 11 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
+    while (extras < 10 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
         char* end = nullptr;
         const unsigned long value = std::strtoul(text + 1, &end, 16);
         if (end == text + 1 || value > 0xFFul) {
@@ -4855,16 +4838,14 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         extra[extras++] = static_cast<uint32_t>(value);
         text = end;
     }
-    const uint32_t cover = extra[0];
-    if (extras == 2 || extras == 4 || cover > cover_full || extra[1] > lighting_vertices_added || extra[2] > 1 ||
-        extra[3] > 2 || extra[4] > shadow_rays || (extras == 1 && cover == cover_none) ||
-        (extras == 3 && extra[1] == lighting_vertices && extra[2] == 0) ||
-        (extras == 5 && extra[3] == 0 && extra[4] == 0) || (extras == 6 && extra[5] != 1) ||
-        (extras == 7 && (extra[5] > 1 || extra[6] != 1)) ||
-        (extras == 8 && (extra[5] > 1 || extra[6] > 1 || !coverage_fits(extra[7]))) || extras == 9 ||
-        (extras >= 10 && (extra[5] > 1 || extra[6] > 1 || (extra[7] != 0 && !coverage_fits(extra[7])) || extra[8] > 1 ||
-                          extra[9] > reflects_surface || (extra[8] == 0 && extra[9] == 0))) ||
-        (extras == 11 && (extra[10] == 0 || extra[10] >= reflect_rough_steps || extra[9] == reflects_none))) {
+    if (extras == 1 || extras == 3 || extra[0] > lighting_vertices_added || extra[1] > 1 || extra[2] > 2 ||
+        extra[3] > shadow_rays || (extras == 2 && extra[0] == lighting_vertices && extra[1] == 0) ||
+        (extras == 4 && extra[2] == 0 && extra[3] == 0) || (extras == 5 && extra[4] != 1) ||
+        (extras == 6 && (extra[4] > 1 || extra[5] != 1)) ||
+        (extras == 7 && (extra[4] > 1 || extra[5] > 1 || !coverage_fits(extra[6]))) || extras == 8 ||
+        (extras >= 9 && (extra[4] > 1 || extra[5] > 1 || (extra[6] != 0 && !coverage_fits(extra[6])) || extra[7] > 1 ||
+                         extra[8] > reflects_surface || (extra[7] == 0 && extra[8] == 0))) ||
+        (extras == 10 && (extra[9] == 0 || extra[9] >= reflect_rough_steps || extra[8] == reflects_none))) {
         return false;
     }
     while (*text == ' ' || *text == '\n' || *text == '\r') {
@@ -4872,9 +4853,9 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     }
     // 4 in the skinned field is a rigid mesh's occlusion: never a particle's, a blended one's, one of points, a
     // caster's or a mirrored one's.
-    if (*text != 0 || fields[0] > 0xFFFFu || fields[2] > 0xFFu || (fields[6] == 3 && extra[2] != 0) ||
+    if (*text != 0 || fields[0] > 0xFFFFu || fields[2] > 0xFFu || (fields[6] == 3 && extra[1] != 0) ||
         (fields[7] >= 2 && (fields[5] != 0 || fields[6] != 0 || fields[8] != 0)) ||
-        (fields[6] == 4 && (fields[5] != 0 || fields[7] != 0 || fields[8] != 0 || extra[3] != 0 || extra[8] != 0))) {
+        (fields[6] == 4 && (fields[5] != 0 || fields[7] != 0 || fields[8] != 0 || extra[2] != 0 || extra[7] != 0))) {
         return false;
     }
     for (uint32_t f = 3; f < 11; ++f) {
@@ -4899,18 +4880,17 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->points = fields[8] != 0;
     variant->gradients = fields[9] != 0;
     variant->floats = fields[10] != 0;
-    variant->cover = static_cast<uint8_t>(cover);
-    variant->lighting = static_cast<uint8_t>(extra[1]);
-    variant->made_normals = extra[2] != 0;
-    variant->caster = extra[3] != 0;
-    variant->blocker = extra[3] == 2;
-    variant->shadows = static_cast<uint8_t>(extra[4]);
-    variant->smooth_text = extra[5] != 0;
-    variant->edges = extra[6] != 0;
-    variant->coverage = static_cast<uint8_t>(extra[7]);
-    variant->mirrored = extra[8] != 0;
-    variant->reflects = static_cast<uint8_t>(extra[9]);
-    variant->reflect_rough = static_cast<uint8_t>(extra[10]);
+    variant->lighting = static_cast<uint8_t>(extra[0]);
+    variant->made_normals = extra[1] != 0;
+    variant->caster = extra[2] != 0;
+    variant->blocker = extra[2] == 2;
+    variant->shadows = static_cast<uint8_t>(extra[3]);
+    variant->smooth_text = extra[4] != 0;
+    variant->edges = extra[5] != 0;
+    variant->coverage = static_cast<uint8_t>(extra[6]);
+    variant->mirrored = extra[7] != 0;
+    variant->reflects = static_cast<uint8_t>(extra[8]);
+    variant->reflect_rough = static_cast<uint8_t>(extra[9]);
     return true;
 }
 

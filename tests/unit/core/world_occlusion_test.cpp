@@ -2,13 +2,16 @@
 // The still world's baked ambient occlusion as the game thread keeps it (render/world_occlusion.hpp): a floor and a
 // box on it, the box moving away, after which the floor bakes again without it and fades over from what it showed,
 // and the box coming to rest elsewhere, where it occludes again once it has rested quiet_submits submits; and the box
-// as a cut-out, which occludes where its alpha passes.
+// as a cut-out, which occludes where its alpha passes; and characters by the box, which take less of their ambient
+// light.
 #include "render/world_occlusion.hpp"
 
 #include "sl_test.hpp"
 
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 #include <vector>
@@ -295,4 +298,44 @@ TEST_CASE("a cut-out box occludes the floor where its alpha passes") {
     CHECK_EQ(beside_box(sonar::render::occlusion_cut, &constant), solid);
     // Without a CutFn a cut-out stops no ray.
     CHECK_EQ(beside_box(sonar::render::occlusion_cut, nullptr), 65535u);
+}
+
+TEST_CASE("a character near the box takes less of its ambient light, and a change fades") {
+    using sonar::render::FrameContact;
+    World w;
+    w.submit(true);
+    // Inside the box, beside it and in the open corner, each a contact of its own owner; owner 0 takes none.
+    const auto contact = [](uint64_t owner, float x, float z) {
+        return FrameContact{owner, {x, 0.25f, z}, {0.25f, 0.25f, 0.25f}, 1.0f};
+    };
+    FrameContact contacts[4] = {contact(1, 0.0f, 0.0f), contact(2, 0.6f, 0.0f), contact(3, -1.75f, -1.75f),
+                                contact(0, 0.0f, 0.0f)};
+    uint16_t open[4] = {};
+    w.occlusion.characters(contacts, 4, true, open);
+    std::printf("characters: inside %u, beside %u, open %u\n", open[0], open[1], open[2]);
+    // Inside, every ray meets the box a third to two thirds of the bake's 1.5 m out: about half the light is left.
+    CHECK(open[0] < 36000u);
+    CHECK(open[1] > open[0]);
+    CHECK(open[1] < 65000u);
+    CHECK_EQ(open[2], 65535u);
+    CHECK_EQ(open[3], 65535u);
+    // The same place at every call: the same value.
+    uint16_t again[4] = {};
+    w.occlusion.characters(contacts, 4, true, again);
+    CHECK(std::memcmp(open, again, sizeof open) == 0);
+    // Owner 1 steps out into the open: at the next call, a moment later, it has hardly moved toward it; a goldens
+    // run's call shows it at once.
+    contacts[0] = contact(1, -1.75f, -1.75f);
+    uint16_t moved[4] = {};
+    w.occlusion.characters(contacts, 4, false, moved);
+    CHECK(moved[0] >= open[0]);
+    CHECK(moved[0] <= open[0] + 10923u); // at most a call's 100 ms of the fade
+    w.occlusion.characters(contacts, 4, true, moved);
+    CHECK_EQ(moved[0], 65535u);
+    // A contact the classes fade out takes as much less of it.
+    contacts[1].fade = 0.5f;
+    w.occlusion.characters(contacts, 4, true, moved);
+    const int half = 65535 - (65535 - static_cast<int>(open[1])) / 2;
+    CHECK(std::abs(static_cast<int>(moved[1]) - half) <= 1);
+    w.occlusion.stop();
 }

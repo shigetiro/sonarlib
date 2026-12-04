@@ -66,6 +66,15 @@ float turn_of(uint64_t point) {
     return static_cast<float>(t - std::floor(t));
 }
 
+// Ray i of rays about a normal along z, cosine-weighted: Hammersley's point i on the disc, lifted to the hemisphere.
+void cosine_ray(uint32_t i, uint32_t rays, float (&out)[3]) {
+    const float u = (static_cast<float>(i) + 0.5f) / static_cast<float>(rays);
+    const float r = std::sqrt(u), phi = 6.28318530718f * radical_inverse(i);
+    out[0] = r * std::cos(phi);
+    out[1] = r * std::sin(phi);
+    out[2] = std::sqrt(std::max(0.0f, 1.0f - u));
+}
+
 } // namespace
 
 bool OcclusionScene::build(const float* triangles, uint32_t count, const OcclusionCutouts* cutouts) {
@@ -285,17 +294,15 @@ bool bake_occlusion(const OcclusionScene& scene, const float* positions, uint32_
     Vector<double> sum, weight;
     if (!sum.resize(vertex_count, 0.0) || !weight.resize(vertex_count, 0.0))
         return false;
-    // The rays about a normal along z, cosine-weighted: Hammersley's points on the disc, lifted to the hemisphere.
+    // The rays about a normal along z.
     const uint32_t rays = std::max(how.rays, 1u);
     Vector<float> local;
     if (!local.resize(size_t{rays} * 3))
         return false;
     for (uint32_t i = 0; i < rays; ++i) {
-        const float u = (static_cast<float>(i) + 0.5f) / static_cast<float>(rays);
-        const float r = std::sqrt(u), phi = 6.28318530718f * radical_inverse(i);
-        local[size_t{i} * 3] = r * std::cos(phi);
-        local[size_t{i} * 3 + 1] = r * std::sin(phi);
-        local[size_t{i} * 3 + 2] = std::sqrt(std::max(0.0f, 1.0f - u));
+        float l[3];
+        cosine_ray(i, rays, l);
+        std::copy_n(l, 3, local.data() + size_t{i} * 3);
     }
     // Each point's triangle, weights and occlusion, for the measures once the vertices are known.
     struct Point {
@@ -394,6 +401,21 @@ bool bake_occlusion(const OcclusionScene& scene, const float* positions, uint32_
         }
     }
     return true;
+}
+
+float openness_above(const OcclusionScene& scene, const float (&o)[3], uint32_t rays, float radius) {
+    rays = std::max(rays, 1u);
+    radius = std::max(radius, 1e-3f);
+    float occluded = 0.0f;
+    for (uint32_t i = 0; i < rays; ++i) {
+        float l[3];
+        cosine_ray(i, rays, l);
+        const float d[3] = {l[0], l[2], l[1]};
+        const float hit = scene.nearest(o, d, radius);
+        if (hit < radius)
+            occluded += 1.0f - hit / radius;
+    }
+    return 1.0f - occluded / static_cast<float>(rays);
 }
 
 } // namespace sonar::render

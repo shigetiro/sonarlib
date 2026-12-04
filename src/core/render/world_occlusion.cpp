@@ -259,9 +259,12 @@ struct WorldOcclusion::Job {
     HashMap<uint64_t, Entry> index;
     Vector<Pack> packs;
     uint64_t next_sequence = 1;
+    uint64_t scene_key = 0; // the occluders of the last scene handed back; 0: none
     // Handed back.
     Vector<Result> results;
     Vector<uint16_t> values;
+    OcclusionScene scene; // the occluders', where scene_built
+    bool scene_built = false;
     uint32_t baked = 0, read = 0;
     uint32_t scene_triangles = 0;
     OcclusionStats stats;
@@ -496,6 +499,7 @@ void WorldOcclusion::Job::bake() {
     values.clear();
     baked = read = 0;
     scene_triangles = 0;
+    scene_built = false;
     stats = OcclusionStats{};
     problem = nullptr;
     for (const Item& item : items)
@@ -569,9 +573,18 @@ void WorldOcclusion::Job::bake() {
         if (keys[i] != item.bake_key && !due.push_back(i))
             return;
     }
-    if (due.empty())
+    // The occluders' key, by their contents: the characters' scene is built again wherever they changed, a receiver
+    // due or not.
+    uint64_t occluders = 0, occluder_count = 0;
+    for (const Item& item : items)
+        if (item.occluder && !item.shape->broken) {
+            occluders += mix(0, item.shape->content);
+            ++occluder_count;
+        }
+    const uint64_t occluders_key = mix(occluders, occluder_count) | 1;
+    if (due.empty() && occluders_key == scene_key)
         return;
-    if (!indexed)
+    if (!indexed && !due.empty())
         load_index();
     // Keys on disk are read; the rest are baked against one scene of the occluders.
     ByteBuffer file;
@@ -589,7 +602,7 @@ void WorldOcclusion::Job::bake() {
         }
     }
     file.reset();
-    if (!missed.empty()) {
+    if (!missed.empty() || occluders_key != scene_key) {
         Vector<float> triangles;
         size_t floats = 0;
         bool any_cut = false;
@@ -598,7 +611,7 @@ void WorldOcclusion::Job::bake() {
                 floats += item.shape->triangles.size() * 3;
                 any_cut = any_cut || item.shape->cut;
             }
-        OcclusionScene scene;
+        scene = OcclusionScene{};
         // With cut-outs among them, each triangle's record or none and its vertices' attributes, and each cut-out's
         // record, its mask's words once.
         Vector<uint32_t> cuts;
@@ -671,6 +684,8 @@ void WorldOcclusion::Job::bake() {
         attributes.reset();
         words.reset();
         scene_triangles = scene.triangle_count();
+        scene_built = true;
+        scene_key = occluders_key;
         Vector<uint8_t> sides;
         Vector<float> open;
         for (const uint32_t i : missed) {
@@ -703,7 +718,8 @@ void WorldOcclusion::Job::bake() {
                 values[first + v] = static_cast<uint16_t>(std::lround(std::clamp(open[v], 0.0f, 1.0f) * 65535.0f));
             ++baked;
         }
-        write_pack(baked_results);
+        if (!missed.empty())
+            write_pack(baked_results);
     }
     ns = sl_time_now_ns() - start;
 }
@@ -763,8 +779,14 @@ void WorldOcclusion::clear() {
         worker_.wait(group_);
         running_ = false;
     }
-    if (job_)
+    if (job_) {
         job_->fixed = false;
+        job_->scene_key = 0;
+        job_->scene = OcclusionScene{};
+        job_->scene_built = false;
+    }
+    scene_ = OcclusionScene{};
+    shown_.clear();
     changed_ = false;
     if (placements_.empty() && words_.size() <= 1)
         return;
@@ -1035,6 +1057,12 @@ void WorldOcclusion::adopt() {
         logged_ = true;
         SL_WARN("render", "the baked ambient occlusion is missing some of the world: %s", job.problem);
     }
+    if (job.scene_built) {
+        std::swap(scene_, job.scene);
+        job.scene = OcclusionScene{};
+        job.scene_built = false;
+        scene_radius_ = job.how.radius;
+    }
     if (job.results.empty())
         return;
     {
@@ -1086,6 +1114,40 @@ void WorldOcclusion::adopt() {
     }
     job.results.clear();
     job.values.clear();
+}
+
+void WorldOcclusion::characters(const FrameContact* contacts, uint32_t count, bool wait, uint16_t* out) {
+    // The fade's step: the share of fade_ms since the last call, at most 100 ms of it; a goldens run's at once.
+    const uint64_t now = sl_time_now_ns();
+    float step = 1.0f;
+    if (!wait) {
+        const uint64_t elapsed =
+            characters_ns_ != 0 && now > characters_ns_ ? std::min<uint64_t>(now - characters_ns_, 100'000'000u) : 0u;
+        step = static_cast<float>(static_cast<double>(elapsed) / (static_cast<double>(fade_ms) * 1e6));
+    }
+    characters_ns_ = now;
+    shown_next_.clear();
+    for (uint32_t i = 0; i < count; ++i) {
+        const FrameContact& c = contacts[i];
+        if (c.owner == 0) {
+            out[i] = 0xFFFFu;
+            continue;
+        }
+        const float target = scene_.triangle_count() && scene_radius_ > 0.0f
+                                 ? openness_above(scene_, c.center, character_rays, scene_radius_)
+                                 : 1.0f;
+        // An owner seen at the last call moves toward it; one new to the contacts takes it.
+        float open = target;
+        for (const Shown& s : shown_)
+            if (s.owner == c.owner) {
+                open = s.open + std::clamp(target - s.open, -step, step);
+                break;
+            }
+        (void)shown_next_.push_back({c.owner, open});
+        const float fade = std::clamp(c.fade, 0.0f, 1.0f);
+        out[i] = static_cast<uint16_t>(std::lround(std::clamp(1.0f - fade * (1.0f - open), 0.0f, 1.0f) * 65535.0f));
+    }
+    shown_.swap(shown_next_);
 }
 
 void WorldOcclusion::evict(const Frame& frame, const Resources& resources) {

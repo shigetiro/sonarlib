@@ -40,6 +40,12 @@
 // placement fades back to open, and none pops. A region is freed free_delay submits after its last use, past the
 // frames still drawn with it.
 //
+// Characters. A character near the cameras (sl_frame::contacts, an owner's draws) takes one openness a submit, which
+// the sink multiplies its ambient light by (characters()): the last bake's occluders' (a scene of them is built at each
+// bake where they changed, and kept), seen from its box's center by character_rays rays about +Y, the same at every
+// submit, as a vertex's (openness_above). The value shown moves toward it by at most the whole of it over fade_ms, so
+// that none pops; a contact the classes fade out (FrameContact::fade) takes as much less of it.
+//
 // Disk. <directory>/<sequence, 16 hex digits>.slao, a pack of the receivers a bake baked (docs/file-formats.md):
 // "SLAO", the format version, the entries' and the values' counts (u32 each), then each entry's key (u64), first value
 // and count (u32 each), then the values (u16 each), then sl_hash_xxh3 of everything before it. Read once, the first
@@ -53,6 +59,7 @@
 #pragma once
 
 #include "render/frame.hpp"
+#include "render/occlusion_bake.hpp"
 #include "render/ray_cutouts.hpp"
 #include "render/ray_place.hpp"
 #include "render/sink.hpp"
@@ -133,6 +140,9 @@ class WorldOcclusion {
     // stops no ray.
     void submit(const Frame& frame, const Resources& resources, const OcclusionDraw* draws, bool wait, ReadyFn ready,
                 CutFn cut, void* user, uint32_t* words);
+    // Each of count contacts' openness under the world's occluders, into out in 65535ths, as the characters' header
+    // above has it; 65535 for owner 0's, whose draws are not told apart. After submit, with its wait.
+    void characters(const FrameContact* contacts, uint32_t count, bool wait, uint16_t* out);
     // Forgets every placement and region and waits for a bake running, keeping the disk's index; the words are word 0
     // alone.
     void clear();
@@ -157,6 +167,7 @@ class WorldOcclusion {
     static constexpr uint32_t region_limit = 1u << 24; // the words a place reaches
     static constexpr uint64_t fade_ms = 600;
     static constexpr uint64_t directory_limit = uint64_t{32} << 20;
+    static constexpr uint32_t character_rays = 16;
 
     struct Shape;
     struct Mask;
@@ -174,6 +185,10 @@ class WorldOcclusion {
     struct DelayedFree {
         Range range;
         uint64_t submit;
+    };
+    struct Shown {
+        uint64_t owner;
+        float open;
     };
 
     uint32_t add(const Frame& frame, uint32_t draw, uint64_t key);
@@ -209,6 +224,12 @@ class WorldOcclusion {
     uint64_t last_change_ = 0; // the submit that last added a placement or turned a part on
     uint64_t last_ns_ = 0;
     bool changed_ = false;
+
+    // The characters': the last bake's scene of the occluders and its reach, and by owner the openness shown.
+    OcclusionScene scene_;
+    float scene_radius_ = 0.0f;
+    Vector<Shown> shown_, shown_next_;
+    uint64_t characters_ns_ = 0;
 
     JobSystem worker_;
     JobGroup group_;

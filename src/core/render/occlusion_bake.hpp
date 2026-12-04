@@ -98,4 +98,9 @@ struct OcclusionStats {
                                   const uint32_t* triangles, const uint8_t* sides, uint32_t triangle_count,
                                   const OcclusionBake& how, float* out, OcclusionStats* stats = nullptr);
 
+// A point's openness, 1 - its occlusion, 0 to 1, as bake_occlusion finds a vertex's, about +Y, the world's up in the
+// games it serves (a character's ambient light, WorldOcclusion::characters): rays cosine-weighted about it, the same
+// at every call, from o up to radius, each that hits at t taking 1 - t / radius.
+float openness_above(const OcclusionScene& scene, const float (&o)[3], uint32_t rays, float radius);
+
 } // namespace sonar::render

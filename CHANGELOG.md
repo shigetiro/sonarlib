@@ -57,6 +57,7 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 
 ### Changed
 
+- `sl-seam-audit` no longer counts a declaration, a definition or a macro's name in its `#define` as a call.
 - The tools build and run on Windows and macOS as on Linux, where the host has what they read; this is untested on
   those hosts. `sl-capture`'s `dolphin` and `trace` are POSIX-only, and `sl_port.py census`, `sl-symbols`,
   `sl-dump-compare` and `gpu_timestamps` Linux-only ([Building](docs/building.md)).

@@ -141,11 +141,11 @@ struct Tree {
 TEST_CASE("seam audit: an unlisted use is reported at its first line, and the counts are the files'") {
     const Tree tree("unlisted");
     const Result r = tree.run(policy_head);
-    // a.c: GXBegin and GXEnd are calls, GXColor a name. GXSpecial.c: its definition and GXSetFoo are calls.
+    // a.c: GXBegin and GXEnd are calls, GXColor a name. GXSpecial.c: GXSetFoo is a call, its definition is not.
     // GXInit.c is the SDK's, x.c the glue's (by include), b.c uses nothing, o.c is outside the root and a.c counts
     // once. c.cpp's first use is GXColor on line 2: its raw string's GXBegin does not count.
     CHECK_EQ(r.out, std::string("unlisted src/c.cpp:2 GXColor\n"
-                                "seam GX transitional 2 calls 4 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
+                                "seam GX transitional 2 calls 3 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
                                 "unlisted 1 called 0 stale 0 skipped 1\n"));
     CHECK_EQ(r.err, std::string());
     CHECK_EQ(r.status, 1);
@@ -154,14 +154,14 @@ TEST_CASE("seam audit: an unlisted use is reported at its first line, and the co
 TEST_CASE("seam audit: a listed tree passes, and a transitional entry with no use is stale") {
     const Tree tree("stale");
     Result r = tree.run(policy_head + c_entry);
-    CHECK_EQ(r.out, std::string("seam GX transitional 3 calls 4 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
+    CHECK_EQ(r.out, std::string("seam GX transitional 3 calls 3 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
                                 "unlisted 0 called 0 stale 0 skipped 1\n"));
     CHECK_EQ(r.status, 0);
 
     // b.c names GX only in comments, literals and constants.
     r = tree.run(policy_head + c_entry + b_entry);
     CHECK_EQ(r.out, std::string("stale b src/b.c\n"
-                                "seam GX transitional 3 calls 4 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
+                                "seam GX transitional 3 calls 3 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
                                 "unlisted 0 called 0 stale 1 skipped 1\n"));
     CHECK_EQ(r.status, 1);
 
@@ -169,7 +169,7 @@ TEST_CASE("seam audit: a listed tree passes, and a transitional entry with no us
     r = tree.run(policy_head + c_entry +
                  "\n[file.gone]\npath = \"src/gone.c\"\ncategory = \"GX\"\nkind = \"transitional\"\n");
     CHECK_EQ(r.out, std::string("stale gone src/gone.c\n"
-                                "seam GX transitional 3 calls 4 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
+                                "seam GX transitional 3 calls 3 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 1 "
                                 "unlisted 0 called 0 stale 1 skipped 1\n"));
     CHECK_EQ(r.status, 1);
 }
@@ -183,13 +183,13 @@ TEST_CASE("seam audit: an include alone uses the category, and the longest path 
                                                  .size());
     Result r = tree.run(policy);
     CHECK_EQ(r.out, std::string("unlisted glue/x.c:1 dolphin/gx/GXStruct.h\n"
-                                "seam GX transitional 3 calls 4 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 0 "
+                                "seam GX transitional 3 calls 3 list 0 reference 0 types 0 unsupported 0 sdk 1 glue 0 "
                                 "unlisted 1 called 0 stale 0 skipped 1\n"));
     CHECK_EQ(r.status, 1);
 
     // A longer directory entry under sdk/ takes GXInit.c from it, and the file entry still wins inside that.
     r = tree.run(policy_head + c_entry + "\n[file.sdk_gx]\npath = \"sdk/gx/\"\ncategory = \"GX\"\nkind = \"glue\"\n");
-    CHECK_EQ(r.out, std::string("seam GX transitional 3 calls 4 list 0 reference 0 types 0 unsupported 0 sdk 0 glue 2 "
+    CHECK_EQ(r.out, std::string("seam GX transitional 3 calls 3 list 0 reference 0 types 0 unsupported 0 sdk 0 glue 2 "
                                 "unlisted 0 called 0 stale 0 skipped 1\n"));
     CHECK_EQ(r.status, 0);
 }
@@ -318,6 +318,30 @@ TEST_CASE("seam audit: a list file is counted apart, its calls not in calls") {
     CHECK_EQ(r.out, std::string("seam GX transitional 2 calls 3 list 0 reference 1 types 2 unsupported 1 sdk 0 glue 0 "
                                 "unlisted 0 called 0 stale 0 skipped 0\n"));
     CHECK_EQ(r.status, 0);
+}
+
+TEST_CASE("seam audit: a declaration, a definition and a macro's name are not calls; what starts an expression is") {
+    const KindTree tree("declarations");
+    // A types file that declares and defines GX names, as a unit that declares the SDK's functions itself does.
+    const std::string declares = "#include <dolphin/gx.h>\n"
+                                 "void GXInitLightDir(void* light, float x);\n"
+                                 "extern \"C\" void GXInitLightSpot(void*, float, int);\n"
+                                 "#define GXWhite(c) ((c).r = 255)\n"
+                                 "static inline GXColor GXBlack(void) { GXColor c = {0}; return c; }\n";
+    write_host_file(tree.root + "/src/t.c", declares);
+    Result r = tree.run();
+    CHECK_EQ(r.out, std::string("seam GX transitional 1 calls 1 list 1 reference 1 types 2 unsupported 1 sdk 0 glue 0 "
+                                "unlisted 0 called 0 stale 0 skipped 0\n"));
+    CHECK_EQ(r.status, 0);
+
+    // A macro's body calls, as does a name after return, after an operator or at a statement's start.
+    for (const char* call : {"#define BLACK GXBlack()\n", "int b(void) { return GXGetFoo(); }\n",
+                             "int b(void) { int x = 1 + GXGetFoo(); return x; }\n", "void b(void) { GXFlush(); }\n"}) {
+        write_host_file(tree.root + "/src/t.c", declares + call);
+        r = tree.run();
+        CHECK_EQ(r.out.rfind("called src/t.c:6 GX", 0), 0u);
+        CHECK_EQ(r.status, 1);
+    }
 }
 
 TEST_CASE("seam audit: a list, reference, types or unsupported entry with no use is stale, and sdk and glue never "

@@ -673,6 +673,8 @@ kinds are `transitional` (still calls the API until its seam is written), `list`
 `reference` (built only into a test's reference program), `types` (names the API's types or headers and calls
 nothing), `unsupported` (built but never run), `sdk` (one of the SDK's own units) and `glue` (the port's). The audit
 exits 1 on an unlisted file, a call in a `types` file or a stale entry, and 2 on bad arguments or an unreadable input.
+A name followed by `(` is a call unless it follows a name that does not start an expression: `return GXEnd()` calls,
+`void GXEnd(void);` declares, and a macro's name in its `#define` is not a call.
 
 The audit reads the port's sources. `sl_port.py symbols --none <regex> <file>...` reads what the build made: it fails
 when an object, a library or the program defines or uses a symbol the pattern finds, by the toolchain's `nm`

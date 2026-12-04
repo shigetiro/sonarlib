@@ -2542,9 +2542,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // whose job has not run yet is left to it. In a change, alone under change_lock_.
     void remake_pipelines();
     bool create_targets(uint32_t width, uint32_t height, Targets& out);
-    Targets targets() const {
-        return {color_, depth_, motion_, color_ms_, motion_ms_, depth_color_, depth_color_ms_};
-    }
+    Targets targets() const { return {color_, depth_, motion_, color_ms_, motion_ms_, depth_color_, depth_color_ms_}; }
     void set_targets(const Targets& t);
     void release(const Targets& t);
     // At init: makes the general pipelines the list at list_path_ names, and claims its specialized ones, held in
@@ -3108,7 +3106,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // copies read the depth (use_samples): written at init and by a change of the count, which holds change_lock_
     // alone, and read on the main thread or holding it shared.
     uint32_t samples_ = 1;
-    bool depth_colors_ = false; // multisampled, and the GPU resolves depth_color_format
+    bool depth_colors_ = false;              // multisampled, and the GPU resolves depth_color_format
     std::atomic<uint32_t> shown_samples_{1}; // samples_ for any thread (samples()), set once a change is made
     uint32_t asked_samples_ = 1;             // the count asked for last that the target took: samples_ or above
     uint32_t pending_samples_ = 0;           // sl_render_set_samples', for the next present; 0: none
@@ -7382,9 +7380,8 @@ bool GpuSink::create_targets(uint32_t width, uint32_t height, Targets& out) {
         t.depth_color = make(depth_color_format, sampled, 1, "main depth color");
         t.depth_color_ms = make(depth_color_format, gpu::texture_color_target, samples_, "main depth color samples");
     }
-    if (!t.color || !t.depth || (motion_vectors_ && !t.motion) ||
-        (ms && !t.color_ms) || (ms && motion_vectors_ && !t.motion_ms) ||
-        (depth_colors_ && (!t.depth_color || !t.depth_color_ms))) {
+    if (!t.color || !t.depth || (motion_vectors_ && !t.motion) || (ms && !t.color_ms) ||
+        (ms && motion_vectors_ && !t.motion_ms) || (depth_colors_ && (!t.depth_color || !t.depth_color_ms))) {
         release(t);
         return false;
     }
@@ -7403,8 +7400,7 @@ void GpuSink::set_targets(const Targets& t) {
 }
 
 void GpuSink::release(const Targets& t) {
-    for (gpu::Texture* texture :
-         {t.color, t.depth, t.motion, t.color_ms, t.motion_ms, t.depth_color, t.depth_color_ms})
+    for (gpu::Texture* texture : {t.color, t.depth, t.motion, t.color_ms, t.motion_ms, t.depth_color, t.depth_color_ms})
         device_->release(texture);
 }
 
@@ -10221,11 +10217,9 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
     pass = begin_main_pass(cmd, false, m.keep);
     if (!pass)
         return nullptr;
-    const EffectChain::Attachments attachments{color_format_,
-                                               motion_ ? motion_format : gpu::Format::invalid,
+    const EffectChain::Attachments attachments{color_format_, motion_ ? motion_format : gpu::Format::invalid,
                                                depth_color_ms_ ? depth_color_format : gpu::Format::invalid,
-                                               depth_format_,
-                                               samples_};
+                                               depth_format_, samples_};
     if (drew && effects_chain_->composite(cmd, pass, attachments))
         bloom_presents_.fetch_add(1, std::memory_order_relaxed);
     return pass;

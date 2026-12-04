@@ -149,7 +149,7 @@ Shadow maps are 2 cascades of 1024 texels a side at `low`, 3 of 2048 at `medium`
 traces each shadow toward the light instead. It needs a GPU with ray queries and a library built with
 `SONAR_SDL3_RAYS`, which patches SDL's Vulkan backend; otherwise `medium` is drawn. A world whose shading is painted
 into its vertex colors receives shadows but casts none unless the port's rule file marks it, and added lights reach it
-only while made normals are on.
+only while made normals are on. Those normals then follow the relief of its textures, which the added lights show.
 
 `screen` reflections reflect what is on the screen and are moderate. `planar` draws the world again, mirrored in the
 largest reflecting surface in view, and is heavy. A port tunes the effects' strength and which draws are world, sky

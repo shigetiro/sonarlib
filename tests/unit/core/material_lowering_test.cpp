@@ -1386,6 +1386,75 @@ TEST_CASE("made normals light as a normal stream does, and no generator reads th
     CHECK(turned > 0);
 }
 
+TEST_CASE("the map's made normals take its paint's relief, a lit record's none") {
+    // With the added lights, a prelit record's made normals tilt by its paint's relief, which reads its paint three
+    // times more, here and a texel on along each axis, or not at all where no stage reads the mesh's coordinates; a
+    // record that lights a channel, as the game lights characters, reads none more than by a normal stream.
+    const auto samples = [](const ir::Program& p) {
+        size_t n = 0;
+        for (const ir::Instruction& in : p.instructions()) {
+            n += in.op == Op::sample_bias ? 1u : 0u;
+        }
+        return n;
+    };
+    size_t relief = 0, flat = 0, lit = 0;
+    for (const Lowered& made : added_corpus()) {
+        if (!made.variant.made_normals) {
+            continue;
+        }
+        const int before = sonar::test::case_failures();
+        Lowered stream = made;
+        stream.variant.vertex_inputs = static_cast<uint16_t>(stream.variant.vertex_inputs | 0x400u);
+        stream.variant.made_normals = false;
+        LoweredPrograms a, b;
+        REQUIRE(lower(made, &a));
+        REQUIRE(lower(stream, &b));
+        const size_t by_made = samples(a.fragment), by_stream = samples(b.fragment);
+        if (lights_channels(made.special)) {
+            CHECK_EQ(by_made, by_stream);
+            ++lit;
+        } else {
+            CHECK((by_made == by_stream || by_made == by_stream + 3));
+            relief += by_made == by_stream + 3 ? 1u : 0u;
+            flat += by_made == by_stream ? 1u : 0u;
+        }
+        print_case(made, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+    }
+    std::printf("  relief: %zu prelit records with their paint's, %zu with none, %zu lit records\n", relief, flat, lit);
+    CHECK(lit > 0);
+    // The map's own record: its paint at the mesh's first coordinates times its vertex color, its channel unlit. Its
+    // relief reads the paint three times more; from a generator of positions, which no paint is laid by, it reads none,
+    // and lit by its channel, as a character is, none.
+    const auto map_record = [&](uint32_t source, uint32_t lit_channel) {
+        Specialization s = modulated();
+        s.texgen_count = 1;
+        s.texgens[0] = texgen(0, source);
+        s.channel_count = 1;
+        s.channels[0] = channel(lit_channel, 1, 1, 2, 2, lit_channel);
+        Lowered made{
+            "map", s,
+            variant_of(s, static_cast<uint16_t>(full_layout & ~0x400u), combiner_plain, false, false, Draw::mesh)};
+        made.variant.lighting = lighting_added;
+        made.variant.made_normals = true;
+        Lowered stream = made;
+        stream.variant.vertex_inputs = full_layout;
+        stream.variant.made_normals = false;
+        LoweredPrograms a, b;
+        REQUIRE(lower(made, &a));
+        REQUIRE(lower(stream, &b));
+        return std::pair{samples(a.fragment), samples(b.fragment)};
+    };
+    const auto [painted, painted_stream] = map_record(5, 0);
+    CHECK_EQ(painted, painted_stream + 3);
+    const auto [placed, placed_stream] = map_record(0, 0);
+    CHECK_EQ(placed, placed_stream);
+    const auto [lit_map, lit_map_stream] = map_record(5, 1);
+    CHECK_EQ(lit_map, lit_map_stream);
+}
+
 // How many of a program's loads may read a light's distance row's fourth component, the key light's mark: a load of the
 // records at an index that adds 4 * (2 + 5 * i + 4) + 3 to a base, as to the light block's for light i.
 size_t key_mark_loads(const ir::Program& p) {

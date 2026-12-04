@@ -971,6 +971,19 @@ bool prelit_receives(const Specialization& special, const ShaderVariant& variant
     return adds_lights(variant) && !variant.particles && special.channel_count != 0 && !lights_channels(special);
 }
 
+// Whether a variant's made normals take its paint's relief for the added lights (FragmentLowering::relief): a prelit
+// receiver's, the map's, that blends nothing. pso-rewritten's own rule (SceneShading.hlsli, paintRelief): the map's
+// geometry has no normals of its maker's and its paint stands for its surface, while a character's or an object's,
+// lit by the game, carries its shape in its normals and paints eyes and folds, which are not height.
+bool reliefs(const Specialization& special, const ShaderVariant& variant) {
+    return variant.made_normals && !variant.blended && prelit_receives(special, variant);
+}
+
+// The relief's height, in its paint's texels, from its darkest paint to its brightest: pso-rewritten's
+// (SurfaceDetail.hlsli, surfaceDetailTexels), so it scales with each texture's own texel as a normal map made from it
+// would. And the most a normal tilts by it, as the tangent of 50 degrees, so it never faces away.
+constexpr float relief_texels = 3.0f, relief_steepest = 1.2f;
+
 // Whether a variant adding the lights has no normal at its points, made or its mesh's: the added lights light its
 // face's (face_normal).
 bool lit_by_face(const ShaderVariant& variant) {
@@ -2123,6 +2136,12 @@ class FragmentLowering {
     // The draw's row of fragment blocks, and in a variant lit per pixel its light block's row. A receiver's shadow is
     // read here, ahead of every discard, so that its derivatives and its maps' taps are defined.
     void read_row();
+    // normal, a unit normal in eye space at lighting_'s eye position, tilted by the relief of the draw's paint
+    // (reliefs()), as pso-rewritten's surfaceDetailNormal: its first stage read at a matrix's coordinates from the
+    // mesh's own is its paint, whose luminance stands relief_texels of its texels high; the normal tilts by the
+    // height's change across the pixel (Mikkelsen 2010, "Bump Mapping Unparametrized Surfaces on the GPU"), its
+    // slope read a texel along each axis at the paint's own level, at most relief_steepest. normal where it has none.
+    F3 relief(const F3& normal);
     // A prelit receiver's share of its color at a point in eye space (prelit_receiver()): 1, less the block's prelit
     // share where the key light is hidden from the point and its surface faces the light. The surface's unit normal
     // is the one its eye position's derivatives give, turned toward the viewer, since a prelit mesh need have none;
@@ -2430,6 +2449,93 @@ F3 FragmentLowering::eye_from_clip(uint32_t first) {
     return eye;
 }
 
+F3 FragmentLowering::relief(const F3& normal) {
+    uint32_t map = 8, coord = 0;
+    const uint32_t count = std::min(constant(special_stage_count), uint32_t{SL_COMBINER_MAX_STAGES});
+    const uint32_t generators = std::min(special_.texgen_count, uint32_t{SL_COMBINER_MAX_TEXGENS});
+    for (uint32_t i = 0; i < count && map == 8; ++i) {
+        const uint32_t misc = constant(special_stages + 4 * i + 2);
+        const uint32_t m = misc & 255, c = (misc >> 8) & 7;
+        const uint32_t gen = c < generators ? special_.texgens[c] : 0;
+        const bool direct = (gen & 3) == static_cast<uint32_t>(SL_TEXGEN_MATRIX) &&
+                            ((gen >> 2) & 15) >= static_cast<uint32_t>(SL_TEXGEN_FROM_TEXCOORD0);
+        if (m < 8 && c < generators && direct) {
+            map = m;
+            coord = c;
+        }
+    }
+    if (map == 8) {
+        return normal;
+    }
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    // The paint's height, its luminance, here and a texel on along each axis, at the level its own reads take.
+    const Value dims = g_.to(texture_dims(map), f32);
+    const Value width = g_.extract(dims, 0), rows = g_.extract(dims, 1);
+    const Value at = g_.mul(coords(coord), g_.div(g_.to(coord_dims(coord, map), f32), dims));
+    const Value bias = fword(8 + map);
+    const auto height = [&](Value uv) {
+        const Value t = texel(map, g_.sample_bias(map, uv, bias));
+        return g_.add(g_.add(g_.mul(g_.extract(t, 0), g_.cf(0.2126f)), g_.mul(g_.extract(t, 1), g_.cf(0.7152f))),
+                      g_.mul(g_.extract(t, 2), g_.cf(0.0722f)));
+    };
+    const Value here = height(at);
+    const Value along_u = g_.sub(height(g_.add(at, g_.construct({g_.div(one, width), zero}))), here);
+    const Value along_v = g_.sub(height(g_.add(at, g_.construct({zero, g_.div(one, rows)}))), here);
+    // The pixel's step in texels and in eye space, and the height's change across it on each axis.
+    const Value du = g_.ddx(at), dv = g_.ddy(at);
+    const Value ux = g_.mul(g_.extract(du, 0), width), vx = g_.mul(g_.extract(du, 1), rows);
+    const Value uy = g_.mul(g_.extract(dv, 0), width), vy = g_.mul(g_.extract(dv, 1), rows);
+    const Value height_x = g_.add(g_.mul(along_u, ux), g_.mul(along_v, vx));
+    const Value height_y = g_.add(g_.mul(along_u, uy), g_.mul(along_v, vy));
+    const F3& e = lighting_->eye_position;
+    F3 dpdx{}, dpdy{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        dpdx[k] = g_.ddx(e[k]);
+        dpdy[k] = g_.ddy(e[k]);
+    }
+    const auto cross = [&](const F3& a, const F3& b) {
+        F3 c{};
+        for (uint32_t k = 0; k < 3; ++k) {
+            const uint32_t p = (k + 1) % 3, q = (k + 2) % 3;
+            c[k] = g_.sub(g_.mul(a[p], b[q]), g_.mul(a[q], b[p]));
+        }
+        return c;
+    };
+    const F3 r1 = cross(dpdy, normal), r2 = cross(normal, dpdx);
+    Value det = g_.mul(dpdx[0], r1[0]);
+    for (uint32_t k = 1; k < 3; ++k) {
+        det = g_.add(det, g_.mul(dpdx[k], r1[k]));
+    }
+    // A texel's size in eye space, the pixel's area there over its area in texels; the relief relief_texels of them.
+    const Value area = g_.abs(det);
+    const Value texels = g_.abs(g_.sub(g_.mul(ux, vy), g_.mul(vx, uy)));
+    const Value texel_size = g_.sqrt(g_.div(area, g_.max(texels, g_.cf(1e-12f))));
+    const Value depth = g_.mul(g_.mul(g_.cf(relief_texels), texel_size), g_.sel(g_.lt(det, zero), g_.cf(-1.0f), one));
+    F3 gradient{};
+    Value steep = zero;
+    for (uint32_t k = 0; k < 3; ++k) {
+        gradient[k] = g_.mul(depth, g_.add(g_.mul(height_x, r1[k]), g_.mul(height_y, r2[k])));
+        steep = g_.add(steep, g_.mul(gradient[k], gradient[k]));
+    }
+    const Value most = g_.mul(g_.cf(relief_steepest), area);
+    const Value bound = g_.min(one, g_.div(most, g_.max(g_.sqrt(steep), g_.cf(1e-20f))));
+    F3 bumped{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        bumped[k] = g_.sub(g_.mul(area, normal[k]), g_.mul(gradient[k], bound));
+    }
+    Value length = g_.mul(bumped[0], bumped[0]);
+    for (uint32_t k = 1; k < 3; ++k) {
+        length = g_.add(length, g_.mul(bumped[k], bumped[k]));
+    }
+    const Value flat = g_.le(length, g_.cf(1e-20f));
+    const Value scale = g_.rsqrt(g_.max(length, g_.cf(1e-20f)));
+    F3 tilted{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        tilted[k] = g_.sel(flat, normal[k], g_.mul(bumped[k], scale));
+    }
+    return tilted;
+}
+
 void FragmentLowering::read_row() {
     if (variant_.mirrored) {
         // In the mirror, the main view's pixel: the half-size target's doubled; and its depth, the draw's own clip's,
@@ -2494,8 +2600,12 @@ void FragmentLowering::read_row() {
         }
     }
     if (added) {
-        // Its normal, or its face's where it has none (lit_by_face); GX's lights keep its own.
-        const F3 normal = lit_by_face(variant_) ? face_normal(g_, lighting_->eye_position) : lighting_->eye_normal;
+        // Its normal, or its face's where it has none (lit_by_face), the map's with its paint's relief (reliefs());
+        // GX's lights keep its own.
+        F3 normal = lit_by_face(variant_) ? face_normal(g_, lighting_->eye_position) : lighting_->eye_normal;
+        if (reliefs(special_, variant_)) {
+            normal = relief(normal);
+        }
         lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_), normal,
                               ray_receiver(variant_));
     }

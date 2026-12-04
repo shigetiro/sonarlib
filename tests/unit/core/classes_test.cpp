@@ -2630,8 +2630,12 @@ TEST_CASE("what reflects: level water, and a glossy surface at any angle") {
     CHECK_EQ(r.f->classes[d_shiny].rough, uint8_t{1});
     CHECK_EQ(r.f->classes[d_shiny_wall].rough, uint8_t{2});
     // Each at the strength its data gives, a dielectric's f0: the smoothest paint and a surface all environment map
-    // take all of it; busy paint none.
-    for (const uint32_t k : {d_smooth, d_shiny, d_wall, d_early, d_shiny_wall}) {
+    // take all of it, a floor its polish, 1 less its roughness, of that, a wall all; busy paint none.
+    for (const uint32_t k : {d_smooth, d_shiny, d_early}) {
+        CHECK_NEAR(r.f->classes[k].strength, 1.0f - sonar::render::reflect_roughness[r.f->classes[k].rough], 1e-6);
+        CHECK_EQ(r.f->classes[k].f0, sonar::render::polished_f0);
+    }
+    for (const uint32_t k : {d_wall, d_shiny_wall}) {
         CHECK_NEAR(r.f->classes[k].strength, 1.0, 1e-6);
         CHECK_EQ(r.f->classes[k].f0, sonar::render::polished_f0);
     }
@@ -2768,7 +2772,8 @@ TEST_CASE("a surface's strength from its own data, and none where it reads the f
     CHECK_CLASS(r.f, d_mirror, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives);
     CHECK_CLASS(r.f, d_warp, SL_DRAW_CLASS_WATER, R::warped, f_static | f_receives);
     CHECK_CLASS(r.f, d_shadowed, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | f_reflective);
-    CHECK_NEAR(r.f->classes[d_shadowed].strength, 1.0, 1e-6);
+    CHECK_NEAR(r.f->classes[d_shadowed].strength,
+               1.0f - sonar::render::reflect_roughness[r.f->classes[d_shadowed].rough], 1e-6);
     REQUIRE_EQ(r.f->reflectors.size(), size_t{2});
     CHECK_EQ(r.f->reflectors[0].draw, uint32_t{d_seventh});
     CHECK_EQ(r.f->reflectors[1].draw, uint32_t{d_shadowed});

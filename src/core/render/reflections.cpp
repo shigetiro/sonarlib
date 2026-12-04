@@ -307,8 +307,7 @@ float grazing_share(float f0, uint8_t rough) {
     const float x = 1.0f - r;
     const float a004 = std::min(x * x, 1.0f) * x + 0.0425f - 0.0275f * r;
     const float scale = 1.04f - 0.572f * r - 1.04f * a004, bias = 1.04f * a004 + 0.022f * r - 0.04f;
-    const float fresnel = std::clamp(f0 * scale + bias, 0.0f, 1.0f);
-    return r > 0.0f ? fresnel * (1.0f - r) : fresnel;
+    return std::clamp(f0 * scale + bias, 0.0f, 1.0f);
 }
 
 bool water_material(const Material& material, uint32_t scrolled, uint32_t copied) {

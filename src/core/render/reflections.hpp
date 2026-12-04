@@ -136,7 +136,7 @@ float maker_gloss(const Material& material, const sl_draw_desc& d, const Texture
                   const float* ras);
 // A sharp or polished surface's share of what it reflects at a grazing angle, its most, at f0 and roughness step
 // `rough` (reflect_roughness), as material_lowering.cpp's reflected() takes it before a draw's strength: Karis's
-// analytic environment BRDF at a cosine of 0, times 1 less the roughness where it is not 0.
+// analytic environment BRDF at a cosine of 0.
 float grazing_share(float f0, uint8_t rough);
 // A share of the reflection under this, at its most, is not drawn: under 8 of 255 steps against the most contrast.
 constexpr float visible_share = 1.0f / 32.0f;

@@ -801,11 +801,11 @@ TEST_CASE("a surface's own shine") {
         CHECK(paint_gloss(d) > paint_gloss(static_cast<uint8_t>(d + 1)));
 
     // The most a surface reflects, at a grazing angle: all of it sharp, water's or a dielectric's; less as it
-    // roughens, a polished dielectric's at its glossiest 0.38 of Karis's terms times 0.7; still over what is drawn at
+    // roughens, a polished dielectric's at its glossiest 0.38 by Karis's terms; still over what is drawn at
     // the roughest step.
     CHECK(grazing_share(0.02f, 0) == 1.0f);
     CHECK(grazing_share(0.04f, 0) == 1.0f);
-    CHECK_NEAR(grazing_share(0.04f, 1), 0.2646, 1e-3);
+    CHECK_NEAR(grazing_share(0.04f, 1), 0.3780, 1e-3);
     for (uint8_t r = 1; r + 1 < reflect_rough_steps; ++r)
         CHECK(grazing_share(0.04f, r) > grazing_share(0.04f, static_cast<uint8_t>(r + 1)));
     CHECK(grazing_share(0.04f, reflect_rough_steps - 1) > visible_share);

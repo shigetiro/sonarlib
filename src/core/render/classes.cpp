@@ -1765,14 +1765,18 @@ void Classes::classify(Frame& f, Resources& r) {
             ++out.rough;
         // Its Fresnel reflectance, water's or a dielectric's, and its strength: a draw a rule file marks reflective
         // takes all of the share, as water does; a glossy one its paint's gloss, or the share that makes its maker's
-        // gloss what it reflects at a grazing angle, its most (grazing_share), at most all of it. One whose most is
+        // gloss what it reflects at a grazing angle, its most (grazing_share), at most all of it. A polished level one
+        // gives its polish, 1 less its roughness, of that, polish over paint rather than glass under the eye; one that
+        // stands, a wall, a pillar or a machine, all of it, as pso-rewritten's walls take theirs. One whose most is
         // under what shows (visible_share) reflects nothing: it would cost the reflections' draws and show none.
         if (flags & SL_DRAW_REFLECTIVE) {
             const bool marked = rule_index != UINT32_MAX && (s.rules.rules[rule_index].add & SL_DRAW_REFLECTIVE);
             out.f0 = cls == SL_DRAW_CLASS_WATER ? reflect_f0 : polished_f0;
-            const float most = grazing_share(out.f0, out.rough);
-            out.strength = marked ? 1.0f : gloss > 0.0f ? gloss : std::min(1.0f, maker / most);
-            if (!marked && out.strength * most < visible_share) {
+            const float polish = level && out.rough != 0 ? 1.0f - reflect_roughness[out.rough] : 1.0f;
+            const float most = grazing_share(out.f0, out.rough) * polish;
+            const float share = marked ? 1.0f : gloss > 0.0f ? gloss : std::min(1.0f, maker / most);
+            out.strength = share * polish;
+            if (!marked && share * most < visible_share) {
                 flags &= ~uint32_t{SL_DRAW_REFLECTIVE};
                 out.rough = out.plane = 0;
                 out.strength = out.f0 = 0.0f;

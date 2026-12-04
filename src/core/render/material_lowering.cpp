@@ -1170,6 +1170,12 @@ class ChannelLighting {
         prelit_open_ = prelit_open;
         occluded_ = true;
     }
+    // The map's paint's relief in its baked light (FragmentLowering::relieve), 0.4 to 1.6: from here on it scales the
+    // colors of the channels that light nothing, which are their maker's baked light, under the added lights' light.
+    void relieve(Value relief) {
+        relief_ = relief;
+        relieved_ = true;
+    }
     // How far the added lights took channel 0's color past its clamp at 255 (1 in floats): the sum over the clamped
     // color, 1 or more, in each color part; none where they add to no channel 0.
     const F3* past_clamp() const { return has_past_ ? &past_ : nullptr; }
@@ -1209,8 +1215,12 @@ class ChannelLighting {
     // the vertex's paint and shade, which pso-rewritten's surfaces leave out of what they reflect, and the lights add
     // in full. A channel that lights nothing (unlit) has its maker's baked light for colors, which the texture then
     // colors: the lights add to it as they are, the lights that move in full, the fixed ones by seen (baked_seen),
-    // and the console's positional ones, which GX gave the lit channels alone.
+    // and the console's positional ones, which GX gave the lit channels alone. An unlit channel's color takes the
+    // map's relief (relieve()) first.
     Value added_color(Value color, Value material, uint32_t k, bool unlit, Value seen, bool painted = false) {
+        if (unlit && relieved_) {
+            color = g_.mul(color, relief_);
+        }
         const Value lit_light = g_.add(moving_[k], fixed_[k]);
         const Value light = unlit     ? g_.add(g_.add(moving_[k], console_[k]), g_.mul(fixed_[k], seen))
                             : painted ? lit_light
@@ -1263,8 +1273,9 @@ class ChannelLighting {
     F3 specular_fixed_{}, specular_moving_{};
     Value specular_seen_{};
     bool has_specular_seen_ = false;
-    Value visibility_{}, stand_in_{}, ambient_{}, open_{}, prelit_open_{};
+    Value visibility_{}, stand_in_{}, ambient_{}, open_{}, prelit_open_{}, relief_{};
     bool added_on_ = false, scale_unlit_ = false, shadowed_ = false, occluded_ = false, record_shares_ = false;
+    bool relieved_ = false;
     std::array<Value, 2> shares_{};
     F3 past_{};
     bool has_past_ = false;
@@ -1289,7 +1300,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const F3& e = eye_position;
     const Value w = g_.max(dot_point(row(g_.add(h4, g_.cu(8))), e), g_.cf(1e-6f));
     const Value slices = row(g_.add(h4, g_.cu(12)));
-    const Value words = g_.load(1, g_.add(h4, g_.cu(16)), 4);
+    const Value words = g_.load(1, g_.add(h4, g_.cu(20)), 4);
     const Value dims = g_.extract(words, 3);
     const Value nx = g_.band(dims, g_.cu(255)), ny = g_.band(g_.shr(dims, g_.cu(8)), g_.cu(255));
     const Value nz = g_.shr(dims, g_.cu(16));
@@ -2140,8 +2151,16 @@ class FragmentLowering {
     // (reliefs()), as pso-rewritten's surfaceDetailNormal: its first stage read at a matrix's coordinates from the
     // mesh's own is its paint, whose luminance stands relief_texels of its texels high; the normal tilts by the
     // height's change across the pixel (Mikkelsen 2010, "Bump Mapping Unparametrized Surfaces on the GPU"), its
-    // slope read a texel along each axis at the paint's own level, at most relief_steepest. normal where it has none.
+    // slope read a texel along each axis at the paint's own level, at most relief_steepest. normal where it has none,
+    // else relieved_ is set.
     F3 relief(const F3& normal);
+    // The relief's share of the map's baked light (ChannelLighting::relieve), pso-rewritten's surfaceRelief
+    // (SurfaceDetail.hlsli): the baked light split into the key light's part and the sky's, each changed by the tilt
+    // of the relief's normal, detailed, from its smooth one toward its light, to first order (reliefRatio), so that
+    // over a texture it averages out. The sky's is from the world's up, which view's header gives (lights.hpp),
+    // leaned a third toward the key light's side; the key light's from a prelit receiver's key (read_prelit), its share
+    // of the baked light times how far it is seen and how far the smooth normal faces it. 1 where the header has no up.
+    void relieve(const F3& smooth, const F3& detailed, Value view);
     // A prelit receiver's share of its color at a point in eye space (prelit_receiver()): 1, less the block's prelit
     // share where the key light is hidden from the point and its surface faces the light. The surface's unit normal
     // is the one its eye position's derivatives give, turned toward the viewer, since a prelit mesh need have none;
@@ -2247,6 +2266,9 @@ class FragmentLowering {
     std::optional<ChannelLighting> lighting_;
     Value prelit_{};
     bool has_prelit_ = false;
+    // read_prelit's key row and how far its key light is seen, for relieve; and whether relief tilted the normal.
+    Value prelit_key_{}, prelit_seen_{};
+    bool relieved_ = false;
     bool reads_color0_ = false;
     // Whether the alpha test and the cutoff give shares in place of discards (ShaderVariant::coverage).
     bool cutouts_ = false;
@@ -2362,6 +2384,8 @@ void FragmentLowering::read_prelit(const F3& eye) {
     const Value shadowed = g_.sub(one, visibility);
     prelit_ = g_.sub(one, g_.mul(taken, shadowed));
     has_prelit_ = true;
+    prelit_key_ = key;
+    prelit_seen_ = visibility;
 }
 
 Value FragmentLowering::facing_visibility(Value visibility) {
@@ -2533,6 +2557,7 @@ F3 FragmentLowering::relief(const F3& normal) {
     for (uint32_t k = 0; k < 3; ++k) {
         tilted[k] = g_.sel(flat, normal[k], g_.mul(bumped[k], scale));
     }
+    relieved_ = true;
     return tilted;
 }
 
@@ -2599,15 +2624,14 @@ void FragmentLowering::read_row() {
             contact_shares_ = true;
         }
     }
+    // The normal the added lights light: its own, or its face's where it has none (lit_by_face), the map's with its
+    // paint's relief (reliefs()), which its baked light then takes too (relieve); GX's lights keep its own.
+    F3 smooth{}, detailed{};
     if (added) {
-        // Its normal, or its face's where it has none (lit_by_face), the map's with its paint's relief (reliefs());
-        // GX's lights keep its own.
-        F3 normal = lit_by_face(variant_) ? face_normal(g_, lighting_->eye_position) : lighting_->eye_normal;
-        if (reliefs(special_, variant_)) {
-            normal = relief(normal);
-        }
-        lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_), normal,
-                              ray_receiver(variant_));
+        smooth = lit_by_face(variant_) ? face_normal(g_, lighting_->eye_position) : lighting_->eye_normal;
+        detailed = reliefs(special_, variant_) ? relief(smooth) : smooth;
+        lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_),
+                              detailed, ray_receiver(variant_));
     }
     if (prelit) {
         // Lit per pixel by the added lights alone: the key light is none of its channels'.
@@ -2621,6 +2645,89 @@ void FragmentLowering::read_row() {
         const Value seen = facing_visibility(visibility);
         lighting_->shadow(seen, stand_in(seen), ambient);
     }
+    if (relieved_) {
+        relieve(smooth, detailed, g_.extract(rows, 2));
+    }
+}
+
+void FragmentLowering::relieve(const F3& smooth, const F3& detailed, Value view) {
+    // One builder call a statement where two would be arguments of a third, as in read_prelit.
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const auto dot3 = [this](const F3& a, const F3& b) {
+        Value sum = g_.mul(a[0], b[0]);
+        for (uint32_t k = 1; k < 3; ++k) {
+            const Value term = g_.mul(a[k], b[k]);
+            sum = g_.add(sum, term);
+        }
+        return sum;
+    };
+    // reliefRatio: 1 plus the tilt's change in the cosine to toward over the smooth normal's cosine, at least floor.
+    const auto ratio = [&](const F3& toward, float floor) {
+        const Value flat = dot3(smooth, toward);
+        const Value tilted = dot3(detailed, toward);
+        const Value change = g_.sub(tilted, flat);
+        const Value least = g_.max(flat, g_.cf(floor));
+        const Value share = g_.div(change, least);
+        const Value scaled = g_.add(one, share);
+        return g_.clamp(scaled, g_.cf(0.4f), g_.cf(1.6f));
+    };
+    const Value h4 = g_.mul(g_.load(1, view), g_.cu(4));
+    const Value at = g_.add(h4, g_.cu(16));
+    const Value row = g_.cast(g_.load(1, at, 4), f32);
+    F3 up{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        up[k] = g_.extract(row, k);
+    }
+    if (!has_prelit_) {
+        // No key light: the sky's, from straight up.
+        lighting_->relieve(ratio(up, 0.5f));
+        return;
+    }
+    F3 toward{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        toward[k] = g_.extract(prelit_key_, k);
+    }
+    const Value cosine = dot3(smooth, toward);
+    const Value flat = g_.clamp(cosine, zero, one);
+    const Value faces = g_.gt(flat, g_.cf(0.05f));
+    const Value key_ratio = g_.sel(faces, ratio(toward, 0.05f), one);
+    // The sky's: up, leaned a third toward the key light's side, its direction square to up.
+    const Value rise = dot3(toward, up);
+    F3 side{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value along = g_.mul(up[k], rise);
+        side[k] = g_.sub(toward[k], along);
+    }
+    const Value side_squared = dot3(side, side);
+    const Value side_least = g_.max(side_squared, g_.cf(1e-6f));
+    const Value side_inverse = g_.rsqrt(side_least);
+    const Value lean = g_.mul(side_inverse, g_.cf(0.33f));
+    F3 sky{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value leaned = g_.mul(side[k], lean);
+        sky[k] = g_.add(up[k], leaned);
+    }
+    const Value sky_squared = dot3(sky, sky);
+    const Value sky_least = g_.max(sky_squared, g_.cf(1e-12f));
+    const Value sky_inverse = g_.rsqrt(sky_least);
+    for (Value& c : sky) {
+        c = g_.mul(c, sky_inverse);
+    }
+    const Value sky_ratio = ratio(sky, 0.5f);
+    // Weighed by the key light's part, its share seen and faced, and the sky's, the rest.
+    const Value share = g_.mul(g_.extract(prelit_key_, 3), prelit_seen_);
+    const Value key = g_.mul(share, flat);
+    const Value ambient = g_.sub(one, share);
+    const Value keyed = g_.mul(key, key_ratio);
+    const Value skied = g_.mul(ambient, sky_ratio);
+    const Value total = g_.add(keyed, skied);
+    const Value weight = g_.add(key, ambient);
+    const Value least = g_.max(weight, g_.cf(1e-3f));
+    const Value mixed = g_.div(total, least);
+    // None where the view's header has no up.
+    const Value up_squared = dot3(up, up);
+    const Value has_up = g_.gt(up_squared, g_.cf(0.5f));
+    lighting_->relieve(g_.sel(has_up, mixed, one));
 }
 
 Value FragmentLowering::contacted(Value c, uint32_t j) {

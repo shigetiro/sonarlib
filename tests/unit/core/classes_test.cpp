@@ -21,6 +21,7 @@
 #include "sl_test.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -2149,6 +2150,45 @@ TEST_CASE("each owner tag's header bins the lights of all draws and its owner's"
     sonar::render::write_empty_lights(empty.data(), 2, 2);
     for (uint32_t slot = 1; slot < 6; ++slot)
         CHECK_EQ(empty[slot], empty[0]);
+}
+
+TEST_CASE("each view's header names the world's up in its eye space, with no lights too") {
+    // Row 4 of a view's header is +Y in its eye space at unit length, then 0, which the map's relief reads in its
+    // baked light; a view that bins lights has its header while none are given, of one cell with none. A 2D view has
+    // the empty header, of no up.
+    using sonar::render::light_cell_first_bits;
+    using sonar::render::light_header_rows;
+    using sonar::render::LightsWriter;
+    using sonar::render::PlacedLight;
+    sl_view_desc turned = world_view(0.0f);
+    // A camera rolled a quarter turn about its forward axis, at twice the world's scale: up is the eye's +x.
+    turned.camera.view = Mat34(0.0f, 2.0f, 0.0f, 0.0f, -2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f);
+    const sl_view_desc views[3] = {world_view(5.0f), turned, world_view(0.0f, SL_VIEW_2D)};
+    const auto up = [](const sonar::Vector<uint32_t>& words, uint32_t slot) {
+        float row[4] = {};
+        std::memcpy(row, &words[size_t{words[slot] + 4} * 4], sizeof row);
+        return std::array<float, 4>{row[0], row[1], row[2], row[3]};
+    };
+    PlacedLight light{{0.0f, 0.0f, -10.0f}, 2.0f, {1.0f, 0.0f, 0.0f}, 0.0f, 0, 1.0f, 0};
+    for (uint32_t given = 0; given < 2; ++given) {
+        LightsWriter writer;
+        REQUIRE(writer.write(&light, given, views, 3, false));
+        const sonar::Vector<uint32_t>& words = writer.words();
+        CHECK(words[0] != words[2]);
+        CHECK(words[1] != words[2]);
+        CHECK((up(words, 0) == std::array<float, 4>{0.0f, 1.0f, 0.0f, 0.0f}));
+        CHECK((up(words, 1) == std::array<float, 4>{1.0f, 0.0f, 0.0f, 0.0f}));
+        CHECK((up(words, 2) == std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f}));
+        // Its cells: the grid's with a light, one with none without.
+        const uint32_t* offsets = &words[size_t{words[0] + light_header_rows - 1} * 4];
+        const uint32_t dims = offsets[3];
+        if (given == 0) {
+            CHECK_EQ(dims, 1u | 1u << 8 | 1u << 16);
+            CHECK_EQ(words[offsets[1]] >> light_cell_first_bits, 0u);
+        } else {
+            CHECK(dims != (1u | 1u << 8 | 1u << 16));
+        }
+    }
 }
 
 TEST_CASE("lights near each other are one") {

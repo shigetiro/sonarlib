@@ -565,6 +565,7 @@ sl_rate_to_double
 sl_render_frame_hash
 sl_render_get_draw_distance
 sl_render_get_features
+sl_render_get_reach
 sl_render_get_stats
 sl_render_get_target_layout
 sl_render_get_target_size

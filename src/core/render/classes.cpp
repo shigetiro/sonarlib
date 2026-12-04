@@ -1189,6 +1189,10 @@ void Classes::take_loaded() {
     mem_delete(set);
     rules_.store(static_cast<uint32_t>(state_->rules.names.size()), std::memory_order_relaxed);
     bad_lines_.store(state_->rules.bad_lines, std::memory_order_relaxed);
+    float rule_reach = 0.0f;
+    for (const ClassRule& rule : state_->rules.rules)
+        rule_reach = std::max(rule_reach, rule.reach);
+    rule_reach_.store(rule_reach, std::memory_order_relaxed);
     // Each texture is named again at its next find, and matched against these rules.
     g_generation.store(next_generation(), std::memory_order_release);
 }
@@ -1230,6 +1234,7 @@ void Classes::stop(Resources& r) {
     state_ = nullptr;
     g_generation.store(0, std::memory_order_release);
     rules_.store(0, std::memory_order_relaxed);
+    rule_reach_.store(0.0f, std::memory_order_relaxed);
     bad_lines_.store(0, std::memory_order_relaxed);
     r.meshes.for_each([&](uint32_t, Mesh& m) {
         m.shapes.reset();
@@ -1288,6 +1293,11 @@ std::string_view Classes::texture_name(const Texture& t) const {
 
 float Classes::light_reach(bool fixed) const {
     return world_meter_ * (fixed ? fixed_reach_meters : moving_reach_meters);
+}
+
+float Classes::farthest_light(float radius) const {
+    const float own = world_meter_ > 0.0f ? world_meter_ * fixed_reach_meters : fixture_reach_sides * 2.0f * radius;
+    return std::max(rule_reach_.load(std::memory_order_relaxed), own);
 }
 
 void Classes::stats(sl_render_stats& out) const {

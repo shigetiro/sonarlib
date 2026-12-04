@@ -7794,6 +7794,17 @@ TEST_CASE("the widening is 1 with nothing to widen") {
     CHECK_EQ(sl_render_get_widening(), 1.0f); // the null sink shows nothing
 }
 
+TEST_CASE("nothing outside the view lights it or shades it with nothing drawing lights or shadows") {
+    CHECK_EQ(sl_render_get_reach(10.0f), 0.0f); // stopped
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    CHECK_EQ(sl_render_get_reach(10.0f), 0.0f); // the null sink draws neither
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame != nullptr);
+    CHECK_EQ(sl_render_get_reach(10.0f), 0.0f);
+    REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+}
+
 TEST_CASE("the null sink has no features, and gates no video setting") {
     CHECK_EQ(sl_render_get_features(), 0u); // stopped
     Library lib;

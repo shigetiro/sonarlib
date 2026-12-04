@@ -248,6 +248,19 @@ SL_API float sl_render_get_widening(void);
     each sl_window_frame_begin of that window, so it changes only at those calls. Any thread. */
 SL_API float sl_render_get_draw_distance(void);
 
+/** How far outside the view, in the world's units (sl_render_desc.world_meter), a thing of bounding sphere `radius`
+    may still light the view or cast a shadow into it, for a culling hook's drawing result: where game code hides what
+    lies beside or behind the view, the hook draws what lies within this of the view, and leaves the game its own
+    result (docs/rendering.md, Culling at the wider edges). The larger of the added lights' reach while they are drawn
+    (sonar.video.added_lights: the farthest of a class rule's reach=, a fixed light's 11 metres by world_meter, or
+    without world_meter 20 times the thing's diameter) and, while shadows are drawn under a key light,
+    the length its light throws the shadow of a thing as tall as its diameter across the ground; a light gives nothing
+    and a shadow falls nowhere farther, so what the hook drops there changes nothing shown. 0 with both off, on the
+    null sink and while stopped, and for shadows before the first frame's key light. It changes only at
+    sl_frame_begin, which takes the settings the sink draws by and its last frame's key light, so all the hooks of a
+    frame answer alike. Any thread. */
+SL_API float sl_render_get_reach(float radius);
+
 /** Copies the GPU sink's main target, as the latest sl_render_present left it, to out, capacity bytes: its pixels
     (sl_render_get_target_size) as RGBA, 8 bits per channel, from the top row down, row_bytes apart (0: width * 4),
     whatever the target's format. They take (height - 1) * row_bytes + width * 4 bytes, which the read checks capacity

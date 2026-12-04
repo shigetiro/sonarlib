@@ -235,6 +235,9 @@ class Renderer {
     sl_result target_size(uint32_t* width, uint32_t* height) const;
     sl_result target_layout(sl_target_layout* out) const;
     float widening() const { return sink_->widening(); }
+    // sl_render_get_reach: how far outside the view a thing of `radius` may still light it or cast a shadow into it,
+    // as the sink had it when the frame recording now began. Any thread.
+    float reach(float radius) const;
     uint32_t features() const { return sink_->features(); }
     RaysMissing rays_missing() const { return sink_->rays_missing(); }
     // Whether the sink is the GPU sink, whose features gate the video settings (render_mark_video_settings).
@@ -600,6 +603,9 @@ class Renderer {
     Preparation preparations_[slot_count];
     PrepareMemo memo_;
     JobSystem jobs_; // one worker, which prepares frames; after preparations_, so it stops before they go
+    // reach()'s, for any thread: the sink's (RenderSink::reach) as the frame recording now began.
+    std::atomic<bool> reach_lights_{false};
+    std::atomic<float> reach_share_{0.0f};
     TexturePacks packs_;
     Classes classes_;          // the scene's, while wanted; game thread
     bool packs_asked_ = false; // sl_render_set_texture_packs's; main thread

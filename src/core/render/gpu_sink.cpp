@@ -1994,6 +1994,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return true;
     }
     float widening() const override;
+    Reach reach() const override {
+        return {reach_lights_.load(std::memory_order_relaxed), reach_share_.load(std::memory_order_relaxed)};
+    }
     uint32_t samples() const override { return shown_samples_.load(std::memory_order_relaxed); }
     uint32_t features() const override { return features_; }
     RaysMissing rays_missing() const override { return rays_built_ ? RaysMissing::unsupported : RaysMissing::unbuilt; }
@@ -3156,6 +3159,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // widening()'s display width with no bound window, for any thread: init's or the last set_aspect's, from the
     // call, or what the target last followed.
     std::atomic<uint32_t> shown_columns_{0};
+    // reach()'s, for any thread: whether the added lights are drawn (use_lighting, use_specialized), and the key
+    // light's throw in a caster's radii while shadows are drawn (choose_key; 0 from use_shadows and use_specialized
+    // while they are off).
+    std::atomic<bool> reach_lights_{false};
+    std::atomic<float> reach_share_{0.0f};
     uint32_t pending_scale_ = 0;   // sl_render_set_scale's, for the next present; 0: none
     uint32_t pending_display_ = 0; // sl_render_set_aspect's display width, for the next present; 0: none
     uint32_t failed_scale_ = 0;    // the followed target the GPU could not make, not tried again; 0: none
@@ -5726,6 +5734,9 @@ void GpuSink::use_specialized(bool on) {
     classes_want(classes_want_lights, on && (lighting_ & SL_LIGHTING_ADDED) != 0);
     classes_want(classes_want_shadows, on && shadow_level_ != 0);
     classes_want(classes_want_reflections, on && reflections_ != 0);
+    reach_lights_.store(on && (lighting_ & SL_LIGHTING_ADDED) != 0, std::memory_order_relaxed);
+    if (!on)
+        reach_share_.store(0.0f, std::memory_order_relaxed);
     // The list's, made from the first time the switch is on, at the samples the target has then.
     if (on && !special_listed_.empty())
         queue_specialized(special_listed_);
@@ -5777,6 +5788,7 @@ void GpuSink::use_lighting(uint32_t flags) {
     }
     // Only native shaders draw them, so the classes the general shader would draw stay drawn without.
     classes_want(classes_want_lights, specialized_ && (flags & SL_LIGHTING_ADDED) != 0);
+    reach_lights_.store(specialized_ && (flags & SL_LIGHTING_ADDED) != 0, std::memory_order_relaxed);
     if (flags == lighting_)
         return;
     {
@@ -5852,6 +5864,8 @@ void GpuSink::use_shadows(uint32_t level) {
         }
     }
     classes_want(classes_want_shadows, specialized_ && level != 0);
+    if (!level)
+        reach_share_.store(0.0f, std::memory_order_relaxed);
     if (level == shadow_level_)
         return;
     {
@@ -6209,6 +6223,7 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
     KeyReach reach{};
     if (v == UINT32_MAX || !key_reach(current.views[v], reach) || !shadow_.candidates.resize(current.light_count)) {
         shadow_.key.reset();
+        reach_share_.store(0.0f, std::memory_order_relaxed);
         return;
     }
     // A light no transform places is no candidate: black, with no identity.
@@ -6230,10 +6245,14 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
     shadow_.sky = shadow_.chosen == UINT32_MAX && level != UINT32_MAX;
     if (shadow_.chosen != UINT32_MAX && !shadow_.marks.resize(current.light_count, uint8_t{0}))
         shadow_.chosen = UINT32_MAX;
-    if (shadow_.chosen == UINT32_MAX && !shadow_.sky)
+    if (shadow_.chosen == UINT32_MAX && !shadow_.sky) {
+        reach_share_.store(0.0f, std::memory_order_relaxed);
         return;
+    }
     const uint32_t light = shadow_.sky ? level : shadow_.chosen;
     const KeyCandidate& key = shadow_.candidates[light];
+    reach_share_.store(specialized_ ? static_cast<float>(shadow_throw(key, reach, shadow_.sky)) : 0.0f,
+                       std::memory_order_relaxed);
     for (uint32_t i = 0; !shadow_.sky && i < current.light_count; ++i)
         shadow_.marks[i] = same_key(shadow_.candidates[i], key, reach) ? 1
                            : far_light(shadow_.candidates[i], reach)   ? 2

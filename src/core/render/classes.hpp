@@ -198,6 +198,9 @@ class Classes {
     // The reach the library gives a light of the scene of a kind, fixed or one that moves, in the world's units by
     // world_meter; 0 without it. Any thread after sl_render_init.
     float light_reach(bool fixed) const;
+    // The farthest a light a draw of a radius gives may reach: a rule's reach=, or a fixed light's by world_meter, or
+    // without it a fixture's by its largest side. Any thread after sl_render_init.
+    float farthest_light(float radius) const;
 
   private:
     struct State;
@@ -227,6 +230,7 @@ class Classes {
     std::atomic<uint64_t> unshaped_{0};
     std::atomic<uint64_t> named_{0};
     std::atomic<uint32_t> rules_{0};
+    std::atomic<float> rule_reach_{0.0f}; // the rules' largest reach=
     std::atomic<uint32_t> bad_lines_{0};
     std::atomic<uint64_t> lights_added_{0};
     std::atomic<uint64_t> lights_dropped_{0};

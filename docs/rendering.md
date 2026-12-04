@@ -406,6 +406,14 @@ view shows: 854 / 640 at 16:9, 1 with widescreen off or on the null sink. Where 
 1, the hook draws within the widening and hands game code its own result, since many games decide what is simulated
 from the same check. As with [draw distance](#distance-and-detail), it changes only at `sl_window_frame_begin`.
 
+What the game culls beside or behind the view can still light it or cast a shadow into it, and the added lights and
+shadows come from what is drawn: a lamp or a tree that leaves the view would take its light or its shadow with it.
+`sl_render_get_reach` gives, for a thing's bounding radius, how far outside the view that can happen, in the world's
+units: the added lights' reach while they are drawn, and the length the key light throws the shadow of a thing as tall
+as its diameter. The hook draws for drawing only what lies within that of the view; past it a light gives nothing and
+a shadow falls outside the view, so what is dropped there changes nothing shown. With shadows and added lights off it
+is 0, and the game's cull stands. It changes only at `sl_frame_begin`.
+
 ## Distance and detail
 
 A game hides what lies past a distance by its own code. `sonar.video.draw_distance` changes that for drawing only:

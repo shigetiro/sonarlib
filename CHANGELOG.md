@@ -30,6 +30,7 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - Shadows by ray queries (`sonar.video.shadows` `rays`, `SL_RENDER_FEATURE_RAYS`) where the GPU has them, on SDL_GPU
   built with sonarlib's own patches (`SONAR_SDL3_RAYS`, off by default).
 - `sl_render_save_pipelines`, so a game's pipelines are compiled once and not at every start.
+- `sl_render_get_reach`, how far outside the view a thing may light it or cast a shadow into it, for a culling hook.
 - Porting tools: the `layout` rewrite pass (fields at the console's raw offsets, records at their console size, byte
   counts by `sizeof`) and the `convert` pass (float-to-integer conversions as the console's); pools that count the
   console's bytes (`sl_mem_console_size_next`); a port's checks of its byte-order puns (`sl_port.py puns`) and of

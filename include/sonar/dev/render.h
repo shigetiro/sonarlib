@@ -384,23 +384,28 @@ typedef enum sl_reflections {
    size at the effects' point, draws the reflective draws' surfaces again at half the main target's size, and marches
    each of their pixels' reflected ray through what was kept in a pass of its own, whose result the draw reads, its
    share Fresnel's of water for water and of a dielectric for any other, faded where the ray leaves what was kept, times
-   the strengths (sl_render_stats.reflect_screen_presents). With SL_REFLECTIONS_RAYS that pass casts a ray instead, from
-   each texel's surface, reflected about its face, through the scene of rays (SL_RAY_MASK_WORLD | SL_RAY_MASK_CHARACTER,
-   the closest hit), and shows what it meets shaded by the hit draw's own material: its texture's small copy, at a
-   level by the ray's cone, times its rasterized color and constant, its lit channels lit by its ambient and the key
-   light (docs/rendering.md, Ray tracing); a ray that meets nothing shows the kept scene where its direction lies, the
-   sky included; its share 1, scaled as the march's (sl_render_stats.reflect_ray_presents). It takes a device with
-   ray queries, without which it reflects as SL_REFLECTIONS_SCREEN; the scene of rays is made from every live mesh,
-   and each live texture's small copy, at the first frame after rays are chosen (at sl_render_init where
-   SL_RENDER_RAY_SCENE asks or sonar.video.reflections is rays at the start), and the march stands in until both are
-   built. Which draws are reflective, and their shares, are the same as with SL_REFLECTIONS_SCREEN; only what a
-   reflective pixel shows changes. The first present after a change, or after the scene's size changes, has nothing
-   kept, and draws as before. The scene's classes are wanted while reflections are on. Frames and their hashes do not
-   change. A change draws reflective draws as before, and leaves draws out of the mirror, until their pipelines are
-   made (sl_render_stats.reflect_unmade). Where the device takes no native shader the call succeeds and changes
-   nothing. SL_ERROR_INVALID_ARGUMENT for a choice not defined here; SL_ERROR_BUSY while the target follows a window,
-   whose sonar.video.reflections sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink,
-   SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+   the strengths (sl_render_stats.reflect_screen_presents). The share that leaves takes the kept surroundings: a cube
+   of six faces of 128 texels about the kept camera, of what each kept scene showed each way and how far, made again
+   when the kept view changes or every 8 presents while it stands, the faces before carried over by their distances
+   where the camera moved under a tenth of its far plane's distance; a ray is followed through their distances to
+   what it passes behind, a rough one that reflects little read by its direction alone. With SL_REFLECTIONS_RAYS that
+   pass casts a ray instead, from each texel's surface, reflected about its face, through the scene of rays
+   (SL_RAY_MASK_WORLD | SL_RAY_MASK_CHARACTER, the closest hit), and shows what it meets shaded by the hit draw's own
+   material: its texture's small copy, at a level by the ray's cone, times its rasterized color and constant, its lit
+   channels lit by its ambient and the key light (docs/rendering.md, Ray tracing); a ray that meets nothing shows the
+   kept surroundings in its direction, or the kept scene where its direction lies where they saw nothing, the sky
+   included; its share 1, scaled as the march's (sl_render_stats.reflect_ray_presents). It takes a device with ray
+   queries, without which it reflects as SL_REFLECTIONS_SCREEN; the scene of rays is made from every live mesh, and each
+   live texture's small copy, at the first frame after rays are chosen (at sl_render_init where SL_RENDER_RAY_SCENE asks
+   or sonar.video.reflections is rays at the start), and the march stands in until both are built. Which draws are
+   reflective, and their shares, are the same as with SL_REFLECTIONS_SCREEN; only what a reflective pixel shows changes.
+   The first present after a change, or after the scene's size changes, has nothing kept, and draws as before. The
+   scene's classes are wanted while reflections are on. Frames and their hashes do not change. A change draws reflective
+   draws as before, and leaves draws out of the mirror, until their pipelines are made (sl_render_stats.reflect_unmade).
+   Where the device takes no native shader the call succeeds and changes nothing. SL_ERROR_INVALID_ARGUMENT for a choice
+   not defined here; SL_ERROR_BUSY while the target follows a window, whose sonar.video.reflections sets it
+   (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped.
+   Main thread. */
 SL_DEV_API sl_result sl_render_set_reflections(sl_reflections mode);
 /* Whether the GPU sink waits for its specialized pipelines, on or off; off at sl_render_init. On, sl_frame_submit
    returns only once every specialized pipeline its frame and every earlier one asked for is made or has failed,

@@ -493,12 +493,16 @@ and a draw a rule file marks `+reflective`. Characters, effects, blended draws a
 where the game draws its own reflection, do not reflect. Each surface takes Fresnel's share for its angle and
 roughness, times `sl_effects_tuning.reflection_strength`.
 
-`screen` reflects only what the screen showed. `planar` also mirrors the world about the largest reflective plane in
-view, drawing it again at half size.
+`screen` reflects what the screen showed and, where the screen did not show the ray's way, what it showed before
+from about the camera: a small cube of six 128-texel faces of the colors seen each way and how far, made again only
+when the view changes and carried along by those distances as the camera walks. `planar` also mirrors the world about
+the largest reflective plane in view, drawing it again at half size. A floor gives 1 less its roughness of its share,
+polish rather than glass; a wall, a pillar or a machine gives all of it, so they show their reflections as a floor
+does.
 `rays` casts a ray in place of the screen's march, from each reflective pixel at half size through the scene of
 rays, so a floor, a wall or a pillar shows what is off the screen or hidden. A hit is shaded by its draw's own
 material: its texture from a small copy made once a texture, its colors, and its lit channels by the key light and,
-with added lights on, the frame's brightest added lights. A ray that meets nothing reads the screen. It needs ray
+with added lights on, the frame's brightest added lights. A ray that meets nothing reads the cube, then the screen. It needs ray
 queries and is `screen` without them.
 
 ### Draw classes and rule files

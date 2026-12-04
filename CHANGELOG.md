@@ -82,6 +82,8 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   and the planar mirror shows it: the screen pass and its shimmer are gone. `sl_effects_tuning`'s occlusion fields
   are unused.
 - `sonar.video.ui_scale` takes 50 to 150 percent.
+- Reflections reach past the screen: what the screen saw about the camera is kept in a small cube, read where the
+  march or a ray finds nothing. Walls, pillars and machines reflect their full share; floors are unchanged.
 - An input recording is written as the game runs, so one cut short by a crash still replays.
 
 ### Removed

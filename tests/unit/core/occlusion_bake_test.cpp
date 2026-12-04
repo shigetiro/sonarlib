@@ -7,6 +7,7 @@
 #include "sl_test.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -14,10 +15,13 @@
 namespace {
 
 using sonar::render::bake_occlusion;
+using sonar::render::CutoutRecord;
 using sonar::render::occlusion_back;
 using sonar::render::occlusion_both;
 using sonar::render::occlusion_front;
+using sonar::render::occlusion_uncut;
 using sonar::render::OcclusionBake;
+using sonar::render::OcclusionCutouts;
 using sonar::render::OcclusionScene;
 using sonar::render::OcclusionStats;
 
@@ -235,4 +239,87 @@ TEST_CASE("a bake's sides") {
     odd.triangles = {a, b, c, a, b, 99};
     for (const float v : bake(odd, world))
         CHECK_EQ(v, 1.0f);
+}
+
+TEST_CASE("a cut-out stops the bake's rays where its alpha passes") {
+    // A fence at x = 0 by the ground, of the wall's quad, its texture a 4 by 4 checkerboard of alpha 255 and 0 that
+    // repeats each meter (s along y, t along z), kept where its alpha is at least 128.
+    Mesh ground;
+    const std::vector<uint32_t> middle = add_ground(ground, 0, 6);
+    Mesh world = ground;
+    const uint32_t w[4] = {world.vertex(0.0f, -5.0f, 0.0f), world.vertex(0.0f, 5.0f, 0.0f),
+                           world.vertex(0.0f, 5.0f, 5.0f), world.vertex(0.0f, -5.0f, 5.0f)};
+    world.quad(w[0], w[1], w[2], w[3]);
+    const std::vector<float> soup = world.soup();
+    const uint32_t count = world.triangle_count();
+    std::vector<uint32_t> cutouts(count, occlusion_uncut);
+    std::vector<float> attributes(size_t{count} * 9, 0.0f);
+    for (uint32_t t = count - 2; t < count; ++t) {
+        cutouts[t] = 0;
+        for (int k = 0; k < 3; ++k) {
+            const float* p = soup.data() + size_t{t} * 9 + k * 3;
+            float* a = attributes.data() + size_t{t} * 9 + k * 3;
+            a[0] = p[1] + 5.0f;
+            a[1] = p[2];
+            a[2] = 255.0f;
+        }
+    }
+    CutoutRecord record{};
+    record.attributes = record.indices = sonar::render::hit_none;
+    record.mask = 0;
+    record.size = 4u | 4u << 16;
+    record.flags = 255u << 8; // repeated both ways, the constant 255, no vertex alpha
+    record.matrix[0][0] = record.matrix[1][1] = 1.0f;
+    for (uint32_t a = 128; a < 256; ++a)
+        record.pass[a >> 5] |= 1u << (a & 31);
+    const auto checker = [](uint32_t texel) { return ((texel & 3) + (texel >> 2)) & 1 ? 0u : 255u; };
+    const auto mask_of = [](auto alpha_of) {
+        std::vector<uint32_t> words(4, 0);
+        for (uint32_t texel = 0; texel < 16; ++texel)
+            words[texel >> 2] |= alpha_of(texel) << ((texel & 3) * 8);
+        return words;
+    };
+    const auto scene_of = [&](const std::vector<uint32_t>& words, OcclusionScene& scene) {
+        OcclusionCutouts cuts;
+        cuts.records = &record;
+        cuts.record_count = 1;
+        cuts.words = words.data();
+        cuts.word_count = static_cast<uint32_t>(words.size());
+        cuts.triangle_cutouts = cutouts.data();
+        cuts.triangle_attributes = attributes.data();
+        REQUIRE(scene.build(soup.data(), count, &cuts));
+    };
+    const auto bake_ground = [&](const std::vector<uint32_t>& words) {
+        OcclusionScene scene;
+        scene_of(words, scene);
+        std::vector<float> out(ground.vertex_count(), -1.0f);
+        REQUIRE(bake_occlusion(scene, ground.positions.data(), ground.vertex_count(), ground.triangles.data(), nullptr,
+                               ground.triangle_count(), meter_bake(), out.data()));
+        return out;
+    };
+
+    // A ray stops at a solid texel and goes through a hole.
+    const std::vector<uint32_t> holes = mask_of(checker);
+    OcclusionScene scene;
+    scene_of(holes, scene);
+    CHECK_NEAR(scene.nearest({1.0f, 0.125f, 0.125f}, {-1.0f, 0.0f, 0.0f}, 8.0f), 1.0f, 1e-5f);
+    CHECK_EQ(scene.nearest({1.0f, 0.375f, 0.125f}, {-1.0f, 0.0f, 0.0f}, 8.0f), 8.0f);
+    CHECK_NEAR(scene.nearest({1.0f, 0.375f, 0.375f}, {-1.0f, 0.0f, 0.0f}, 8.0f), 1.0f, 1e-5f);
+
+    // The fence darkens the ground at its foot less than the solid wall does, and more than nothing; one whose every
+    // texel passes is the wall, value for value, and one whose every texel fails is not there.
+    const std::vector<float> wall = bake(ground, world);
+    const std::vector<float> fence = bake_ground(holes);
+    const std::vector<float> full = bake_ground(mask_of([](uint32_t) { return 255u; }));
+    const std::vector<float> none = bake_ground(mask_of([](uint32_t) { return 0u; }));
+    CHECK(std::memcmp(full.data(), wall.data(), wall.size() * sizeof(float)) == 0);
+    for (const float v : none)
+        CHECK_EQ(v, 1.0f);
+    CHECK(wall[middle[0]] < fence[middle[0]]);
+    CHECK(fence[middle[0]] < 0.99f);
+    CHECK(wall[middle[1]] < fence[middle[1]]);
+    CHECK(fence[middle[1]] < 1.0f);
+    std::printf("foot: wall %.4f fence %.4f; a meter off: wall %.4f fence %.4f\n", static_cast<double>(wall[middle[0]]),
+                static_cast<double>(fence[middle[0]]), static_cast<double>(wall[middle[1]]),
+                static_cast<double>(fence[middle[1]]));
 }

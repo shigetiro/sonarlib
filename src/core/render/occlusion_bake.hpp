@@ -13,17 +13,34 @@
 // Threads: any; a scene is read by any number of bakes at once once built.
 #pragma once
 
+#include "render/ray_cutouts.hpp"
+
 #include <sonar/base/vector.hpp>
 
 #include <cstdint>
 
 namespace sonar::render {
 
+// The cut-outs among a scene's triangles, which stop a ray only where their alpha passes at its hit as rays find it
+// (ray_cutouts.hpp, cutout_hit_passes): each cut-out's record, whose mask is the first of its mask's words in words
+// (hit_none: none); and by triangle, its cut-out (occlusion_uncut for a solid one) and its three vertices' first
+// coordinates and alpha (0 to 255), three floats each.
+inline constexpr uint32_t occlusion_uncut = UINT32_MAX;
+struct OcclusionCutouts {
+    const CutoutRecord* records = nullptr;
+    uint32_t record_count = 0;
+    const uint32_t* words = nullptr;
+    uint32_t word_count = 0;
+    const uint32_t* triangle_cutouts = nullptr; // a triangle's record, or occlusion_uncut
+    const float* triangle_attributes = nullptr; // nine floats a triangle
+};
+
 // Triangles in world space, as nine floats each, in a bounding volume hierarchy for rays.
 class OcclusionScene {
   public:
-    // Builds the hierarchy over count triangles. False when out of memory; a scene of no triangles is hit by none.
-    [[nodiscard]] bool build(const float* triangles, uint32_t count);
+    // Builds the hierarchy over count triangles, cutouts among them (null: none), whose records and words it copies.
+    // False when out of memory; a scene of no triangles is hit by none.
+    [[nodiscard]] bool build(const float* triangles, uint32_t count, const OcclusionCutouts* cutouts = nullptr);
     // The distance to the nearest triangle a ray from o along the unit direction d hits before tmax, or tmax.
     float nearest(const float (&o)[3], const float (&d)[3], float tmax) const;
     uint32_t triangle_count() const { return static_cast<uint32_t>(triangles_.size() / 9); }
@@ -35,8 +52,19 @@ class OcclusionScene {
         float hi[3];
         uint32_t count; // a leaf's triangles; 0 for an inner node
     };
+    struct Cut {
+        uint32_t record;
+        float attributes[9]; // each vertex's s, t and alpha
+    };
+    bool passes(uint32_t triangle, float w1, float w2) const;
     Vector<Node> nodes_;
     Vector<float> triangles_; // each a vertex and its two edges from it, in the leaves' order
+    // With cut-outs: by triangle in the leaves' order, its place in cuts_ or occlusion_uncut; and the records and
+    // their masks' words.
+    Vector<uint32_t> cut_of_;
+    Vector<Cut> cuts_;
+    Vector<CutoutRecord> records_;
+    Vector<uint32_t> words_;
 };
 
 // How a bake samples.

@@ -68,9 +68,13 @@ float turn_of(uint64_t point) {
 
 } // namespace
 
-bool OcclusionScene::build(const float* triangles, uint32_t count) {
+bool OcclusionScene::build(const float* triangles, uint32_t count, const OcclusionCutouts* cutouts) {
     nodes_.clear();
     triangles_.clear();
+    cut_of_.clear();
+    cuts_.clear();
+    records_.clear();
+    words_.clear();
     if (count == 0)
         return true;
     Vector<Item> items;
@@ -183,7 +187,44 @@ bool OcclusionScene::build(const float* triangles, uint32_t count) {
             out[6 + c] = v[6 + c] - v[c];
         }
     }
+    // The cut-outs' triangles, in the leaves' order.
+    if (!cutouts || !cutouts->record_count || !cutouts->triangle_cutouts || !cutouts->triangle_attributes)
+        return true;
+    if (!records_.assign(cutouts->records, cutouts->record_count) ||
+        (cutouts->word_count && !words_.assign(cutouts->words, cutouts->word_count)) || !cut_of_.resize(count))
+        return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t t = items[i].index, record = cutouts->triangle_cutouts[t];
+        cut_of_[i] = occlusion_uncut;
+        if (record >= cutouts->record_count)
+            continue;
+        Cut c{};
+        c.record = record;
+        std::copy(cutouts->triangle_attributes + size_t{t} * 9, cutouts->triangle_attributes + size_t{t} * 9 + 9,
+                  c.attributes);
+        cut_of_[i] = static_cast<uint32_t>(cuts_.size());
+        if (!cuts_.push_back(c))
+            return false;
+    }
     return true;
+}
+
+bool OcclusionScene::passes(uint32_t triangle, float w1, float w2) const {
+    const uint32_t at = cut_of_[triangle];
+    if (at == occlusion_uncut)
+        return true;
+    // The vertices' coordinates and alpha weighed by the hit's barycentrics, in the GPU's order.
+    const Cut& c = cuts_[at];
+    const float w0 = 1.0f - w1 - w2;
+    const float* a = c.attributes;
+    float s = 0.0f, t = 0.0f, alpha = 0.0f;
+    const float w[3] = {w0, w1, w2};
+    for (int k = 0; k < 3; ++k) {
+        s += w[k] * a[k * 3];
+        t += w[k] * a[k * 3 + 1];
+        alpha += w[k] * a[k * 3 + 2];
+    }
+    return cutout_hit_passes(records_[c.record], words_.data(), words_.size(), s, t, alpha);
 }
 
 float OcclusionScene::nearest(const float (&o)[3], const float (&d)[3], float tmax) const {
@@ -231,7 +272,7 @@ float OcclusionScene::nearest(const float (&o)[3], const float (&d)[3], float tm
             if (w < 0.0f || u + w > 1.0f)
                 continue;
             const float hit = dot(e2, q) * inv;
-            if (hit > 0.0f && hit < tmax)
+            if (hit > 0.0f && hit < tmax && (cut_of_.empty() || passes(t, u, w)))
                 tmax = hit;
         }
     }

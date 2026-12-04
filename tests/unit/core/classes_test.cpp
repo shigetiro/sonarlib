@@ -2756,6 +2756,53 @@ TEST_CASE("what reflects: level water, and a glossy surface at any angle") {
         CHECK_EQ(reflector.f0, sonar::render::polished_f0);
 }
 
+TEST_CASE("the added lights' highlight on a surface, from its own data") {
+    // While lights are wanted, an opaque draw of the world that writes depth takes the highlight its data gives: as
+    // rough as its paint is busy, of no metal, f0 0.04; one all environment map a metal's, at the glossiest
+    // reflection's roughness and f0 the color it shows. A blended draw takes none.
+    Scene scene("classes_shine");
+    classes_want(classes_want_goldens | classes_want_lights, true);
+    const sl_mesh upright = make_mesh(square_desc(upright_square_vertices));
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE), alpha = make_material(SL_BLEND_ALPHA);
+    const sl_material shiny = env_material();
+    const sl_texture t_smooth = make_paint(8, false), t_busy = make_paint(8, true);
+    const sl_texture_binding smooth_tex[1] = {binding(t_smooth)}, busy_tex[1] = {binding(t_busy)};
+
+    enum : uint32_t { d_smooth, d_busy, d_shiny, d_blended, d_count };
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    const auto place = [&](uint32_t index, sl_material material, const sl_texture_binding* tex, float x) {
+        const sl_xform xf[1] = {r.place(xid(300 + index), x)};
+        sl_draw_desc d = draw_of(upright, material, xf, 1);
+        d.textures = tex;
+        d.texture_count = 1;
+        r.draw_at(index, w, d);
+    };
+    place(d_smooth, opaque, smooth_tex, 10.0f);
+    place(d_busy, opaque, busy_tex, 20.0f);
+    place(d_shiny, shiny, busy_tex, 30.0f);
+    place(d_blended, alpha, smooth_tex, 40.0f);
+    r.submit();
+
+    REQUIRE(r.f->classes.size() >= d_count);
+    const auto byte = [](float v) { return static_cast<uint8_t>(std::lround(v * 255.0f)); };
+    const uint8_t* smooth = r.f->classes[d_smooth].shine;
+    const uint8_t* busy = r.f->classes[d_busy].shine;
+    const uint8_t* metal = r.f->classes[d_shiny].shine;
+    CHECK_EQ(smooth[0], byte(0.45f));
+    CHECK(busy[0] > smooth[0]);
+    for (int k = 1; k < 4; ++k) {
+        CHECK_EQ(smooth[k], byte(sonar::render::polished_f0));
+        CHECK_EQ(busy[k], byte(sonar::render::polished_f0));
+    }
+    CHECK_EQ(metal[0], byte(sonar::render::reflect_roughness[1]));
+    CHECK(metal[1] > byte(sonar::render::polished_f0));
+    CHECK_EQ(metal[2], metal[1]);
+    CHECK_EQ(metal[3], metal[1]);
+    for (int k = 0; k < 4; ++k)
+        CHECK_EQ(r.f->classes[d_blended].shine[k], uint8_t{0});
+}
+
 namespace {
 
 // A material whose stage 0 shows texture 0 and whose stage 1 adds texture 1: read at coordinates made from the normals,

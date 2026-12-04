@@ -1075,9 +1075,9 @@ bool prelit_receiver(const Specialization& special, const ShaderVariant& variant
            ((special.constants[special_fog] >> 13) & 3) == SL_COMBINER_WRITE_VALUE;
 }
 
-// The added lights' specular light (ChannelLighting::add_lights): a roughness for surfaces of any kind, mid-way
-// between pso-rewritten's painted ones (0.3 to 0.65) and its stone and wood (0.7 to 0.95); and the size of a light's
-// source sphere across, a share of its reach.
+// The added lights' specular light (ChannelLighting::add_lights): a roughness for a draw with no highlight of its own
+// (DrawClass::shine), mid-way between pso-rewritten's painted surfaces (0.3 to 0.65) and its stone and wood (0.7 to
+// 0.95); and the size of a light's source sphere across, a share of its reach.
 constexpr float specular_roughness = 0.6f, specular_source = 0.03f;
 
 // GX's lighting of a channel (mesh.hlsli), which the vertex program does at each vertex and, in a variant lit per
@@ -1295,6 +1295,17 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     // The way to the eye, at the origin, for the specular light.
     F3 to_eye{g_.neg(e[0]), g_.neg(e[1]), g_.neg(e[2])};
     normalize_nonzero(to_eye);
+    // The draw's highlight (DrawClass::shine), in the high halves of the first two channels' words: its roughness and
+    // its Fresnel reflectance in 255ths; where it has none, a surface of no metal at specular_roughness.
+    const auto part = [&](Value word, uint32_t shift) {
+        return g_.mul(g_.to(g_.band(g_.shr(word, g_.cu(shift)), g_.cu(255)), f32), g_.cf(1.0f / 255.0f));
+    };
+    const Value own = g_.ne(g_.band(g_.shr(channel_words_[0], g_.cu(16)), g_.cu(255)), g_.cu(0));
+    const Value roughness = g_.sel(own, part(channel_words_[0], 16), g_.cf(specular_roughness));
+    const Value a = g_.mul(roughness, roughness), a2 = g_.mul(a, a);
+    const F3 f0{g_.sel(own, part(channel_words_[0], 24), g_.cf(polished_f0)),
+                g_.sel(own, part(channel_words_[1], 16), g_.cf(polished_f0)),
+                g_.sel(own, part(channel_words_[1], 24), g_.cf(polished_f0))};
     if (rays) {
         start_rays(normal, h4);
     }
@@ -1344,7 +1355,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
 
     // Its specular light, pso-rewritten's (SceneLightLoop.hlsli, specularLight): GGX with Smith's height-correlated
     // visibility and Schlick's Fresnel, a sphere light widening the lobe by its angle (Karis 2013), times pi and n·l:
-    // a surface of no metal (f0 0.04) at specular_roughness, the light's source sphere specular_source of its reach
+    // at the draw's roughness and Fresnel reflectance (above), the light's source sphere specular_source of its reach
     // across, as pso-rewritten's particles' (1.5 of 50) and lamps' (3 of 110) nearly are. The console's own give
     // none: GX lights with them already, by its own highlights where the game asks for them.
     const Value inverse = g_.rsqrt(g_.max(d2, g_.cf(1e-12f)));
@@ -1357,20 +1368,25 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const auto unit = [&](Value v) { return g_.clamp(v, zero, one); };
     const Value nl = unit(dot3(normal, l)), nv = g_.max(dot3(normal, to_eye), g_.cf(1e-4f));
     const Value nh = unit(dot3(normal, h)), vh = unit(dot3(to_eye, h));
-    const float a = specular_roughness * specular_roughness, a2 = a * a;
     const Value angle = g_.mul(g_.mul(g_.cf(specular_source * 0.5f), reach), g_.min(inverse, g_.cf(1e3f)));
-    const Value sphere = g_.min(g_.add(g_.cf(a), angle), one);
+    const Value sphere = g_.min(g_.add(a, angle), one);
     const Value sphere2 = g_.mul(sphere, sphere);
     const Value lobe = g_.add(g_.mul(g_.mul(nh, nh), g_.sub(sphere2, one)), one);
     // pi D: the distribution times pi.
     const Value distribution = g_.div(sphere2, g_.mul(lobe, lobe));
-    const auto smith = [&](Value x) { return g_.sqrt(g_.add(g_.mul(g_.mul(x, x), g_.cf(1.0f - a2)), g_.cf(a2))); };
+    const Value rest = g_.sub(one, a2);
+    const auto smith = [&](Value x) { return g_.sqrt(g_.add(g_.mul(g_.mul(x, x), rest), a2)); };
     const Value visibility =
         g_.div(g_.cf(0.5f), g_.max(g_.add(g_.mul(nl, smith(nv)), g_.mul(nv, smith(nl))), g_.cf(1e-5f)));
     const Value grazing = g_.sub(one, vh), grazing2 = g_.mul(grazing, grazing);
-    const Value fresnel = g_.add(g_.cf(0.04f), g_.mul(g_.cf(0.96f), g_.mul(g_.mul(grazing2, grazing2), grazing)));
-    const Value specular = g_.mul(g_.mul(g_.mul(distribution, visibility), fresnel), nl);
-    const Value shone = g_.mul(rgb, g_.mul(lit, g_.sel(near, specular, zero)));
+    const Value schlick = g_.mul(g_.mul(grazing2, grazing2), grazing);
+    F3 fresnel{};
+    for (uint32_t c = 0; c < 3; ++c) {
+        fresnel[c] = g_.add(f0[c], g_.mul(g_.sub(one, f0[c]), schlick));
+    }
+    const Value specular = g_.mul(g_.mul(distribution, visibility), nl);
+    const Value shone = g_.mul(g_.mul(rgb, g_.construct({fresnel[0], fresnel[1], fresnel[2]})),
+                               g_.mul(lit, g_.sel(near, specular, zero)));
     g_.loop_next(specular_fixed_sum, g_.add(specular_fixed_sum, g_.mul(shone, fixed)));
     g_.loop_next(specular_moving_sum, g_.add(specular_moving_sum, g_.mul(shone, moving)));
     g_.loop_end();

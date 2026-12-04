@@ -1920,6 +1920,47 @@ void Classes::classify(Frame& f, Resources& r) {
             const uint32_t bound = d.textures ? std::min<uint32_t>(d.texture_count, SL_DRAW_MAX_TEXTURES) : 0;
             return material ? shown_light(*material, d, white, bound, ras) : 0u;
         };
+        // The added lights' highlight on it (DrawClass::shine), while lights are wanted, an opaque draw's of the world
+        // or a character that writes depth, from its own data as pso-rewritten's from its table: as rough as its paint
+        // is busy (paint_roughness), its first texture that no environment map reads, and as much a metal as its
+        // maker's gloss says (maker_gloss), the share of what it shows that its environment maps and specular
+        // channels give. A metal's is as sharp as the reflections' glossiest step at all of it, and its Fresnel
+        // reflectance the color it shows in linear light where that is known, f0 = lerp(0.04, albedo, metalness).
+        if (lights && material && !blended && !no_depth_write &&
+            (cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER)) {
+            const uint32_t env = env_textures(*material);
+            const uint32_t bound = d.textures ? std::min<uint32_t>(d.texture_count, SL_DRAW_MAX_TEXTURES) : 0;
+            float roughness = paint_roughness(detail_unmeasured);
+            for (uint32_t t = 0; t < bound; ++t) {
+                if (env >> t & 1u)
+                    continue;
+                if (const Texture* paint = r.texture(d.textures[t].texture.id, f.serial))
+                    roughness = paint_roughness(paint->paint_detail);
+                break;
+            }
+            // The reflections weighed a shaped draw of the world's above.
+            const bool weighed = copied == 0 && cls == SL_DRAW_CLASS_WORLD && shape.ok;
+            float metal = maker;
+            if (!weighed && (env || specular_channels(*material))) {
+                TextureMean means[SL_DRAW_MAX_TEXTURES];
+                metal = maker_gloss(*material, d, means, means_of(false, means), shape_ras);
+            }
+            float f0[3] = {polished_f0, polished_f0, polished_f0};
+            if (metal > 0.0f) {
+                roughness += (reflect_roughness[1] - roughness) * metal;
+                const uint32_t color = shown(false, shape_ras);
+                for (int k = 0; color && k < 3; ++k) {
+                    const float albedo = std::pow(static_cast<float>(color >> (16 - 8 * k) & 255u) / 255.0f, 2.2f);
+                    f0[k] += (albedo - polished_f0) * metal;
+                }
+            }
+            const auto byte = [](float x) {
+                return static_cast<uint8_t>(std::lround(std::clamp(x, 1.0f / 255.0f, 1.0f) * 255.0f));
+            };
+            out.shine[0] = byte(roughness);
+            for (int k = 0; k < 3; ++k)
+                out.shine[1 + k] = byte(f0[k]);
+        }
         // Its plane, while reflections are wanted: a reflective draw's that has one (DrawClass::plane) in a view of the
         // world, at its level along its thin axis, a piece at a time: a pooled triangle mesh's range's flat pieces,
         // found once (find_reflect_pieces), else its whole box.

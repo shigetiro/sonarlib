@@ -160,6 +160,10 @@ struct DrawClass {
     // 1: a flat cut-out of the world laid on a flat solid part of it (classes.cpp), which rays pass: its marks would
     // shadow the surface it lies on, which stops them itself. 0 for any other.
     uint8_t layer;
+    // The added lights' highlight on it (material_lowering.cpp, ChannelLighting::add_lights), while lights are
+    // wanted: its roughness, then its Fresnel reflectance at normal incidence in red, green and blue, in 255ths
+    // (classes.cpp); all 0 for none, which the shaders take as a surface of no metal at specular_roughness.
+    uint8_t shine[4];
 };
 
 // A light's color packed as light_color_set | 0xRRGGBB; 0 for none.

@@ -6479,12 +6479,13 @@ void GpuSink::draw_surfaces(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
     storage_binds_.fetch_add(storage_binds, std::memory_order_relaxed);
     uniform_pushes_.fetch_add(uniform_pushes, std::memory_order_relaxed);
     // At rays, each texel's ray through the scene of rays this command buffer built, its hits shaded by their records
-    // and the small copies; where any of them is not there, or the pass could not be drawn, the march.
-    if (reflections_ == SL_REFLECTIONS_RAYS)
-        surfaces_.marched = reflect_rays(cmd, frame, views);
-    if (!surfaces_.marched)
-        surfaces_.marched = effects_chain_->march(cmd, surfaces_.result, surfaces_.depth, depth_format_, surfaces_.eye,
-                                                  surfaces_.face, surfaces_.width, surfaces_.height, march);
+    // and the small copies; where any of them is not there, or the pass could not be drawn, the march. (marched is
+    // true here, for the views' blocks above: it says whether the result was drawn only from here on.)
+    bool drawn = reflections_ == SL_REFLECTIONS_RAYS && reflect_rays(cmd, frame, views);
+    if (!drawn)
+        drawn = effects_chain_->march(cmd, surfaces_.result, surfaces_.depth, depth_format_, surfaces_.eye,
+                                      surfaces_.face, surfaces_.width, surfaces_.height, march);
+    surfaces_.marched = drawn;
     // Its levels, which rough surfaces read: where the device cannot make them, the first stands in for them.
     if (surfaces_.marched && surfaces_.levels > 1 && !device_->generate_mipmaps(cmd, surfaces_.result))
         surfaces_.levels = 1;

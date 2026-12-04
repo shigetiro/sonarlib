@@ -28,7 +28,7 @@ constexpr const char* class_names[class_count] = {"unknown", "world",  "characte
 constexpr const char* reason_names[static_cast<uint32_t>(ClassReason::count)] = {
     "none",       "refused", "view_2d",        "orthographic", "anchored",    "rule",   "kit",
     "scrolling",  "decal",   "mask",           "reads_alpha",  "moving_quad", "moving", "particles",
-    "frame_mesh", "skinned", "follows_camera", "world",        "shadow_map",  "warped"};
+    "frame_mesh", "skinned", "follows_camera", "world",        "shadow_map",  "warped", "owned_ground"};
 
 struct FlagName {
     const char* name;
@@ -1091,6 +1091,7 @@ struct Classes::State {
     Vector<CasterBox> caster_boxes;     // the frame's, while shadows are wanted
     Vector<CasterBox> contact_boxes;    // the frame's, by their transformed boxes, while contacts are wanted
     Vector<FlatOccluder> flats;         // the frame's, while the scene of rays is kept
+    Vector<uint32_t> ground_shades;     // the frame's dark ground effects (owned_ground), while shadows are wanted
     Vector<uint64_t> keys;              // a sweep's
     Vector<uint32_t> unnamed;           // the frame's first textures without a name
     Vector<uint8_t> view_moved;         // per view
@@ -1374,6 +1375,7 @@ void Classes::classify(Frame& f, Resources& r) {
     else if (f.contacts.capacity())
         f.contacts.reset();
     s.flats.clear();
+    s.ground_shades.clear();
     uint32_t unshaped_lights = 0;
 
     // Each view's camera, and whether it moved since the last frame.
@@ -1579,6 +1581,8 @@ void Classes::classify(Frame& f, Resources& r) {
         }
         const bool flat = shape.ok && shape.flat < flat_ratio;
         const bool level = shape.ok && level_of(xf, shape.axis) > level_cosine;
+        // Laid on the ground as a shadow is: blended over it, flat and level, writing no depth.
+        const bool ground = blended && no_depth_write && flat && level;
         const uint32_t primitive = own ? raw(own->primitive) : mesh ? raw(mesh->primitive) : 0;
         const bool additive = material && (material->blend == SL_BLEND_ADD ||
                                            (material->blend == SL_BLEND_CUSTOM &&
@@ -1613,7 +1617,6 @@ void Classes::classify(Frame& f, Resources& r) {
         // 4. The hardware model and analysis across ticks.
         if (cls == SL_DRAW_CLASS_UNKNOWN) {
             const uint32_t vertices = own ? own->vertex_count : mesh ? mesh->vertex_count : 0;
-            const bool ground = blended && no_depth_write && flat && level;
             const uint8_t color_src = material ? material->blend_equation.color_src : 0;
             const uint8_t color_dst = material ? material->blend_equation.color_dst : 0;
             const bool reads_alpha =
@@ -1885,6 +1888,13 @@ void Classes::classify(Frame& f, Resources& r) {
             ++blobs_hidden;
             continue;
         }
+        // While it does, an effect or a part of the world laid on the ground, in a blend that does not add and a dark
+        // color, is a blob shadow where its owner draws a character (owned_ground, below): a kit that draws a game's
+        // effects knows the draw is one, not that its game meant it for the shadow its character casts.
+        if (shadows && ground && !additive && (cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_WORLD) &&
+            rule_index == UINT32_MAX && !(flags & SL_DRAW_GIVES_LIGHT) &&
+            !(shown_luminance(shown(false, shape_ras)) > 0.5f))
+            (void)s.ground_shades.push_back(i);
 
         // Its light, at its box's center, its color the rule's or the one it shows.
         if (!lights || !(flags & SL_DRAW_GIVES_LIGHT) || cls == SL_DRAW_CLASS_HUD)
@@ -2038,6 +2048,34 @@ void Classes::classify(Frame& f, Resources& r) {
     }
     if (contacts && !s.contact_boxes.empty())
         pick_contacts(f, s.contact_boxes, s.view_camera.data());
+    // The dark ground effects whose owner draws a character are its blob shadows, hidden: the innermost owner each was
+    // recorded in, the first run that holds it of those ending past it (OwnerSpan, kept in the order they end, an
+    // inner one before the one around it), and a character's draw in any run of that owner's, as a game that draws an
+    // object's model later than its shadow, apart, keeps it.
+    if (!s.ground_shades.empty() && f.owner_span_count != 0) {
+        const OwnerSpan* const spans = f.owner_spans.data();
+        const OwnerSpan* const spans_end = spans + f.owner_span_count;
+        for (const uint32_t i : s.ground_shades) {
+            const OwnerSpan* at = std::upper_bound(
+                spans, spans_end, i, [](uint32_t draw, const OwnerSpan& span) { return draw < span.end; });
+            while (at != spans_end && at->first > i)
+                ++at;
+            if (at == spans_end || at->owner == 0)
+                continue;
+            bool character = false;
+            for (const OwnerSpan* span = spans; span != spans_end && !character; ++span)
+                for (uint32_t j = span->first; span->owner == at->owner && j < span->end && !character; ++j)
+                    character = f.classes[j].cls == SL_DRAW_CLASS_CHARACTER;
+            if (!character)
+                continue;
+            DrawClass& out = f.classes[i];
+            out.cls = SL_DRAW_CLASS_BLOB_SHADOW;
+            out.reason = static_cast<uint8_t>(ClassReason::owned_ground);
+            out.flags &= ~uint32_t{SL_DRAW_RECEIVES_SHADOWS};
+            f.draw_ok[i] = 0;
+            ++blobs_hidden;
+        }
+    }
     if (blobs_hidden)
         blobs_hidden_.fetch_add(blobs_hidden, std::memory_order_relaxed);
 

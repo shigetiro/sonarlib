@@ -338,8 +338,11 @@ typedef enum sl_shadows {
    agree, a shadow's edge, and 4 times more over the tenth of a cascade that blends into the next, in a filter whose
    radius in the world is a thirtieth of the radius of the character the first cascade ends by, under the sky 0.43 of
    it, and at least 1.5 texels. The game's blob shadows (SL_DRAW_CLASS_BLOB_SHADOW) are hidden, but those whose color is
-   bright, a glow, and the hidden classes are left as they are (sl_render_set_hidden_classes). The draws of a view of
-   the game's own shadow map (SL_VIEW_SHADOW_MAP) are hidden too, so that its copy holds the view's clear and the game's
+   bright, a glow, and the hidden classes are left as they are (sl_render_set_hidden_classes). An effect or a part of
+   the world that a kit classes, laid on the ground (blended, flat and level, writing no depth) in a dark color and a
+   blend that adds nothing, and that no rule file classes, is one too while shadows are on, where the innermost owner it
+   was recorded in (sl_owner_begin_keyed) draws a character in any of its runs that frame. The draws of a view of the
+   game's own shadow map (SL_VIEW_SHADOW_MAP) are hidden too, so that its copy holds the view's clear and the game's
    projected shadow is none. Frames and their hashes do not change. A change of level draws by the general shader,
    unshadowed, until its pipelines are made, and a caster whose pipeline is not made does not cast
    (sl_render_stats.shadow_casters_unmade). Where the device takes no native shader the call succeeds and changes

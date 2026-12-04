@@ -2479,6 +2479,131 @@ TEST_CASE("the game's shadow map and the casting characters") {
     classes_want(classes_want_page, false);
 }
 
+TEST_CASE("an owner's dark effect on the ground is its character's blob shadow") {
+    // While shadows are drawn, an effect or a part of the world laid on the ground (blended, flat, level, no depth
+    // write) in a blend that does not add and a dark color is a blob shadow by owned_ground, hidden and counted, where
+    // the innermost owner it was recorded in draws a character in any of its runs, as a game that draws an object's
+    // shadow and later its model apart does. Not one whose owner draws none (a mark left on the ground), one in no
+    // owner, one inside an owner of its own that draws none, one that shows a bright color or adds, nor one a rule
+    // file classes. With shadows off each is the effect its kit says, drawn.
+    Scene scene("classes_owned_ground");
+    scene.rules("GAFE01/case.txt", "tex_ruled effect\n");
+    classes_want(classes_want_goldens | classes_want_shadows, true); // before the meshes, so their data is kept
+    {
+        Recorder r;
+        r.submit();
+    }
+    const sl_mesh flat = make_mesh(square_desc(flat_square_vertices));
+    const sl_mesh box = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_material ground = make_material(SL_BLEND_ALPHA, no_depth_write);
+    const sl_material adds = make_material(SL_BLEND_ADD, no_depth_write);
+    const uint8_t dark_texels[8] = {0, 0, 0, 255, 40, 40, 40, 128};
+    const uint8_t glow_texels[4] = {255, 255, 150, 255};
+    const sl_texture t_dark = make_texels(dark_texels, 2), t_glow = make_texels(glow_texels, 1),
+                     t_ruled = make_texels(dark_texels, 2);
+    const char* const ruled_names[] = {"tex_ruled"};
+    set_names(t_ruled, ruled_names);
+    enum : uint32_t {
+        d_shade,     // owner 100's, before its character
+        d_character, // owner 100's
+        d_glow,      // owner 100's, bright
+        d_adds,      // owner 100's, adding
+        d_ruled,     // owner 100's, by a rule
+        d_world,     // owner 100's, classed world by its kit
+        d_mark,      // owner 200's, which draws no character
+        d_loose,     // in no owner
+        d_apart,     // owner 300's, whose character is drawn in a later run
+        d_inner,     // owner 401's, inside 400, which draws none
+        d_outer,     // owner 400's character
+        d_later,     // owner 300's character
+        d_count
+    };
+    const auto record = [&]() {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        const sl_texture_binding dark[1] = {binding(t_dark)}, glow[1] = {binding(t_glow)},
+                                 ruled[1] = {binding(t_ruled)};
+        const auto effect = [&](sl_material material, const sl_texture_binding* t,
+                                uint32_t cls = SL_DRAW_CLASS_EFFECT) {
+            sl_draw_desc d = draw_of(flat, material);
+            d.textures = t;
+            d.texture_count = 1;
+            d.cls = static_cast<sl_draw_class>(cls);
+            return d;
+        };
+        const auto character = [&](uint32_t owner) {
+            static sl_xform xf[2];
+            xf[0] = r.place(xid(owner, 0), 0.0f);
+            xf[1] = r.place(xid(owner, 1), 0.0f, 1.0f);
+            return draw_of(box, opaque, xf, 2);
+        };
+        sl_owner_begin_keyed(r.f, 100);
+        r.draw_at(d_shade, w, effect(ground, dark));
+        r.draw_at(d_character, w, character(10));
+        r.draw_at(d_glow, w, effect(ground, glow));
+        r.draw_at(d_adds, w, effect(adds, dark));
+        r.draw_at(d_ruled, w, effect(ground, ruled));
+        r.draw_at(d_world, w, effect(ground, dark, SL_DRAW_CLASS_WORLD));
+        sl_owner_end(r.f);
+        sl_owner_begin_keyed(r.f, 200);
+        r.draw_at(d_mark, w, effect(ground, dark));
+        sl_owner_end(r.f);
+        r.draw_at(d_loose, w, effect(ground, dark));
+        sl_owner_begin_keyed(r.f, 300);
+        r.draw_at(d_apart, w, effect(ground, dark));
+        sl_owner_end(r.f);
+        sl_owner_begin_keyed(r.f, 400);
+        sl_owner_begin_keyed(r.f, 401);
+        r.draw_at(d_inner, w, effect(ground, dark));
+        sl_owner_end(r.f);
+        r.draw_at(d_outer, w, character(11));
+        sl_owner_end(r.f);
+        sl_owner_begin_keyed(r.f, 300);
+        r.draw_at(d_later, w, character(12));
+        sl_owner_end(r.f);
+        r.submit();
+        return r.f;
+    };
+    const auto kept = [&](const sl_frame* f) {
+        CHECK_CLASS(f, d_character, SL_DRAW_CLASS_CHARACTER, R::skinned, f_casts | f_receives | f_static);
+        CHECK_CLASS(f, d_glow, SL_DRAW_CLASS_EFFECT, R::kit, f_static);
+        CHECK_CLASS(f, d_adds, SL_DRAW_CLASS_EFFECT, R::kit, f_static | SL_DRAW_GIVES_LIGHT);
+        CHECK_CLASS(f, d_ruled, SL_DRAW_CLASS_EFFECT, R::rule, f_static);
+        CHECK_CLASS(f, d_mark, SL_DRAW_CLASS_EFFECT, R::kit, f_static);
+        CHECK_CLASS(f, d_loose, SL_DRAW_CLASS_EFFECT, R::kit, f_static);
+        CHECK_CLASS(f, d_inner, SL_DRAW_CLASS_EFFECT, R::kit, f_static);
+    };
+
+    // Shadows on: the three hidden and counted.
+    const sl_render_stats before = stats();
+    const sl_frame* f = record();
+    kept(f);
+    CHECK_CLASS(f, d_shade, SL_DRAW_CLASS_BLOB_SHADOW, R::owned_ground, f_static);
+    CHECK_CLASS(f, d_world, SL_DRAW_CLASS_BLOB_SHADOW, R::owned_ground, f_static);
+    CHECK_CLASS(f, d_apart, SL_DRAW_CLASS_BLOB_SHADOW, R::owned_ground, f_static);
+    CHECK_OK(f, 0, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1, 1);
+    CHECK_EQ(stats().blob_shadows_hidden - before.blob_shadows_hidden, uint64_t{3});
+    const Snapshot snap = read_snapshot();
+    REQUIRE(snap.valid);
+    CHECK_EQ(snap.counts[SL_DRAW_CLASS_BLOB_SHADOW], 3u);
+    sonar::String tsv;
+    REQUIRE_EQ(classes_tsv(tsv), SL_OK);
+    CHECK(tsv.view().find("\tblob_shadow\towned_ground\tstatic\t") != std::string_view::npos);
+
+    // Off: each the kit's, drawn, nothing counted.
+    classes_want(classes_want_shadows, false);
+    const uint64_t counted = stats().blob_shadows_hidden;
+    f = record();
+    kept(f);
+    CHECK_CLASS(f, d_shade, SL_DRAW_CLASS_EFFECT, R::kit, f_static);
+    CHECK_CLASS(f, d_world, SL_DRAW_CLASS_WORLD, R::kit, f_receives | f_static);
+    CHECK_CLASS(f, d_apart, SL_DRAW_CLASS_EFFECT, R::kit, f_static);
+    CHECK_OK(f, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+    CHECK_EQ(stats().blob_shadows_hidden, counted);
+    static_assert(d_count == 12);
+}
+
 TEST_CASE("what the game moves of the world casts") {
     // Of the world, what its material lights casts, and an opaque part that writes depth once the game has moved it:
     // its maker could not shade the world under it. Not before its first move, not a blended one, and not one held

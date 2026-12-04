@@ -69,6 +69,10 @@ constexpr float fixed_reach_meters = 11.0f, moving_reach_meters = 5.0f;
 constexpr float fixed_intensity = 0.6f, moving_intensity = 1.0f;
 constexpr float fixed_least_peak = 0.01f, fixed_least_reach = 0.4f;
 constexpr float coverage_side = 0.2f;
+// An effect's glow near grey (spray, mist, rain, ripples) shows the light around it rather than giving its own: its
+// light is weighed by how colored the glow shows, 1 less its least channel over its greatest, none below pale_chroma,
+// all from colored_chroma, smoothly between. A fire's, a photon's or a saber's glow is colored.
+constexpr float pale_chroma = 0.1f, colored_chroma = 0.25f;
 // Without the world's units (sl_render_desc.world_meter 0), a light's reach in its glow's (or piece's) largest sides,
 // a fixed one's as pso-rewritten's Forest gate lamp beside its size (110 by 5.65).
 constexpr float light_reach_sides = 4.0f, fixture_reach_sides = 20.0f;
@@ -1935,6 +1939,20 @@ void Classes::classify(Frame& f, Resources& r) {
                 ++unshaped_lights;
                 continue;
             }
+            // An effect's by how colored its glow shows (pale_chroma).
+            float colored = 1.0f;
+            if (cls == SL_DRAW_CLASS_EFFECT && !rule_color) {
+                const uint32_t red = piece_color >> 16 & 255u, green = piece_color >> 8 & 255u,
+                               blue = piece_color & 255u;
+                const uint32_t most = std::max({red, green, blue});
+                const float chroma =
+                    most > 0 ? 1.0f - static_cast<float>(std::min({red, green, blue})) / static_cast<float>(most)
+                             : 0.0f;
+                const float t = std::clamp((chroma - pale_chroma) / (colored_chroma - pale_chroma), 0.0f, 1.0f);
+                colored = t * t * (3.0f - 2.0f * t);
+                if (!(colored > 0.0f))
+                    continue;
+            }
             // Its light, linear, at its intensity; a moving one's tint taken as it is.
             const uint32_t tinted = fixed || rule_color ? 0u : tint(own_color ? pieces[p].color : shape_ras);
             float light_color[3];
@@ -1946,7 +1964,7 @@ void Classes::classify(Frame& f, Resources& r) {
                     const float tint01 = static_cast<float>(tinted >> (16 - 8 * k) & 255u) / 255.0f;
                     linear = tint01 > 0.0f ? std::min(linear * tint01 / std::pow(tint01, 2.2f), 1.0f) : 0.0f;
                 }
-                light_color[k] = intensity * linear;
+                light_color[k] = intensity * colored * linear;
                 peak = std::max(peak, light_color[k]);
             }
             if (fixed && !rule_reach) {

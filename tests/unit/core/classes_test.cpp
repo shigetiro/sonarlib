@@ -1524,6 +1524,7 @@ TEST_CASE("what gives light") {
         const sl_xform custom_xf[1] = {r.place(xid(82), 3.0f)};
         sl_draw_desc custom = textured(draw_of(cube, add_custom, custom_xf, 1), white);
         custom.cls = SL_DRAW_CLASS_EFFECT;
+        custom.color = {1.0f, 100.0f / 255.0f, 0.0f, 1.0f}; // orange: an effect's glow near grey gives none (below)
         r.draw_at(d_custom, w, custom);
         // A rule's +gives_light, scaled by 2 from 4 along x: its center (5, 1, 1), its reach 40, a static draw's of the
         // world's.
@@ -1568,7 +1569,7 @@ TEST_CASE("what gives light") {
         const float glow_fixed[3] = {fixed_part(195), fixed_part(98), fixed_part(17)};
         const float glow_reach = fixed_reach(20.0f, glow_fixed[0]);
         const WantLight want[] = {
-            {d_custom, {3.5f, 0.5f, 0.5f}, 4.0f, {1.0f, 1.0f, 1.0f}},
+            {d_custom, {3.5f, 0.5f, 0.5f}, 4.0f, {1.0f, tinted_part(100), 0.0f}},
             {d_add, {2.5f, 0.5f, 0.5f}, 4.0f, {linear_part(195), linear_part(98), linear_part(17)}},
             {d_bad, {0.5f, 0.5f, 0.5f}, glow_reach, {glow_fixed[0], glow_fixed[1], glow_fixed[2]}},
             {d_kit, {1.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}},
@@ -1816,6 +1817,37 @@ TEST_CASE("a frame mesh's glows apart, each by its own colors") {
     CHECK_LIGHTS(r.f, want);
 }
 
+TEST_CASE("an effect's glow near grey gives no light") {
+    // Spray, mist and rain show the light around them: an effect's light is weighed by how colored its glow shows, 1
+    // less its least channel over its greatest, none to 0.1 and all from 0.25, smoothly between. White, and a grey of
+    // a little blue, give none; a pale red a part; orange all.
+    Scene scene("classes_pale_glows");
+    classes_want(classes_want_goldens | classes_want_lights, true);
+    const sl_mesh cube = make_mesh(cube_desc());
+    const sl_material add = make_material(SL_BLEND_ADD, no_depth_write);
+    enum : uint32_t { d_white, d_pale, d_part, d_orange, d_count };
+    const sl_vec4 colors[d_count] = {{1.0f, 1.0f, 1.0f, 1.0f},
+                                     {230.0f / 255.0f, 240.0f / 255.0f, 1.0f, 1.0f},
+                                     {1.0f, 209.0f / 255.0f, 209.0f / 255.0f, 1.0f},
+                                     {1.0f, 100.0f / 255.0f, 0.0f, 1.0f}};
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    for (uint32_t i = 0; i < d_count; ++i) {
+        const sl_xform xf[1] = {r.place(xid(125, i), static_cast<float>(i + 1))};
+        sl_draw_desc d = draw_of(cube, add, xf, 1);
+        d.cls = SL_DRAW_CLASS_EFFECT;
+        d.color = colors[i];
+        r.draw_at(i, w, d);
+    }
+    r.submit();
+    const float t = (1.0f - 209.0f / 255.0f - 0.1f) / 0.15f, part = t * t * (3.0f - 2.0f * t);
+    const WantLight want[] = {
+        {d_orange, {4.5f, 0.5f, 0.5f}, 4.0f, {1.0f, tinted_part(100), 0.0f}},
+        {d_part, {3.5f, 0.5f, 0.5f}, 4.0f, {part, part * tinted_part(209), part * tinted_part(209)}},
+    };
+    CHECK_LIGHTS(r.f, want);
+}
+
 TEST_CASE("the lights of views of one lens") {
     // A game may draw its world in a view by the scene's camera and its effects in another of the same target,
     // projection and viewport whose camera does not move, their vertices in eye space. A light is its draw's view's:
@@ -1839,10 +1871,12 @@ TEST_CASE("the lights of views of one lens") {
         const sl_xform glow_xf[1] = {r.place(xid(130), 150.0f)};
         sl_draw_desc glow = draw_of(cube, add, glow_xf, 1);
         glow.cls = SL_DRAW_CLASS_EFFECT;
+        glow.color = {1.0f, 0.5f, 0.0f, 1.0f};
         r.draw_at(0, w, glow);
         const sl_xform spark_xf[1] = {r.place(xid(131), 0.0f, 0.0f, -5.0f)};
         sl_draw_desc spark = draw_of(cube, add, spark_xf, 1);
         spark.cls = SL_DRAW_CLASS_EFFECT;
+        spark.color = glow.color;
         r.draw_at(1, e, spark);
         r.submit();
         REQUIRE_EQ(r.f->given_lights.size(), size_t{2});

@@ -471,10 +471,11 @@ Per-pixel lighting, made normals, added lights and shadows need native shaders. 
 the brightest far light above the camera's level, in place of the game's blob shadows.
 
 What gives light is what the game says gives light: a draw whose material adds its color and lights no channel, such
-as a lamp's halo; a point light a kit records with `sl_frame_scene_light` from the game's data, such as a map's lamp
-(`SL_SCENE_LIGHT_FIXED`) or a charge that lights only its owner (`SL_SCENE_LIGHT_OWNER_ONLY`); and the console's
-positional lights a draw binds. Set `sl_render_desc.world_meter` to the game's units per meter: the default reaches
-are in meters, and a scene light with a radius of 0 needs it.
+as a lamp's halo (an effect's only as far as its glow is colored, so a fire or a spell lights its surroundings and a
+splash, mist or rain does not); a point light a kit records with `sl_frame_scene_light` from the game's data, such as
+a map's lamp (`SL_SCENE_LIGHT_FIXED`) or a charge that lights only its owner (`SL_SCENE_LIGHT_OWNER_ONLY`); and the
+console's positional lights a draw binds. Set `sl_render_desc.world_meter` to the game's units per meter: the
+default reaches are in meters, and a scene light with a radius of 0 needs it.
 
 A character always casts a shadow, and so does a part of the world the game lights. A prelit part of the world, which
 its maker already shaded, doesn't cast map shadows unless a rule file adds `+casts_shadows`; `-receives_shadows` keeps

@@ -7,6 +7,7 @@
 #include "runtime/window.hpp"
 #include "ui/layout.hpp"
 #include "ui/rml_render.hpp"
+#include "ui/rml_system.hpp"
 #include "ui/embedded.hpp"
 #include "ui/ui.hpp"
 
@@ -36,6 +37,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 extern "C" int sl_test_ui_c(void);
@@ -2047,6 +2049,41 @@ struct PortPage {
         return self;
     }
 };
+
+// RmlUi says some messages again on every layout at one size (a box-shadow larger than the window): once is enough.
+TEST_CASE("RmlUi's message said again goes to debug, a new one at its own level") {
+    struct Said {
+        std::vector<std::pair<sl_log_level, std::string>> lines;
+        static void sink(void* user, const sl_log_record* record) {
+            if (std::strcmp(record->module, "ui") == 0)
+                static_cast<Said*>(user)->lines.emplace_back(record->level, record->message);
+        }
+    };
+    Said said;
+    sl_log_sink id{};
+    REQUIRE_EQ(sl_log_add_sink(&Said::sink, &said, &id), SL_OK);
+    sl_log_set_level("ui", SL_LOG_DEBUG);
+    sonar::ui::RmlSystem system;
+    const Rml::String big = "The desired box-shadow texture dimensions (1777, 1464) are larger than the current window "
+                            "region (1777, 1350). Results may be clipped.";
+    for (int i = 0; i < 3; ++i)
+        CHECK(system.LogMessage(Rml::Log::LT_INFO, big));
+    CHECK(system.LogMessage(Rml::Log::LT_INFO, "The desired box-shadow texture dimensions (1335, 790) are larger "
+                                               "than the current window region (1335, 688). Results may be clipped."));
+    CHECK(system.LogMessage(Rml::Log::LT_WARNING, "a warning"));
+    CHECK(system.LogMessage(Rml::Log::LT_WARNING, "a warning"));
+    sl_log_set_level("ui", SL_LOG_DEFAULT);
+    sl_log_remove_sink(id);
+
+    REQUIRE_EQ(said.lines.size(), 6u);
+    const sl_log_level levels[] = {SL_LOG_INFO, SL_LOG_DEBUG, SL_LOG_DEBUG, SL_LOG_INFO, SL_LOG_WARN, SL_LOG_DEBUG};
+    for (size_t i = 0; i < said.lines.size(); ++i) {
+        CHECK_EQ(said.lines[i].first, levels[i]);
+        CHECK(said.lines[i].second.find("RmlUi: ") == 0);
+    }
+    // Each warning still counts, said again or not: a stylesheet that adds one is refused.
+    CHECK_EQ(system.faults(), 2u);
+}
 
 TEST_CASE("the port's calls are refused before sl_ui_init and after sl_ui_shutdown") {
     const auto refused = [] {

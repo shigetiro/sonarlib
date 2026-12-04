@@ -3,6 +3,7 @@
 #include "ui/rml_system.hpp"
 
 #include <platform/platform.hpp>
+#include <sonar/base/hash.hpp>
 #include <sonar/log.h>
 
 #include <cstdio>
@@ -21,6 +22,18 @@ bool RmlSystem::LogMessage(Rml::Log::Type type, const Rml::String& message) {
     }
     if (level == SL_LOG_ERROR || level == SL_LOG_WARN)
         ++faults_;
+    // A message said before, word for word, goes to debug: RmlUi says some on every layout or texture it makes again
+    // (a box-shadow larger than the window, each time the sheet is laid out at one size), and once tells all.
+    const uint64_t key = hash_bytes(message.data(), message.size(), static_cast<uint64_t>(type));
+    bool said = false;
+    for (uint64_t k : said_)
+        said = said || k == key;
+    if (said) {
+        level = SL_LOG_DEBUG;
+    } else {
+        said_[said_next_] = key;
+        said_next_ = (said_next_ + 1) % said_limit;
+    }
     SL_LOG(level, "ui", "RmlUi: %s", message.c_str());
     return true;
 }

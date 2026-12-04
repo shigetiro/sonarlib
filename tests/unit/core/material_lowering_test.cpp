@@ -2006,11 +2006,54 @@ TEST_CASE("an occluded vertex program reads its vertex's word by its vertex inde
     const Lowered c = occlusion_corpus().front();
     LoweredPrograms programs;
     for (bool ShaderVariant::* part : {&ShaderVariant::skinned, &ShaderVariant::particles, &ShaderVariant::points,
-                                       &ShaderVariant::blended, &ShaderVariant::caster, &ShaderVariant::mirrored}) {
+                                       &ShaderVariant::blended, &ShaderVariant::caster}) {
         ShaderVariant v = c.variant;
         v.*part = true;
         CHECK_EQ(lower_programs(c.special, v, &programs, nullptr), SL_ERROR_INVALID_ARGUMENT);
     }
+    // In the mirror, as the sink draws it there (unshadowed, without the added lights, the edges or coverage), the
+    // same word read, and the contacts where its main-view self takes them.
+    size_t mirrored = 0;
+    for (const Lowered& from : occlusion_corpus()) {
+        Lowered m = from;
+        m.variant.mirrored = true;
+        m.variant.motion = m.variant.depth_color = m.variant.edges = false;
+        m.variant.coverage = 0;
+        m.variant.shadows = 0;
+        m.variant.reflects = reflects_none;
+        m.variant.reflect_rough = 0;
+        if (m.variant.lighting == lighting_added) {
+            m.variant.lighting = lighting_pixels;
+        } else if (m.variant.lighting == lighting_vertices_added) {
+            m.variant.lighting = lighting_vertices;
+        }
+        Lowered plain = m;
+        plain.variant.occlusion = false;
+        LoweredPrograms a, b;
+        const int before = sonar::test::case_failures();
+        if (!lower(m, &a) || !lower(plain, &b)) {
+            print_case(m, before);
+            return;
+        }
+        CHECK_EQ(a.vertex.storage_buffers(), occlusion_slot + 1);
+        size_t loads = 0;
+        for (const ir::Instruction& in : a.vertex.instructions()) {
+            loads += in.op == Op::storage_load && in.literals[0] == occlusion_slot ? 1 : 0;
+        }
+        CHECK(loads <= 1);
+        if (loads != 0) {
+            // The contacts' block, which the plain variant in the mirror lacks.
+            const auto rows = [](const ir::Program& p) { return p.uniform_rows().empty() ? 0u : p.uniform_rows()[0]; };
+            CHECK(rows(a.fragment) > rows(b.fragment));
+            ++mirrored;
+        }
+        print_case(m, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+    }
+    std::printf("  %zu occluded in the mirror\n", mirrored);
+    CHECK(mirrored > 0);
 }
 
 TEST_CASE("every float add, sub, mul and div is exact, and no dot or matrix product is written") {
@@ -2310,7 +2353,7 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 2 0 4").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 0 0 0 0 1 4 1").c_str(), &special, &variant));
     // The seventh field is the skinning: 0 rigid, 1 by a joint, 2 by weights, 3 by terms, which never come with made
-    // normals, 4 a rigid mesh's with the baked occlusion, never a caster's; 5 is refused.
+    // normals, 4 a rigid mesh's with the baked occlusion, never a caster's, in the mirror too; 5 is refused.
     const auto skinning = [&](const char* to) {
         std::string row = text;
         size_t at = 8 * record_words;
@@ -2330,6 +2373,9 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK(!parse_native(skinning("5").c_str(), &special, &variant));
     CHECK(parse_native((skinning("1") + " 0 0 1 0").c_str(), &special, &variant));
     CHECK(!parse_native((skinning("4") + " 0 0 1 0").c_str(), &special, &variant));
+    REQUIRE(parse_native((skinning("4") + " 0 0 0 0 0 0 0 1 0").c_str(), &special, &variant));
+    CHECK(variant.occlusion);
+    CHECK(variant.mirrored);
     CHECK(parse_native((skinning("2") + " 0 1").c_str(), &special, &variant));
     CHECK(!parse_native((skinning("3") + " 0 1").c_str(), &special, &variant));
     CHECK(parse_native((skinning("3") + " 1 0").c_str(), &special, &variant));

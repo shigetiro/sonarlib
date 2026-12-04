@@ -4633,9 +4633,9 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     if (variant.reflects == reflects_surface && (variant.motion || variant.depth_color || variant.coverage != 0)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    // The baked occlusion's: a rigid mesh's of triangles, drawn as it is.
-    if (variant.occlusion && (variant.skinned || variant.particles || variant.points || variant.blended ||
-                              variant.caster || variant.mirrored)) {
+    // The baked occlusion's: a rigid mesh's of triangles, drawn as it is, in the main view or the mirror.
+    if (variant.occlusion &&
+        (variant.skinned || variant.particles || variant.points || variant.blended || variant.caster)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     Graph fragment(Stage::fragment);
@@ -4850,11 +4850,11 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     while (*text == ' ' || *text == '\n' || *text == '\r') {
         ++text;
     }
-    // 4 in the skinned field is a rigid mesh's occlusion: never a particle's, a blended one's, one of points, a
-    // caster's or a mirrored one's.
+    // 4 in the skinned field is a rigid mesh's occlusion: never a particle's, a blended one's, one of points or a
+    // caster's.
     if (*text != 0 || fields[0] > 0xFFFFu || fields[2] > 0xFFu || (fields[6] == 3 && extra[1] != 0) ||
         (fields[7] >= 2 && (fields[5] != 0 || fields[6] != 0 || fields[8] != 0)) ||
-        (fields[6] == 4 && (fields[5] != 0 || fields[7] != 0 || fields[8] != 0 || extra[2] != 0 || extra[7] != 0))) {
+        (fields[6] == 4 && (fields[5] != 0 || fields[7] != 0 || fields[8] != 0 || extra[2] != 0))) {
         return false;
     }
     for (uint32_t f = 3; f < 11; ++f) {

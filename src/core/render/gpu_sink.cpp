@@ -417,13 +417,13 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
                                     key.primitive != SL_PRIMITIVE_PARTICLES && key.blend == SL_BLEND_OPAQUE &&
                                     key.depth == 0 && key.writes == 0));
     // Weights blend joints; terms take the place of both, a retained triangle mesh's without made normals. The baked
-    // occlusion is a specialized combiner's rigid triangle mesh's in the main target.
+    // occlusion is a specialized combiner's rigid triangle mesh's in the main target or the mirror.
     extras = extras && key.weights <= key_occlusion && (key.weights != 1 || key.joints_offset != no_joints) &&
              (key.weights != key_terms || (key.joints_offset == no_joints && key.primitive == SL_PRIMITIVE_TRIANGLES &&
                                            key.vertex_blend == 0 && key.normal_format != made_normal)) &&
              (key.weights != key_occlusion ||
-              (specialized && key.combiner != 0 && key.target == 0 && key.joints_offset == no_joints &&
-               key.primitive == SL_PRIMITIVE_TRIANGLES && key.vertex_blend == 0));
+              (specialized && key.combiner != 0 && (key.target == 0 || key.target == mirror_target) &&
+               key.joints_offset == no_joints && key.primitive == SL_PRIMITIVE_TRIANGLES && key.vertex_blend == 0));
     // The coverage is an opaque cutout's, whose depth is tested after its alpha. A reflective surface's blend is
     // opaque's or by its alpha; the surface pass draws its surface opaquely, unlit, writing its own depth alone.
     const uint32_t reflects = (key.shadows & key_reflects) >> key_reflects_shift;
@@ -2136,7 +2136,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // main target takes it (specialized_key()). A reflective surface's first pass has its blend of the mirror in
     // own_reflects while reflections are on (reflects()), added where its pipeline is looked up. A draw of the still
     // world with a baked occlusion has own_occlusion, added where its batch's pipeline is looked up (prepare_view(),
-    // occlusion_parts()); only a rigid triangle mesh's key of the main target takes it.
+    // occlusion_parts()); only a rigid triangle mesh's key of the main target or the mirror takes it.
     uint32_t own_pipeline(const sl_draw_desc& d, const MeshMirror& mesh, const MaterialMirror& material,
                           bool receives = false, uint32_t shadows = 0, bool edges = false) const {
         if (!specialized_ || material.specialization == 0)
@@ -2386,8 +2386,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
             key.normal_format = made_normal;
             key.normal_offset = 0;
         }
-        if ((own & own_occlusion) && key.target == 0 && key.combiner != 0 && key.weights == 0 &&
-            key.joints_offset == no_joints && key.primitive == SL_PRIMITIVE_TRIANGLES && key.vertex_blend == 0)
+        if ((own & own_occlusion) && (key.target == 0 || key.target == mirror_target) && key.combiner != 0 &&
+            key.weights == 0 && key.joints_offset == no_joints && key.primitive == SL_PRIMITIVE_TRIANGLES &&
+            key.vertex_blend == 0)
             key.weights = key_occlusion;
         return key;
     }
@@ -6673,6 +6674,10 @@ void GpuSink::draw_reflection(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
     const Records& r = records_;
     const SkinRefs& refs = skin_refs_[current.slot];
     const bool skins = r.skins_ready && refs.count != 0;
+    // The baked occlusion's words where the main pass reads them, and the contacts' block for those that do, of the
+    // same view: the mirror lights the draws' points in it as the main pass does.
+    const OcclusionSlot& occlusion = occlusion_slots_[current.slot];
+    const bool occluded = occlusion.on && occlusion.data;
     const gpu::BufferBinding table{r.data, r.table};
     const auto same = [](const gpu::BufferBinding& a, const gpu::BufferBinding& b) {
         return a.buffer == b.buffer && a.offset == b.offset;
@@ -6704,6 +6709,13 @@ void GpuSink::draw_reflection(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
         rows[4][2] = rows[4][3] = 0.0f;
         device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, rows, sizeof rows);
         ++uniform_pushes;
+        if (occluded) {
+            ContactBlock block{};
+            contact_uniforms(view.camera.view, contacts_placed_.data(), static_cast<uint32_t>(contacts_placed_.size()),
+                             block.contacts);
+            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &block, sizeof block);
+            ++uniform_pushes;
+        }
         const gpu::Rect& sc = records.area.scissor;
         device_->set_viewport(pass, {half(vp.x), half(vp.y), half(vp.width), half(vp.height), 0.0f, 1.0f});
         const int32_t x0 = sc.x / 2, y0 = sc.y / 2;
@@ -6725,8 +6737,13 @@ void GpuSink::draw_reflection(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
                 ++pipeline_binds;
             }
             if (!storage) {
-                gpu::Buffer* const buffers[3] = {r.data, r.skins, refs.data};
-                device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers, skins ? 3 : 1);
+                // The weights' place and the one after it hold the records where the occlusion's words follow.
+                gpu::Buffer* const buffers[occlusion_slot + 1] = {
+                    r.data, skins ? r.skins : r.data, skins ? refs.data : r.data, r.data, r.data, occlusion.data};
+                device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers,
+                                              occluded ? occlusion_slot + 1
+                                              : skins  ? 3
+                                                       : 1);
                 device_->bind_storage_buffers(pass, gpu::ShaderStage::fragment, 0, &r.data, 1);
                 storage_binds += 2;
                 storage = true;
@@ -7723,7 +7740,7 @@ void GpuSink::classified(const Frame& frame, const Resources& resources) {
     uint32_t last_own = 0;
     bool have_last = false;
     // Before any, keys no caster, mirror, reflects or surface pipeline has.
-    PipelineKey last_caster, last_blocker, last_mirror, last_reflect, last_surface, last_occluded;
+    PipelineKey last_caster, last_blocker, last_mirror, last_mirror_occluded, last_reflect, last_surface, last_occluded;
     uint32_t last_occluded_own = 0;
     for (uint32_t i = 0; i < frame.draw_count; ++i) {
         if (!frame.draw_ok[i])
@@ -7783,10 +7800,17 @@ void GpuSink::classified(const Frame& frame, const Resources& resources) {
             }
         }
         if (mirror) {
-            const PipelineKey key = mirrored_key(passes[0].key, mirror_own(d, mesh, material));
+            const uint32_t mirror_bits = mirror_own(d, mesh, material);
+            const PipelineKey key = mirrored_key(passes[0].key, mirror_bits);
             if (!(key == last_mirror)) {
                 last_mirror = key;
                 claim_specialized(key);
+            }
+            // A receiver of the occlusion reads it in the mirror too.
+            const PipelineKey reads = mirrored_key(passes[0].key, mirror_bits | own_occlusion);
+            if (occluded && mirror_bits && !(reads == last_mirror_occluded)) {
+                last_mirror_occluded = reads;
+                claim_specialized(reads);
             }
         }
         const uint32_t blend = reflective && own ? reflect_blend(frame, i, mesh, material, passes[0].key) : 0u;
@@ -8717,11 +8741,15 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             batch->surface = last_surface;
         }
         if (reflecting && mirrored(frame, order[head], mesh, material)) {
+            // It reads the baked occlusion in the mirror where it does in the main pass, once that pipeline is made;
+            // until then, as it draws without.
             const uint32_t mirror = mirror_own(d, mesh, material);
-            const PipelineKey key = mirrored_key(passes[0].key, mirror);
+            const PipelineKey key = mirrored_key(passes[0].key, mirror | (own & own_occlusion));
             if (!(key == last_mirror_key)) {
                 last_mirror_key = key;
                 last_mirror = find_pipeline(key);
+                if (!last_mirror && (own & own_occlusion))
+                    last_mirror = find_pipeline(mirrored_key(passes[0].key, mirror));
             }
             batch->mirrors = true;
             batch->mirrored = last_mirror;

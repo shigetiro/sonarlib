@@ -155,8 +155,8 @@ struct ShaderVariant {
     // further at each pixel (shadows.hpp, ContactUniforms, after the reflects variant's block in fragment uniform
     // slot 0): lit at each pixel, the openness times what they leave; where the vertices light the channels, they
     // pass each channel's share of the ambient light in the w of locations 13 (the eye position) and 14 (the normal),
-    // and the fragment takes that share of what the contacts take from its colors. Refused skinned, blended, a
-    // particle's, of points, a caster's or a mirrored one's.
+    // and the fragment takes that share of what the contacts take from its colors. A mirrored one's reads the same,
+    // its points those of the main view. Refused skinned, blended, a particle's, of points or a caster's.
     bool occlusion;
 };
 enum Lighting : uint8_t { lighting_vertices, lighting_pixels, lighting_added, lighting_vertices_added };

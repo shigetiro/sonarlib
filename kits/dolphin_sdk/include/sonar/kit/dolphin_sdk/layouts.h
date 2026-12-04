@@ -187,8 +187,8 @@ typedef struct sl_dolphin_sdk_card_stat {
 
 /* ---- devices: VI, PAD, SI, EXI, GBA, AR, AI, DSP ----------------------------------------------------------- */
 
-/** GXRenderModeObj, of which VIConfigure reads vi_tv_mode, fb_width and xfb_height. layout_check.h checks its size
-    and those three fields. */
+/** GXRenderModeObj, of which VIConfigure reads vi_tv_mode, fb_width and xfb_height, and whose SDK values render_mode.h
+    gives. layout_check.h checks its size and every field. */
 typedef struct sl_dolphin_sdk_gx_render_mode_obj {
     uint32_t vi_tv_mode;     /**< VITVMode: the format times 4, plus VI_INTERLACE, VI_NON_INTERLACE or VI_PROGRESSIVE */
     uint16_t fb_width;       /**< the frame buffer's width in pixels */

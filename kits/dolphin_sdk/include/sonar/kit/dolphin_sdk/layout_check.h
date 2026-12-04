@@ -218,12 +218,22 @@ SL_DOLPHIN_SDK_SAME_FIELD(CARDStat, sl_dolphin_sdk_card_stat, offsetData, offset
 #ifndef SL_DOLPHIN_SDK_CHECK_NO_VI
 /** @name GXRenderModeObj */
 /** @{ */
-/** Checks the game's GXRenderModeObj against sl_dolphin_sdk_gx_render_mode_obj: its size and the fields VIConfigure
-    reads: viTVmode, fbWidth and xfbHeight. */
+/** Checks the game's GXRenderModeObj against sl_dolphin_sdk_gx_render_mode_obj: its size and every field, since a
+    seam copies the kit's render modes (render_mode.h) into the game's whole. */
 SL_DOLPHIN_SDK_SAME_SIZE(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj);
 SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, viTVmode, vi_tv_mode);
 SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, fbWidth, fb_width);
+SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, efbHeight, efb_height);
 SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, xfbHeight, xfb_height);
+SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, viXOrigin, vi_x_origin);
+SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, viYOrigin, vi_y_origin);
+SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, viWidth, vi_width);
+SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, viHeight, vi_height);
+SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, xFBmode, xfb_mode);
+SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, field_rendering, field_rendering);
+SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, aa, aa);
+SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, sample_pattern, sample_pattern);
+SL_DOLPHIN_SDK_SAME_FIELD(GXRenderModeObj, sl_dolphin_sdk_gx_render_mode_obj, vfilter, vfilter);
 /** @} */
 #endif
 

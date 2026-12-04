@@ -2251,7 +2251,7 @@ void Renderer::take_display_effects() {
 
 void Renderer::follow_display() {
     const std::lock_guard presenting(present_mutex_);
-    apply_effects(); // the target keeps a cover while the occlusion is on, as at a present
+    apply_effects(); // as at a present, before the target is fitted
     sink_->fit_target();
 }
 

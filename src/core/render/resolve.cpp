@@ -1206,9 +1206,8 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     wait_prepared(cur_slot, present_waits_, present_wait_ns_);
     const Frame& cur = frames_[cur_slot];
     const Frame* prev = prev_slot == none ? nullptr : &frames_[prev_slot];
-    // The effects first, since the target keeps a cover while the occlusion is on; then the target this present draws
-    // into, before anything is drawn into it; and the texture packs asked for, or a followed window's settings ask for,
-    // unless goldens hold them off.
+    // The effects, then the target this present draws into, before anything is drawn into it; and the texture packs
+    // asked for, or a followed window's settings ask for, unless goldens hold them off.
     apply_effects();
     sink_->fit_target();
     bool packs = packs_asked_;

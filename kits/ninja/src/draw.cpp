@@ -249,7 +249,7 @@ void lay_unread_colours(const ListWrites& w, Place place, uint32_t type) {
 uint16_t written_header(const ListWrites& w, const Strip& s, bool follow) {
     uint8_t flags = static_cast<uint8_t>(s.wire >> 8);
     lay(w, s.header, &flags, 1, follow);
-    return static_cast<uint16_t>(flags << 8 | (s.wire & 0xFFu));
+    return static_cast<uint16_t>(static_cast<uint32_t>(flags) << 8 | (s.wire & 0xFFu));
 }
 
 // What a strip or the end reads from the lists' chunks before it, with the desc's writes laid over the compile's: the

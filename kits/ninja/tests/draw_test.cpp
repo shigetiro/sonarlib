@@ -1644,8 +1644,8 @@ TEST_CASE("kit ninja: list writes reach every node that draws the model, and the
 
     // A write of a node with no model is not followed.
     sl_ninja_chunk_desc d = chunk_desc(cx.model, matrices);
-    const sl_ninja_list_write none = list_write(3, 4, {0x11, 0x22});
-    d.list_writes = &none;
+    const sl_ninja_list_write nodeless = list_write(3, 4, {0x11, 0x22});
+    d.list_writes = &nodeless;
     d.list_write_count = 1;
     const Frame f(draw.get(), cx.model, d);
     CHECK_EQ(f.result, SL_OK);

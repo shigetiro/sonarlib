@@ -476,10 +476,12 @@ as a lamp's halo; a point light a kit records with `sl_frame_scene_light` from t
 positional lights a draw binds. Set `sl_render_desc.world_meter` to the game's units per meter: the default reaches
 are in meters, and a scene light with a radius of 0 needs it.
 
-A character always casts a shadow, and so does a part of the world the game lights. A prelit part of the world, which
-its maker already shaded, doesn't cast map shadows unless a rule file adds `+casts_shadows`; `-receives_shadows` keeps
-any draw as the game shaded it. A game that renders its own shadow from a shadow map marks that view
-`SL_VIEW_SHADOW_MAP`, and while shadows are on its draws are hidden so the scene has one set of shadows.
+A character always casts a shadow, and so does a part of the world the game lights or moves. A prelit part of the
+world, which its maker already shaded, doesn't cast map shadows unless a rule file adds `+casts_shadows`, or once the
+game moves it through the world, as a ship that flies or a door that slides, whose shade its maker could not put in the
+world under it; `-receives_shadows` keeps any draw as the game shaded it. A game that renders its own shadow from a
+shadow map marks that view `SL_VIEW_SHADOW_MAP`, and while shadows are on its draws are hidden so the scene has one set
+of shadows.
 
 At `rays` each pixel traces toward the key light and toward each added light that reaches it, so a lamp's light stays
 on its side of a wall. Ray queries are sonarlib's own patch on SDL_GPU, built with `SONAR_SDL3_RAYS`. Without

@@ -1467,7 +1467,7 @@ void Classes::classify(Frame& f, Resources& r) {
             key = hash_combine(key, (*place.value)++);
 
         // The transform's moves.
-        bool moved = false, ever = false, still = false;
+        bool moved = false, ever = false, still = false, held = false;
         bool tracked = false;
         if (xf) {
             const uint64_t motion_key = xf->id ? hash_combine(3, xf->id) : hash_combine(4, key);
@@ -1500,6 +1500,7 @@ void Classes::classify(Frame& f, Resources& r) {
                 moved = m.moved || (m.ever && m.since < moving_frames);
                 ever = m.ever;
                 still = m.still >= sky_ticks;
+                held = m.still != 0 || s.view_cut[v];
             }
         }
 
@@ -1662,9 +1663,12 @@ void Classes::classify(Frame& f, Resources& r) {
                 if (material->combiner.lighting[c].lit || material->combiner.lighting[c + 2].lit)
                     flags |= SL_DRAW_LIT;
         const bool solid = cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER;
-        // A character casts, and of the world what the game lights. A prelit part of the world, whose material lights
-        // no channel, has its shade in its colors: it would cast on the world its maker shaded already.
-        if (solid && !blended && !no_depth_write && (cls == SL_DRAW_CLASS_CHARACTER || (flags & SL_DRAW_LIT)))
+        // A character casts, and of the world what the game lights or moves. A prelit part of the world, whose
+        // material lights no channel, has its shade in its colors: it would cast on the world its maker shaded already.
+        // One the game has moved through the world, a ship that flies or a door that slides, its maker could not shade
+        // into the world under it: not one it holds before the camera, nor at a cut, where what holds is not known.
+        if (solid && !blended && !no_depth_write &&
+            (cls == SL_DRAW_CLASS_CHARACTER || (flags & SL_DRAW_LIT) || (ever && !held)))
             flags |= SL_DRAW_CASTS_SHADOWS;
         // A prelit part of the world stops the added lights all the same: its maker shaded none of them.
         bool occludes = solid && !blended && !no_depth_write;

@@ -323,8 +323,10 @@ typedef enum sl_shadows {
    otherwise. The scene's classes are wanted while shadows are on. A draw that blends nothing and writes depth casts
    (SL_DRAW_CASTS_SHADOWS) when it is a character's, or the world's in a material that lights a channel; a part of the
    world in a material that lights none, a prelit one, whose shade is in its colors already, casts only by a rule file's
-   flag. A draw of the world, a character or water receives (SL_DRAW_RECEIVES_SHADOWS). In a material that lights a
-   channel (SL_DRAW_LIT) it is lit at each pixel even with SL_LIGHTING_PER_PIXEL off, the key light's share of its light
+   flag, or from the first move of its transform through the world on, as a ship that flies or a door that slides,
+   whose maker could not shade the world under it, but not while the camera holds it before itself nor at a cut. A draw
+   of the world, a character or water receives (SL_DRAW_RECEIVES_SHADOWS). In a material that lights a channel
+   (SL_DRAW_LIT) it is lit at each pixel even with SL_LIGHTING_PER_PIXEL off, the key light's share of its light
    darkened where the maps shadow it, its other lights and ambient as they are; under the sky, 0.6 of its ambient light.
    In a material that lights none, its color is darkened where the maps shadow it and its surface faces the key light:
    by sl_effects_tuning.shadow_prelit, or by default by the key light's share of the light of the lit draws it lights,

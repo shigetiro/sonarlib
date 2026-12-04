@@ -888,7 +888,8 @@ TEST_CASE("classes across ticks") {
     const sl_material backdrop = make_material(SL_BLEND_OPAQUE, no_depth_write);
 
     // A transform that moves once: blended, an effect while it moves and for 30 classed frames after, so a tick on
-    // which an animation holds its place does not flip it; neither static after.
+    // which an animation holds its place does not flip it; neither static after. The opaque one casts from its move on,
+    // a part of the world its maker could not shade under it.
     for (uint32_t tick = 0; tick <= 32; ++tick) {
         Recorder r;
         const sl_view w = r.view(world_view(0.0f));
@@ -903,10 +904,10 @@ TEST_CASE("classes across ticks") {
             CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
         } else if (tick <= 30) {
             CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_EFFECT, R::moving, 0);
-            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives);
+            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives);
         } else {
             CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives);
-            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives);
+            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_casts | f_receives);
         }
     }
 
@@ -986,7 +987,8 @@ TEST_CASE("classes across ticks") {
 
     // A sky: no depth write, moving with its camera, its place from it held for 8 ticks in which both moved. A tick
     // the camera stands does not count nor restart the count; a cut restarts it. One that writes depth, or stands
-    // still while the camera walks away, is never sky.
+    // still while the camera walks away, is never sky; the one that writes depth, held before the camera, casts
+    // nothing, at the cut too.
     for (uint32_t tick = 0; tick < 20; ++tick) {
         const float camera = static_cast<float>(tick <= 4 ? 2 * tick : tick == 5 ? 8 : 2 * (tick - 1));
         Recorder r;
@@ -2475,6 +2477,40 @@ TEST_CASE("the game's shadow map and the casting characters") {
     CHECK_EQ(f->shadow_casters.capacity(), size_t{0});
     CHECK_EQ(stats().blob_shadows_hidden, counted);
     classes_want(classes_want_page, false);
+}
+
+TEST_CASE("what the game moves of the world casts") {
+    // Of the world, what its material lights casts, and an opaque part that writes depth once the game has moved it:
+    // its maker could not shade the world under it. Not before its first move, not a blended one, and not one held
+    // before the moving camera.
+    Scene scene("classes_moved_casts");
+    classes_want(classes_want_goldens, true);
+    const sl_mesh box = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_material alpha = make_material(SL_BLEND_ALPHA);
+    for (uint32_t tick = 0; tick <= 4; ++tick) {
+        Recorder r;
+        const float camera = tick >= 3 ? 1.0f * static_cast<float>(tick) : 0.0f;
+        const sl_view w = r.view(world_view(camera));
+        const float x = tick >= 2 ? 2.0f * static_cast<float>(tick) : 0.0f; // still, then flying past the camera
+        const sl_xform ship[1] = {r.place(xid(60), x, 5.0f)};
+        const sl_xform glass[1] = {r.place(xid(61), x, 5.0f)};
+        const sl_xform house[1] = {r.place(xid(62), 3.0f)};
+        const sl_xform held[1] = {r.place(xid(63), camera + 2.0f)};
+        r.draw_at(0, w, draw_of(box, opaque, ship, 1));
+        r.draw_at(1, w, draw_of(box, alpha, glass, 1));
+        r.draw_at(2, w, draw_of(box, opaque, house, 1));
+        r.draw_at(3, w, draw_of(box, opaque, held, 1));
+        r.submit();
+        CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_WORLD, R::world,
+                       tick >= 2 ? f_casts | f_receives : f_receives | f_static);
+        if (tick >= 2)
+            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_EFFECT, R::moving, 0);
+        else
+            CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        CHECK_CLASS_AT(tick, r.f, 2, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        CHECK_CLASS_AT(tick, r.f, 3, SL_DRAW_CLASS_WORLD, R::world, f_receives | (tick <= 2 ? f_static : 0));
+    }
 }
 
 // ---- Hidden classes -------------------------------------------------------------------------------------------

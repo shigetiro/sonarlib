@@ -762,8 +762,8 @@ typedef struct sl_ninja_uv_offset {
     - the clamp and flip bits of the texture chunk that set each strip's texture (its first byte).
     A material chunk's ambient and specular colours change nothing, as the console's draw reads neither. Any other
     byte, such as a chunk's type or size, a texture's index or a strip's indices, the flags of strips of one section
-    that the writes make differ, or a byte of a model no node draws, is not drawn and is counted
-    (sl_ninja_chunk_result.unfollowed_writes).
+    that the writes make differ, a strip's flags that light it where the compile kept no normals (an unlit strip's),
+    or a byte of a model no node draws, is not drawn and is counted (sl_ninja_chunk_result.unfollowed_writes).
     Sections end where strips take their state from other chunks, so that a write never splits one. */
 typedef struct sl_ninja_list_write {
     uint32_t node;       /**< a node whose model the game wrote, in the model's order */

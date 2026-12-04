@@ -1497,10 +1497,13 @@ TEST_CASE("kit ninja: a draw's list writes draw as the compile of lists that hol
         {"the texture's other bits", {list_write(0, 0, {0x3F})}, 0, true},
         {"A's and B's flags", {list_write(2, 0, {0x01}), list_write(3, 0, {0x01})}, 0, true},
         {"C's flags", {list_write(5, 0, {0x01})}, 0, true},
-        // Not followed: A's flags alone, which B in its section keeps; B's alone; a texture's index; a type byte.
+        // Not followed: A's flags alone, which B in its section keeps; B's alone; a texture's index; A's and B's
+        // flags lit; a type byte.
         {"A's flags alone", {list_write(2, 0, {0x01})}, 1, false},
         {"B's flags alone", {list_write(3, 0, {0x01})}, 1, false},
         {"the texture's index", {list_write(0, 2, {0x00, 0x00})}, 2, false},
+        // A's and B's flags lit, which the compile kept no normals to light: drawn with the compile's lighting.
+        {"A's and B's flags lit", {list_write(2, 0, {0x08}), list_write(3, 0, {0x08})}, 2, false},
         {"the material chunk's type", {list_write(1, 1, {0x11})}, 1, false},
     };
     for (const bool host : {false, true}) {

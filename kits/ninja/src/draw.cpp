@@ -358,9 +358,15 @@ void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, const uint3
         const bool begins = s.section >= 0 && m.sections[static_cast<size_t>(s.section)].first_strip == i;
         const Held h = held(lists, s);
         uint16_t header = s.wire;
-        if (lists.count != 0)
-            header = written_header(lists, s, s.section < 0 || lists.headers[s.section] != mixed);
+        bool follow = false;
+        if (lists.count != 0) {
+            header = written_header(lists, s, false);
+            follow = s.section < 0 || lists.headers[s.section] != mixed;
+        }
+        const uint16_t listed = header;
         if (!node_drawn(d.drawn_nodes, s.node)) { // the console runs no list of a node its walk does not draw
+            if (follow)
+                written_header(lists, s, true);
             if (begins) {
                 State& st = states[s.section];
                 st = State{};
@@ -379,6 +385,14 @@ void simulate(const sl_ninja_model& m, const sl_ninja_chunk_desc& d, const uint3
             lit = !has_vc && !(flags & il_flag);
             material_vtx = has_vc;
         }
+        // A write that lights a strip whose section the compile kept no normals for draws with the compile's
+        // lighting: it is not followed.
+        if (follow && lit && s.section >= 0 && ((listed ^ s.wire) >> 8 & il_flag) != 0) {
+            const Section& section = m.sections[static_cast<size_t>(s.section)];
+            follow = (section.bits & strip_cpu) != 0 || needs_normal(section.path, section.bits);
+        }
+        if (follow)
+            written_header(lists, s, true);
         if (s.path == Path::ignored)
             continue;
 

@@ -611,6 +611,24 @@ TEST_CASE("a caster's filter at each level") {
     CHECK_EQ(shadow_penumbra(1.04, true, 0), 0.0);
 }
 
+TEST_CASE("how far a key light throws a caster's shadow") {
+    using sonar::render::shadow_throw;
+    KeyReach reach{};
+    reach.camera[0] = 10.0, reach.camera[1] = 2.0, reach.camera[2] = -5.0;
+    // Risen 45 degrees from the camera: a thing as tall as its diameter, two radii, throws two radii.
+    CHECK_NEAR(shadow_throw(light(1, 1e6f + 10.0f, 1e6f + 2.0f, -5.0f, 255.0f), reach, false), 2.0, 1e-3);
+    // Straight above, none; risen 30 degrees, two radii over the tangent of 30.
+    CHECK_NEAR(shadow_throw(light(1, 10.0f, 1e6f, -5.0f, 255.0f), reach, false), 0.0, 1e-6);
+    CHECK_NEAR(shadow_throw(light(1, 10.0f + static_cast<float>(1e6 * std::sqrt(3.0)), 1e6f + 2.0f, -5.0f, 255.0f),
+                            reach, false),
+               2.0 * std::sqrt(3.0), 1e-3);
+    // Lower than the key light's least rise, as at it; under the sky the filter's share.
+    const double low =
+        2.0 * std::sqrt(1.0 - sonar::render::min_key_rise * sonar::render::min_key_rise) / sonar::render::min_key_rise;
+    CHECK_NEAR(shadow_throw(light(1, 1e6f, 2.0f, -5.0f, 255.0f), reach, false), low, 1e-6);
+    CHECK_EQ(shadow_throw(light(1, 1e6f, 2.0f, -5.0f, 255.0f), reach, true), sonar::render::sky_penumbra);
+}
+
 TEST_CASE("the shadows' shares") {
     // A key light of 200 over a mean ambient of 20: 200 / 220 of a prelit receiver's color, none of a lit one's
     // ambient. A half where no lit draw gives an ambient. A tuning above 0 in its place.

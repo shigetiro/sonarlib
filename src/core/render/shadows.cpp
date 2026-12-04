@@ -187,6 +187,20 @@ bool key_reach(const sl_view_desc& view, KeyReach& out) {
     return true;
 }
 
+double shadow_throw(const KeyCandidate& key, const KeyReach& reach, bool sky) {
+    if (sky)
+        return sky_penumbra;
+    double length = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        const double d = static_cast<double>(key.position[k]) - reach.camera[k];
+        length += d * d;
+    }
+    length = std::sqrt(length);
+    const double rise =
+        std::max(length > 0.0 ? (static_cast<double>(key.position[1]) - reach.camera[1]) / length : 0.0, min_key_rise);
+    return 2.0 * std::sqrt(std::max(1.0 - rise * rise, 0.0)) / rise;
+}
+
 uint32_t KeyLight::choose(const KeyCandidate* lights, uint32_t count, const KeyReach& reach) {
     uint32_t best = UINT32_MAX, kept = UINT32_MAX;
     double best_lum = 0.0, kept_lum = 0.0, level_lum = 0.0;

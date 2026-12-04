@@ -886,6 +886,12 @@ change is listed with what callers have to do.
   refuse only a loop past the data. The voice reads on from such a loop until an end moved after it, or stops at the
   data's end. Callers need no change.
 
+### Removed
+
+- `CONTRIBUTING.md`, for now, while the library is in early development. The presets a change must pass are in
+  [sonarlib's own tests](docs/testing.md#sonarlibs-own-tests); third-party licenses moved from the README to
+  [`third_party/README.md`](third_party/README.md).
+
 ### Fixed
 
 - `sl_port.py update` follows a decompilation that renames units: a unit gone whose source moved to a new unit's, by

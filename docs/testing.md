@@ -533,8 +533,11 @@ tier skips: with its needs missing, the `dolphin` tier fails at configure and th
 | `dolphin` | `unit`, `synthetic`, `dolphin` | A build tree of Dolphin's tag 2609 in `SONAR_DOLPHIN_BUILD`: memory card files checked by Dolphin's own code |
 
 The `asan`, `tsan` and `asan-gpu` presets add sanitizers, and `shared` builds `libsonar` and the examples on it, and
-runs its package and binary interface tests and the saves example. `CONTRIBUTING.md` says which presets a change must
-pass. Tests never open a window on the desktop.
+runs its package and binary interface tests and the saves example. Tests never open a window on the desktop.
+
+Every change passes the `dev` preset, with no warnings, and `cmake --build --preset dev --target check-tests`, which
+fails unless every registered test of an enabled tier ran and passed. A change to rendering or the GPU layer also
+passes `gpu`, a change to threading `tsan`, and a change to the public headers, the exports or the install `shared`.
 
 The oracle plays each FIFO log of the corpus through the GX front end into the GPU sink and compares the frames with
 the pictures Dolphin's software renderer made of the same log, within 8 levels a channel on at most 1% of the pixels.

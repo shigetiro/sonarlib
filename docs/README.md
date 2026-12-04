@@ -1,12 +1,11 @@
 # sonarlib documentation
 
-sonarlib is a native runtime library for source ports of decompiled GameCube games. A port compiles the game's
-decompiled code natively. Where the game drew through the console's GPU, in its middleware and in the game files that
-call GX, the port puts seams that draw with sonarlib's own renderer: the game's models, textures and materials are
-converted once and drawn natively, not translated from the console's commands. The console SDK's other functions, for
-the OS, video, pads, memory card and disc, are defined once by a kit on sonarlib's modules. Through them the game uses
-sonarlib for graphics, windows, audio, input, files, saves, threads and time. These guides explain how to use it. The
-API reference, which Doxygen writes from the public headers, gives each function's full contract.
+> **Early development.** sonarlib is at 0.x and under heavy work. Its API and ABI are not stable and change whenever
+> the work needs them to.
+
+These guides explain how to use sonarlib, a native runtime library for PC ports of decompiled games (GameCube first,
+Switch 1 and Switch 2 next). The repository's `README.md` says what it is and how to try it. The API
+reference, which Doxygen writes from the public headers, gives each function's full contract.
 
 ## Start here
 
@@ -37,8 +36,8 @@ API reference, which Doxygen writes from the public headers, gives each function
 
 ## For contributors
 
-[Architecture](architecture.md) describes how the library is built inside: its modules, threads and data flow. The
-repository's `CONTRIBUTING.md` has the rules for its code and its public API.
+[Architecture](architecture.md) describes how the library is built inside: its modules, threads and data flow.
+[sonarlib's own tests](testing.md#sonarlibs-own-tests) lists its test presets and which ones a change must pass.
 
 ## The API reference
 
@@ -51,5 +50,6 @@ field means the default. Functions return `sl_result`; each function's comment n
 threads that may call it.
 
 The headers under `sonar/dev/` are a development API for tests and tools, outside the version promise;
-[Testing a port](testing.md) describes them. Until 1.0, any minor release may change the API and the ABI. From 1.0
-on, sonarlib follows [semantic versioning](https://semver.org) for both.
+[Testing a port](testing.md) describes them. Until 1.0, any release may change the API and the ABI, and the
+repository's `CHANGELOG.md` lists each change. From 1.0 on, sonarlib follows
+[semantic versioning](https://semver.org) for both.

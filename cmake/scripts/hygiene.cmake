@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Checks the files git tracks: no game data, no oversized files, no local absolute paths, no agent or session
-# notes, and each library header's include guard named after its path (CONTRIBUTING.md). Run as a unit test:
+# notes, and each library header's include guard named after its path below sonar/ (sonar/kit/pad/pad.h has
+# SONAR_KIT_PAD_PAD_H). Run as a unit test:
 # cmake -DGIT=<git> -DSOURCE_DIR=<repo> -P hygiene.cmake
 
 execute_process(COMMAND "${GIT}" -c core.quotePath=false ls-files WORKING_DIRECTORY "${SOURCE_DIR}"

@@ -1,9 +1,8 @@
 # Architecture
 
 This page describes how sonarlib is built inside: its layers and the rules between them, what each module owns, its
-threads, a frame's path from game code to the window, and the build. It is for contributors to sonarlib. The rules for
-code style and the public API are in the repository's `CONTRIBUTING.md`; the other guides describe the library from a
-port's side.
+threads, a frame's path from game code to the window, and the build. It is for contributors to sonarlib; the other
+guides describe the library from a port's side.
 
 ## Layers
 
@@ -217,5 +216,5 @@ the repository's hygiene check, the decompilation unit reader and the embedding 
 
 Every test belongs to a tier, and a build runs the tiers in `SONAR_TEST_TIERS`. A module's unit tests sit in its own
 `tests/` folder; the scenes, the oracle, the Dolphin tests and the package test are in `tests/`. Which preset runs
-which tier, and what each needs, is in [sonarlib's own tests](testing.md#sonarlibs-own-tests); which presets a change
-must pass is in `CONTRIBUTING.md`.
+which tier, what each needs, and which presets a change must pass is in
+[sonarlib's own tests](testing.md#sonarlibs-own-tests).

@@ -15,8 +15,8 @@
 # sonar::legacy stays an interface target, with its compile options over sonar::sonar and CodeWarrior's runtime, a
 # static library in both builds.
 
-# The directories of the public headers. Below each, sonar/ holds them; its base/ and dev/ are not public
-# (CONTRIBUTING.md).
+# The directories of the public headers. Below each, sonar/ holds them; its base/ (base's internal headers) and dev/
+# (for tests and tools, outside the version promise) are not public and not installed.
 set(SONAR_PUBLIC_HEADER_DIRS include src/base/include formats/afs/include formats/card/include formats/disc/include
     formats/gx/include formats/prs/include kits/avetcp/include kits/card/include kits/dolphin_os/include kits/dolphin_sdk/include kits/emu64/include
     kits/jaudio/include kits/jsys/include kits/musyx/include kits/ninja/include kits/pad/include kits/vi/include)

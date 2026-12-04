@@ -1,7 +1,8 @@
 # Getting started
 
 This page takes you from a checkout of sonarlib to a first program that opens a window and draws with it. It is for
-anyone about to write a port: read it first, then [Porting a game](porting.md).
+anyone about to write a port: read it first, then [Porting a game](porting.md). sonarlib is in early development:
+its API still changes between releases, so a port pins the version it builds on.
 
 ## What a port is
 
@@ -12,10 +13,7 @@ its own logic. What it did through the console's hardware, it does through sonar
   middleware the game uses, such as JSystem, and the game files that call GX directly become seam files, which the
   port substitutes with files of its own. Both draw with sonarlib's own renderer, `sonar/render.h`, directly or
   through a kit. sonarlib does not translate, emulate or interpret GX: each GX material compiles into native shaders
-  of its own. The library writes those shaders only as SPIR-V, so a general shader still draws some materials, every
-  material on Direct3D 12 and Metal and a material on Vulkan until its own shaders are made; that shader is an
-  interpreter, against the design, and a temporary fallback planned for removal
-  ([How the GPU sink draws it](rendering.md#how-the-gpu-sink-draws-it)).
+  of its own ([How the GPU sink draws it](rendering.md#how-the-gpu-sink-draws-it)).
 - **The SDK's other libraries.** The Dolphin SDK kit, `sonar::kit_dolphin_sdk`, is the glue that defines the SDK's OS,
   video, pad, memory card, disc and audio functions once, under their own names, on sonarlib's modules; it defines no
   GX function. A port links it and writes none of that glue itself, and the game keeps calling these functions as the
@@ -28,9 +26,24 @@ sonarlib owns the clock, the frame and the window, so every port gets the same p
 window size, and the same enhancements, each with a setting that turns it off. [Why sonarlib](why-sonarlib.md) says
 what the library does for a port, and what it does not.
 
+## Trying it
+
+The `dev` preset builds the library, its tests and the examples, and runs the tests headless:
+
+```sh
+cmake --preset dev
+cmake --build --preset dev
+ctest --preset dev
+./build/dev/examples/first
+```
+
+`first` is the program of [A first program](#a-first-program) below: it opens a window and moves a quad across it
+until you close the window. `build/dev/examples/` also holds `game_thread`, the same quad in game-thread mode, and
+`saves`, files and the save store.
+
 ## Building and installing
 
-sonarlib builds with CMake and its presets. On a 64-bit Linux host with the dependencies installed:
+To install the library for a port's build, on a 64-bit Linux host with the dependencies installed:
 
 ```sh
 cmake --preset release

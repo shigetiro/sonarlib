@@ -151,6 +151,8 @@ The features above rest on rules that the API holds every port and kit to:
 
 ## What is not there yet
 
-There are no kits for Switch games, no support for mods, no snapshots of a running game, no ray tracing and no
-OpenGL backend. sonarlib is tested on 64-bit Linux with SDL_GPU's Vulkan backend; Windows, macOS, 32-bit hosts,
-Direct3D 12 and Metal are targets of the build but are not tested.
+sonarlib is in early development, and its API and ABI still change from release to release. Its kits cover GameCube
+games; kits for Switch 1 and Switch 2 games come next. There is no support for mods, no snapshots of a running game
+and no OpenGL backend yet, and ray tracing is limited to shadows on Vulkan. sonarlib is tested on 64-bit Linux with
+SDL_GPU's Vulkan backend; Windows, macOS, 32-bit hosts, Direct3D 12 and Metal are targets of the build but are not
+tested.

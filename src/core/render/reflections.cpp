@@ -335,8 +335,8 @@ bool same_plane(const ReflectPlane& a, const ReflectPlane& b) {
 }
 
 bool PlaneChooser::choose(const PlacedReflector* placed, size_t count, const double (&camera)[3],
-                          const sl_mat44& clip_from_world, ReflectPlane& out) {
-    planes_.clear();
+                          const sl_mat44& clip_from_world, double seconds, ReflectPlane& out) {
+    pieces_.clear();
     for (size_t i = 0; i < count; ++i) {
         const PlacedReflector& p = placed[i];
         if (!(p.area > 0.0) || !in_view(clip_from_world, p.at, p.radius))
@@ -358,18 +358,54 @@ bool PlaneChooser::choose(const PlacedReflector* placed, size_t count, const dou
         const double distance2 = std::max({dot3(toward, toward), p.area, 1e-12});
         const double seen = std::fabs(dot3(plane.normal, toward)) / std::sqrt(std::max(dot3(toward, toward), 1e-12));
         plane.size = p.area * seen / distance2;
-        bool merged = false;
-        for (ReflectPlane& q : planes_) {
-            if (same_plane(q, plane)) {
-                q.size += plane.size;
-                if (plane.largest > q.largest)
-                    q.largest = plane.largest, q.f0 = plane.f0;
-                merged = true;
-                break;
-            }
-        }
-        if (!merged && !planes_.push_back(plane))
+        plane.area = p.area;
+        if (!pieces_.push_back(plane))
             break;
+    }
+    // Merged in an order of their own, the largest in area first, so a plane begins at its main piece whatever order
+    // the draws came in; each into the first plane it is one with, whose normal and distance become its pieces' sums
+    // by area over their area, so a small piece a step's height off moves it by its share alone.
+    std::sort(pieces_.begin(), pieces_.end(), [](const ReflectPlane& a, const ReflectPlane& b) {
+        if (a.area != b.area)
+            return a.area > b.area;
+        if (a.d != b.d)
+            return a.d < b.d;
+        if (a.size != b.size)
+            return a.size > b.size;
+        return std::lexicographical_compare(a.normal, a.normal + 3, b.normal, b.normal + 3);
+    });
+    planes_.clear();
+    sums_.clear();
+    for (const ReflectPlane& plane : pieces_) {
+        const Sum sum{{plane.normal[0] * plane.area, plane.normal[1] * plane.area, plane.normal[2] * plane.area},
+                      plane.d * plane.area};
+        bool merged = false;
+        for (size_t k = 0; k < planes_.size() && !merged; ++k) {
+            ReflectPlane& q = planes_[k];
+            if (!same_plane(q, plane))
+                continue;
+            Sum& t = sums_[k];
+            for (int j = 0; j < 3; ++j)
+                t.normal[j] += sum.normal[j];
+            t.d += sum.d;
+            q.area += plane.area;
+            const double length = std::sqrt(dot3(t.normal, t.normal));
+            for (int j = 0; j < 3; ++j)
+                q.normal[j] = t.normal[j] / length;
+            q.d = t.d / q.area;
+            q.size += plane.size;
+            if (plane.largest > q.largest)
+                q.largest = plane.largest, q.f0 = plane.f0;
+            merged = true;
+        }
+        if (merged)
+            continue;
+        if (!planes_.push_back(plane))
+            break;
+        if (!sums_.push_back(sum)) {
+            planes_.pop_back();
+            break;
+        }
     }
     // The candidates: the planes the camera is above. The held one, while a candidate, stays until another is the
     // margin times larger.
@@ -383,12 +419,31 @@ bool PlaneChooser::choose(const PlacedReflector* placed, size_t count, const dou
         if (held_ && !held && same_plane(q, last_))
             held = &q;
     }
-    const ReflectPlane* chosen = held && !(best->size > reflect_switch_margin * held->size) ? held : best;
-    held_ = chosen != nullptr;
-    if (!chosen)
+    if (!best) {
+        held_ = false;
         return false;
-    last_ = *chosen;
-    out = *chosen;
+    }
+    // Its weight: the held one's rises by the time's share of the fade, or, overtaken, falls by it; at 0 the larger is
+    // taken with what is left of the time, so a present two fades after the last shows it whole. One taken with none
+    // held rises from 0, the first after reset() is whole.
+    const float step = seconds > 0.0 ? static_cast<float>(std::min(seconds / mirror_fade_seconds, 2.0)) : 0.0f;
+    ReflectPlane chosen;
+    if (held && !(best->size > reflect_switch_margin * held->size)) {
+        chosen = *held;
+        chosen.weight = std::min(1.0f, last_.weight + step);
+    } else if (held && last_.weight - step > 0.0f) {
+        chosen = *held;
+        chosen.weight = last_.weight - step;
+    } else {
+        chosen = *best;
+        chosen.weight = std::min(1.0f, held ? step - last_.weight : fresh_ ? 1.0f : step);
+    }
+    held_ = true;
+    fresh_ = false;
+    last_ = chosen;
+    if (!(chosen.weight > 0.0f))
+        return false;
+    out = chosen;
     return true;
 }
 
@@ -533,6 +588,7 @@ void reflect_uniforms(const ReflectPlane* plane, bool marched, const sl_mat34& v
                 out.plane[k] = static_cast<float>(n[k] / length);
             out.plane[3] = static_cast<float>(d / length);
             out.mirror[3] = plane->f0;
+            out.trace[2] = plane->weight;
         }
     }
     out.mirror[0] = 1.0f / static_cast<float>(width);

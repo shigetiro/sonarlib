@@ -2080,6 +2080,9 @@ class FragmentLowering {
     F3 reflect_eye_{}, reflect_face_{};
     // A reflects variant's color with the mirror's share (ShaderVariant::reflects).
     Value reflected(Value color);
+    // A reflects variant's share of the mirror, 0 to 1: how far it is on the plane of the block's plane row, times
+    // the plane's weight; the march gives the rest.
+    Value on_plane(Value plane);
     // A reflects variant's ripple: a stage's indirect offset, in 128ths of the texels its coordinates span, taken to
     // the target's pixels through the coordinates' differences across the pixel, so that reflected() reads the mirror
     // and the march where the surface's own texture moved to. The last stage's that its lookup offsets is kept.
@@ -2914,6 +2917,31 @@ void FragmentLowering::ripple(Value offset, Value uv, Value size) {
     has_ripple_ = true;
 }
 
+Value FragmentLowering::on_plane(Value plane) {
+    const auto dot3 = [this](const F3& a, const F3& b) {
+        return g_.add(g_.add(g_.mul(a[0], b[0]), g_.mul(a[1], b[1])), g_.mul(a[2], b[2]));
+    };
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    // smoothstep(lo, hi, x): t² (3 - 2t) of t = (x - lo) / (hi - lo) clamped, 0 to 1 and both exact at its ends.
+    const auto smooth = [&](Value x, float lo, float hi) {
+        const Value t = g_.clamp(g_.mul(g_.sub(x, g_.cf(lo)), g_.cf(1.0f / (hi - lo))), zero, one);
+        return g_.mul(g_.mul(t, t), g_.sub(g_.cf(3.0f), g_.mul(t, g_.cf(2.0f))));
+    };
+    const F3& eye = reflect_eye_;
+    const F3 plane_normal{g_.extract(plane, 0), g_.extract(plane, 1), g_.extract(plane, 2)};
+    const Value distance = g_.sqrt(dot3(eye, eye));
+    // On the plane wholly within 1 % of its eye distance, facing as it does at a cosine of 0.9 or more, so a wall where
+    // it meets the floor reads the screen as the rest of it does; not at all past 2 % or under 0.85, a smoothstep
+    // between, so that no fragment turns from the mirror to the march at a hair's move of the camera. A block with no
+    // plane has one no point is on.
+    const Value off = g_.div(g_.abs(g_.add(dot3(plane_normal, eye), g_.extract(plane, 3))),
+                             g_.max(g_.mul(distance, g_.cf(0.01f)), g_.cf(1e-6f)));
+    const Value near = g_.sub(one, smooth(off, 1.0f, 2.0f));
+    const Value facing = smooth(dot3(plane_normal, reflect_face_), 0.85f, 0.9f);
+    const Value weight = g_.extract(g_.cast(g_.uniform_load(0, g_.cu(reflect_trace_row)), f32), 2);
+    return g_.mul(g_.mul(near, facing), weight);
+}
+
 Value FragmentLowering::reflected(Value color) {
     const auto row = [this](uint32_t r) { return g_.cast(g_.uniform_load(0, g_.cu(r)), f32); };
     const auto dot3 = [this](const F3& a, const F3& b) {
@@ -2926,19 +2954,21 @@ Value FragmentLowering::reflected(Value color) {
     const Value np = dot3(plane_normal, eye);
     const Value distance = g_.sqrt(dot3(eye, eye));
     const Value inverse_distance = g_.div(one, g_.max(distance, g_.cf(1e-6f)));
-    // On the plane: within 1 % of its eye distance, and facing as it does, at a cosine of 0.9 or more, so a wall where
-    // it meets the floor reads the screen as the rest of it does. A block with no plane has one no point is on.
-    const Value on = g_.land(g_.le(g_.abs(g_.add(np, g_.extract(plane, 3))), g_.mul(distance, g_.cf(0.01f))),
-                             g_.ge(dot3(plane_normal, reflect_face_), g_.cf(0.9f)));
+    // The mirror's share, a, and the march's, 1 - a, of what is read and of the terms it is weighed by: each the one
+    // alone where a is 1 or 0, bit for bit.
+    const Value on = on_plane(plane), off = g_.sub(one, on);
+    const auto mix = [&](Value mirror_term, Value march_term) {
+        return g_.add(g_.mul(on, mirror_term), g_.mul(off, march_term));
+    };
     // Karis's analytic environment BRDF at the surface's roughness (ShaderVariant::reflect_rough), of f0 at the angle
     // to the normal: the plane's on it, the draw's own off it (DrawClass::f0, water's or a dielectric's). Its terms at
     // roughness r are r (-1, -0.0275, -0.572, 0.022) + (1, 0.0425, 1.04, -0.04), folded here; at 0, the sharp
     // surface's, as they always were.
     const uint8_t rough_step = variant_.reflect_rough < reflect_rough_steps ? variant_.reflect_rough : uint8_t{0};
     const float roughness = reflect_roughness[rough_step];
-    const Value facing = g_.sel(on, g_.neg(np), g_.neg(dot3(reflect_face_, eye)));
+    const Value facing = mix(g_.neg(np), g_.neg(dot3(reflect_face_, eye)));
     const Value nv = g_.clamp(g_.mul(facing, inverse_distance), zero, one);
-    const Value f0 = g_.sel(on, g_.extract(mirror, 3), fword(reflect_f0_word));
+    const Value f0 = mix(g_.extract(mirror, 3), fword(reflect_f0_word));
     Value scale, bias;
     if (rough_step == 0) {
         const Value a004 = g_.add(g_.min(one, g_.exp2(g_.mul(nv, g_.cf(-9.28f)))), g_.cf(0.0425f));
@@ -2986,11 +3016,15 @@ Value FragmentLowering::reflected(Value color) {
     const Value screen_share = g_.mul(g_.extract(row(reflect_trace_row), 0), seen_share);
     const Value unshare = g_.div(one, g_.max(seen_share, g_.cf(1e-6f)));
 
-    const Value share =
-        g_.clamp(g_.mul(g_.mul(fresnel, g_.extract(mirror, 2)), g_.sel(on, one, screen_share)), zero, one);
+    // What is reflected covers the mirror's share and what the march met of the rest; of it, the mirror's part.
+    const Value cover = mix(one, screen_share);
+    const Value mirror_part = g_.div(on, g_.max(cover, g_.cf(1e-6f)));
+    const Value march_part = g_.sub(one, mirror_part);
+    const Value share = g_.clamp(g_.mul(g_.mul(fresnel, g_.extract(mirror, 2)), cover), zero, one);
     std::array<Value, 3> m{};
     for (uint32_t k = 0; k < 3; ++k) {
-        m[k] = g_.sel(on, g_.extract(mirrored, k), g_.mul(g_.extract(marched, k), unshare));
+        m[k] = g_.add(g_.mul(mirror_part, g_.extract(mirrored, k)),
+                      g_.mul(march_part, g_.mul(g_.extract(marched, k), unshare)));
     }
     const Value keep = g_.sub(one, share);
     std::array<Value, 4> out{};
@@ -3020,17 +3054,10 @@ Value FragmentLowering::reflected(Value color) {
 }
 
 void FragmentLowering::surface() {
-    const auto dot3 = [this](const F3& a, const F3& b) {
-        return g_.add(g_.add(g_.mul(a[0], b[0]), g_.mul(a[1], b[1])), g_.mul(a[2], b[2]));
-    };
     const F3& eye = reflect_eye_;
     const Value plane = g_.cast(g_.uniform_load(0, g_.cu(reflect_plane_row)), f32);
-    const F3 plane_normal{g_.extract(plane, 0), g_.extract(plane, 1), g_.extract(plane, 2)};
-    const Value distance = g_.sqrt(dot3(eye, eye));
-    // On the plane as reflected() takes it, where the mirror is read and nothing is marched.
-    const Value on =
-        g_.land(g_.le(g_.abs(g_.add(dot3(plane_normal, eye), g_.extract(plane, 3))), g_.mul(distance, g_.cf(0.01f))),
-                g_.ge(dot3(plane_normal, reflect_face_), g_.cf(0.9f)));
+    // Wholly on the plane as reflected() takes it, where the mirror alone is read and nothing is marched.
+    const Value on = g_.ge(on_plane(plane), g_.cf(1.0f));
     g_.color_out(g_.construct({eye[0], eye[1], eye[2], g_.sel(on, g_.cf(0.0f), g_.cf(1.0f))}), 0);
     const uint8_t rough_step = variant_.reflect_rough < reflect_rough_steps ? variant_.reflect_rough : uint8_t{0};
     g_.color_out(

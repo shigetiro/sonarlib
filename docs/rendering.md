@@ -1150,9 +1150,16 @@ There are two modes:
   shows the walls round it. A plane's size is the share of the view its pieces take. A reflective draw's flat triangles
   are gathered into pieces, as the glows' are, once a mesh; a piece in the camera's view counts its area over its
   distance squared (at least its area), times the cosine of the angle it is seen at. So the floor below the camera
-  outweighs a long ledge round the room at the camera's height, seen edge on, and a floor out of view counts nothing. A
-  reflective pixel on that plane, within 1 % of its distance from the eye and facing as the plane does, reads the
-  mirror, so a wall reads the screen down to where it meets the floor. Every other reflective draw, the walls among
+  outweighs a long ledge round the room at the camera's height, seen edge on, and a floor out of view counts nothing.
+  Pieces a little apart in height, a floor's tiles or its steps, are one plane at their mean height by area, whatever
+  order the game draws them in. The plane fades over a quarter of a second of the game's time: one overtaken fades out,
+  its floor turning to the screen's reflection, before the larger fades in, and one chosen after none in view fades in,
+  so the mirror never jumps from one floor to another as the camera moves; the first after reflections turn on is
+  whole, and a plane the camera goes under or that leaves the view goes at once, as it is not seen. A reflective pixel
+  on that plane, within 1 % of its distance from the eye and facing as the plane does, at a cosine of 0.9 or more,
+  reads the mirror, so a wall reads the screen down to where it meets the floor; between 1 and 2 %, or a cosine of 0.9
+  and 0.85, it blends from the mirror to the screen's reflection, so that no pixel turns from one to the other at a
+  hair's move of the camera. Every other reflective draw, the walls among
   them, reads the screen, as below, so planar runs the screen's march too: the floor in the mirror, everything else in
   the march.
 - **Screen.** Every reflective draw reads the screen. At the effect point, the GPU sink keeps the scene's color and

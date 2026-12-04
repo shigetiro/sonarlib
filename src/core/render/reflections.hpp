@@ -43,8 +43,10 @@ struct ReflectPlane {
     double d = 0.0;
     double size = 0.0;    // its share of the view, a solid angle summed over its pieces in view: each one's area
                           // times the cosine of the angle the camera sees it at, over its distance squared
+    double area = 0.0;    // its pieces' summed area, by which their normals and distances are averaged
     double largest = 0.0; // its draws' largest side
-    float f0 = 0.0f;      // the Fresnel reflectance of its draw of the largest side, the first of equals
+    float f0 = 0.0f;      // the Fresnel reflectance of its draw of the largest side, the first of equals merged
+    float weight = 1.0f;  // the share of the mirror it gives, 0 to 1, as it fades in and out (PlaneChooser)
 };
 
 // Whether two planes are one: their normals within a hundredth of a radian, their distances from the origin within
@@ -52,23 +54,40 @@ struct ReflectPlane {
 bool same_plane(const ReflectPlane& a, const ReflectPlane& b);
 
 // The plane chosen at each present: of the planes the reflectors' pieces in the camera's view lie in, merged by
-// same_plane, the largest the camera is above, held until another is reflect_switch_margin times larger. A piece is
-// in view while the sphere of its radius about its center is inside the view's four sides and in front of the
-// camera. A level plane's normal is turned up, any other's toward the camera. One per sink, the main thread's.
+// same_plane from the largest in area down into planes whose normals and distances are their pieces' means by area,
+// whatever order the draws came in, the largest the camera is above, held until another is reflect_switch_margin
+// times larger. A piece is in view while the sphere of its radius about its center is inside the view's four sides and
+// in front of the camera. A level plane's normal is turned up, any other's toward the camera. One per sink, the main
+// thread's.
+//
+// A plane fades over mirror_fade_seconds of the game's time: one taken rises from 0 to a weight of 1, and one
+// overtaken falls to 0 before the larger is taken, so the floor it mirrored turns to the screen's reflection and the
+// other from it rather than at a step of the camera. One no longer a candidate, which the camera went under or the
+// view left, is dropped at once. The first plane after reset() is taken at 1, as a mode switch shows it.
 constexpr double reflect_switch_margin = 1.5;
+constexpr double mirror_fade_seconds = 0.25;
 
 class PlaneChooser {
   public:
-    // The plane chosen from the camera's place in the world and the view's clip from the world, or false for a
-    // present with none in view, which drops the plane held.
+    // The plane chosen from the camera's place in the world and the view's clip from the world, seconds of the game's
+    // time after the last choice, or false for a present with none in view, which drops the plane held, or with one at
+    // a weight of 0.
     bool choose(const PlacedReflector* placed, size_t count, const double (&camera)[3], const sl_mat44& clip_from_world,
-                ReflectPlane& out);
-    void reset() { held_ = false; }
+                double seconds, ReflectPlane& out);
+    void reset() { held_ = false, fresh_ = true; }
 
   private:
+    // A plane's pieces' normals and distances, each times its area, summed.
+    struct Sum {
+        double normal[3];
+        double d;
+    };
+    Vector<ReflectPlane> pieces_; // the present's pieces in view, each a plane of its own
     Vector<ReflectPlane> planes_;
+    Vector<Sum> sums_; // planes_'s
     ReflectPlane last_;
     bool held_ = false;
+    bool fresh_ = true; // no plane taken since reset()
 };
 
 // The mirror's matrix for a view: M = Z · C · R · C⁻¹, where C is the view's clip from the world as its draws' records

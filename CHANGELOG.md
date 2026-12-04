@@ -940,6 +940,13 @@ change is listed with what callers have to do.
   down, the world the game lights, rocks and roofs enclosing the scene, cast with the characters. Under the sky's
   stand-in only characters cast now, so a character keeps its soft shadow on the ground; under a key light nothing
   changes, and with shadows off nothing is drawn ([Rendering](docs/rendering.md)).
+- Planar reflections popped as the camera moved: the mirrored plane switched from one floor to another at once as one
+  grew past the other, turning a whole floor from the mirror to the screen's reflection and the other back in one
+  present; a plane's height was its first piece's, so a floor whose tiles lie a little apart in height moved with the
+  order the game drew them in; and a pixel took the mirror or the screen by a hard edge in its distance from the plane.
+  The plane now fades over a quarter of a second of the game's time, out before the next one fades in, it is its
+  pieces' mean by area in any order, and a pixel blends from the mirror to the screen over a narrow band off the plane
+  ([Rendering](docs/rendering.md)).
 - Huge wedges and boxes of shadow fell over floors and walls of caves, mines and ruins: a lit model the game parks inside the
   prelit world, a door shut into a wall or a gate's leaf in its frame, cast its shadow through the wall onto the floor
   beside it, where the console shows only the wall's baked light. The prelit world, which casts no shadow, now stops

@@ -56,6 +56,7 @@
 #include <numeric>
 #include <shared_mutex>
 #include <type_traits>
+#include <utility>
 
 namespace sonar::render {
 namespace {
@@ -3768,6 +3769,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         Vector<PlacedReflector> placed;            // the present's reflectors
         PlaneChooser chooser;
         ReflectPlane plane;
+        // The game's time the last present showed, its ticks' at its alpha (UINT64_MAX before one with a time), and
+        // the seconds since then the chooser has yet to fade by (PlaneChooser::choose).
+        uint64_t shown_ns = UINT64_MAX;
+        double seconds = 0.0;
         // The present's first view of the world's eye from the world: the views with it reflect, by the mirror and
         // the kept scene, and its planes are chosen from; a view of another world, a map's or a portrait's, does not.
         sl_mat34 eye{};
@@ -6611,9 +6616,11 @@ void GpuSink::draw_reflection(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
                 mirror_.placed[seen++] = p;
         (void)mirror_.placed.resize(seen);
     }
+    // The fade's time is a present's alone: a frame drawn and not shown moves no plane's weight.
+    const double seconds = presented ? std::exchange(mirror_.seconds, 0.0) : 0.0;
     if (fv == UINT32_MAX || !key_reach(frame.views[fv], reach) ||
         !mirror_.chooser.choose(mirror_.placed.data(), mirror_.placed.size(), reach.camera,
-                                world_clip(frame.views[fv], map), mirror_.plane)) {
+                                world_clip(frame.views[fv], map), seconds, mirror_.plane)) {
         if (presented)
             reflect_planeless_.fetch_add(1, std::memory_order_relaxed);
         return;
@@ -9361,6 +9368,22 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         merge_lights(added_.placed);
     if (reflections_ && !place_reflectors(frame, current, previous, pairing, mirror_.placed))
         mirror_.placed.clear();
+    // The game's time this present shows, for the mirror's fade: its pair's ticks' at its alpha, and a 60th of a second
+    // a present where no runtime ticked. A time that goes back, a runtime begun again, adds none.
+    if (reflections_ == SL_REFLECTIONS_PLANAR) {
+        uint64_t shown = current.sim_ns;
+        if (shown != UINT64_MAX && previous && previous->sim_ns != UINT64_MAX && previous->sim_ns < shown &&
+            frame.alpha < 1.0f)
+            shown = previous->sim_ns +
+                    static_cast<uint64_t>(static_cast<double>(shown - previous->sim_ns) * std::max(0.0f, frame.alpha));
+        const double seconds = shown == UINT64_MAX ? 1.0 / 60.0
+                               : mirror_.shown_ns != UINT64_MAX && shown > mirror_.shown_ns
+                                   ? static_cast<double>(shown - mirror_.shown_ns) * 1e-9
+                                   : 0.0;
+        mirror_.seconds = std::min(mirror_.seconds + seconds, 2.0 * mirror_fade_seconds);
+        if (shown != UINT64_MAX)
+            mirror_.shown_ns = shown;
+    }
     // The draws rays see, for the build in the command buffer that draws it.
     take_rays();
     rays_placed_ =

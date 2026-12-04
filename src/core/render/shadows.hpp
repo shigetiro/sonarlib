@@ -259,8 +259,9 @@ struct ReflectUniforms {
     float mirror[4];
     // 1 where the march through the scene kept (reflections.hpp, MarchUniforms) drew its result for this view's
     // surfaces, which a reflective fragment off the plane reads; 0 where it did not, which reflects nothing there.
-    // Then the march result's levels, 0, and the mirror's levels: a rough surface reads each blurred by its roughness
-    // squared times its levels (pso-rewritten's planarSample), 0 where it has its first alone.
+    // Then the march result's levels, the plane's weight (ReflectPlane::weight, 0 with none), the share of the mirror
+    // a fragment on it takes where the march gives the rest, and the mirror's levels: a rough surface reads each
+    // blurred by its roughness squared times its levels (pso-rewritten's planarSample), 0 where it has its first alone.
     float trace[4];
 };
 static_assert(sizeof(ReflectUniforms) == 6 * 16);

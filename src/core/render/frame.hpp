@@ -304,7 +304,12 @@ struct sl_frame {
     sonar::Vector<sl_combiner_params> combiner_params;
     // Per draw: the label current when it was recorded (sl_frame_label), for captures alone.
     sonar::Vector<uint64_t> labels;
-    uint64_t label = 0;                                        // the current label; 0 at begin
+    uint64_t label = 0; // the current label; 0 at begin
+    // Per draw: 1 where it was recorded unseen (sl_frame_unseen), which the view's own pass leaves out; any_unseen,
+    // whether any draw of the frame was.
+    sonar::Vector<uint8_t> unseen;
+    uint8_t unseen_mark = 0; // the current mark; 0 at begin
+    bool any_unseen = false;
     sonar::Vector<sonar::render::DrawInstance> draw_instances; // per draw
     sonar::Vector<sl_xform> refs;
     sonar::Vector<sl_texture_binding> texture_refs;
@@ -361,8 +366,9 @@ struct sl_frame {
     // The order sinks draw in: draw indices, each view's in turn. view_first[v] is view v's first, and
     // view_first[view_count] one past the last. Each run of order-independent draws is grouped by material and
     // textures, and within a group draws that differ only in their transforms and anchor are next to each other, as a
-    // batch, its draws all the HUD's (SL_DRAW_CLASS_HUD) or none while the frame is classed; batch[k] is the length of
-    // the batch at position k, 1 for any other draw, and is set only at a batch's first position.
+    // batch, its draws all the HUD's (SL_DRAW_CLASS_HUD) or none while the frame is classed, and all unseen or none
+    // (sl_frame_unseen), a state's seen draws first; batch[k] is the length of the batch at position k, 1 for any
+    // other draw, and is set only at a batch's first position.
     sonar::Vector<uint32_t> order;
     sonar::Vector<uint32_t> batch;
     sonar::Vector<uint32_t> view_first;

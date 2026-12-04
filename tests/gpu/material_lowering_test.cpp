@@ -2138,6 +2138,9 @@ struct ShadowScene {
     // The cut-out quad's alpha test after GX's early depth: the color's depth is written before the test, and the
     // light's must not be, or the quad casts whole.
     bool early = false;
+    // The caster unseen (sl_frame_unseen), as a culling hook keeps a thing outside the view for its shadow alone: it
+    // casts, and the view shows what is behind it.
+    bool unseen = false;
 };
 enum : uint8_t { slab_none, slab_under, slab_over };
 
@@ -2583,7 +2586,9 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
             }
             if (s.world)
                 cdraw.cls = SL_DRAW_CLASS_WORLD;
+            sl_frame_unseen(frame, s.unseen ? 1 : 0);
             REQUIRE_EQ(sl_frame_draw(frame, view, &cdraw), SL_OK);
+            sl_frame_unseen(frame, 0);
             if (s.slab != slab_none) {
                 sl_draw_desc sdraw{};
                 sdraw.mesh = slab;
@@ -3191,6 +3196,48 @@ TEST_CASE("material lowering: a draw lit by a far light of its own takes the key
         CHECK_EQ(r.deep_cascades, 1u << cases[i].cascade);
         CHECK(r.brightest_deep <= 20);
     }
+}
+
+TEST_CASE("material lowering: an unseen caster casts its shadow and the view shows what is behind it") {
+    // The box over the lit floor, the key light slanted over +x, at medium in its second cascade: seen and unseen, each
+    // with shadows and without. Unseen, the box is not drawn: without shadows the frame is the floor alone; with them,
+    // the floor keeps the seen box's shadow wherever the seen box hides nothing, and where it hid the floor, the floor
+    // shows, in its shadow or not, never brighter than the floor alone.
+    ShadowScene seen{SL_SHADOWS_MEDIUM, cascade_w(SL_SHADOWS_MEDIUM, 1), true, false, true, false, false, 0.0f,
+                     slab_none};
+    ShadowScene unseen = seen;
+    unseen.unseen = true;
+    ShadowScene seen_off = seen, unseen_off = unseen;
+    seen_off.level = unseen_off.level = SL_SHADOWS_OFF;
+    const ShadowFrames frames = draw_shadows({seen, unseen, seen_off, unseen_off});
+    REQUIRE_EQ(frames.pixels.size(), size_t{4});
+    const std::vector<uint8_t>&a = frames.pixels[0], &b = frames.pixels[1], &c = frames.pixels[2],
+          &d = frames.pixels[3];
+    uint32_t box = 0, shadow = 0, revealed = 0, off = 0;
+    for (size_t p = 0; p < a.size(); p += 4) {
+        // Where the seen box differs from the floor alone without shadows, the box is drawn.
+        const bool on_box = std::memcmp(&c[p], &d[p], 4) != 0;
+        bool ok = true;
+        if (on_box) {
+            ++box;
+            for (size_t k = 0; k < 3; ++k)
+                ok = ok && b[p + k] <= d[p + k];
+            revealed += std::memcmp(&b[p], &d[p], 4) != 0 ? 1u : 0u;
+        } else {
+            ok = std::memcmp(&b[p], &a[p], 4) == 0;
+            shadow += std::memcmp(&a[p], &c[p], 4) != 0 ? 1u : 0u;
+        }
+        if (!ok && off++ < 4)
+            std::printf("  pixel %zu%s: unseen %u %u %u %u; seen %u %u %u %u; floor %u %u %u %u\n", p / 4,
+                        on_box ? " on the box" : "", b[p], b[p + 1], b[p + 2], b[p + 3], a[p], a[p + 1], a[p + 2],
+                        a[p + 3], d[p], d[p + 1], d[p + 2], d[p + 3]);
+    }
+    std::printf("  %u pixels of the box, %u of its shadow beside it, %u in its shadow where it stood, %u off\n", box,
+                shadow, revealed, off);
+    CHECK(box >= 64);
+    CHECK(shadow >= 8);
+    CHECK_EQ(off, 0u);
+    CHECK(frames.stats.shadow_casters > 0);
 }
 
 TEST_CASE("material lowering: the key light stays across a frame drawn only up to a copy before its world") {

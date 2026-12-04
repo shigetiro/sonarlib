@@ -7805,6 +7805,36 @@ TEST_CASE("nothing outside the view lights it or shades it with nothing drawing 
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
 }
 
+TEST_CASE("a frame's hash covers its unseen draws, and one without any keeps its hash") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material material = make_material();
+    // unseen: -1 no call, else the mark the frame's second draw takes; the third is seen.
+    auto record = [&](int unseen) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = view_desc();
+        const sl_view view = sl_frame_view(f, &vd);
+        const sl_draw_desc d = draw_desc(mesh, material, nullptr, 0);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        if (unseen >= 0)
+            sl_frame_unseen(f, unseen);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        sl_frame_unseen(f, 0);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+        return sl_render_frame_hash();
+    };
+    const uint64_t without = record(-1);
+    CHECK_EQ(record(0), without);
+    const uint64_t marked = record(1);
+    CHECK(marked != without);
+    CHECK_EQ(record(7), marked);
+    CHECK_EQ(record(-1), without);
+    CHECK_EQ(stats().problems, 0u);
+}
+
 TEST_CASE("the null sink has no features, and gates no video setting") {
     CHECK_EQ(sl_render_get_features(), 0u); // stopped
     Library lib;

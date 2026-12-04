@@ -103,9 +103,9 @@ struct PrepareMemo {
         Vector<T> in, out;
         uint32_t count = 0;
     };
-    // A place in the draws' order before its runs are sorted: its draw and whether it is order-independent, and in
-    // a run of more than one, the draw's material and textures' hash and the top half of its state's, which the
-    // sorts take.
+    // A place in the draws' order before its runs are sorted: its draw, whether it is order-independent (bit 0) and
+    // unseen (bit 1, sl_frame_unseen), and in a run of more than one, the draw's material and textures' hash and the
+    // top half of its state's, which the sorts take.
     struct Place {
         uint32_t draw;
         uint32_t independent;
@@ -213,6 +213,7 @@ class Renderer {
     sl_result forget(uint64_t owner);
     sl_result submit(Frame* frame);
     void label(Frame* frame, uint64_t label);
+    void unseen(Frame* frame, bool unseen);
     sl_capture* capture_take();
 
     // ---- Main thread ----

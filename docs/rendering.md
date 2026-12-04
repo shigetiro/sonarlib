@@ -414,6 +414,13 @@ as its diameter. The hook draws for drawing only what lies within that of the vi
 a shadow falls outside the view, so what is dropped there changes nothing shown. With shadows and added lights off it
 is 0, and the game's cull stands. It changes only at `sl_frame_begin`.
 
+What the hook keeps only for its light or shadow, it records between `sl_frame_unseen(frame, 1)` and
+`sl_frame_unseen(frame, 0)`. Its draws are unseen: the main pass, the mirror, the surface pass and captures leave them
+out, so the view draws nothing more for them. They still cast into the shadow maps and block the sky's, give their
+lights, bind the console's lights to the frame's, place the occlusion around characters and the ray scene, and, with
+shadows off, an unseen draw costs the GPU nothing. Unseen draws batch apart from seen ones, a state's seen draws
+first, and do not choose the mirror's plane or the key light's share.
+
 ## Distance and detail
 
 A game hides what lies past a distance by its own code. `sonar.video.draw_distance` changes that for drawing only:

@@ -1220,6 +1220,62 @@ TEST_CASE("draws carry the label current when they were recorded, and each frame
     CHECK_EQ(second->draws[0].label, 0u);
 }
 
+TEST_CASE("unseen draws are left out of captures, instances take the mark, and each frame starts seen") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_material material = plain_material();
+    const sl_mesh mesh = position_mesh(triangle, 3);
+    sl_model_section sections[2] = {};
+    sections[0].material = material;
+    sections[1].material = material;
+    sl_model_desc model_desc{};
+    model_desc.meshes = &mesh;
+    model_desc.mesh_count = 1;
+    model_desc.sections = sections;
+    model_desc.section_count = 2;
+    model_desc.joint_count = 1;
+    const sl_model model = sl_model_create(&model_desc);
+    REQUIRE(model.id != 0);
+
+    sl_render_stats before;
+    sl_render_get_stats(&before);
+    const Capture first(capture_frame([&](sl_frame* f, sl_view view, sl_xform xf) {
+        const sl_draw_desc d = draw_desc(mesh, material, &xf);
+        sl_frame_label(f, 1);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        sl_frame_unseen(f, 1);
+        sl_frame_label(f, 2);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        sl_instance_desc id{};
+        id.model = model;
+        id.joints = &xf;
+        id.joint_count = 1;
+        CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK);
+        sl_frame_unseen(f, 0);
+        sl_frame_label(f, 3);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        sl_frame_unseen(f, 1); // nothing recorded after it
+        // Ignored, and counted as a refused call.
+        sl_frame_unseen(nullptr, 1);
+    }));
+    sl_render_stats after;
+    sl_render_get_stats(&after);
+    CHECK_EQ(after.problems, before.problems + 1);
+    REQUIRE(first.get());
+    REQUIRE_EQ(first->draw_count, 2u);
+    CHECK_EQ(first->skipped, 3u);
+    CHECK_EQ(first->draws[0].label, 1u);
+    CHECK_EQ(first->draws[1].label, 3u);
+
+    const Capture second(capture_frame([&](sl_frame* f, sl_view view, sl_xform xf) {
+        const sl_draw_desc d = draw_desc(mesh, material, &xf);
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+    }));
+    REQUIRE(second.get());
+    CHECK_EQ(second->draw_count, 1u);
+    CHECK_EQ(second->skipped, 0u);
+}
+
 TEST_CASE("captures are built only with the flag, taken once, and change no frame's hash") {
     // One frame, labelled, whose hash is the same with captures and without.
     const auto record = [] {

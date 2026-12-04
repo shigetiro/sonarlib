@@ -954,6 +954,15 @@ SL_API sl_result sl_frame_submit(sl_frame* frame);
     a NULL frame or one not being recorded, counted as a problem. Game thread. */
 SL_API void sl_frame_label(sl_frame* frame, uint64_t label);
 
+/** Marks the draws recorded after it in frame, until the next call, as unseen (nonzero) or not (0): what a culling
+    hook keeps beside or behind the view only because it may light the view or cast a shadow into it
+    (sl_render_get_reach, docs/rendering.md, Culling at the wider edges). An unseen draw is left out of the view's own
+    pass, its reflections and captures, and kept where it lights or shades what the view shows: the shadow maps, the
+    lights the frame's draws give and the occlusion around characters. Each frame starts at 0. Instances' draws take
+    the mark current at sl_frame_instance. Ignored when the module is stopped, and for a NULL frame or one not being
+    recorded, counted as a problem. Game thread. */
+SL_API void sl_frame_unseen(sl_frame* frame, int unseen);
+
 SL_EXTERN_C_END
 
 #endif

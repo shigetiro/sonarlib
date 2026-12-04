@@ -778,6 +778,11 @@ sl_result classes_tsv(String& out) {
         const ClassesRow& row = s.rows[i];
         char flags[96];
         class_flags_text(row.flags, flags);
+        // An unseen draw's (sl_frame_unseen) end in "unseen".
+        if (row.unseen) {
+            const size_t at = flags[0] == '-' ? 0 : std::strlen(flags);
+            std::snprintf(flags + at, sizeof flags - at, "%sunseen", at ? "|" : "");
+        }
         char line[160 + class_text_max];
         const int n =
             std::snprintf(line, sizeof line, "%u\t%u\t%s\t%s\t%s\t%s\n", row.draw, row.view, class_name(row.cls),
@@ -1807,9 +1812,9 @@ void Classes::classify(Frame& f, Resources& r) {
             return material ? shown_light(*material, d, white, bound, ras) : 0u;
         };
         // Its plane, while reflections are wanted: a reflective draw's that has one (DrawClass::plane) in a view of the
-        // world, at its level along its thin axis, a piece at a time: a pooled triangle mesh's range's flat pieces,
-        // found once (find_reflect_pieces), else its whole box.
-        if (reflections && out.plane && cls != SL_DRAW_CLASS_HUD && shape.ok) {
+        // world and is not unseen (sl_frame_unseen), at its level along its thin axis, a piece at a time: a pooled
+        // triangle mesh's range's flat pieces, found once (find_reflect_pieces), else its whole box.
+        if (reflections && out.plane && cls != SL_DRAW_CLASS_HUD && shape.ok && !f.unseen[i]) {
             const float largest = shape.largest * (xf ? largest_scale(xf->world) : 1.0f);
             const ReflectPiece whole{
                 {shape.center[0], shape.center[1], shape.center[2]}, shape.largest, shape.largest * shape.largest};
@@ -2194,6 +2199,7 @@ void Classes::publish(const Frame& f, const Resources& r) {
         row.cls = c.cls;
         row.reason = c.reason;
         row.flags = c.flags;
+        row.unseen = f.unseen[i];
         copy_text(row.name, texture ? texture_name(*texture) : std::string_view());
         row.rule[0] = '\0';
         if (c.rule && c.rule <= s.rules.rules.size()) {

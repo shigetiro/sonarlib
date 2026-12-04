@@ -107,6 +107,7 @@ struct ClassesRow {
     uint8_t cls;
     uint8_t reason;
     uint32_t flags;
+    uint8_t unseen;            // recorded unseen (sl_frame_unseen)
     char name[class_text_max]; // the first texture's first name; empty: none
     char rule[class_text_max]; // the rule's file and line; empty: none
 };

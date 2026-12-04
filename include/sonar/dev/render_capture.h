@@ -64,7 +64,7 @@ typedef struct sl_capture {
     uint32_t draw_count;
     const sl_capture_triangle* triangles;
     uint32_t triangle_count;
-    uint32_t skipped; /* draws left out: particle sets, and draws the sink's checks refused */
+    uint32_t skipped; /* draws left out: particle sets, unseen draws (sl_frame_unseen), draws the sink refused */
     uint32_t copies;  /* the frame's copies, which are not captured */
 } sl_capture;
 

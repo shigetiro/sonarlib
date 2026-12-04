@@ -42,7 +42,7 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
            particle_sorted.resize(caps.frame_mesh_bytes / sizeof(sl_particle)) && lights.resize(caps.lights) &&
            light_refs.resize(caps.light_refs) && scene_lights.resize(sonar::render::max_given_lights) &&
            normals.resize(caps.xforms) && has_normal.resize(caps.xforms) && phases.resize(caps.xforms) &&
-           labels.resize(caps.draws) && morph_weights.resize(caps.morph_weights);
+           labels.resize(caps.draws) && unseen.resize(caps.draws) && morph_weights.resize(caps.morph_weights);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
@@ -56,6 +56,8 @@ void sl_frame::begin(uint64_t frame_serial) {
     owner_depth = owner_underflows = owner_overflows = owner_span_count = 0;
     sorted_count = mesh_sorted_count = instance_sorted_count = 0;
     label = 0;
+    unseen_mark = 0;
+    any_unseen = false;
     hash = 0;
     problems = 0;
 }
@@ -558,6 +560,14 @@ void order_draws(Frame& f, PrepareMemo* memo) {
     const auto before = [](const IdIndex& a, const IdIndex& b) {
         return a.id != b.id ? a.id < b.id : a.index < b.index;
     };
+    // And, where the frame has unseen draws (sl_frame_unseen), a state's seen draws before its unseen ones, so each
+    // makes one batch.
+    const uint8_t* unseen = f.unseen.data();
+    const auto before_seen = [unseen](const IdIndex& a, const IdIndex& b) {
+        return a.id != b.id                         ? a.id < b.id
+               : unseen[a.index] != unseen[b.index] ? unseen[a.index] < unseen[b.index]
+                                                    : a.index < b.index;
+    };
     // With the memo: each place's input to the sorts below, which is all they read, and whether the views' first
     // places and every place's input are the kept ones.
     PrepareMemo::Place* places = memo ? memo->new_places.data() : nullptr;
@@ -567,7 +577,7 @@ void order_draws(Frame& f, PrepareMemo* memo) {
         for (uint32_t v = 0; v < f.view_count; ++v) {
             for (uint32_t k = first[v]; k < first[v + 1];) {
                 if (!independent(k)) {
-                    places[k] = {order[k], 0, 0, 0};
+                    places[k] = {order[k], uint32_t{f.unseen[order[k]]} << 1, 0, 0};
                     ++k;
                     continue;
                 }
@@ -576,7 +586,7 @@ void order_draws(Frame& f, PrepareMemo* memo) {
                     ++end;
                 const bool run = end - k > 1;
                 for (; k < end; ++k) {
-                    places[k] = {order[k], 1, 0, 0};
+                    places[k] = {order[k], 1u | uint32_t{f.unseen[order[k]]} << 1, 0, 0};
                     if (run) {
                         const sl_draw_desc& d = f.draws[order[k]].desc;
                         places[k].material = material_hash(d);
@@ -623,14 +633,17 @@ void order_draws(Frame& f, PrepareMemo* memo) {
                             group | (states ? states[keys[j].index] : state_hash(f.draws[keys[j].index].desc) >> 32);
                     a = b;
                 }
-                std::sort(keys + k, keys + end, before);
+                if (f.any_unseen)
+                    std::sort(keys + k, keys + end, before_seen);
+                else
+                    std::sort(keys + k, keys + end, before);
                 for (uint32_t j = k; j < end; ++j)
                     order[j] = keys[j].index;
             }
             while (k < end) {
                 uint32_t n = 1;
                 while (k + n < end && same_state(f.draws[order[k]].desc, f.draws[order[k + n]].desc) &&
-                       hud(k + n) == hud(k))
+                       hud(k + n) == hud(k) && unseen[order[k + n]] == unseen[order[k]])
                     ++n;
                 f.batch[k] = n;
                 k += n;
@@ -1213,6 +1226,11 @@ void Renderer::label(Frame* frame, uint64_t label) {
         frame->label = label;
 }
 
+void Renderer::unseen(Frame* frame, bool unseen) {
+    if (recording(frame))
+        frame->unseen_mark = unseen ? 1 : 0;
+}
+
 Frame* Renderer::frame_begin() {
     if (recording_)
         return nullptr;
@@ -1484,6 +1502,8 @@ void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, 
     }
     frame->draw_instances[frame->draw_count] = from;
     frame->labels[frame->draw_count] = frame->label;
+    frame->unseen[frame->draw_count] = frame->unseen_mark;
+    frame->any_unseen = frame->any_unseen || frame->unseen_mark;
     sl_resolved_draw& d = frame->draws[frame->draw_count++];
     d.view.id = handle_index(view.id);
     d.desc = desc;

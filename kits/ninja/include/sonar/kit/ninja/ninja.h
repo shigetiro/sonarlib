@@ -743,6 +743,36 @@ typedef struct sl_ninja_uv_offset {
     uint32_t flags;  /**< SL_NINJA_UV_* */
 } sl_ninja_uv_offset;
 
+/** A write of a chunk model's polygon list, given to a draw in place of the game's: the bytes the game's code stored
+    in the list, such as a material's colour for a flash or a fade, kept by the port as a value. The model is never
+    read again and no byte of it changes.
+
+    offset is bytes[0]'s from the start of the polygon list of node's model, as the game addresses it, and bytes are
+    what the list holds there now, in its own order, the console's; a byte mask leaves out keeps the compile's. One
+    entry stands for writes of one model, as an sl_ninja_uv_offset does: every node that draws the same model follows,
+    and a list a cache chunk cached belongs to the model that cached it. A later entry wins over an earlier one at the
+    same byte.
+
+    A draw follows what the console's draw (dispatch_chunk_polygon_list) reads of the list:
+    - the diffuse colour of the material chunk each strip and the draw's end take theirs from, its four bytes, under
+      SL_NINJA_DRAW_MATERIAL_COLOR and SL_NINJA_DRAW_MATERIAL_ADD as the compiled colour is;
+    - the blend bits of the chunk that set each strip's blend, a material or blend chunk (its first byte's 0x3F);
+    - each strip chunk's flags (its first byte), before the desc's masks, where the strips of its section keep the
+      same flags: the lighting, the blend under the UA flag and the path, a path as a mask's (path_changes);
+    - the clamp and flip bits of the texture chunk that set each strip's texture (its first byte).
+    A material chunk's ambient and specular colours change nothing, as the console's draw reads neither. Any other
+    byte, such as a chunk's type or size, a texture's index or a strip's indices, the flags of strips of one section
+    that the writes make differ, or a byte of a model no node draws, is not drawn and is counted
+    (sl_ninja_chunk_result.unfollowed_writes).
+    Sections end where strips take their state from other chunks, so that a write never splits one. */
+typedef struct sl_ninja_list_write {
+    uint32_t node;       /**< a node whose model the game wrote, in the model's order */
+    uint32_t offset;     /**< bytes[0]'s offset from the start of the model's polygon list */
+    uint8_t bytes[4];    /**< the bytes the list holds, in its order */
+    uint8_t mask;        /**< bit n: bytes[n] was written; 1 to 0xF */
+    uint8_t reserved[3]; /**< 0 */
+} sl_ninja_list_write;
+
 /** One draw of a compiled chunk model. */
 typedef struct sl_ninja_chunk_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_ninja_chunk_desc); /**< in C: SL_SIZE(sl_ninja_chunk_desc) */
@@ -816,6 +846,10 @@ typedef struct sl_ninja_chunk_desc {
     uint8_t swapped;
     uint8_t ras_swap[4];     /**< with swapped, each 0 to 3 */
     uint8_t texture_swap[4]; /**< with swapped, each 0 to 3 */
+    /** The game's writes of the model's polygon lists, in the order made (sl_ninja_list_write). NULL with a count of
+        0: none, as a desc of the size before these fields. */
+    const sl_ninja_list_write* list_writes;
+    uint32_t list_write_count; /**< entries in list_writes */
 } sl_ninja_chunk_desc;
 
 /** What a draw did. */
@@ -834,6 +868,9 @@ typedef struct sl_ninja_chunk_result {
     /** Sections not drawn because desc.drawn_nodes leaves their node out; a result of the size before this field is
         written without it. */
     uint32_t hidden_sections;
+    /** Bytes of desc.list_writes the draw did not follow (sl_ninja_list_write); a result of the size before this
+        field is written without it. */
+    uint32_t unfollowed_writes;
 } sl_ninja_chunk_result;
 
 /** Records one draw of model, a compiled chunk model, in view as one core instance, as Ginja's chunk draw draws it
@@ -853,9 +890,10 @@ typedef struct sl_ninja_chunk_result {
     lights with a light_count, more than 8 lights, textures NULL with a count, a pass, flags or ginja_flags bit the kit
     does not know, a cull past SL_GX_CULL_ALL, a fog that is not an sl_fog, a fog_range past 1, a view with no
     inverse, a morph of another base, morph weights without a morph, NULL with a count, past the morph's keys or not
-    finite, uv_offsets NULL with a count, or one of a node the model does not have or a flag the kit does not know;
-    SL_ERROR_NOT_INITIALIZED when the render module is stopped or the model has no core model, as when it was
-    compiled with the module stopped; SL_ERROR_BUSY when the frame has no room for the draw's transforms or frame
+    finite, uv_offsets NULL with a count, or one of a node the model does not have or a flag the kit does not know,
+    list_writes NULL with a count, or one of a node the model does not have, a mask of 0 or past 0xF, or reserved
+    bytes not 0; SL_ERROR_NOT_INITIALIZED when the render module is stopped or the model has no core model, as when it
+    was compiled with the module stopped; SL_ERROR_BUSY when the frame has no room for the draw's transforms or frame
     meshes; SL_ERROR_OUT_OF_MEMORY; and what sl_frame_instance returns. Allocates. Game thread. */
 SL_API sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view, const sl_ninja_model* model,
                                      const sl_ninja_chunk_desc* desc, sl_ninja_chunk_result* result);

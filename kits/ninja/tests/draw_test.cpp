@@ -851,6 +851,11 @@ void texture_chunk(Image& im, uint32_t bits, uint32_t texture) {
 // Offsets no model takes: of a node it does not have, and of a flag the kit does not know.
 const sl_ninja_uv_offset uv_of_node_1 = {1, 0, 0, 0, 0};
 const sl_ninja_uv_offset uv_of_flag_4 = {0, 0, 0, 0, 0x4};
+// List writes no model takes: of a node it does not have, a mask of no byte, a mask past the bytes, a reserved byte.
+const sl_ninja_list_write list_of_node_1 = {1, 4, {0, 0, 0, 0}, 0x1, {0, 0, 0}};
+const sl_ninja_list_write list_mask_0 = {0, 4, {0, 0, 0, 0}, 0x0, {0, 0, 0}};
+const sl_ninja_list_write list_mask_16 = {0, 4, {0, 0, 0, 0}, 0x10, {0, 0, 0}};
+const sl_ninja_list_write list_reserved = {0, 4, {0, 0, 0, 0}, 0x1, {0, 1, 0}};
 
 TEST_CASE("kit ninja: a draw's uv offsets move the strips the game's write reaches and clear their clamps") {
     Library lib;
@@ -1140,6 +1145,11 @@ TEST_CASE("kit ninja: the draw refuses bad arguments and a model with no core mo
         [](sl_ninja_chunk_desc& d) { d.uv_offset_count = 1; },
         [](sl_ninja_chunk_desc& d) { d.uv_offsets = &uv_of_node_1, d.uv_offset_count = 1; },
         [](sl_ninja_chunk_desc& d) { d.uv_offsets = &uv_of_flag_4, d.uv_offset_count = 1; },
+        [](sl_ninja_chunk_desc& d) { d.list_write_count = 1; },
+        [](sl_ninja_chunk_desc& d) { d.list_writes = &list_of_node_1, d.list_write_count = 1; },
+        [](sl_ninja_chunk_desc& d) { d.list_writes = &list_mask_0, d.list_write_count = 1; },
+        [](sl_ninja_chunk_desc& d) { d.list_writes = &list_mask_16, d.list_write_count = 1; },
+        [](sl_ninja_chunk_desc& d) { d.list_writes = &list_reserved, d.list_write_count = 1; },
         [](sl_ninja_chunk_desc& d) { d.motion_frames = -1.0f; },
         [](sl_ninja_chunk_desc& d) { d.motion_frames = std::numeric_limits<float>::infinity(); },
         [](sl_ninja_chunk_desc& d) { d.motion_frame = std::numeric_limits<float>::quiet_NaN(); },
@@ -1353,4 +1363,363 @@ TEST_CASE("kit ninja: a motion draw gives its nodes the motion's phase, and a de
     CHECK(hash(8.0f, 31.0f, 0) != hash(4.0f, 31.0f, 0));
     CHECK_EQ(hash(4.0f, 0.0f, 0), unphased);
     CHECK_EQ(hash(4.0f, 31.0f, offsetof(sl_ninja_chunk_desc, motion_frame)), unphased);
+}
+
+namespace {
+
+// Lays writes over an image's polygon list at list, as the console stores them: byte k of a 16-bit word is the
+// word's high byte when k is even, wherever the image keeps words in the host's order.
+void lay_writes(Image& im, uint32_t list, const std::vector<sl_ninja_list_write>& writes) {
+    for (const sl_ninja_list_write& w : writes)
+        for (uint32_t k = 0; k < 4; ++k)
+            if (w.mask >> k & 1u) {
+                const uint32_t at = list + w.offset + k;
+                im.b[(im.host ? at ^ 1u : at) - im.base] = w.bytes[k];
+            }
+}
+
+// A write of n bytes at offset, from the first byte of bytes.
+sl_ninja_list_write list_write(uint32_t node, uint32_t offset, std::initializer_list<uint8_t> bytes) {
+    sl_ninja_list_write w{};
+    w.node = node;
+    w.offset = offset;
+    uint32_t k = 0;
+    for (uint8_t b : bytes) {
+        w.bytes[k] = b;
+        w.mask = static_cast<uint8_t>(w.mask | 1u << k++);
+    }
+    return w;
+}
+
+// Two frames draw alike: the same draws, materials, combiners, parameters, textures, samplers and vertices, and the
+// same state left.
+void check_same(const Frame& a, const Frame& b) {
+    REQUIRE_EQ(a.result, SL_OK);
+    REQUIRE_EQ(b.result, SL_OK);
+    REQUIRE_EQ(a.draws(), b.draws());
+    for (uint32_t i = 0; i < a.draws(); ++i) {
+        const sl_capture_draw& x = a.draw(i);
+        const sl_capture_draw& y = b.draw(i);
+        CHECK_EQ(x.material.blend, y.material.blend);
+        CHECK_EQ(x.material.cull, y.material.cull);
+        CHECK_EQ(x.material.flags, y.material.flags);
+        CHECK_EQ(x.material.alpha_cutoff, y.material.alpha_cutoff);
+        CHECK_EQ(x.material.depth_compare, y.material.depth_compare);
+        CHECK(std::memcmp(&x.combiner, &y.combiner, sizeof x.combiner) == 0);
+        CHECK(std::memcmp(&x.params, &y.params, sizeof x.params) == 0);
+        REQUIRE_EQ(x.texture_count, y.texture_count);
+        for (uint32_t t = 0; t < x.texture_count; ++t) {
+            CHECK_EQ(x.textures[t].hash, y.textures[t].hash);
+            CHECK(std::memcmp(&x.samplers[t], &y.samplers[t], sizeof x.samplers[t]) == 0);
+        }
+        const auto tx = a.triangles(i);
+        const auto ty = b.triangles(i);
+        REQUIRE_EQ(tx.size(), ty.size());
+        for (size_t t = 0; t < tx.size(); ++t)
+            CHECK(std::memcmp(tx[t]->v, ty[t]->v, sizeof tx[t]->v) == 0);
+    }
+    CHECK(std::memcmp(&a.out.end, &b.out.end, sizeof a.out.end) == 0);
+    CHECK_EQ(a.out.sections, b.out.sections);
+    CHECK_EQ(a.out.path_changes, b.out.path_changes);
+}
+
+// The list the writes go to, each chunk's offset in it: texture 1 clamped in s and t; a material chunk of blend 0x25
+// with a diffuse colour of 0x10, 0x20, 0x30, 0x80 and ambient and specular colours; blended strips A and B, alike, so
+// one section; a blend chunk of 0x13; blended strip C.
+struct ListModel {
+    uint32_t model = 0, list = 0;
+    uint32_t texture = 0, material = 0, a = 0, b = 0, blend = 0, c = 0;
+};
+ListModel list_model(Image& im) {
+    ListModel l;
+    l.model = model(im);
+    const uint32_t v = im.at();
+    vertices_29(im, 0, {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}});
+    vertices_end(im);
+    l.list = im.at();
+    texture_chunk(im, 0x2000 | 0x1000, 1);
+    l.material = im.at() - l.list;
+    im.u16(0x17 | 0x2500);
+    im.u16(6);
+    im.u16(0x2030); // diffuse: green, blue
+    im.u16(0x8010); // alpha, red
+    im.u16(0x4050); // ambient
+    im.u16(0xFF60);
+    im.u16(0x7080); // specular
+    im.u16(0xFF90);
+    l.a = im.at() - l.list;
+    strips(im, 0x41, 0x08 | 0x01, {{0, 0, 0, 1, 256, 0, 2, 0, 256}}, 3);
+    l.b = im.at() - l.list;
+    strips(im, 0x41, 0x08 | 0x01, {{1, 256, 0, 2, 0, 256, 3, 256, 256}}, 3);
+    l.blend = im.at() - l.list;
+    im.u16(0x01 | 0x1300);
+    l.c = im.at() - l.list;
+    strips(im, 0x41, 0x08 | 0x01, {{0, 0, 0, 1, 256, 0, 3, 256, 256}}, 3);
+    polygons_end(im);
+    set_lists(im, l.model, v, l.list);
+    return l;
+}
+
+} // namespace
+
+TEST_CASE("kit ninja: a draw's list writes draw as the compile of lists that hold the bytes written") {
+    Library lib;
+    Draw draw;
+    const sl_mat34 matrices[1] = {identity};
+    Texture rgba;
+    const sl_ninja_draw_texture textures[2] = {rgba.entry, rgba.entry};
+
+    struct Row {
+        const char* name;
+        std::vector<sl_ninja_list_write> writes; // offsets from the chunk named by each one's node, below
+        uint32_t unfollowed;
+        bool alike; // the draw is the compile's of the lists holding the writes
+    };
+    // The writes' nodes name the chunk they are offset from, 0 to 5: the texture, material, A, B, blend and C chunks.
+    const Row rows[] = {
+        {"diffuse", {list_write(1, 4, {0x11, 0x22, 0x33, 0x44})}, 0, true},
+        {"green", {list_write(1, 4, {0x51})}, 0, true},
+        {"blue", {list_write(1, 5, {0x52})}, 0, true},
+        {"alpha", {list_write(1, 6, {0x53})}, 0, true},
+        {"red", {list_write(1, 7, {0x54})}, 0, true},
+        {"green and blue as one 16-bit store", {list_write(1, 4, {0xAB, 0xCD})}, 0, true},
+        {"the last write of a byte wins", {list_write(1, 6, {0x01}), list_write(1, 5, {0x02, 0x03})}, 0, true},
+        {"ambient and specular, which the console does not read",
+         {list_write(1, 8, {1, 2, 3, 4}), list_write(1, 12, {5, 6, 7, 8})},
+         0,
+         true},
+        {"the material chunk's blend", {list_write(1, 0, {0x13})}, 0, true},
+        {"its blend with bits the console does not read", {list_write(1, 0, {0xE5})}, 0, true},
+        {"the blend chunk's blend", {list_write(4, 0, {0x25})}, 0, true},
+        {"the texture repeats", {list_write(0, 0, {0x00})}, 0, true},
+        {"the texture mirrors", {list_write(0, 0, {0xC0})}, 0, true},
+        {"the texture clamps with its flips", {list_write(0, 0, {0xF0})}, 0, true},
+        {"the texture's other bits", {list_write(0, 0, {0x3F})}, 0, true},
+        {"A's and B's flags", {list_write(2, 0, {0x01}), list_write(3, 0, {0x01})}, 0, true},
+        {"C's flags", {list_write(5, 0, {0x01})}, 0, true},
+        // Not followed: A's flags alone, which B in its section keeps; B's alone; a texture's index; a type byte.
+        {"A's flags alone", {list_write(2, 0, {0x01})}, 1, false},
+        {"B's flags alone", {list_write(3, 0, {0x01})}, 1, false},
+        {"the texture's index", {list_write(0, 2, {0x00, 0x00})}, 2, false},
+        {"the material chunk's type", {list_write(1, 1, {0x11})}, 1, false},
+    };
+    for (const bool host : {false, true}) {
+        Built bx(host);
+        const ListModel l = list_model(bx.image);
+        const uint32_t chunks[6] = {l.texture, l.material, l.a, l.b, l.blend, l.c};
+        Compiled cx(bx.src(), l.model, SL_NINJA_COMPILE_MODEL);
+        REQUIRE_EQ(cx.result, SL_OK);
+        REQUIRE_EQ(cx.model->sections.size(), size_t{2}); // A and B, then C
+        for (const Row& r : rows) {
+            std::vector<sl_ninja_list_write> writes = r.writes;
+            for (sl_ninja_list_write& w : writes) {
+                w.offset += chunks[w.node];
+                w.node = 0;
+            }
+            Built by(host);
+            by.image = bx.image;
+            lay_writes(by.image, l.list, writes);
+            Compiled cy(by.src(), l.model, SL_NINJA_COMPILE_MODEL);
+            REQUIRE_EQ(cy.result, SL_OK);
+            struct Flags {
+                uint32_t flags;
+                float colour[4];
+            };
+            const Flags flag_rows[] = {{0, {}},
+                                       {SL_NINJA_DRAW_MATERIAL_COLOR, {0.5f, 0.25f, 1.0f, 1.0f}},
+                                       {SL_NINJA_DRAW_MATERIAL_ADD, {0.25f, 0, -1.0f, 0}},
+                                       {SL_NINJA_DRAW_ALPHA, {}}};
+            for (const Flags& fl : flag_rows) {
+                const int failures = sonar::test::case_failures();
+                sl_ninja_chunk_desc dx = chunk_desc(cx.model, matrices, textures, 2);
+                dx.flags = fl.flags;
+                std::memcpy(dx.material_color, fl.colour, sizeof fl.colour);
+                sl_ninja_chunk_desc dy = dx;
+                dy.matrix_count = static_cast<uint32_t>(cy.model->nodes.size());
+                dx.list_writes = writes.data();
+                dx.list_write_count = static_cast<uint32_t>(writes.size());
+                const Frame fx(draw.get(), cx.model, dx);
+                CHECK_EQ(fx.out.unfollowed_writes, r.unfollowed);
+                if (r.alike) {
+                    const Frame fy(draw.get(), cy.model, dy);
+                    CHECK_EQ(fy.out.unfollowed_writes, 0u);
+                    check_same(fx, fy);
+                }
+                if (sonar::test::case_failures() != failures)
+                    std::printf("row: %s%s, flags 0x%x\n", r.name, host ? ", host order" : "", fl.flags);
+            }
+        }
+    }
+}
+
+TEST_CASE("kit ninja: list writes reach every node that draws the model, and the lists a model cached") {
+    Library lib;
+    Draw draw;
+    // A root drawing m0, its child and the child's sibling drawing m1, and a node with no model. m0's list: a
+    // material chunk, strip A, then a cache chunk keeping a material chunk and strip D. m1's list: the cached part,
+    // then a material chunk and strip E. A list is kept under the first node that draws its model: the root for the
+    // cached part, the child for E, whichever node a write names.
+    Built bx;
+    Image& im = bx.image;
+    const uint32_t root = object(im, 0x7);
+    const uint32_t child = object(im, 0x7);
+    const uint32_t twin = object(im, 0x7);
+    const uint32_t bare = object(im, 0x7);
+    set_child(im, root, child);
+    set_sibling(im, child, twin);
+    set_sibling(im, twin, bare);
+    const uint32_t m0 = model(im);
+    const uint32_t v0 = im.at();
+    vertices_29(im, 0, {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}});
+    vertices_end(im);
+    const uint32_t p0 = im.at();
+    im.u16(0x11 | 0x2500);
+    im.u16(2);
+    im.u16(0x2030);
+    im.u16(0x8010);
+    strips(im, 0x40, 0x01, {{0, 1, 2}}); // A
+    im.u16(0x04 | 3 << 8);
+    const uint32_t cached = im.at() - p0;
+    im.u16(0x11 | 0x2500);
+    im.u16(2);
+    im.u16(0x4050);
+    im.u16(0x9060);
+    strips(im, 0x40, 0x01, {{1, 2, 3}}); // D
+    polygons_end(im);
+    set_lists(im, m0, v0, p0);
+    const uint32_t m1 = model(im);
+    const uint32_t p1 = im.at();
+    im.u16(0x05 | 3 << 8);
+    const uint32_t e = im.at() - p1;
+    im.u16(0x11 | 0x2500);
+    im.u16(2);
+    im.u16(0x6070);
+    im.u16(0xA050);
+    strips(im, 0x40, 0x01, {{0, 2, 3}}); // E
+    polygons_end(im);
+    set_lists(im, m1, 0, p1);
+    set_model(im, root, m0);
+    set_model(im, child, m1);
+    set_model(im, twin, m1);
+    Compiled cx(bx.src(), root, 0);
+    REQUIRE_EQ(cx.result, SL_OK);
+    REQUIRE_EQ(cx.model->nodes.size(), size_t{4});
+    const sl_mat34 matrices[4] = {identity, identity, identity, identity};
+
+    struct Row {
+        const char* name;
+        std::vector<sl_ninja_list_write> writes;
+        uint32_t m0_at, m1_at; // where the writes of the root's and the child's are laid in the compile's bytes
+        uint32_t unfollowed;
+    };
+    const Row rows[] = {
+        {"the cached colour, by the root", {list_write(0, cached + 4, {0x11, 0x22, 0x33, 0x44})}, p0, 0, 0},
+        {"E's colour, by the twin", {list_write(2, e + 4, {0x11, 0x22, 0x33, 0x44})}, 0, p1, 0},
+        {"E's colour, by the child", {list_write(1, e + 4, {0x11, 0x22, 0x33, 0x44})}, 0, p1, 0},
+    };
+    for (const Row& r : rows) {
+        const int failures = sonar::test::case_failures();
+        Built by;
+        by.image = bx.image;
+        std::vector<sl_ninja_list_write> laid = r.writes;
+        for (sl_ninja_list_write& w : laid)
+            w.node = 0;
+        lay_writes(by.image, r.m0_at ? r.m0_at : r.m1_at, laid);
+        Compiled cy(by.src(), root, 0);
+        REQUIRE_EQ(cy.result, SL_OK);
+        sl_ninja_chunk_desc dx = chunk_desc(cx.model, matrices);
+        const sl_ninja_chunk_desc dy = dx;
+        dx.list_writes = r.writes.data();
+        dx.list_write_count = static_cast<uint32_t>(r.writes.size());
+        const Frame fx(draw.get(), cx.model, dx);
+        const Frame fy(draw.get(), cy.model, dy);
+        CHECK_EQ(fx.out.unfollowed_writes, r.unfollowed);
+        check_same(fx, fy);
+        if (sonar::test::case_failures() != failures)
+            std::printf("row: %s\n", r.name);
+    }
+
+    // A write of a node with no model is not followed.
+    sl_ninja_chunk_desc d = chunk_desc(cx.model, matrices);
+    const sl_ninja_list_write none = list_write(3, 4, {0x11, 0x22});
+    d.list_writes = &none;
+    d.list_write_count = 1;
+    const Frame f(draw.get(), cx.model, d);
+    CHECK_EQ(f.result, SL_OK);
+    CHECK_EQ(f.out.unfollowed_writes, 2u);
+}
+
+TEST_CASE("kit ninja: strips whose state other chunks give draw in other sections, so that a write reaches one") {
+    Library lib;
+    Draw draw;
+    // Two material chunks of one colour, a strip after each: once one section, now two, and a write of the second
+    // colour draws as the compile of the bytes. A desc of the size before list_writes reads none, and a result of
+    // the size before unfollowed_writes is written without it.
+    Built bx;
+    Image& im = bx.image;
+    const uint32_t m = model(im);
+    const uint32_t v = im.at();
+    vertices_29(im, 0, {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}});
+    vertices_end(im);
+    const uint32_t p = im.at();
+    im.u16(0x11 | 0x2500);
+    im.u16(2);
+    im.u16(0x2030);
+    im.u16(0x8010);
+    strips(im, 0x40, 0x01, {{0, 1, 2}});
+    const uint32_t second = im.at() - p;
+    im.u16(0x11 | 0x2500);
+    im.u16(2);
+    im.u16(0x2030);
+    im.u16(0x8010);
+    strips(im, 0x40, 0x01, {{1, 2, 3}});
+    polygons_end(im);
+    set_lists(im, m, v, p);
+    Compiled cx(bx.src(), m, SL_NINJA_COMPILE_MODEL);
+    REQUIRE_EQ(cx.result, SL_OK);
+    REQUIRE_EQ(cx.model->sections.size(), size_t{2});
+    const std::vector<sl_ninja_list_write> writes = {list_write(0, second + 4, {0x11, 0x22, 0x33, 0x44})};
+    Built by;
+    by.image = bx.image;
+    lay_writes(by.image, p, writes);
+    Compiled cy(by.src(), m, SL_NINJA_COMPILE_MODEL);
+    REQUIRE_EQ(cy.result, SL_OK);
+    const sl_mat34 matrices[1] = {identity};
+    sl_ninja_chunk_desc dx = chunk_desc(cx.model, matrices);
+    const sl_ninja_chunk_desc dy = dx;
+    dx.list_writes = writes.data();
+    dx.list_write_count = 1;
+    {
+        const Frame fx(draw.get(), cx.model, dx);
+        const Frame fy(draw.get(), cy.model, dy);
+        CHECK_EQ(fx.out.unfollowed_writes, 0u);
+        check_same(fx, fy);
+        check_colour(fx.vertex(0), 0x10, 0x20, 0x30, 0x80);
+        check_colour(fx.vertex(1), 0x44, 0x11, 0x22, 0x33);
+    }
+    {
+        sl_ninja_chunk_desc old = dx;
+        old.struct_size = offsetof(sl_ninja_chunk_desc, list_writes);
+        const Frame fo(draw.get(), cx.model, old);
+        REQUIRE_EQ(fo.result, SL_OK);
+        check_colour(fo.vertex(1), 0x10, 0x20, 0x30, 0x80);
+    }
+    sl_frame* frame = sl_frame_begin();
+    REQUIRE(frame);
+    sl_view_desc vd{};
+    vd.camera.view = identity;
+    vd.camera.projection = sonar::Mat44{};
+    vd.viewport = {0.0f, 0.0f, 640.0f, 480.0f, 0.0f, 1.0f};
+    const sl_view view = sl_frame_view(frame, &vd);
+    const sl_ninja_list_write unfollowed = list_write(0, 1, {0x12});
+    dx.list_writes = &unfollowed;
+    sl_ninja_chunk_result out{};
+    out.struct_size = offsetof(sl_ninja_chunk_result, unfollowed_writes);
+    out.unfollowed_writes = 55;
+    CHECK_EQ(sl_ninja_draw_chunk(draw.get(), frame, view, cx.model, &dx, &out), SL_OK);
+    CHECK_EQ(out.unfollowed_writes, 55u);
+    out.struct_size = sizeof out;
+    CHECK_EQ(sl_ninja_draw_chunk(draw.get(), frame, view, cx.model, &dx, &out), SL_OK);
+    CHECK_EQ(out.unfollowed_writes, 1u);
+    CHECK_EQ(sl_frame_submit(frame), SL_OK);
 }

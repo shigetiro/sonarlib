@@ -367,7 +367,9 @@ struct sl_ninja_draw {
     sonar::Vector<uint8_t> node_marks;                  // the Ginja draw's, per node: node_normal, node_environment
     sonar::Vector<sl_xform> uv_xforms;                  // per section, or per Ginja visit and generator: a moved one's
     sonar::Vector<sonar::ninja::UvSum> uv_sums;         // the Ginja draw's, per moved array
-    sonar::Vector<uint32_t> written_nodes;              // per uv offset, then per texture write: its written_node
+    sonar::Vector<uint32_t> written_nodes; // per uv offset, then per texture write or list write: its written_node
+    sonar::Vector<uint8_t> taken;          // the chunk draw's, per list write: the bits of its mask it followed
+    sonar::Vector<uint32_t> headers;       // the chunk draw's, per section: its strips' flags after the list writes
 
     sl_ninja_draw() = default;
     sl_ninja_draw(const sl_ninja_draw&) = delete;

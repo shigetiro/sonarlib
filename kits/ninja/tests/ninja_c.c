@@ -22,6 +22,7 @@ int sl_test_ninja_c(void) {
     const uint32_t* textures = NULL;
     static const uint32_t drawn[1] = {1};
     static const sl_ninja_uv_offset uv_offsets[1] = {{0, 0, 64, -32, SL_NINJA_UV_UNCLAMP | SL_NINJA_UV_SNAP}};
+    static const sl_ninja_list_write list_writes[1] = {{0, 4, {0x20, 0x30, 0x80, 0x10}, 0xF, {0, 0, 0}}};
     static const sl_ninja_texture_write texture_writes[1] = {
         {0, 1u << 16, SL_NINJA_TEXTURE_WRITE_INDEX | SL_NINJA_TEXTURE_WRITE_REPEAT, 1}};
     sl_ninja_chunk_desc desc = {SL_SIZE(sl_ninja_chunk_desc),
@@ -34,7 +35,9 @@ int sl_test_ninja_c(void) {
                                 .morph_weights = NULL,
                                 .morph_weight_count = 0,
                                 .uv_offsets = uv_offsets,
-                                .uv_offset_count = 1};
+                                .uv_offset_count = 1,
+                                .list_writes = list_writes,
+                                .list_write_count = 1};
     sl_ninja_chunk_result result = {SL_SIZE(sl_ninja_chunk_result)};
     sl_view view = {0};
     sl_ninja_ginja_desc ginja = {SL_SIZE(sl_ninja_ginja_desc),
@@ -98,7 +101,7 @@ int sl_test_ninja_c(void) {
     sl_ninja_draw_destroy(NULL);
     sl_ninja_draw_advance(NULL);
     if (sl_ninja_draw_chunk(NULL, NULL, view, model, &desc, &result) != SL_ERROR_INVALID_ARGUMENT ||
-        result.hidden_sections != 0) {
+        result.hidden_sections != 0 || result.unfollowed_writes != 0) {
         sl_ninja_model_release(model);
         return 7;
     }

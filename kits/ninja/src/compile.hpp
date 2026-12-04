@@ -29,7 +29,7 @@ constexpr uint32_t compile_flags = SL_NINJA_COMPILE_MOTION | SL_NINJA_COMPILE_MO
 
 // sl_ninja_compile_version: one more whenever a compile of the same tree would make another model (its data, key or
 // counts), or the store (store.cpp) would write other bytes, so that the bytes of an earlier kit are compiled again.
-constexpr uint32_t compile_version = 4; // 4: what the game's writes of texture coordinates and parameters reach
+constexpr uint32_t compile_version = 5; // 5: where in its lists each strip's state was read (sl_ninja_list_write)
 
 // How a write read its matrix: as stored (correct), or a plain matrix read as a paired one (p) or the reverse (q).
 enum class Layout : uint8_t { correct, p, q };
@@ -115,6 +115,15 @@ struct Run {
     uint32_t count = 0;
 };
 
+// Where in a model's polygon lists a chunk was read, which a write of the list reaches (sl_ninja_list_write): the
+// list's owner, the first node that draws the model whose polygon list holds it (or the cached part a draw chunk
+// runs), and the chunk header's byte offset from the start of that polygon list; none for no chunk.
+struct Place {
+    uint32_t list = none;
+    uint32_t at = 0;
+    bool operator==(const Place&) const = default;
+};
+
 struct Strip {
     uint32_t node = 0;
     uint16_t wire = 0; // the header as stored
@@ -129,6 +138,11 @@ struct Strip {
     // The node whose polygon list holds the texture chunk, the node that cached the list for one a draw chunk runs;
     // none without a texture chunk. A write to that node's list reaches the strip.
     uint32_t texture_node = none;
+    // The chunks a write of the lists reaches the strip through: its own header (none for a model's end), the material
+    // chunk it took its diffuse colour from, the chunk that set its blend, and the texture chunk that set its texture;
+    // and the material chunk's and the blend chunk's types, which say what follows their headers.
+    Place header, material_at, blend_at, texture_at;
+    uint8_t material_type = 0, blend_type = 0;
 };
 
 // One part of a vertex's sum, as core's terms take it (sl_mesh_term): its joint's transform of its own position and

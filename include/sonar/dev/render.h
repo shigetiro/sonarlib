@@ -245,12 +245,15 @@ SL_DEV_API sl_result sl_render_set_bloom(sl_bloom bloom);
    on a worker of its own once the scene's still draws of the world (SL_DRAW_STATIC) have stayed the same for a few
    frames: each vertex's openness under the world's opaque triangles within a reach (sl_render_desc::world_meter), a
    nearer one darkening more, multiplied into the ambient light of its specialized combiner material's lit channels, and
-   into the color of a prelit one's at 0.6 of its strength. The 8 characters that cast shadows nearest a camera
+   into the color of a prelit one's at 0.6 of its strength, in the planar mirror too. A cut-out's triangles occlude
+   where its alpha passes its test, read as the ray shadows read it. The 8 characters that cast shadows nearest a camera
    (SL_DRAW_CLASS_CHARACTER, SL_DRAW_CASTS_SHADOWS) darken the still world near them, each by an ellipsoid in the box
-   around it. The scene's classes are wanted while it is on. A bake fades in over 0.6 seconds once the pipelines that
-   read it are made, a new one from the one shown, and a draw that moves fades back to none; the bakes are kept on disk
-   by their triangles beside the pipeline list (sl_render_desc::pipeline_cache), at most 32 MiB of them, the oldest
-   removed first. Turning it off forgets the scene's. Frames and their hashes do not change, nor the main target. */
+   around it, and take the still world's openness above their box's center into their lit channels' ambient color (the
+   material's register, not a vertex color), fading to a new value over the same 0.6 seconds. The scene's classes are
+   wanted while it is on. A bake fades in over 0.6 seconds once the pipelines that read it are made, a new one from the
+   one shown, and a draw that moves fades back to none; the bakes are kept on disk by their triangles beside the
+   pipeline list (sl_render_desc::pipeline_cache), at most 32 MiB of them, the oldest removed first. Turning it off
+   forgets the scene's. Frames and their hashes do not change, nor the main target. */
 SL_DEV_API sl_result sl_render_set_ambient_occlusion(int on);
 
 /* sl_render_set_lighting's flags. */

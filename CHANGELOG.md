@@ -57,8 +57,10 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - `sonar.video.preset`'s `original` is the console's picture: every enhancement off.
 - Shadows fall on a prelit world and follow the scene, and a prelit world no longer casts them by default. Bloom takes
   only what a pixel has over its threshold, and the HUD's draws take no bloom or ambient occlusion.
-- `sonar.video.ambient_occlusion` is baked into the still world's vertices on a CPU worker, and characters darken
-  the ground near them: the screen pass and its shimmer are gone. `sl_effects_tuning`'s occlusion fields are unused.
+- `sonar.video.ambient_occlusion` is baked into the still world's vertices on a CPU worker, cut-outs occluding by
+  their alpha; characters darken the ground near them and take the world's openness into their own ambient light,
+  and the planar mirror shows it: the screen pass and its shimmer are gone. `sl_effects_tuning`'s occlusion fields
+  are unused.
 - `sonar.video.ui_scale` takes 50 to 150 percent.
 - An input recording is written as the game runs, so one cut short by a crash still replays.
 

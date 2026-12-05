@@ -963,6 +963,17 @@ SL_API void sl_frame_label(sl_frame* frame, uint64_t label);
     frame or one not being recorded, counted as a problem. Game thread. */
 SL_API void sl_frame_unseen(sl_frame* frame, int unseen);
 
+/** Marks the draws recorded after it in frame, until the next call, as unseen for their light alone (nonzero) or
+    not marked at all (0): what a culling hook keeps beside or behind the view only because it may light the view,
+    past where its shadow could fall. It shares sl_frame_unseen's mark, and a draw recorded under it is an unseen one,
+    but only a draw that may give light is recorded: one whose flags hold SL_DRAW_GIVES_LIGHT, or whose material adds
+    (SL_BLEND_ADD, or a custom equation adding the source to the target) and lights no channel. Every other draw,
+    and an instance's every other section, is left out with SL_OK, as though never asked for; a rule file's
+    +gives_light does not keep one. Returns how many draws the frame recorded under this mark before the call, so a
+    hook that marks one thing at a time learns whether it gave any light. 0 when the module is stopped, and for a NULL
+    frame or one not being recorded, counted as a problem. Game thread. */
+SL_API uint32_t sl_frame_unseen_light(sl_frame* frame, int light_only);
+
 SL_EXTERN_C_END
 
 #endif

@@ -58,6 +58,7 @@ void sl_frame::begin(uint64_t frame_serial) {
     label = 0;
     unseen_mark = 0;
     any_unseen = false;
+    light_only_draws = 0;
     hash = 0;
     problems = 0;
 }
@@ -319,6 +320,21 @@ bool valid_material(const sl_material_desc& desc) {
            (desc.flags & SL_MATERIAL_NO_DEPTH_TEST || raw(desc.depth_compare) <= SL_DEPTH_NEVER) &&
            std::isfinite(desc.alpha_cutoff) && std::isfinite(desc.depth_offset) &&
            (!desc.combiner || valid_combiner(*desc.combiner));
+}
+
+// Whether a draw of the material may give light: it adds, and lights no channel, as classes.cpp's "What glows" asks
+// before it looks at the draw's class.
+bool glows(const Material& m) {
+    const bool additive =
+        m.blend == SL_BLEND_ADD || (m.blend == SL_BLEND_CUSTOM && m.blend_equation.color_dst == SL_BLEND_FACTOR_ONE &&
+                                    m.blend_equation.color_op == SL_BLEND_OP_ADD);
+    if (!additive)
+        return false;
+    if (m.has_combiner)
+        for (uint32_t c = 0; c < m.combiner.channel_count && c < 2; ++c)
+            if (m.combiner.lighting[c].lit || m.combiner.lighting[c + 2].lit)
+                return false;
+    return true;
 }
 
 // A texture's sides, format and levels; its data is read as data_bytes() of them. A copy target is RGBA8 with one
@@ -727,13 +743,13 @@ sl_result Renderer::init(const sl_render_desc& asked) {
         !xform_relative_.resize(caps_.xforms) || !view_match_.resize(caps_.views) ||
         !wrap_candidates_.resize(caps_.xforms) || !xform_wrap_.resize(caps_.xforms) ||
         !wrap_shifts_.resize(caps_.xforms) || !texgen_uses_.resize(max_materials) ||
-        !camera_pairs_.resize(caps_.views) || !view_candidates_.resize(caps_.views) ||
-        !view_jumps_.resize(caps_.views) || !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views) ||
-        !shown_xforms_.resize(caps_.xforms) || !shown_views_.resize(caps_.views) ||
-        !previous_xforms_.resize(caps_.xforms) || !xform_history_.resize(caps_.xforms) ||
-        !previous_cameras_.resize(caps_.views) || !view_history_.resize(caps_.views) ||
-        !draw_match_.resize(caps_.draws) || !blended_draws_.resize(caps_.draws) || !draw_blends_.resize(caps_.draws) ||
-        !out_draws_.resize(caps_.draws) || !out_params_.resize(caps_.draws) ||
+        !material_glows_.resize(max_materials) || !camera_pairs_.resize(caps_.views) ||
+        !view_candidates_.resize(caps_.views) || !view_jumps_.resize(caps_.views) ||
+        !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views) || !shown_xforms_.resize(caps_.xforms) ||
+        !shown_views_.resize(caps_.views) || !previous_xforms_.resize(caps_.xforms) ||
+        !xform_history_.resize(caps_.xforms) || !previous_cameras_.resize(caps_.views) ||
+        !view_history_.resize(caps_.views) || !draw_match_.resize(caps_.draws) || !blended_draws_.resize(caps_.draws) ||
+        !draw_blends_.resize(caps_.draws) || !out_draws_.resize(caps_.draws) || !out_params_.resize(caps_.draws) ||
         !mesh_match_.resize(caps_.frame_meshes) || !mesh_cause_.resize(caps_.frame_meshes) ||
         !previous_meshes_.resize(caps_.frame_meshes) || !previous_made_.resize(caps_.frame_mesh_bytes) ||
         !place_draws_.resize(caps_.frame_meshes) || !prev_place_draws_.resize(caps_.frame_meshes) ||
@@ -938,6 +954,7 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
     }
     copy_name(m.name, desc.debug_name);
     texgen_uses_[handle_index(id)] = texgen_use(m);
+    material_glows_[handle_index(id)] = glows(m) ? 1 : 0;
     sink_->material_created(id, m);
     materials_.fetch_add(1, std::memory_order_relaxed);
     return {id};
@@ -1231,6 +1248,19 @@ void Renderer::unseen(Frame* frame, bool unseen) {
         frame->unseen_mark = unseen ? 1 : 0;
 }
 
+uint32_t Renderer::unseen_light(Frame* frame, bool light_only) {
+    if (!recording(frame))
+        return 0;
+    frame->unseen_mark = light_only ? 2 : 0;
+    return frame->light_only_draws;
+}
+
+// Read before a left-out section's references are checked, so a handle past the table counts as none.
+bool Renderer::may_give_light(const sl_draw_desc& desc) const {
+    const uint32_t m = handle_index(desc.material.id);
+    return (desc.flags & SL_DRAW_GIVES_LIGHT) || (desc.material.id && m < material_glows_.size() && material_glows_[m]);
+}
+
 Frame* Renderer::frame_begin() {
     if (recording_)
         return nullptr;
@@ -1341,6 +1371,9 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
     }
+    // Kept for the light alone, a draw that gives none is left out (sl_frame_unseen_light).
+    if (frame->unseen_mark == 2 && !may_give_light(desc))
+        return SL_OK;
     if (frame->draw_count == caps_.draws) {
         count_overflow(Limit::draws);
         return SL_ERROR_BUSY;
@@ -1365,8 +1398,13 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
     // the instance is recorded whole or not at all.
     const uint32_t section_count = valid ? static_cast<uint32_t>(model->sections.size()) : 0;
     uint64_t draws = 0, refs = 0, textures = 0, lights = 0;
+    // Kept for the light alone, the sections that give none are left out (sl_frame_unseen_light).
+    const bool light_only = frame->unseen_mark == 2;
+    const auto left_out = [&](uint32_t s) {
+        return skipped(desc, s) || (light_only && !may_give_light(section_draw(*model, s, desc)));
+    };
     for (uint32_t s = 0; valid && s < section_count; ++s) {
-        if (skipped(desc, s))
+        if (left_out(s))
             continue;
         const sl_draw_desc d = section_draw(*model, s, desc);
         valid = valid_references(*frame, d);
@@ -1399,7 +1437,7 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
         id = sl_id_make(owner->owner, owner->next_instance++);
     const uint32_t instance = ++frame->instance_count;
     for (uint32_t s = 0; s < section_count; ++s) {
-        if (skipped(desc, s))
+        if (left_out(s))
             continue;
         // A section drawn from its own mesh names the joints of its range; one an instance gives a mesh, that mesh's.
         const bool own_mesh = !desc.sections || desc.sections[s].mesh.id == 0;
@@ -1505,8 +1543,9 @@ void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, 
     }
     frame->draw_instances[frame->draw_count] = from;
     frame->labels[frame->draw_count] = frame->label;
-    frame->unseen[frame->draw_count] = frame->unseen_mark;
+    frame->unseen[frame->draw_count] = frame->unseen_mark != 0 ? 1 : 0;
     frame->any_unseen = frame->any_unseen || frame->unseen_mark;
+    frame->light_only_draws += frame->unseen_mark == 2 ? 1u : 0u;
     sl_resolved_draw& d = frame->draws[frame->draw_count++];
     d.view.id = handle_index(view.id);
     d.desc = desc;

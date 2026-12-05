@@ -7845,6 +7845,67 @@ TEST_CASE("a frame's hash covers its unseen draws, and one without any keeps its
     CHECK_EQ(stats().problems, 0u);
 }
 
+TEST_CASE("a draw kept for its light alone is recorded only when it may give light") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_mesh mesh = make_mesh();
+    const sl_material plain = make_material();
+    sl_material_desc md{};
+    md.blend = SL_BLEND_ADD;
+    md.debug_name = "glow";
+    const sl_material glow = sl_material_create(&md);
+    REQUIRE(glow.id != 0);
+    // A model of a plain section and a glowing one.
+    sl_model_section s[2]{};
+    s[0].range = {0, 6};
+    s[0].material = plain;
+    s[1].range = {6, 6};
+    s[1].material = glow;
+    sl_model_desc desc{};
+    desc.meshes = &mesh;
+    desc.mesh_count = 1;
+    desc.sections = s;
+    desc.section_count = 2;
+    desc.joint_count = 3;
+    desc.debug_name = "lamp";
+    const sl_model model = sl_model_create(&desc);
+    REQUIRE(model.id != 0);
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f);
+    const sl_view_desc vd = view_desc();
+    const sl_view view = sl_frame_view(f, &vd);
+    sl_xform j[3];
+    set_joints(f, j);
+    const sl_draw_desc d = draw_desc(mesh, plain, nullptr, 0);
+    const sl_draw_desc g = draw_desc(mesh, glow, nullptr, 0);
+    sl_draw_desc flagged = d;
+    flagged.flags = SL_DRAW_GIVES_LIGHT;
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 0, seen
+    CHECK_EQ(sl_frame_unseen_light(f, 1), 0u);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);       // left out
+    CHECK_EQ(sl_frame_draw(f, view, &g), SL_OK);       // 1
+    CHECK_EQ(sl_frame_draw(f, view, &flagged), SL_OK); // 2
+    CHECK_EQ(sl_frame_unseen_light(f, 1), 2u);
+    const sl_instance_desc id = instance_desc(model, j);
+    CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK); // 3, its glowing section alone
+    CHECK_EQ(sl_frame_unseen_light(f, 0), 3u);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 4, seen
+    sl_frame_unseen(f, 1);
+    CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK); // 5, unseen whatever it gives
+    CHECK_EQ(sl_frame_unseen_light(f, 0), 3u);
+    CHECK_EQ(sl_frame_instance(f, view, &id), SL_OK); // 6 and 7, seen
+    REQUIRE_EQ(f->draw_count, 8u);
+    const uint8_t unseen[8] = {0, 1, 1, 1, 0, 1, 0, 0};
+    for (uint32_t n = 0; n < 8; ++n)
+        CHECK_EQ(f->unseen[n], unseen[n]);
+    CHECK_EQ(f->instance_count, 2u);
+    CHECK_EQ(sl_frame_submit(f), SL_OK);
+    CHECK_EQ(stats().problems, 0u);
+    CHECK_EQ(sl_frame_unseen_light(nullptr, 1), 0u);
+    CHECK_EQ(stats().problems, 1u);
+}
+
 TEST_CASE("the null sink has no features, and gates no video setting") {
     CHECK_EQ(sl_render_get_features(), 0u); // stopped
     Library lib;

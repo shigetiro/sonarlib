@@ -214,6 +214,7 @@ class Renderer {
     sl_result submit(Frame* frame);
     void label(Frame* frame, uint64_t label);
     void unseen(Frame* frame, bool unseen);
+    uint32_t unseen_light(Frame* frame, bool light_only);
     sl_capture* capture_take();
 
     // ---- Main thread ----
@@ -338,6 +339,8 @@ class Renderer {
 
     // The frame being recorded, when `frame` is it; counts a refused call otherwise.
     bool recording(const Frame* frame);
+    // Whether a draw kept for the light alone may give it: the kit says so, or its material glows (material_glows_).
+    bool may_give_light(const sl_draw_desc& desc) const;
     // Copies a checked draw that fits into the frame being recorded, from the instance `from`. With a joint map, the
     // draw's transform n is desc.xforms[joint_map[n]]. With weights_stored, its morph weights are in the frame's
     // already, as an instance's.
@@ -522,6 +525,8 @@ class Renderer {
     // Per material by handle index, from its creation on the game thread, read for the materials of the frames the
     // presenter holds, as the sinks' mirrors are.
     Vector<TexgenUse> texgen_uses_;
+    // Per material by handle index, from its creation on the game thread: 1 when its draws may give light (glows).
+    Vector<uint8_t> material_glows_;
     Vector<uint32_t> view_candidates_; // per view, for cut detection: uses of transforms its previous frame had
     Vector<uint32_t> view_jumps_;      // and of those that turned or moved too far
     uint32_t snap_counts_[SL_SNAP_CAUSE_COUNT] = {};

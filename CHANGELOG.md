@@ -33,7 +33,7 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - `sl_render_get_reach` and `sl_render_get_shadow_throw`, how far outside the view a thing's light may reach it and
   where its shadow may fall, for a culling hook.
 - `sl_frame_unseen`, which marks the draws a culling hook keeps only for their light or shadow: the view's own pass
-  leaves them out.
+  leaves them out; `sl_frame_unseen_light` keeps, of what it marks, only the draws that may give light.
 - Porting tools: the `layout` rewrite pass (fields at the console's raw offsets, records at their console size, byte
   counts by `sizeof`) and the `convert` pass (float-to-integer conversions as the console's); pools that count the
   console's bytes (`sl_mem_console_size_next`); a port's checks of its byte-order puns (`sl_port.py puns`) and of

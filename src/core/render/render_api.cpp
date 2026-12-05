@@ -659,6 +659,11 @@ void sl_frame_unseen(sl_frame* frame, int unseen) {
         r->unseen(frame, unseen != 0);
 }
 
+uint32_t sl_frame_unseen_light(sl_frame* frame, int light_only) {
+    Use r;
+    return r ? r->unseen_light(frame, light_only != 0) : 0;
+}
+
 int sl_view_spans_width(const sl_view_desc* view, uint32_t width) {
     sl_view_desc scratch;
     if (!view || !width || !(view = SL_SIZED_READ_GROWN(sl_view_desc, ui_scale, view, &scratch)))

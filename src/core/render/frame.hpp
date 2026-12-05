@@ -308,8 +308,9 @@ struct sl_frame {
     // Per draw: 1 where it was recorded unseen (sl_frame_unseen), which the view's own pass leaves out; any_unseen,
     // whether any draw of the frame was.
     sonar::Vector<uint8_t> unseen;
-    uint8_t unseen_mark = 0; // the current mark; 0 at begin
+    uint8_t unseen_mark = 0; // the current mark: 1 unseen, 2 unseen for the light alone (sl_frame_unseen_light)
     bool any_unseen = false;
+    uint32_t light_only_draws = 0;                             // the draws recorded under the mark 2
     sonar::Vector<sonar::render::DrawInstance> draw_instances; // per draw
     sonar::Vector<sl_xform> refs;
     sonar::Vector<sl_texture_binding> texture_refs;

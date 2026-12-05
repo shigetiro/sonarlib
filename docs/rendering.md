@@ -423,6 +423,13 @@ lights, bind the console's lights to the frame's, place the occlusion around cha
 shadows off, an unseen draw costs the GPU nothing. Unseen draws batch apart from seen ones, a state's seen draws
 first, and do not choose the mirror's plane or the key light's share.
 
+What lies within a light's reach of the view but outside where its shadow can fall the hook may record between
+`sl_frame_unseen_light(frame, 1)` and `sl_frame_unseen_light(frame, 0)`. Of it only the draws that may give light are
+kept: those flagged `SL_DRAW_GIVES_LIGHT`, and those whose material adds and lights nothing, what the frame's lights are
+found from. The rest is left out as though never recorded, so the hook need not know which parts of a thing glow. The
+call returns how many such draws the frame has kept so far, so a hook that marks one thing at a time can learn which
+things give no light and skip them in later frames.
+
 ## Distance and detail
 
 A game hides what lies past a distance by its own code. `sonar.video.draw_distance` changes that for drawing only:

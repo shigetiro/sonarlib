@@ -161,8 +161,9 @@ struct DrawClass {
     // shadow the surface it lies on, which stops them itself. 0 for any other.
     uint8_t layer;
     // The added lights' highlight on it (material_lowering.cpp, ChannelLighting::add_lights), while lights are
-    // wanted: its roughness, then its Fresnel reflectance at normal incidence in red, green and blue, in 255ths
-    // (classes.cpp); all 0 for none, which the shaders take as a surface of no metal at specular_roughness.
+    // wanted, or, of a reflective one, reflections: its roughness, then its Fresnel reflectance at normal incidence in
+    // red, green and blue, in 255ths (classes.cpp); all 0 for none, which the shaders take as a surface of no metal
+    // at specular_roughness. A reflective one without a plane reflects at its roughness (reflective_roughness).
     uint8_t shine[4];
 };
 

@@ -2911,7 +2911,7 @@ TEST_CASE("what reflects: level water, and a glossy surface at any angle") {
     // were wanted as one made after; busy paint does not. One that stands, a wall or a ceiling over the eye, reflects
     // at its paint's roughness, as one whose paint cannot be measured does, where a floor of that paint does not. Only
     // the floors have a plane to mirror, each emitted with a polished surface's f0; the walls and the ceiling read the
-    // screen, a step rougher.
+    // screen at their highlight's roughness, their paint's, which reflections alone give them.
     Scene scene("classes_polished");
     const sl_texture t_early = make_paint(8, false);
     classes_want(classes_want_goldens | classes_want_reflections, true);
@@ -2977,15 +2977,29 @@ TEST_CASE("what reflects: level water, and a glossy surface at any angle") {
     CHECK_EQ(r.f->classes[d_shiny_wall].plane, uint8_t{0});
     CHECK_EQ(r.f->classes[d_plain_wall].plane, uint8_t{0});
     CHECK_EQ(r.f->classes[d_ceiling].plane, uint8_t{0});
-    // A wall is a step rougher than a floor of its paint, to the roughest.
-    const auto rougher = [](uint8_t step) {
-        return static_cast<uint8_t>(step + 1 < sonar::render::reflect_rough_steps ? step + 1 : step);
-    };
-    CHECK_EQ(r.f->classes[d_wall].rough, rougher(r.f->classes[d_smooth].rough));
-    CHECK_EQ(r.f->classes[d_ceiling].rough, rougher(r.f->classes[d_smooth].rough));
-    CHECK_EQ(r.f->classes[d_plain_wall].rough, uint8_t{3});
+    // A wall is at a floor of its paint's step, and reflects at its highlight's roughness, its paint's, a metal's at
+    // the glossiest step's; a floor with its plane at its step's.
+    using sonar::render::reflective_roughness;
+    const auto byte = [](float v) { return static_cast<uint8_t>(std::lround(v * 255.0f)); };
+    CHECK_EQ(r.f->classes[d_wall].rough, r.f->classes[d_smooth].rough);
+    CHECK_EQ(r.f->classes[d_ceiling].rough, r.f->classes[d_smooth].rough);
+    CHECK_EQ(r.f->classes[d_plain_wall].rough, sonar::render::roughness_step(sonar::render::detail_unmeasured));
     CHECK_EQ(r.f->classes[d_shiny].rough, uint8_t{1});
-    CHECK_EQ(r.f->classes[d_shiny_wall].rough, uint8_t{2});
+    CHECK_EQ(r.f->classes[d_shiny_wall].rough, uint8_t{1});
+    const auto reflects_at = [&](uint32_t k) {
+        const sonar::render::DrawClass& c = r.f->classes[k];
+        return reflective_roughness(c.rough, c.plane, c.shine[0]);
+    };
+    for (const uint32_t k : {d_wall, d_ceiling}) {
+        CHECK_EQ(r.f->classes[k].shine[0], byte(0.45f));
+        CHECK_NEAR(reflects_at(k), 0.45f, 0.5f / 255.0f);
+    }
+    CHECK_EQ(r.f->classes[d_plain_wall].shine[0], byte(0.6f));
+    CHECK_NEAR(reflects_at(d_shiny_wall), sonar::render::reflect_roughness[1], 0.5f / 255.0f);
+    for (const uint32_t k : {d_smooth, d_shiny, d_early})
+        CHECK_EQ(reflects_at(k), sonar::render::reflect_roughness[r.f->classes[k].rough]);
+    for (const uint32_t k : {d_busy, d_busy_wall, d_plain_floor})
+        CHECK_EQ(r.f->classes[k].shine[0], uint8_t{0});
     // Each at the strength its data gives, a dielectric's f0: the smoothest paint and a surface all environment map
     // take all of it, a floor its polish, 1 less its roughness, of that, a wall and a ceiling all; paint that cannot
     // be measured, at 0.6, all of it on a wall; busy paint none.

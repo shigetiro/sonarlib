@@ -502,7 +502,12 @@ texture is; a wall, a ceiling, a pillar or a machine by its environment map or a
 where that cannot be measured, as pso-rewritten reflects a surface it has not reviewed, unless rougher than about
 0.79, where it would show nothing), and a draw a rule file marks `+reflective`. Characters, effects, blended draws
 and draws that read a copy of the frame, where the game draws its own reflection, do not reflect. Each surface takes
-Fresnel's share for its angle and roughness, times `sl_effects_tuning.reflection_strength`.
+Fresnel's share for its angle and roughness, times `sl_effects_tuning.reflection_strength`. A floor with a plane
+reflects at one of three steps of roughness; any other glossy surface at the roughness its added lights' highlight
+takes. On the map's own surfaces, lit by their makers rather than by the game, a rough reflection takes a quarter of
+the tilt its paint's relief gives, moving what it shows as pso-rewritten does, and blurs more where that relief changes
+within a pixel (Tokuyoshi and Kaplanyan's widening), so a busy wall does not sparkle. It is the relief the lights
+take, so it is there only where made normals take it (`sonar.video.made_normals`).
 
 `screen` reflects what the screen showed and, where the screen did not show the ray's way, what it showed before
 from about the camera: a small cube of six 128-texel faces of the colors seen each way and how far, made again when

@@ -351,8 +351,20 @@ std::vector<Lowered> reflects_corpus() {
                 continue;
             }
             c.variant.reflects = static_cast<uint8_t>(1 + out.size() % 2);
-            // Each step of roughness in turn, with each blend.
-            c.variant.reflect_rough = static_cast<uint8_t>(out.size() / 2 % sonar::render::reflect_rough_steps);
+            // Sharp and rough in turn, with each blend.
+            c.variant.reflect_rough = static_cast<uint8_t>(out.size() / 2 % 2);
+            // Every third of the retained triangles that light no channel but have one by made normals, which take
+            // their paint's relief, the reflection's too where it is rough and opaque: every other one with the added
+            // lights, whose relief it shares, else its face's own.
+            if (out.size() % 3 == 0 && c.special.channel_count != 0 && !lights_channels(c.special) &&
+                !c.variant.points && !c.variant.blended) {
+                c.variant.vertex_inputs = static_cast<uint16_t>(c.variant.vertex_inputs & ~0x400u);
+                c.variant.made_normals = true;
+                c.variant.relief = true;
+                if (out.size() / 12 % 2 == 0) {
+                    c.variant.lighting = lighting_added;
+                }
+            }
             out.push_back(std::move(c));
         }
     }

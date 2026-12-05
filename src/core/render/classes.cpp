@@ -1845,36 +1845,7 @@ void Classes::classify(Frame& f, Resources& r) {
         // at any angle. Any other reflective draw, a glossy wall, a ceiling, a pillar or a draw with no shape that a
         // rule file marks, reads the screen.
         out.plane = (flags & SL_DRAW_REFLECTIVE) && flat && (underfoot || out.rough == 0) ? 1 : 0;
-        // A polished one with no plane a step rougher than a floor of its paint, to the roughest: a wall shows the
-        // march as a trace, blurred and weaker, where a floor shows its mirror.
-        if (!out.plane && out.rough != 0 && out.rough + 1 < reflect_rough_steps)
-            ++out.rough;
-        // Its Fresnel reflectance, water's or a dielectric's, and its strength: a draw a rule file marks reflective
-        // takes all of the share, as water does; a glossy floor its paint's gloss; one that stands the share that
-        // makes what it reflects at a grazing angle, its most (grazing_share), its paint's at its own roughness
-        // (grazing_at), and one its maker made glossy the share that makes it its maker's gloss, each at most all of
-        // it. A polished floor gives its polish, 1 less its roughness, of that, polish over paint rather than glass
-        // under the eye; one that stands, a wall, a ceiling, a pillar or a machine, all of it, as pso-rewritten's walls
-        // take theirs. One whose most is under what shows (visible_share) reflects nothing: it would cost the
-        // reflections' draws and show none; a standing one whose paint is rougher than about 0.79.
-        if (flags & SL_DRAW_REFLECTIVE) {
-            const bool marked = rule_index != UINT32_MAX && (s.rules.rules[rule_index].add & SL_DRAW_REFLECTIVE);
-            out.f0 = cls == SL_DRAW_CLASS_WATER ? reflect_f0 : polished_f0;
-            const float polish = underfoot && out.rough != 0 ? 1.0f - reflect_roughness[out.rough] : 1.0f;
-            const float most = grazing_share(out.f0, out.rough) * polish;
-            const float share = marked ? 1.0f
-                                : gloss > 0.0f
-                                    ? gloss
-                                    : std::min(1.0f, (stood > 0.0f ? grazing_at(out.f0, stood) : maker) / most);
-            out.strength = share * polish;
-            if (!marked && share * most < visible_share) {
-                flags &= ~uint32_t{SL_DRAW_REFLECTIVE};
-                out.rough = out.plane = 0;
-                out.strength = out.f0 = 0.0f;
-            }
-        }
         out.rule = rule_index == UINT32_MAX ? 0 : rule_index + 1;
-        out.flags = flags;
 
         // The color it shows, from its textures' means (lights.hpp, shown_light): 0 without a material, or when a
         // texture it binds has none.
@@ -1891,13 +1862,14 @@ void Classes::classify(Frame& f, Resources& r) {
             const uint32_t bound = d.textures ? std::min<uint32_t>(d.texture_count, SL_DRAW_MAX_TEXTURES) : 0;
             return material ? shown_light(*material, d, white, bound, ras) : 0u;
         };
-        // The added lights' highlight on it (DrawClass::shine), while lights are wanted, an opaque draw's of the world
-        // or a character that writes depth, from its own data as pso-rewritten's from its table: as rough as its paint
-        // is busy (paint_roughness), its first texture that no environment map reads, and as much a metal as its
-        // maker's gloss says (maker_gloss), the share of what it shows that its environment maps and specular
-        // channels give. A metal's is as sharp as the reflections' glossiest step at all of it, and its Fresnel
-        // reflectance the color it shows in linear light where that is known, f0 = lerp(0.04, albedo, metalness).
-        if (lights && material && !blended && !no_depth_write &&
+        // Its highlight (DrawClass::shine), the added lights' on it and the roughness it reflects at, while lights are
+        // wanted or, of a reflective draw, reflections: an opaque draw's of the world or a character that writes depth,
+        // from its own data as pso-rewritten's from its table: as rough as its paint is busy (paint_roughness), its
+        // first texture that no environment map reads, and as much a metal as its maker's gloss says (maker_gloss),
+        // the share of what it shows that its environment maps and specular channels give. A metal's is as sharp as
+        // the reflections' glossiest step at all of it, and its Fresnel reflectance the color it shows in linear light
+        // where that is known, f0 = lerp(0.04, albedo, metalness).
+        if ((lights || (reflections && (flags & SL_DRAW_REFLECTIVE))) && material && !blended && !no_depth_write &&
             (cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER)) {
             const uint32_t env = env_textures(*material);
             const uint32_t bound = d.textures ? std::min<uint32_t>(d.texture_count, SL_DRAW_MAX_TEXTURES) : 0;
@@ -1932,6 +1904,34 @@ void Classes::classify(Frame& f, Resources& r) {
             for (int k = 0; k < 3; ++k)
                 out.shine[1 + k] = byte(f0[k]);
         }
+        // Its Fresnel reflectance, water's or a dielectric's, and its strength: a draw a rule file marks reflective
+        // takes all of the share, as water does; a glossy floor its paint's gloss; one that stands the share that
+        // makes what it reflects at a grazing angle, its most at its roughness (reflective_roughness, its highlight's,
+        // which is its paint's), its paint's at its own roughness (grazing_at), all of it, and one its maker made
+        // glossy the share that makes it its maker's gloss, each at most all of it. A polished floor gives its polish,
+        // 1 less its roughness, of that, polish over paint rather than glass under the eye; one that stands, a wall, a
+        // ceiling, a pillar or a machine, all of it, as pso-rewritten's walls take theirs. One whose most is under
+        // what shows (visible_share) reflects nothing: it would cost the reflections' draws and show none; a standing
+        // one whose paint is rougher than about 0.79. Its highlight is then kept only while lights are wanted.
+        if (flags & SL_DRAW_REFLECTIVE) {
+            const bool marked = rule_index != UINT32_MAX && (s.rules.rules[rule_index].add & SL_DRAW_REFLECTIVE);
+            out.f0 = cls == SL_DRAW_CLASS_WATER ? reflect_f0 : polished_f0;
+            const float polish = underfoot && out.rough != 0 ? 1.0f - reflect_roughness[out.rough] : 1.0f;
+            const float most = grazing_at(out.f0, reflective_roughness(out.rough, out.plane, out.shine[0])) * polish;
+            const float share = marked ? 1.0f
+                                : gloss > 0.0f
+                                    ? gloss
+                                    : std::min(1.0f, (stood > 0.0f ? grazing_at(out.f0, stood) : maker) / most);
+            out.strength = share * polish;
+            if (!marked && share * most < visible_share) {
+                flags &= ~uint32_t{SL_DRAW_REFLECTIVE};
+                out.rough = out.plane = 0;
+                out.strength = out.f0 = 0.0f;
+                if (!lights)
+                    std::fill(std::begin(out.shine), std::end(out.shine), uint8_t{0});
+            }
+        }
+        out.flags = flags;
         // Its plane, while reflections are wanted: a reflective draw's that has one (DrawClass::plane) in a view of the
         // world, at its level along its thin axis, a piece at a time: a pooled triangle mesh's range's flat pieces,
         // found once (find_reflect_pieces), else its whole box.

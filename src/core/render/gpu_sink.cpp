@@ -131,12 +131,12 @@ constexpr uint8_t combiner_edges = 0x04;
 constexpr uint8_t combiner_variant_bits = combiner_gradients | combiner_floats | combiner_pixel_lit |
                                           combiner_added_lights | combiner_smooth_text | combiner_edges;
 // PipelineKey::shadows' parts: a shadow receiver's level, a smoothed cutout's coverage, and a reflective surface's
-// blend of the mirror (ShaderVariant::reflects: 1 opaque, 2 blended by its alpha) with its step of roughness above it
+// blend of the mirror (ShaderVariant::reflects: 1 opaque, 2 blended by its alpha) with whether it is rough above it
 // (ShaderVariant::reflect_rough), its reflect mode (reflect_mode()).
 constexpr uint8_t key_shadow_levels = 0x07;
 constexpr uint8_t key_coverage = 0x08;
 constexpr uint8_t key_reflects_shift = 4, key_reflects = 15u << key_reflects_shift;
-// A reflect mode: the blend of the mirror in its low 2 bits, the roughness's step in the 2 above.
+// A reflect mode: the blend of the mirror in its low 2 bits, 1 above them for a rough surface.
 constexpr uint32_t reflect_mode(uint32_t blend, uint32_t rough) { return blend == 0 ? 0u : blend | rough << 2; }
 
 struct PipelineKey {
@@ -190,8 +190,8 @@ struct PipelineKey {
     // traces rays toward the key light. key_coverage: an
     // opaque cutout's while cutouts are smoothed and the target is multisampled, whose fragment program writes the
     // samples its alpha test's edge covers (ShaderVariant::coverage). key_reflects: a reflective surface's while
-    // reflections are on, whose fragment program blends the mirror in (ShaderVariant::reflects) at its roughness
-    // (reflect_rough); on surface_target, reflects_surface at that roughness, and nothing else.
+    // reflections are on, whose fragment program blends the mirror in (ShaderVariant::reflects), sharp or rough
+    // (reflect_rough); on surface_target, reflects_surface, sharp or rough, and nothing else.
     uint8_t shadows = 0;
     // 1: a mesh with joints and weights, whose shader reads each vertex's weights from the mesh's weights buffer
     // (MeshMirror::weights) and blends its joints by them. 2: a triangle mesh with terms (sl_mesh_desc::terms) and no
@@ -922,9 +922,10 @@ struct CombinerUniforms {
     // draw's depth bias in 24 bits.
     uint32_t depth_texture, depth_bias;
     float fog_range_k[10];
-    // A reflective draw's strength and its Fresnel reflectance off the mirror's plane (DrawClass::strength and f0),
-    // where it takes the mirror (reflect_blend()); 0 in any other's.
-    float reflect_strength, reflect_f0;
+    // A reflective draw's strength (DrawClass::strength) and shine, its Fresnel reflectance off the mirror's plane and
+    // the roughness it reflects at (reflect_shine()), where it takes the mirror (reflect_blend()); 0 in any other's.
+    float reflect_strength;
+    uint32_t reflect_shine;
     // Each indirect lookup: its texture in 3 bits, its coordinates in 3 from bit 4 and its scales in 4 each from
     // bits 8 and 12.
     uint32_t indirects[SL_COMBINER_MAX_INDIRECTS];
@@ -946,7 +947,7 @@ static_assert(offsetof(CombinerUniforms, lod_bias) == 2 * sizeof(Row) &&
               offsetof(CombinerUniforms, fog_range_center) == 13 * sizeof(Row) &&
               offsetof(CombinerUniforms, fog_range_k) == 14 * sizeof(Row) &&
               offsetof(CombinerUniforms, reflect_strength) == reflect_strength_word * 4 &&
-              offsetof(CombinerUniforms, reflect_f0) == reflect_f0_word * 4 &&
+              offsetof(CombinerUniforms, reflect_shine) == reflect_shine_word * 4 &&
               offsetof(CombinerUniforms, indirects) == 17 * sizeof(Row) &&
               offsetof(CombinerUniforms, ind_matrix) == 18 * sizeof(Row) &&
               offsetof(CombinerUniforms, coord_size) == 24 * sizeof(Row) &&
@@ -2328,10 +2329,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                ~(own_coverage | own_shadows | own_added_lights | own_edges | own_reflects);
     }
     // The reflect mode of frame's draw i while reflections are on, its callers' check (reflect_mode()): the blend of
-    // the mirror it takes (ShaderVariant::reflects), by its first pass's key, once its classes are made, and its step
-    // of roughness (DrawClass::rough): reflective (SL_DRAW_REFLECTIVE) in a view of the world, a specialized combiner
-    // material's that writes its color, opaque, or blending its color by its alpha; reflects_none for any other, which
-    // draws as it would without.
+    // the mirror it takes (ShaderVariant::reflects), by its first pass's key, once its classes are made, and whether
+    // it is rough (DrawClass::rough not 0; its roughness is its block's, reflect_shine_word): reflective
+    // (SL_DRAW_REFLECTIVE) in a view of the world, a specialized combiner material's that writes its color, opaque,
+    // or blending its color by its alpha; reflects_none for any other, which draws as it would without.
     uint32_t reflect_blend(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material,
                            const PipelineKey& key) const {
         if (i >= frame.classes.size() || material.specialization == 0 || !material.combiner ||
@@ -2341,7 +2342,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const uint32_t view = frame.draws[i].view.id - 1;
         if (view >= frame.view_count || !lights_view(frame.views[view]))
             return reflects_none;
-        const uint32_t rough = frame.classes[i].rough < reflect_rough_steps ? frame.classes[i].rough : 0u;
+        const uint32_t rough = frame.classes[i].rough != 0 && frame.classes[i].rough < reflect_rough_steps ? 1u : 0u;
         if (key.blend == SL_BLEND_OPAQUE)
             return reflect_mode(reflects_opaque, rough);
         const sl_blend_equation e = custom_equation(key.blend, key.equation);
@@ -8766,8 +8767,9 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                 ranged = true;
             }
             if (reflects != reflects_none) {
-                fs.reflect_strength = frame.classes[order[head]].strength;
-                fs.reflect_f0 = frame.classes[order[head]].f0;
+                const DrawClass& c = frame.classes[order[head]];
+                fs.reflect_strength = c.strength;
+                fs.reflect_shine = reflect_shine(c.f0, reflective_roughness(c.rough, c.plane, c.shine[0]));
             }
             std::memcpy(fs.stages, material.stages, sizeof fs.stages);
             if (!add(out.combiner, fs, uniforms))

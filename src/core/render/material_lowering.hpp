@@ -153,9 +153,11 @@ struct ShaderVariant {
     // and nothing else; no motion, depth color, cover or coverage. 0: none. Never a caster's, a particle's or a
     // mirrored one's.
     uint8_t reflects;
-    // A reflective mesh's step of roughness (shadows.hpp, reflect_roughness): 0 sharp, water's and a shine's; 1 to 3
-    // a polished floor's, whose share is Karis's at that roughness, the mirror read blurred and the kept scene's
-    // faded. 0 where it does not reflect.
+    // Whether a reflective mesh is rough (DrawClass::rough): 0 sharp, water's; 1 rough, at the roughness its block
+    // holds (reflect_shine_word, reflective_roughness), whose share is Karis's at it, the mirror read blurred and the
+    // kept scene's faded. Where its relief is read (FragmentLowering's reflect_reliefs: opaque, of a material that
+    // lights nothing), its normal tilts by a share of it, the roughness widens by its change across the pixel and the
+    // mirror moves with the tilt. 0 where it does not reflect.
     uint8_t reflect_rough;
     // A blended variant's color 0 blends with the previous frame's as its position does, read at color 1's location,
     // 3, and color 1 is 0: a combiner's frame mesh with no color 1 that a kit marks SL_DRAW_SMOOTH_2D, while smooth
@@ -186,9 +188,11 @@ struct BlockerRow {
 static_assert(sizeof(BlockerRow) == 16);
 // The rows of vertex uniform slot 0 a mirrored variant reads.
 constexpr uint32_t mirror_vertex_rows = 5;
-// The words of a reflects variant's combiner block that hold the draw's strength and its Fresnel reflectance off the
-// mirror's plane (DrawClass::strength and f0), after its fog's range table; 0 in any other draw's block.
-constexpr uint32_t reflect_strength_word = 66, reflect_f0_word = 67;
+// The words of a reflects variant's combiner block that hold the draw's strength (DrawClass::strength), a float, and
+// its shine: its Fresnel reflectance off the mirror's plane (DrawClass::f0) in 65535ths in the low 16 bits and the
+// roughness it reflects at (reflective_roughness) in the high 16; after its fog's range table; 0 in any other draw's
+// block.
+constexpr uint32_t reflect_strength_word = 66, reflect_shine_word = 67;
 
 // Whether a record's material lights a channel: one of its channels' color or alpha parts sums lights.
 [[nodiscard]] bool lights_channels(const Specialization& special);

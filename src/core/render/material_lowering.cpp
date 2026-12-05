@@ -985,6 +985,21 @@ bool reliefs(const Specialization& special, const ShaderVariant& variant) {
 // would. And the most a normal tilts by it, as the tangent of 50 degrees, so it never faces away.
 constexpr float relief_texels = 3.0f, relief_steepest = 1.2f;
 
+// Whether a reflects variant's reflection takes its paint's relief (FragmentLowering::read_reflection): a rough one
+// drawn opaque, reflects_opaque, as ShaderVariant::relief is, of a map's prelit mesh as reliefs() has it, whose paint
+// stands for its surface, with the added lights or without. A sharp one, water's or a mirror's, stays as it was.
+bool reflect_reliefs(const Specialization& special, const ShaderVariant& variant) {
+    return variant.reflects == reflects_opaque && variant.reflect_rough != 0 && !variant.blended &&
+           !variant.particles && special.channel_count != 0 && !lights_channels(special);
+}
+// pso-rewritten's share of its relief's tilt a reflection takes (SceneShading.hlsli, reflectionNormal, a quarter); the
+// tilt's move of what a mirror shows, twice it, in 20ths of the target, fading past 30 units of the eye
+// (SceneReflections.hlsli, reflectionLayerAt); and the relief's widening of a rough surface's roughness, Tokuyoshi and
+// Kaplanyan's (2019, "Improved Geometric Specular Antialiasing"): GGX alpha squared plus twice the variance of the
+// normal across the pixel, its differences' squares times the pixel filter's variance, at most the kernel's.
+constexpr float reflect_relief_share = 0.25f, reflect_relief_move = 0.1f, reflect_relief_near = 30.0f;
+constexpr float relief_pixel_variance = 0.25f, relief_widest = 0.18f;
+
 // Whether a variant adding the lights has no normal at its points, made or its mesh's: the added lights light its
 // face's (face_normal).
 bool lit_by_face(const ShaderVariant& variant) {
@@ -2152,9 +2167,9 @@ class FragmentLowering {
     // (reliefs()), as pso-rewritten's surfaceDetailNormal: its first stage read at a matrix's coordinates from the
     // mesh's own is its paint, whose luminance stands relief_texels of its texels high; the normal tilts by the
     // height's change across the pixel (Mikkelsen 2010, "Bump Mapping Unparametrized Surfaces on the GPU"), its
-    // slope read a texel along each axis at the paint's own level, at most relief_steepest. normal where it has none,
-    // else relieved_ is set.
-    F3 relief(const F3& normal);
+    // slope read a texel along each axis at the paint's own level, at most relief_steepest; normal and eye, the
+    // point's eye position, both in eye space. normal where it has none, else found is set.
+    F3 relief(const F3& normal, const F3& eye, bool& found);
     // The relief's share of the map's baked light (ChannelLighting::relieve), pso-rewritten's surfaceRelief
     // (SurfaceDetail.hlsli): the baked light split into the key light's part and the sky's, each changed by the tilt
     // of the relief's normal, detailed, from its smooth one toward its light, to first order (reliefRatio), so that
@@ -2224,9 +2239,14 @@ class FragmentLowering {
     // Its eye position, where it is lit per pixel the lighting's, else its clip x, y and w at location 13 by the eye
     // rows of fragment uniform slot 0 from row `first`.
     F3 eye_from_clip(uint32_t first);
-    // A reflects variant's eye position and its face's unit normal toward the eye, read before anything is discarded.
+    // A reflects variant's eye position and its face's unit normal toward the eye, read before anything is discarded;
+    // and where its reflection takes its paint's relief (reflect_reliefs()), the relief's tilt of its normal, the share
+    // of it the reflection takes (reflect_relief_share), and the relief's widening of its roughness (relief_widest),
+    // the lights' relief where they took it, else its face's.
     void read_reflection();
-    F3 reflect_eye_{}, reflect_face_{};
+    F3 reflect_eye_{}, reflect_face_{}, reflect_tilt_{};
+    Value reflect_widening_{};
+    bool reflect_relieved_ = false;
     // A reflects variant's color with the mirror's share (ShaderVariant::reflects).
     Value reflected(Value color);
     // A reflects variant's share of the mirror, 0 to 1: how far it is on the plane of the block's plane row, times
@@ -2270,6 +2290,8 @@ class FragmentLowering {
     // read_prelit's key row and how far its key light is seen, for relieve; and whether relief tilted the normal.
     Value prelit_key_{}, prelit_seen_{};
     bool relieved_ = false;
+    // The lights' normal without and with the relief, while relieved_.
+    F3 relief_smooth_{}, relief_detailed_{};
     bool reads_color0_ = false;
     // Whether the alpha test and the cutoff give shares in place of discards (ShaderVariant::coverage).
     bool cutouts_ = false;
@@ -2474,7 +2496,7 @@ F3 FragmentLowering::eye_from_clip(uint32_t first) {
     return eye;
 }
 
-F3 FragmentLowering::relief(const F3& normal) {
+F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found) {
     uint32_t map = 8, coord = 0;
     const uint32_t count = std::min(constant(special_stage_count), uint32_t{SL_COMBINER_MAX_STAGES});
     const uint32_t generators = std::min(special_.texgen_count, uint32_t{SL_COMBINER_MAX_TEXGENS});
@@ -2512,7 +2534,6 @@ F3 FragmentLowering::relief(const F3& normal) {
     const Value uy = g_.mul(g_.extract(dv, 0), width), vy = g_.mul(g_.extract(dv, 1), rows);
     const Value height_x = g_.add(g_.mul(along_u, ux), g_.mul(along_v, vx));
     const Value height_y = g_.add(g_.mul(along_u, uy), g_.mul(along_v, vy));
-    const F3& e = lighting_->eye_position;
     F3 dpdx{}, dpdy{};
     for (uint32_t k = 0; k < 3; ++k) {
         dpdx[k] = g_.ddx(e[k]);
@@ -2558,7 +2579,7 @@ F3 FragmentLowering::relief(const F3& normal) {
     for (uint32_t k = 0; k < 3; ++k) {
         tilted[k] = g_.sel(flat, normal[k], g_.mul(bumped[k], scale));
     }
-    relieved_ = true;
+    found = true;
     return tilted;
 }
 
@@ -2630,7 +2651,9 @@ void FragmentLowering::read_row() {
     F3 smooth{}, detailed{};
     if (added) {
         smooth = lit_by_face(variant_) ? face_normal(g_, lighting_->eye_position) : lighting_->eye_normal;
-        detailed = reliefs(special_, variant_) ? relief(smooth) : smooth;
+        detailed = reliefs(special_, variant_) ? relief(smooth, lighting_->eye_position, relieved_) : smooth;
+        relief_smooth_ = smooth;
+        relief_detailed_ = detailed;
         lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_),
                               detailed, ray_receiver(variant_));
     }
@@ -3353,6 +3376,53 @@ void FragmentLowering::run() {
 void FragmentLowering::read_reflection() {
     reflect_eye_ = eye_from_clip(reflect_eye_row);
     reflect_face_ = face_normal(g_, reflect_eye_);
+    if (!reflect_reliefs(special_, variant_)) {
+        return;
+    }
+    // One builder call a statement where two would be arguments of a third, as in read_prelit.
+    F3 smooth = reflect_face_, detailed = reflect_face_;
+    if (relieved_) {
+        smooth = relief_smooth_;
+        detailed = relief_detailed_;
+    } else {
+        detailed = relief(reflect_face_, reflect_eye_, reflect_relieved_);
+    }
+    reflect_relieved_ = reflect_relieved_ || relieved_;
+    if (!reflect_relieved_) {
+        return;
+    }
+    // The reflection's normal, the face's tilted by a share of the relief's tilt, as a unit; its tilt from the face.
+    const Value share = g_.cf(reflect_relief_share);
+    F3 normal{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value tilt = g_.sub(detailed[k], smooth[k]);
+        const Value part = g_.mul(tilt, share);
+        normal[k] = g_.add(reflect_face_[k], part);
+    }
+    Value length = g_.mul(normal[0], normal[0]);
+    for (uint32_t k = 1; k < 3; ++k) {
+        const Value square = g_.mul(normal[k], normal[k]);
+        length = g_.add(length, square);
+    }
+    const Value floor = g_.cf(1e-20f);
+    const Value most = g_.max(length, floor);
+    const Value scale = g_.rsqrt(most);
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value unit = g_.mul(normal[k], scale);
+        reflect_tilt_[k] = g_.sub(unit, reflect_face_[k]);
+    }
+    // The relief's change across the pixel, its whole normal's differences, as the variance it widens by.
+    Value change = g_.cf(0.0f);
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value dx = g_.ddx(detailed[k]);
+        const Value dy = g_.ddy(detailed[k]);
+        const Value x2 = g_.mul(dx, dx);
+        const Value y2 = g_.mul(dy, dy);
+        change = g_.add(change, x2);
+        change = g_.add(change, y2);
+    }
+    const Value variance = g_.mul(change, g_.cf(2.0f * relief_pixel_variance));
+    reflect_widening_ = g_.min(variance, g_.cf(relief_widest));
 }
 
 void FragmentLowering::ripple(Value offset, Value uv, Value size) {
@@ -3414,9 +3484,14 @@ Value FragmentLowering::reflected(Value color) {
     // Karis's analytic environment BRDF at the surface's roughness, of f0 at the angle to the normal: the plane's on
     // it, the draw's own off it, both from the draw's block (reflect_shine_word, DrawClass::f0 and
     // reflective_roughness). Its terms at roughness r are r (-1, -0.0275, -0.572, 0.022) + (1, 0.0425, 1.04, -0.04);
-    // at 0, the sharp surface's (ShaderVariant::reflect_rough), as they always were.
+    // at 0, the sharp surface's (ShaderVariant::reflect_rough), as they always were. A rough one's normal takes its
+    // relief's tilt (read_reflection), and its roughness the relief's widening, GGX alpha squared, r^4, plus it.
     const bool rough = variant_.reflect_rough != 0;
-    const Value facing = mix(g_.neg(np), g_.neg(dot3(reflect_face_, eye)));
+    Value facing = mix(g_.neg(np), g_.neg(dot3(reflect_face_, eye)));
+    if (reflect_relieved_) {
+        const Value tilted = dot3(reflect_tilt_, eye);
+        facing = g_.sub(facing, tilted);
+    }
     const Value nv = g_.clamp(g_.mul(facing, inverse_distance), zero, one);
     const Value shine = word(reflect_shine_word);
     const Value own_f0 = g_.mul(g_.to(g_.band(shine, g_.cu(65535)), f32), g_.cf(1.0f / 65535.0f));
@@ -3431,6 +3506,13 @@ Value FragmentLowering::reflected(Value color) {
         const Value high = g_.shr(shine, g_.cu(16));
         const Value units = g_.to(high, f32);
         roughness = g_.mul(units, g_.cf(1.0f / 65535.0f));
+        if (reflect_relieved_) {
+            const Value squared = g_.mul(roughness, roughness);
+            const Value alpha2 = g_.mul(squared, squared);
+            const Value widened = g_.add(alpha2, reflect_widening_);
+            const Value alpha = g_.sqrt(widened);
+            roughness = g_.min(g_.sqrt(alpha), one);
+        }
         const Value x = g_.sub(one, roughness);
         const Value x2 = g_.mul(x, x);
         const Value toward = g_.mul(nv, g_.cf(-9.28f));
@@ -3455,14 +3537,26 @@ Value FragmentLowering::reflected(Value color) {
     // The mirror at the pixel over the main target's size; a rough surface's blurred, at its roughness squared times
     // the mirror's levels (pso-rewritten's planarSample), at most the roughest step's, the last level made
     // (reflect_levels_made).
-    // Moved by its ripple (ripple()), by at most a 64th of the target each way.
+    // Moved by its ripple (ripple()) and by its relief's tilt, twice it across the screen as pso-rewritten moves its
+    // mirror, along the eye's right and along its way to the point, by at most a 64th of the target each way.
+    std::array<Value, 2> relief_move{};
+    if (reflect_relieved_) {
+        const Value near = g_.min(one, g_.div(g_.cf(reflect_relief_near), g_.max(distance, one)));
+        const Value move = g_.mul(near, g_.cf(reflect_relief_move));
+        relief_move[0] = g_.mul(reflect_tilt_[0], move);
+        const Value along = g_.mul(dot3(reflect_tilt_, eye), inverse_distance);
+        relief_move[1] = g_.neg(g_.mul(along, move));
+    }
     const Value frag = g_.frag_coord();
     std::array<Value, 2> place{};
     for (uint32_t k = 0; k < 2; ++k) {
         const Value per_pixel = g_.extract(mirror, k);
         place[k] = g_.mul(g_.extract(frag, k), per_pixel);
-        if (has_ripple_) {
-            const Value moved = g_.mul(g_.extract(ripple_, k), per_pixel);
+        if (has_ripple_ || reflect_relieved_) {
+            Value moved = has_ripple_ ? g_.mul(g_.extract(ripple_, k), per_pixel) : relief_move[k];
+            if (has_ripple_ && reflect_relieved_) {
+                moved = g_.add(moved, relief_move[k]);
+            }
             place[k] = g_.add(place[k], g_.clamp(moved, g_.cf(-1.0f / 64.0f), g_.cf(1.0f / 64.0f)));
         }
     }

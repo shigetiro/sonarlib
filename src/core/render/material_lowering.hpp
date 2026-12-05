@@ -139,7 +139,9 @@ struct ShaderVariant {
     uint8_t reflects;
     // Whether a reflective mesh is rough (DrawClass::rough): 0 sharp, water's; 1 rough, at the roughness its block
     // holds (reflect_shine_word, reflective_roughness), whose share is Karis's at it, the mirror read blurred and the
-    // kept scene's faded. 0 where it does not reflect.
+    // kept scene's faded. Where its relief is read (FragmentLowering's reflect_reliefs: opaque, of a material that
+    // lights nothing), its normal tilts by a share of it, the roughness widens by its change across the pixel and the
+    // mirror moves with the tilt. 0 where it does not reflect.
     uint8_t reflect_rough;
     // A blended variant's color 0 blends with the previous frame's as its position does, read at color 1's location,
     // 3, and color 1 is 0: a combiner's frame mesh with no color 1 that a kit marks SL_DRAW_SMOOTH_2D, while smooth

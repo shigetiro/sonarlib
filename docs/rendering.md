@@ -515,7 +515,9 @@ where that cannot be measured, as pso-rewritten reflects a surface it has not re
 and draws that read a copy of the frame, where the game draws its own reflection, do not reflect. Each surface takes
 Fresnel's share for its angle and roughness, times `sl_effects_tuning.reflection_strength`. A floor with a plane
 reflects at one of three steps of roughness; any other glossy surface at the roughness its added lights' highlight
-takes.
+takes. On the map's own surfaces, lit by their makers rather than by the game, a rough reflection takes a quarter of
+the tilt its paint's relief gives, moving what it shows as pso-rewritten does, and blurs more where that relief changes
+within a pixel (Tokuyoshi and Kaplanyan's widening), so a busy wall does not sparkle.
 
 `screen` reflects what the screen showed and, where the screen did not show the ray's way, what it showed before
 from about the camera: a small cube of six 128-texel faces of the colors seen each way and how far, made again when

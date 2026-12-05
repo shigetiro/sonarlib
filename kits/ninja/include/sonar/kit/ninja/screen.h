@@ -79,8 +79,9 @@
      view stretched and SL_VIEW_2D, its draws SL_ANCHOR_CENTER and SL_DRAW_CLASS_HUD, so it keeps its shape at the
      frame's height in the display's middle, not at the UI scale, and what the game draws past the frame's sides shows
      in the added columns. The fill rule does not take it, nor the kinds after it, which fill the added columns from
-     what the game draws, where its projection is orthographic, by the display's columns read once a frame (as for a
-     draw at a point of the scene; none on the null sink), and add each draw's triangles after its own:
+     what the game draws, through its projection, orthographic or perspective, at each vertex's own depth, by the
+     display's columns read once a frame (as for a draw at a point of the scene; none on the null sink), and add each
+     draw's triangles after its own:
      SL_NINJA_SCREEN_BACKDROP_REPEATED draws each triangle again at each whole frame's width over, for a pattern that
      repeats at the frame's width; SL_NINJA_SCREEN_BACKDROP_MIRRORED mirrors it about each of the frame's sides, and
      the mirror about the next, for a picture that does not repeat; SL_NINJA_SCREEN_BACKDROP_HELD sweeps each edge

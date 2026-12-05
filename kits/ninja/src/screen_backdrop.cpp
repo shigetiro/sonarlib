@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A backdrop's reach past the console's frame (screen_backdrop.hpp): the display's columns in the frame's, and the
-// copies, mirrors and swept edges that fill them, in double where they place a column.
+// A backdrop's reach past the console's frame (screen_backdrop.hpp): the display's columns in the frame's, through the
+// draw's projection at each vertex, and the copies, mirrors and swept edges that fill them, in double where they place
+// a column.
 #include "screen_backdrop.hpp"
 
 #include <algorithm>
@@ -39,13 +40,17 @@ Backdrop backdrop_of(uint32_t kind, bool orthographic, const sl_mat44& projectio
     case SL_NINJA_SCREEN_BACKDROP_HELD: reach = Reach::held; break;
     default: return b;
     }
-    const double p00 = projection.m[0][0], p03 = projection.m[0][3], w = viewport.width, r = display_reach;
-    if (!orthographic || !std::isfinite(p00) || !std::isfinite(p03) || p00 == 0.0 || !(w > 0.0) || !std::isfinite(w) ||
+    // GX's x of the type's six values: m[0][0] x + m[0][3] at w 1 orthographic, m[0][0] x + m[0][2] z at w -z not.
+    const double xs = projection.m[0][0], xo = orthographic ? projection.m[0][3] : projection.m[0][2];
+    const double w = viewport.width, r = display_reach;
+    if (!std::isfinite(xs) || !std::isfinite(xo) || xs == 0.0 || !(w > 0.0) || !std::isfinite(w) ||
         !std::isfinite(double{viewport.x}) || width == 0 || !(r > 1.0) || !std::isfinite(r))
         return b;
-    // GX's orthographic x, m[0][0] x + m[0][3] at w 1, through the viewport.
-    b.scale = p00 * w / 2.0;
-    b.offset = double{viewport.x} + (p03 + 1.0) / 2.0 * w;
+    b.perspective = !orthographic;
+    b.x_scale = xs;
+    b.x_offset = xo;
+    b.viewport_x = viewport.x;
+    b.viewport_width = w;
     b.width = width;
     // The display's columns 0 to r width at the frame's column f - c + r c, and the widened clip x.
     const double c = double{viewport.x} + w / 2.0;
@@ -54,6 +59,27 @@ Backdrop backdrop_of(uint32_t kind, bool orthographic, const sl_mat44& projectio
     if (b.low < 0.0 || b.high > b.width)
         b.reach = reach;
     return b;
+}
+
+bool backdrop_column(const Backdrop& b, const float position[3], double& column) {
+    double x = b.x_scale * position[0];
+    if (b.perspective) {
+        const double w = -double{position[2]};
+        if (!(w > 0.0))
+            return false;
+        x = (x + b.x_offset * position[2]) / w;
+    } else {
+        x += b.x_offset;
+    }
+    column = b.viewport_x + (x + 1.0) / 2.0 * b.viewport_width;
+    return std::isfinite(column);
+}
+
+float backdrop_eye_x(const Backdrop& b, const float position[3], double column) {
+    const double x = 2.0 * (column - b.viewport_x) / b.viewport_width - 1.0;
+    if (b.perspective)
+        return static_cast<float>((-x * position[2] - b.x_offset * position[2]) / b.x_scale);
+    return static_cast<float>((x - b.x_offset) / b.x_scale);
 }
 
 uint32_t backdrop_bound(const Backdrop& b, bool lines, uint32_t n) {
@@ -71,8 +97,6 @@ uint32_t backdrop_bound(const Backdrop& b, bool lines, uint32_t n) {
 
 uint32_t backdrop_extend(const Backdrop& b, bool lines, const sl_ninja_screen_vertex* in, uint32_t n,
                          sl_ninja_screen_vertex* out) {
-    const auto column = [&](const sl_ninja_screen_vertex& v) { return b.offset + b.scale * double{v.position[0]}; };
-    const auto eye_x = [&](double f) { return static_cast<float>((f - b.offset) / b.scale); };
     uint32_t added = 0;
     if (b.reach == Reach::repeated || b.reach == Reach::mirrored) {
         const uint32_t per = lines ? 2 : 3;
@@ -84,20 +108,22 @@ uint32_t backdrop_extend(const Backdrop& b, bool lines, const sl_ninja_screen_ve
             const bool mirror = b.reach == Reach::mirrored && (k & 1) != 0;
             const double side = (k + 1) * b.width, over = k * b.width;
             for (uint32_t i = 0; i + per <= n; i += per) {
+                // The primitive's columns, and their least and greatest.
+                double f[3] = {};
                 double lo = std::numeric_limits<double>::infinity(), hi = -lo;
-                for (uint32_t j = 0; j < per; ++j) {
-                    const double f = column(in[i + j]);
-                    lo = std::min(lo, f);
-                    hi = std::max(hi, f);
+                bool shown = true;
+                for (uint32_t j = 0; j < per && shown; ++j) {
+                    shown = backdrop_column(b, in[i + j].position, f[j]);
+                    lo = std::min(lo, f[j]);
+                    hi = std::max(hi, f[j]);
                 }
                 const double from = mirror ? side - hi : lo + over, to = mirror ? side - lo : hi + over;
-                if (!(to > b.low && from < b.high))
+                if (!shown || !(to > b.low && from < b.high))
                     continue;
                 sl_ninja_screen_vertex* o = out + added;
                 for (uint32_t j = 0; j < per; ++j) {
                     o[j] = in[i + j];
-                    const double f = column(in[i + j]);
-                    o[j].position[0] = eye_x(mirror ? side - f : f + over);
+                    o[j].position[0] = backdrop_eye_x(b, in[i + j].position, mirror ? side - f[j] : f[j] + over);
                 }
                 if (mirror && !lines)
                     std::swap(o[1], o[2]);
@@ -111,7 +137,9 @@ uint32_t backdrop_extend(const Backdrop& b, bool lines, const sl_ninja_screen_ve
     // The draw's leftmost and rightmost columns, and the sides it reaches that the display shows past.
     double lo = std::numeric_limits<double>::infinity(), hi = -lo;
     for (uint32_t i = 0; i < n; ++i) {
-        const double f = column(in[i]);
+        double f = 0.0;
+        if (!backdrop_column(b, in[i].position, f))
+            continue;
         lo = std::min(lo, f);
         hi = std::max(hi, f);
     }
@@ -120,26 +148,32 @@ uint32_t backdrop_extend(const Backdrop& b, bool lines, const sl_ninja_screen_ve
         return 0;
     for (uint32_t t = 0; t + 3 <= n; t += 3) {
         const sl_ninja_screen_vertex* v = in + t;
-        const double turn = area_of(v[0], v[1], v[2]);
-        if (!(turn != 0.0) || !std::isfinite(turn))
+        double f[3] = {};
+        if (!backdrop_column(b, v[0].position, f[0]) || !backdrop_column(b, v[1].position, f[1]) ||
+            !backdrop_column(b, v[2].position, f[2]))
             continue;
-        // The triangle's coordinates' change a column, by its own mapping: u = u0 + gx (x - x0) + gy (y - y0).
+        const double turn = area_of(v[0], v[1], v[2]);
+        // The triangle's coordinates' change a column, by its own mapping in its columns and the eye's y:
+        // u = u0 + gf (f - f0) + gy (y - y0).
         const double dy1 = double{v[1].position[1]} - v[0].position[1];
         const double dy2 = double{v[2].position[1]} - v[0].position[1];
+        const double across = (f[1] - f[0]) * dy2 - (f[2] - f[0]) * dy1;
+        if (!(turn != 0.0) || !std::isfinite(turn) || !(across != 0.0) || !std::isfinite(across))
+            continue;
         double per_column[2];
         for (int c = 0; c < 2; ++c) {
             const double d1 = double{v[1].uv[c]} - v[0].uv[c], d2 = double{v[2].uv[c]} - v[0].uv[c];
-            per_column[c] = (d1 * dy2 - d2 * dy1) / turn / b.scale;
+            per_column[c] = (d1 * dy2 - d2 * dy1) / across;
         }
         for (int e = 0; e < 3; ++e) {
-            const sl_ninja_screen_vertex& a = v[e];
-            const sl_ninja_screen_vertex& c = v[(e + 1) % 3];
-            const double fa = column(a), fc = column(c);
+            const int ia = e, ic = (e + 1) % 3;
+            const sl_ninja_screen_vertex& a = v[ia];
+            const sl_ninja_screen_vertex& c = v[ic];
             double to = 0.0, inward = 0.0;
-            if (left && fa - lo <= 1.0 && fc - lo <= 1.0) {
+            if (left && f[ia] - lo <= 1.0 && f[ic] - lo <= 1.0) {
                 to = b.low;
                 inward = 0.5;
-            } else if (right && hi - fa <= 1.0 && hi - fc <= 1.0) {
+            } else if (right && hi - f[ia] <= 1.0 && hi - f[ic] <= 1.0) {
                 to = b.high;
                 inward = -0.5;
             } else {
@@ -153,8 +187,8 @@ uint32_t backdrop_extend(const Backdrop& b, bool lines, const sl_ninja_screen_ve
             for (int k = 0; k < 4; ++k)
                 for (int u = 0; u < 2; ++u)
                     q[k].uv[u] = static_cast<float>(double{q[k].uv[u]} + inward * per_column[u]);
-            q[1].position[0] = eye_x(to);
-            q[2].position[0] = eye_x(to);
+            q[1].position[0] = backdrop_eye_x(b, a.position, to);
+            q[2].position[0] = backdrop_eye_x(b, c.position, to);
             static constexpr uint8_t corner[6] = {0, 1, 2, 0, 2, 3};
             sl_ninja_screen_vertex* o = out + added;
             for (int k = 0; k < 6; ++k)

@@ -27,10 +27,10 @@ cbuffer Occlusion : register(b0, space3) {
     int2 high;
     int2 blur_step; // the blur's: a texel along its axis
     int2 half_high; // the half-size part's last texel
-    uint phase;     // the estimator's: which of its patterns it samples by
     uint pad0;      // to whole 16 bytes, as a constant buffer packs
     uint pad1;
     uint pad2;
+    uint pad3;
 };
 
 // The w of a depth; 0 at the far plane and past it, where nothing is darkened.

@@ -8048,8 +8048,8 @@ TEST_CASE("gpu render: the occlusion of a view that goes on keeps part of the la
     scene.present(0.3f, true, false);
     const std::vector<uint8_t> moved_alone = target_pixels();
 
-    // A view that goes on with its camera still keeps the estimator's pattern: the picture alone, present after
-    // present, within a level of rounding.
+    // A view that goes on with its camera still: the picture alone, present after present, within a level of
+    // rounding.
     scene.look(still);
     scene.cut();
     scene.present(0.3f, true, false);
@@ -8057,7 +8057,7 @@ TEST_CASE("gpu render: the occlusion of a view that goes on keeps part of the la
         scene.present(0.3f, true, false);
         CHECK(box_apart(target_pixels(), still_alone, 0, 0, size, size) <= 1);
     }
-    // Its camera moved: the pattern turns and the kept occlusion blends in, so not the picture alone, but near it.
+    // Its camera moved: the kept occlusion blends in, so not the picture alone, but near it.
     scene.look(moved);
     scene.present(0.3f, true, false);
     const std::vector<uint8_t> moved_on = target_pixels();

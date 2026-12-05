@@ -212,7 +212,7 @@ class EffectChain {
     uint32_t occlusion_width_ = 0, occlusion_height_ = 0;
     // What the last present kept in occlusion_kept_[kept_.index], and where it was drawn from: its scene view's clip
     // from the world, its clip's x / w and y / w to its texels (x = to_texel[0] x/w + to_texel[1], y likewise), its
-    // part's last texel and the unit its w is kept in; and the estimator's pattern then.
+    // part's last texel and the unit its w is kept in.
     struct KeptOcclusion {
         bool valid = false;
         uint32_t index = 0;
@@ -220,7 +220,6 @@ class EffectChain {
         double to_texel[4] = {};
         int32_t high[2] = {};
         float w_unit = 0.0f;
-        uint32_t phase = 0;
     };
     KeptOcclusion kept_;
     History history_;

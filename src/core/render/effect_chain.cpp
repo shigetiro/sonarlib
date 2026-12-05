@@ -47,8 +47,7 @@ struct OcclusionUniforms {
     int32_t high[2];
     int32_t step[2];      // the blur's: a texel along its axis
     int32_t half_high[2]; // the half-size part's last texel
-    uint32_t phase;       // the estimator's pattern
-    uint32_t pad[3];
+    uint32_t pad[4];
 };
 static_assert(sizeof(OcclusionUniforms) == 128);
 
@@ -88,8 +87,7 @@ constexpr gpu::Format w_format = gpu::Format::r32_float;
 constexpr gpu::Format w_cover_format = gpu::Format::rg32_float; // the occlusion's w and the share its surface covers
 constexpr gpu::Format full_format = gpu::Format::r8_unorm;
 constexpr uint32_t most_level = 1280;     // the first level's longer side, at most
-constexpr float occlusion_keep = 0.85f;   // the kept occlusion's share where the last present saw the surface
-constexpr uint32_t occlusion_phases = 64; // the estimator's patterns, turned through as the view moves
+constexpr float occlusion_keep = 0.85f; // the kept occlusion's share where the last present saw the surface
 
 gpu::Texture* create_target(gpu::Device& device, gpu::Format format, uint32_t width, uint32_t height,
                             const char* name) {
@@ -608,17 +606,13 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         u.high[1] = region.y + region.height - 1;
         u.half_high[0] = static_cast<int32_t>(lw) - 1;
         u.half_high[1] = static_cast<int32_t>(lh) - 1;
-        // The occlusion the last present kept, blended in where the view continues; the estimator's pattern turned
-        // when the view moved since, and kept while it stays.
+        // The occlusion the last present kept, blended in where the view continues.
         double clip[4][4];
         clip_from_world(p, scene.view, clip);
         TemporalUniforms tu{};
         const bool keep =
             kept_.valid && scene.continues &&
             reproject_rows(kept_.clip_from_world, kept_.to_texel, scene.view, u.center, u.focal, to.p32, tu.reproject);
-        u.phase = !keep                                                        ? 0
-                  : std::memcmp(clip, kept_.clip_from_world, sizeof clip) != 0 ? (kept_.phase + 1) % occlusion_phases
-                                                                               : kept_.phase;
         // The half-size w, which the estimator reads at every tap: each texel's nearest surface and the share of the
         // texel it covers.
         const gpu::TextureSamplerBinding w_in[] = {{target.depth, point_}};
@@ -671,7 +665,6 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         kept_.to_texel[3] = (vp.y + 0.5 * vp.height - fy) / sy - 0.5;
         std::memcpy(kept_.high, u.half_high, sizeof kept_.high);
         kept_.w_unit = u.w_unit;
-        kept_.phase = u.phase;
         // The upsample, over the region at the target's size: half-size texels a pixel. Without a cover, its slot
         // holds the depth, which it does not read.
         u.ratio[0] = static_cast<float>(lw) / static_cast<float>(rw);

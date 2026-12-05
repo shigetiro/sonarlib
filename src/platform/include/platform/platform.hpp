@@ -106,7 +106,7 @@ void* native_window(uint32_t window);
 // ---- Events -------------------------------------------------------------------------------------------------------
 
 enum class EventKind : uint8_t {
-    device_added,     // device, device_kind, caps, persistent_id
+    device_added,     // device, device_kind, caps, persistent_id, pad, name, product
     device_removed,   // device
     input,            // device, input
     window_close,     // window: the player asked to close it
@@ -114,10 +114,15 @@ enum class EventKind : uint8_t {
     displays_changed, // a display was added, removed, or changed its mode
     quit,             // the application was asked to quit
     // For the overlay alone: input.h takes none of these.
-    pointer,     // window, x and y: the mouse moved, to a position in the window's screen coordinates
-    wheel,       // window, x and y: steps, positive right and up as SDL gives them
-    text,        // window, text: UTF-8 the player typed
-    window_focus // window, focused: it gained or lost the keyboard focus
+    pointer,      // window, x and y: the mouse moved, to a position in the window's screen coordinates
+    wheel,        // window, x and y: steps, positive right and up as SDL gives them
+    text,         // window, text: UTF-8 the player typed
+    window_focus, // window, focused: it gained or lost the keyboard focus
+    // A joystick with no gamepad mapping: listed so the player can map it (add_gamepad_mappings), driving nothing
+    // until then. A mapping made for it brings a device_added for the same device, which ends the joystick.
+    joystick_added,   // device, name, product, joystick
+    joystick_removed, // device
+    joystick_input    // device, raw: one of its buttons, axes or hats
 };
 
 // A gamepad's buttons as the overlay's hints name them: its family, and the letters on its south, east and north
@@ -133,6 +138,20 @@ struct PadGlyphs {
 // where SDL puts them, and the rest generic. The SDL backend's.
 PadGlyphs pad_glyphs(int sdl_type, int south, int east, int north);
 
+// What an unmapped joystick has.
+struct JoystickInfo {
+    uint8_t buttons, axes, hats;
+};
+
+// One raw input of an unmapped joystick: a button (value 1 held, 0 not), an axis (-32768 to 32767) or a hat
+// (value: SDL_HAT_* bits, 1 up, 2 right, 4 down, 8 left).
+enum class RawKind : uint8_t { button, axis, hat };
+struct RawInput {
+    RawKind kind;
+    uint8_t index;
+    int32_t value;
+};
+
 struct Event {
     EventKind kind;
     uint32_t window;
@@ -140,11 +159,15 @@ struct Event {
     sl_input_device_kind device_kind;
     uint32_t caps;
     uint64_t persistent_id;
-    PadGlyphs pad;        // device_added, for a gamepad
-    sl_input_event input; // time_ns on the host clock
-    float x, y;           // pointer, wheel
-    char text[64];        // text: at most 63 bytes, cut at the last whole character, and terminated
-    bool focused;         // window_focus
+    PadGlyphs pad;         // device_added, for a gamepad
+    sl_input_event input;  // time_ns on the host clock
+    float x, y;            // pointer, wheel
+    char text[64];         // text: at most 63 bytes, cut at the last whole character, and terminated
+    bool focused;          // window_focus
+    char name[64];         // device_added and joystick_added: the device's name as the platform gives it, cut
+    char product[33];      // and its model's id, the same for every device of the model: SDL's GUID as hex
+    JoystickInfo joystick; // joystick_added
+    RawInput raw;          // joystick_input
 };
 
 // Gathers the platform's pending events and writes up to cap of them, in order; call again while it returns cap.
@@ -155,9 +178,16 @@ uint32_t poll(Event* out, uint32_t cap);
 // Writes what the device holds now, as input events at time_ns, up to cap, and returns how many it wrote: for a
 // device joining input after it was added. Keys and buttons held, and gamepad axes away from rest.
 uint32_t device_snapshot(uint64_t device, uint64_t time_ns, sl_input_event* out, uint32_t cap);
-// Runs both of a gamepad's motors at intensity, 0 to 1; 0 stops them. Keeps them running until changed: SDL's
-// longest rumble is about a minute, so poll renews it.
-void rumble(uint64_t device, float intensity);
+// Runs both of a gamepad's motors at intensity, 0 to 1; 0 stops them: with hard_stop a GameCube controller's motor
+// brakes, else it coasts, as PAD_MOTOR_STOP_HARD and PAD_MOTOR_STOP do; every other pad just stops. Keeps them running
+// until changed: SDL's longest rumble is about a minute, so poll renews it.
+void rumble(uint64_t device, float intensity, bool hard_stop);
+// Adds gamepad mappings, one a line in SDL's gamecontrollerdb.txt format ("GUID,name,a:b0,..."), replacing a model's
+// mapping before; empty lines, comments ('#') and a line whose "platform:" names another platform are skipped, and a
+// line without one applies here. A joystick a new mapping covers comes again as a gamepad. Returns how many models it
+// added a mapping for, a replaced one counting none; 0 without gamepads or the build's platform. Main thread, after
+// init.
+uint32_t add_gamepad_mappings(const char* text, size_t size);
 // Starts or stops text input on a window, so the platform sends text events for it. A window no longer open is
 // ignored.
 void text_input(uint32_t window, bool on);

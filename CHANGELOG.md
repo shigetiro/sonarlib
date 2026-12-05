@@ -61,6 +61,9 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   Windows and macOS.
 - `sl-capture`: `trace` plays a port's pads into the original in Dolphin and `compare-trace` finds the first tick
   where the two part; `compare` takes `--region`, `--port-reference` and `--uniform-rows`.
+- Controllers: every pad SDL's gamepad layer knows, with its HIDAPI drivers; mappings from
+  `SDL_GAMECONTROLLERCONFIG` and the config directory's `gamecontrollerdb.txt`; a notice in the overlay when a pad
+  comes or goes or has no mapping; and a GameCube motor that coasts or brakes as the game stops it.
 - `sl_port.py symbols`, which fails when an object, library or program a port links defines or uses a symbol a
   pattern finds, such as GX's in a port whose every GX call is a seam.
 

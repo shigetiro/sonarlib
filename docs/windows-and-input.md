@@ -137,6 +137,18 @@ by its persistent ID; a new one takes the lowest port without a gamepad. A progr
 devices and events with `sl_input_device_add`, `sl_input_device_remove` and `sl_input_device_event`, and calls
 `sl_input_update` once per iteration.
 
+### Controllers
+
+The window system takes every controller SDL's gamepad layer knows, with SDL's HIDAPI drivers on: Xbox, PlayStation
+3, 4 and 5, Switch Pro and Joy-Cons, GameCube adapters and the many in SDL's mapping database. Controls follow their
+position, not their letters, so a GameCube controller's big A is A, its small B is B, and on any other pad the south
+face button is A and the west one B. A controller may come and go at any time; the overlay shows a notice naming it
+and its port. Mappings for a model SDL doesn't know come from `SDL_GAMECONTROLLERCONFIG` and from
+`gamecontrollerdb.txt` in the config directory (`SL_USER_DIR_CONFIG`), one line each in SDL's format and read at
+`sl_window_init`; a line whose `platform:` names another system is skipped. A joystick with no mapping drives nothing,
+and the overlay says so. A GameCube controller's motor coasts at `SL_INPUT_RUMBLE_STOP` and brakes at
+`SL_INPUT_RUMBLE_HARD_STOP`, as on the console; other pads simply stop.
+
 ### Reading pads
 
 The runtime begins each tick's and retrace's partition itself. The game reads a port in one of two views:

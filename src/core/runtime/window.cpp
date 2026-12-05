@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "runtime/window.hpp"
 
+#include "fs/host_io.hpp"
 #include "input/input.hpp"
 #include "render/render.hpp"
 #include "runtime/present_delay.hpp"
@@ -14,6 +15,7 @@
 #include <sonar/base/sized.h>
 #include <sonar/dev/input_script.h>
 #include <sonar/dev/render.h>
+#include <sonar/fs.h>
 #include <sonar/log.h>
 #include <sonar/rate.h>
 #include <sonar/time.h>
@@ -25,6 +27,7 @@
 #include <chrono>
 #include <cinttypes>
 #include <cmath>
+#include <cstdarg>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -1004,6 +1007,8 @@ sl_result WindowSystem::init(const sl_window_init_desc& desc) {
     fullscreen_keys_ = (desc.flags & SL_WINDOW_INIT_NO_FULLSCREEN_KEYS) == 0;
     initialized_ = true;
     quit_ = false;
+    // Before the first poll, so a pad present at start comes as the gamepad its mapping makes it.
+    load_mappings();
     // Input that is already running gets the devices at the first pump, which drains.
     input_generation_ = 0;
     pump_rule_.reset();
@@ -1019,6 +1024,8 @@ void WindowSystem::shutdown() {
             sl_input_device_remove(d.input, now);
         d = Device{};
     }
+    for (Joystick& j : joysticks_)
+        j = Joystick{};
     windows_.for_each([](uint32_t, Window& w) {
         w.swapchain.detach();
         if (!w.is_virtual)
@@ -1509,29 +1516,11 @@ sl_result WindowSystem::pump() {
         for (uint32_t i = 0; i < count; ++i) {
             const platform::Event& e = events[i];
             switch (e.kind) {
-            case platform::EventKind::device_added: {
-                Device* d = find_device(e.device);
-                if (!d)
-                    d = find_device(0);
-                if (!d) {
-                    SL_WARN(log_module, "more than %u devices; ignoring one", max_devices);
-                    break;
-                }
-                if (d->backend_id == e.device && d->input.id)
-                    sl_input_device_remove(d->input, map.rt_now);
-                *d = Device{e.device, e.device_kind, e.caps, e.persistent_id};
-                d->pad_family = static_cast<uint8_t>(e.pad.family);
-                std::memcpy(d->pad_face, e.pad.face, sizeof d->pad_face);
-                attach(*d, map.rt_now);
-                break;
-            }
-            case platform::EventKind::device_removed:
-                if (Device* d = find_device(e.device)) {
-                    if (d->input.id)
-                        sl_input_device_remove(d->input, map.rt_now);
-                    *d = Device{};
-                }
-                break;
+            case platform::EventKind::device_added: device_added(e, map.rt_now); break;
+            case platform::EventKind::device_removed: device_removed(e.device, map.rt_now); break;
+            case platform::EventKind::joystick_added: joystick_added(e); break;
+            case platform::EventKind::joystick_removed: joystick_removed(e.device); break;
+            case platform::EventKind::joystick_input: break;
             case platform::EventKind::input:
                 if (Device* d = find_device(e.device)) {
                     sl_input_event event = e.input;
@@ -1592,10 +1581,117 @@ sl_result WindowSystem::pump() {
     return SL_OK;
 }
 
-void WindowSystem::rumble(sl_input_device device, uint64_t backend_id, float intensity) {
+void WindowSystem::rumble(sl_input_device device, uint64_t backend_id, float intensity, bool hard_stop) {
     const Device* d = find_device(backend_id);
     if (backend_id && d && d->input.id == device.id)
-        platform::rumble(backend_id, intensity);
+        platform::rumble(backend_id, intensity, hard_stop);
+}
+
+// ---- Devices --------------------------------------------------------------------------------------------------------
+
+void WindowSystem::notice(bool warn, const char* format, ...) {
+    if (!g_route || !g_route->notice || sl_input_script_is_loaded())
+        return;
+    char text[160];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(text, sizeof text, format, args);
+    va_end(args);
+    g_route->notice(text, warn ? 1 : 0);
+}
+
+void WindowSystem::device_added(const platform::Event& e, uint64_t time_ns) {
+    Device* d = find_device(e.device);
+    if (!d)
+        d = find_device(0);
+    if (!d) {
+        SL_WARN(log_module, "more than %u devices; ignoring one", max_devices);
+        return;
+    }
+    const bool again = d->backend_id == e.device;
+    if (again && d->input.id)
+        sl_input_device_remove(d->input, time_ns);
+    *d = Device{e.device, e.device_kind, e.caps, e.persistent_id};
+    d->pad_family = static_cast<uint8_t>(e.pad.family);
+    std::memcpy(d->pad_face, e.pad.face, sizeof d->pad_face);
+    std::memcpy(d->name, e.name, sizeof d->name);
+    d->name[sizeof d->name - 1] = '\0';
+    std::memcpy(d->product, e.product, sizeof d->product);
+    d->product[sizeof d->product - 1] = '\0';
+    // A joystick a mapping made a gamepad comes back as one.
+    for (Joystick& j : joysticks_)
+        if (j.backend_id == e.device)
+            j = Joystick{};
+    attach(*d, time_ns);
+    // The keyboard and the mouse are there from the start; a pad is news.
+    if (d->kind != SL_INPUT_DEVICE_GAMEPAD || again)
+        return;
+    const uint32_t port = d->input.id ? sl_input_device_get_port(d->input) : SL_INPUT_PORT_NONE;
+    if (port != SL_INPUT_PORT_NONE)
+        notice(false, "%s connected: player %u", d->name[0] ? d->name : "Controller", port + 1);
+    else
+        notice(false, "%s connected", d->name[0] ? d->name : "Controller");
+}
+
+void WindowSystem::device_removed(uint64_t backend_id, uint64_t time_ns) {
+    Device* d = find_device(backend_id);
+    if (!d)
+        return;
+    const uint32_t port = d->input.id ? sl_input_device_get_port(d->input) : SL_INPUT_PORT_NONE;
+    if (d->input.id)
+        sl_input_device_remove(d->input, time_ns);
+    if (d->kind == SL_INPUT_DEVICE_GAMEPAD) {
+        if (port != SL_INPUT_PORT_NONE)
+            notice(true, "%s disconnected: player %u", d->name[0] ? d->name : "Controller", port + 1);
+        else
+            notice(false, "%s disconnected", d->name[0] ? d->name : "Controller");
+    }
+    *d = Device{};
+}
+
+void WindowSystem::joystick_added(const platform::Event& e) {
+    Joystick* j = nullptr;
+    for (Joystick& entry : joysticks_)
+        if (entry.backend_id == e.device || (!j && entry.backend_id == 0))
+            j = &entry;
+    if (!j) {
+        SL_WARN(log_module, "more than %u unmapped joysticks; ignoring %s", max_joysticks, e.name);
+        return;
+    }
+    *j = Joystick{e.device};
+    std::memcpy(j->name, e.name, sizeof j->name);
+    j->name[sizeof j->name - 1] = '\0';
+    std::memcpy(j->product, e.product, sizeof j->product);
+    j->product[sizeof j->product - 1] = '\0';
+    j->buttons = e.joystick.buttons;
+    j->axes = e.joystick.axes;
+    j->hats = e.joystick.hats;
+    notice(true, "%s has no controller mapping, so it does nothing", j->name[0] ? j->name : "A joystick");
+}
+
+void WindowSystem::joystick_removed(uint64_t backend_id) {
+    for (Joystick& j : joysticks_)
+        if (j.backend_id == backend_id)
+            j = Joystick{};
+}
+
+void WindowSystem::load_mappings() {
+    char dir[fs::max_host_path];
+    size_t size = 0;
+    if (sl_fs_user_dir(SL_USER_DIR_CONFIG, dir, sizeof dir, &size) != SL_OK)
+        return;
+    fs::PathBuf path;
+    if (!(path.assign(dir, size) && path.append_raw("/gamecontrollerdb.txt", 21)))
+        return;
+    if (fs::host_stat(path.c_str()).kind != fs::HostKind::file)
+        return;
+    ByteBuffer text;
+    if (fs::host_read_file(path.c_str(), text) != SL_OK) {
+        SL_WARN(log_module, "cannot read %s", path.c_str());
+        return;
+    }
+    const uint32_t added = platform::add_gamepad_mappings(reinterpret_cast<const char*>(text.data()), text.size());
+    SL_INFO(log_module, "%s: %u gamepad mappings added", path.c_str(), added);
 }
 
 // ---- Video settings -------------------------------------------------------------------------------------------------

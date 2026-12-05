@@ -70,6 +70,8 @@ class Overlay {
     // The family (platform::PadFamily's value: 0 generic, 1 Xbox, 2 PlayStation, 3 Nintendo) and the face buttons'
     // letters (south, east, north) of the pad whose event comes next, for the hints.
     void set_pad(uint8_t family, const char* face);
+    // A line for the player from outside the overlay, such as a controller connecting: a toast, shown hidden or not.
+    void notice(const char* text, bool warn) { toast(text, warn); }
     sl_result frame(const sl_ui_frame_desc& desc);
 
     sl_result add_page(const sl_ui_page_desc& desc, sl_ui_page* out);

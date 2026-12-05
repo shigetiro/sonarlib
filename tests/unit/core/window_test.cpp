@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The window system on SDL's dummy video driver: displays, windows, pacing records, and SDL events reaching input,
-// with a virtual gamepad for buttons and rumble; the route to the overlay, with a fake route that records what it
-// gets, and the overlay itself; the video settings, the fullscreen keys, with the platform switching behind the
+// with a virtual gamepad for buttons and rumble, and a virtual joystick SDL has no mapping for until one is added;
+// the route to the overlay, with a fake route that records what it gets and the notices of pads coming and going, and
+// the overlay itself; the video settings, the fullscreen keys, with the platform switching behind the
 // window system's back, the pointer, and a device script's close; interpolation off, with the null sink's frames;
 // and what a bound window's frames record of the settings for the GPU sink.
 // Needs no display server.
@@ -41,11 +42,13 @@ namespace {
 constexpr uint16_t test_vendor = 0x1234;
 constexpr uint16_t test_product = 0x5678;
 
-// The intensity SDL last asked the virtual pad's motors for, 0..65535.
+// The intensity SDL last asked the virtual pad's motors for, 0..65535: its low and high motors.
 uint16_t g_motor = 0;
+uint16_t g_high = 0;
 
-bool on_rumble(void*, Uint16 low, Uint16) {
+bool on_rumble(void*, Uint16 low, Uint16 high) {
     g_motor = low;
+    g_high = high;
     return true;
 }
 
@@ -621,7 +624,7 @@ TEST_CASE("window: a pump drains near a partition's deadline") {
     CHECK_EQ(queued_keys(), 1);
     // The overlay shown: every pump drains.
     {
-        const sonar::EventRoute route{[](const sl_ui_event&) { return 0; }, [] { return 0u; }, shown, nullptr};
+        const sonar::EventRoute route{[](const sl_ui_event&) { return 0; }, [] { return 0u; }, shown, nullptr, nullptr};
         sonar::set_event_route(&route);
         CHECK_EQ(sl_window_pump(), SL_OK);
         CHECK_EQ(queued_keys(), 0);
@@ -721,7 +724,7 @@ void fake_gamepad(uint8_t family, const char* face) {
     std::memcpy(g_fake.pad_face, face, 3);
 }
 
-constexpr sonar::EventRoute fake_route{fake_handle, fake_wants, nullptr, fake_gamepad};
+constexpr sonar::EventRoute fake_route{fake_handle, fake_wants, nullptr, fake_gamepad, nullptr};
 
 // Installs the fake route, empty, taking nothing and wanting nothing, for a scope. The route outlives the window
 // system, so the scope takes it out again.
@@ -842,6 +845,57 @@ void detach_pad(const Pad& pad) {
     CHECK(SDL_DetachVirtualJoystick(pad.id));
 }
 
+// A virtual joystick SDL has no gamepad mapping for, as an adapter or an old pad without one shows: 12 buttons,
+// 4 axes and a hat. Its rumble lands in g_motor and g_high.
+Pad attach_stick() {
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_UNKNOWN;
+    desc.vendor_id = test_vendor;
+    desc.product_id = test_product;
+    desc.nbuttons = 12;
+    desc.naxes = 4;
+    desc.nhats = 1;
+    desc.name = "sonarlib test stick";
+    desc.Rumble = on_rumble;
+    Pad pad;
+    pad.id = SDL_AttachVirtualJoystick(&desc);
+    REQUIRE(pad.id != 0);
+    pad.joystick = SDL_OpenJoystick(pad.id);
+    REQUIRE(pad.joystick != nullptr);
+    return pad;
+}
+
+// The notices a route got: how many, and the last one's text and warning.
+struct Notices {
+    uint32_t count = 0;
+    char last[160] = {};
+    int warn = -1;
+};
+
+Notices g_notices;
+
+void fake_notice(const char* text, int warn) {
+    ++g_notices.count;
+    std::snprintf(g_notices.last, sizeof g_notices.last, "%s", text);
+    g_notices.warn = warn;
+}
+
+constexpr sonar::EventRoute notice_route{fake_handle, fake_wants, nullptr, nullptr, fake_notice};
+
+// Installs the notice route, with none yet, for a scope.
+class NoticeRoute {
+  public:
+    NoticeRoute() {
+        g_fake = FakeRoute{};
+        g_notices = Notices{};
+        sonar::set_event_route(&notice_route);
+    }
+    ~NoticeRoute() { sonar::set_event_route(nullptr); }
+    NoticeRoute(const NoticeRoute&) = delete;
+    NoticeRoute& operator=(const NoticeRoute&) = delete;
+};
+
 // A window on the dummy driver, with input started and every device joined.
 sl_window start_with_window(uint32_t flags = 0) {
     start(flags);
@@ -855,6 +909,96 @@ sl_window start_with_window(uint32_t flags = 0) {
 }
 
 } // namespace
+
+TEST_CASE("window: a pad that comes or goes is a notice naming it and its player") {
+    NoticeRoute route;
+    start();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(g_notices.count, 0u); // the keyboard and the mouse are no news
+    const Pad pad = attach_pad();
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(g_notices.count, 1u);
+    CHECK_EQ(g_notices.last, "sonarlib test pad connected: player 1");
+    CHECK_EQ(g_notices.warn, 0);
+    detach_pad(pad);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(g_notices.count, 2u);
+    CHECK_EQ(g_notices.last, "sonarlib test pad disconnected: player 1");
+    CHECK_EQ(g_notices.warn, 1);
+
+    // A device script's devices are the only ones: a host's pad is no news. A script loads before any device.
+    sl_input_shutdown();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    const char script[] = "# no device of its own\n";
+    const sl_input_script_desc desc{script, sizeof script - 1, {}};
+    REQUIRE_EQ(sl_input_script_load(&desc, nullptr), SL_OK);
+    const Pad again = attach_pad();
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    detach_pad(again);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(g_notices.count, 2u);
+    sl_shutdown();
+}
+
+TEST_CASE("window: a joystick without a mapping drives nothing until one is added, then joins as a pad") {
+    NoticeRoute route;
+    start();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    const Pad stick = attach_stick();
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(g_notices.count, 1u);
+    CHECK_EQ(g_notices.warn, 1);
+    CHECK(std::strstr(g_notices.last, "sonarlib test stick") != nullptr);
+    CHECK_EQ(sl_input_port_device_count(0), 2u); // the keyboard and the mouse
+    REQUIRE(SDL_SetJoystickVirtualButton(stick.joystick, 0, true));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_buttons(), 0u);
+
+    // A mapping for its model, as the player's file has them: comments and another platform's line are skipped, and
+    // a line naming no platform applies. The joystick comes again as a GameCube pad, its button 0, A, still held.
+    char guid[33];
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(stick.id), guid, sizeof guid);
+    char mappings[512];
+    std::snprintf(mappings, sizeof mappings,
+                  "# the player's mappings\n"
+                  "%s,sonarlib mapped stick,a:b0,b:b1,x:b2,y:b3,start:b7,leftx:a0,lefty:a1,type:gamecube,\r\n"
+                  "%s,another platform's,a:b1,platform:Nowhere,\n",
+                  guid, guid);
+    CHECK_EQ(sonar::platform::add_gamepad_mappings(mappings, std::strlen(mappings)), 1u);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(sl_input_port_device_count(0), 3u);
+    CHECK_EQ(g_notices.count, 2u);
+    CHECK_EQ(g_notices.last, "sonarlib mapped stick connected: player 1");
+    CHECK_EQ(gc_buttons(), uint16_t{SL_INPUT_GC_BUTTON_A});
+    REQUIRE(SDL_SetJoystickVirtualButton(stick.joystick, 0, false));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_buttons(), 0u);
+    // The same mapping again replaces it: no model added.
+    CHECK_EQ(sonar::platform::add_gamepad_mappings(mappings, std::strlen(mappings)), 0u);
+
+    // A GameCube pad's motor coasts at the game's stop (SDL's low motor stopped beside a running high one) and brakes
+    // at its hard stop (both stopped).
+    REQUIRE_EQ(sl_input_rumble(0, SL_INPUT_RUMBLE_START), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK(g_motor > 0);
+    REQUIRE_EQ(sl_input_rumble(0, SL_INPUT_RUMBLE_STOP), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(g_motor, 0u);
+    CHECK_EQ(g_high, 1u);
+    REQUIRE_EQ(sl_input_rumble(0, SL_INPUT_RUMBLE_START), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK(g_motor > 0);
+    REQUIRE_EQ(sl_input_rumble(0, SL_INPUT_RUMBLE_HARD_STOP), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(g_motor, 0u);
+    CHECK_EQ(g_high, 0u);
+    detach_pad(stick);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(sl_input_port_device_count(0), 2u);
+    sl_shutdown();
+}
 
 TEST_CASE("window: the route gets every event, translated") {
     const sl_window window = start_with_window();

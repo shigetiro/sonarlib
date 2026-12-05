@@ -4,16 +4,20 @@
 // 1/10 of it a thousandth as much, so a pixel blends the texels of its own surface where there are any and all of them
 // where there are none, never snapping to the one texel whose w is nearest. A texel the pixel lies behind by more than
 // 1/20 of its w gives it less of its darkening, none beyond 1/10: past an edge, what is seen beyond it takes no halo of
-// the darkening its texels hold. A pixel at the far plane, or whose texels are all at it, is not darkened. Fragment
-// uniform buffer 0 holds the occlusion (effects.hlsli; origin the scene's top-left, ratio half-size texels a pixel, low
-// and high the half-size part); fragment texture 0 is the main depth, 1 the blurred occlusion and 2 the cover, read by
-// their texels.
+// the darkening its texels hold. Where its texels lie apart from the pixel's w but on one plane with it
+// (effects_plane.hlsli), as on ground seen at a steep slant, whose w changes by more than 1/20 from one pixel to the
+// next, the pixel blends them bilinearly alone: matched by w, it lay behind its own surface's texels and lost their
+// darkening, in rows across the ground. A pixel at the far plane, or whose texels are all at it, is not darkened.
+// Fragment uniform buffer 0 holds the occlusion (effects.hlsli; origin the scene's top-left, ratio half-size texels a
+// pixel, low and high the half-size part); fragment texture 0 is the main depth, 1 the blurred occlusion and 2 the
+// cover, read by their texels.
 //
 // The cover, with mode 1: where a see-through layer lies in front of the pixel by more than a tenth of the darkening's
 // reach, the share of the pixel it hides is kept from the darkening, faded in up to three tenths. A decal on the
 // surface keeps all of it, and a pixel with no darkening does not read the cover. A pixel whose own surface is an
 // opaque cutout's, marked with no share within 1/100 of its w, is not darkened.
 #include "effects.hlsli"
+#include "effects_plane.hlsli"
 
 Texture2D<float4> depth_texture : register(t0, space2);
 SamplerState depth_sampler : register(s0, space2);
@@ -30,6 +34,8 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const int2 first = int2(floor(h));
     const float2 f = h - float2(first);
     float sum = 0.0, total = 0.0;
+    float4 r = float4(0.0, 0.0, 0.0, 0.0), a = float4(1.0, 1.0, 1.0, 1.0);
+    bool apart = false;
     [unroll] for (int i = 0; i < 4; ++i) {
         const int2 o = int2(i & 1, i >> 1);
         const float2 s = occlusion_texture.Load(int3(clamp(first + o, low, high), 0)).rg;
@@ -38,9 +44,18 @@ float4 main(FullscreenVertex v) : SV_Target0 {
             const float weight = bilinear * (1.001 - smoothstep(0.05, 0.1, abs(s.y - w) / w));
             sum += lerp(s.x, 1.0, smoothstep(0.05, 0.1, (w - s.y) / w)) * weight;
             total += weight;
+            r[i] = 1.0 / s.y;
+            a[i] = s.x;
         }
+        apart = apart || abs(s.y - w) > 0.05 * w;
     }
     float ao = total < 1.0e-6 ? 1.0 : sum / total;
+    if (apart) {
+        const float before_x = occlusion_texture.Load(int3(clamp(first + int2(-1, 0), low, high), 0)).g;
+        const float before_y = occlusion_texture.Load(int3(clamp(first + int2(0, -1), low, high), 0)).g;
+        if (on_plane(r, before_x > 0.0 ? 1.0 / before_x : 0.0, before_y > 0.0 ? 1.0 / before_y : 0.0, f, 1.0 / w))
+            ao = lerp(lerp(a.x, a.y, f.x), lerp(a.z, a.w, f.x), f.y);
+    }
     if (mode == 1u && ao < 1.0) {
         const float2 cover = cover_texture.Load(int3(int2(v.position.xy), 0)).rg;
         if (cover.x > 0.0) {

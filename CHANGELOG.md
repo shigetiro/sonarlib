@@ -120,6 +120,8 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 
 ### Fixed
 
+- A crash inside NVIDIA's Vulkan driver when a new device's first pipelines were made on several threads at
+  once: the device now compiles one small pipeline alone as it is made, and every pipeline after it in parallel.
 - Shadows: wedges and boxes over caves and ruins, a dark shape over a scene lit from its side, characters left unlit
   in shadow, and patterns that changed every few steps.
 - Ambient occlusion that shook as the camera moved, flickered on cut-out leaves and fences, and darkened in spots on a

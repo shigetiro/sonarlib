@@ -88,15 +88,26 @@ void cell_span(float lo, float hi, uint32_t n, uint16_t* first, uint16_t* last) 
     *last = static_cast<uint16_t>(std::floor(std::clamp(hi + cell_margin, 0.0f, top)));
 }
 
-} // namespace
-
-bool depth_range(const sl_mat44& projection, float* near, float* far) {
+// depth_range's near distance, false where it has none: the whole of its test, as any far it finds or falls back on
+// passes.
+bool near_distance(const sl_mat44& projection, float* near) {
     const auto& m = projection.m;
     if (m[3][2] == 0.0f || m[2][2] == 0.0f)
         return false;
     const float zn = -m[2][3] / m[2][2];
     const float n = m[3][2] * zn + m[3][3];
     if (!std::isfinite(n) || !(n > 0.0f))
+        return false;
+    *near = n;
+    return true;
+}
+
+} // namespace
+
+bool depth_range(const sl_mat44& projection, float* near, float* far) {
+    const auto& m = projection.m;
+    float n = 0.0f;
+    if (!near_distance(projection, &n))
         return false;
     float f = INFINITY;
     if (m[2][2] != m[3][2])
@@ -564,10 +575,11 @@ void merge_lights(Vector<PlacedLight>& lights) {
     (void)lights.resize(kept); // shrinks, which cannot fail
 }
 
+// Asked several times for each of a frame's draws: its near distance alone, as depth_range's far cannot fail it.
 bool lights_view(const sl_view_desc& view) {
-    float near = 0.0f, far = 0.0f;
+    float near = 0.0f;
     return view.target == SL_TARGET_MAIN && (view.flags & (SL_VIEW_2D | SL_VIEW_SHADOW_MAP)) == 0 &&
-           depth_range(view.camera.projection, &near, &far);
+           near_distance(view.camera.projection, &near);
 }
 
 bool same_lens(const sl_view_desc& a, const sl_view_desc& b) {

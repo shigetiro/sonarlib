@@ -1,9 +1,9 @@
 diff --git a/include/SDL3/SDL_gpu_pipeline_cache.h b/include/SDL3/SDL_gpu_pipeline_cache.h
 new file mode 100644
-index 0000000..3499910
+index 0000000..311beb9
 --- /dev/null
 +++ b/include/SDL3/SDL_gpu_pipeline_cache.h
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,135 @@
 +/*
 +  Simple DirectMedia Layer
 +  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
@@ -41,7 +41,8 @@ index 0000000..3499910
 + * data an earlier run saved. A device that lacks one is still created;
 + * SDL_SonarGPUSupportsPipelineCache() then returns false and the other
 + * functions here fail. Only the Vulkan backend has one so far (one
-+ * VkPipelineCache per device, used by every pipeline the device makes).
++ * VkPipelineCache per device, used by every pipeline the device makes but a
++ * compute pipeline made with SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_SONAR_UNCACHED_BOOLEAN).
 + *
 + * Saved data is checked before the driver sees it: its Vulkan header
 + * (vendor, device and pipelineCacheUUID) must match the device, and its
@@ -73,6 +74,9 @@ index 0000000..3499910
 +
 +/** The driver version the data was saved with, as SDL_SonarGetGPUPipelineCacheInfo() gave it (default: not checked). Data from another driver version is left out. */
 +#define SDL_PROP_GPU_DEVICE_CREATE_SONAR_PIPELINE_CACHE_DRIVER_VERSION_NUMBER "SDL.gpu.device.create.sonar.pipeline_cache.driver_version"
++
++/** Makes a compute pipeline outside its device's pipeline cache: neither looked up in it nor kept in it (default false). For a pipeline the driver must compile and the cache must not keep. */
++#define SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_SONAR_UNCACHED_BOOLEAN "SDL.gpu.computepipeline.create.sonar.uncached"
 +
 +/**
 + * What a device's pipeline cache belongs to: data saved from one device is
@@ -228,7 +232,7 @@ index e77d4a8..4dac4fd 100644
      SDL_GPUShaderFormat shader_formats;
  
 diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
-index f7a76c3..7ed2c6a 100644
+index f7a76c3..d67e37e 100644
 --- a/src/gpu/vulkan/SDL_gpu_vulkan.c
 +++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
 @@ -1121,6 +1121,8 @@ struct VulkanRenderer
@@ -274,7 +278,7 @@ index f7a76c3..7ed2c6a 100644
      vulkanResult = renderer->vkCreateComputePipelines(
          renderer->logicalDevice,
 -        (VkPipelineCache)VK_NULL_HANDLE,
-+        renderer->sonarPipelineCache, // sonarlib pipeline cache patch
++        SDL_GetBooleanProperty(createinfo->props, SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_SONAR_UNCACHED_BOOLEAN, false) ? (VkPipelineCache)VK_NULL_HANDLE : renderer->sonarPipelineCache, // sonarlib pipeline cache patch
          1,
          &vkShaderCreateInfo,
          NULL,

@@ -202,7 +202,9 @@ struct PipelineKey {
     // The pipeline list holds both kinds.
     uint16_t specialization = 0;
 
-    bool operator==(const PipelineKey&) const = default;
+    // Its bytes compared at once: the frame's claims compare the keys they hit, and member by member that cost about as
+    // much as the claims' hashes. Equal bytes are equal fields, as the key has no padding and no floats.
+    bool operator==(const PipelineKey& o) const { return std::memcmp(this, &o, sizeof *this) == 0; }
 };
 static_assert(sizeof(PipelineKey) == 64 && std::has_unique_object_representations_v<PipelineKey>);
 

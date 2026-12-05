@@ -33,6 +33,14 @@ struct Gamepad {
     SDL_Gamepad* pad = nullptr;
     uint16_t motor = 0;         // the strength both motors run at; 0 stopped
     uint64_t rumble_sdl_ns = 0; // when the running rumble was issued, on SDL's clock
+    bool gamecube = false;      // SDL's GameCube type: its motor coasts or brakes (rumble)
+    bool coasting = false;      // stopped by a soft stop
+};
+
+// A joystick SDL has no gamepad mapping for, open so its inputs come through for the player to map it.
+struct Joystick {
+    SDL_JoystickID id = 0;
+    SDL_Joystick* joystick = nullptr;
 };
 
 struct State {
@@ -41,6 +49,7 @@ struct State {
     bool announced = false; // the keyboard and the mouse were added
     bool placed = false;    // the video driver reports where windows are: not Wayland's, whose desktop never says
     Gamepad pads[max_gamepads];
+    Joystick sticks[max_gamepads];
 };
 
 State g_state;
@@ -54,7 +63,68 @@ Gamepad* find_pad(uint64_t device) {
     return nullptr;
 }
 
+Joystick* find_stick(uint64_t device) {
+    if (device == 0 || device > UINT32_MAX)
+        return nullptr;
+    for (Joystick& stick : g_state.sticks)
+        if (stick.joystick && stick.id == static_cast<SDL_JoystickID>(device))
+            return &stick;
+    return nullptr;
+}
+
 SDL_Window* window_of(uint32_t window) { return window ? SDL_GetWindowFromID(window) : nullptr; }
+
+// Copies UTF-8 text, cut before a character it cannot hold whole, and terminated.
+template <size_t N>
+void copy_utf8(char (&to)[N], const char* from) {
+    if (!from)
+        from = "";
+    size_t cut = std::min(std::strlen(from), N - 1);
+    if (from[cut] != '\0')
+        while (cut > 0 && (static_cast<unsigned char>(from[cut]) & 0xC0) == 0x80)
+            --cut;
+    std::memcpy(to, from, cut);
+    to[cut] = '\0';
+}
+
+// Whether vendor/product is in a list of "0xVVVV/0xPPPP" pairs, as SDL's device hints hold them; "@path" names a
+// file that holds the list.
+bool listed(const char* list, uint16_t vendor, uint16_t product) {
+    if (!list || !*list)
+        return false;
+    void* loaded = nullptr;
+    if (*list == '@') {
+        size_t size = 0;
+        loaded = SDL_LoadFile(list + 1, &size);
+        if (!loaded)
+            return false;
+        list = static_cast<const char*>(loaded);
+    }
+    bool found = false;
+    for (const char* at = SDL_strstr(list, "0x"); at && !found; at = SDL_strstr(at, "0x")) {
+        char* end = nullptr;
+        const unsigned long v = SDL_strtoul(at, &end, 0);
+        if (end && *end == '/') {
+            const unsigned long p = SDL_strtoul(end + 1, &end, 0);
+            found = v == vendor && p == product;
+        }
+        at = end && end > at ? end : at + 2;
+    }
+    SDL_free(loaded);
+    return found;
+}
+
+// A joystick SDL's gamepad layer is told to leave out, as SDL decides it for gamepads: not in
+// SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT when that is set, else in SDL_GAMECONTROLLER_IGNORE_DEVICES. Steam sets
+// them for the pads it stands in for, and tests to see only their virtual pads.
+bool ignored(SDL_JoystickID id) {
+    const uint16_t vendor = SDL_GetJoystickVendorForID(id);
+    const uint16_t product = SDL_GetJoystickProductForID(id);
+    const char* except = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);
+    if (except && *except)
+        return !listed(except, vendor, product);
+    return listed(SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES), vendor, product);
+}
 
 uint32_t to_u32(int value) { return value > 0 ? static_cast<uint32_t>(value) : 0; }
 
@@ -121,10 +191,21 @@ PadGlyphs pad_glyphs(int sdl_type, int south, int east, int north) {
 
 namespace {
 
+bool close_stick(SDL_JoystickID id) {
+    Joystick* stick = find_stick(id);
+    if (!stick)
+        return false;
+    SDL_CloseJoystick(stick->joystick);
+    *stick = Joystick{};
+    return true;
+}
+
 void open_pad(SDL_JoystickID id, Event& out, bool& emitted) {
     emitted = false;
     if (find_pad(id))
         return;
+    // A joystick a mapping made a gamepad: the gamepad takes its place.
+    (void)close_stick(id);
     Gamepad* slot = nullptr;
     for (Gamepad& pad : g_state.pads)
         if (!pad.pad) {
@@ -140,7 +221,7 @@ void open_pad(SDL_JoystickID id, Event& out, bool& emitted) {
         SL_WARN(log_module, "cannot open gamepad %u: %s", static_cast<unsigned>(id), SDL_GetError());
         return;
     }
-    *slot = Gamepad{id, pad, 0, 0};
+    *slot = Gamepad{id, pad, 0, 0, SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_GAMECUBE, false};
     const SDL_PropertiesID props = SDL_GetGamepadProperties(pad);
     out = Event{};
     out.kind = EventKind::device_added;
@@ -152,8 +233,45 @@ void open_pad(SDL_JoystickID id, Event& out, bool& emitted) {
     out.pad = pad_glyphs(SDL_GetGamepadType(pad), SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_SOUTH),
                          SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_EAST),
                          SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_NORTH));
+    copy_utf8(out.name, SDL_GetGamepadName(pad));
+    SDL_GUIDToString(SDL_GetGamepadGUIDForID(id), out.product, sizeof out.product);
     emitted = true;
-    SL_INFO(log_module, "gamepad %u: %s", static_cast<unsigned>(id), SDL_GetGamepadName(pad));
+    SL_INFO(log_module, "gamepad %u: %s (%s)", static_cast<unsigned>(id), out.name, out.product);
+}
+
+// A joystick that is no gamepad, and none SDL is told to leave out: opened and listed, unmapped.
+void open_stick(SDL_JoystickID id, Event& out, bool& emitted) {
+    emitted = false;
+    if (SDL_IsGamepad(id) || find_stick(id) || find_pad(id) || ignored(id))
+        return;
+    Joystick* slot = nullptr;
+    for (Joystick& stick : g_state.sticks)
+        if (!stick.joystick) {
+            slot = &stick;
+            break;
+        }
+    if (!slot) {
+        SL_WARN(log_module, "more than %u joysticks; ignoring %s", max_gamepads, SDL_GetJoystickNameForID(id));
+        return;
+    }
+    SDL_Joystick* joystick = SDL_OpenJoystick(id);
+    if (!joystick) {
+        SL_WARN(log_module, "cannot open joystick %u: %s", static_cast<unsigned>(id), SDL_GetError());
+        return;
+    }
+    *slot = Joystick{id, joystick};
+    out = Event{};
+    out.kind = EventKind::joystick_added;
+    out.device = id;
+    copy_utf8(out.name, SDL_GetJoystickName(joystick));
+    SDL_GUIDToString(SDL_GetJoystickGUID(joystick), out.product, sizeof out.product);
+    const auto count = [](int n) { return static_cast<uint8_t>(std::clamp(n, 0, 255)); };
+    out.joystick = {count(SDL_GetNumJoystickButtons(joystick)), count(SDL_GetNumJoystickAxes(joystick)),
+                    count(SDL_GetNumJoystickHats(joystick))};
+    emitted = true;
+    SL_INFO(log_module, "joystick %u without a gamepad mapping: %s (%s), %u buttons, %u axes, %u hats",
+            static_cast<unsigned>(id), out.name, out.product, out.joystick.buttons, out.joystick.axes,
+            out.joystick.hats);
 }
 
 bool close_pad(SDL_JoystickID id) {
@@ -273,6 +391,42 @@ bool translate(const SDL_Event& e, uint64_t host_now, uint64_t sdl_now, Event& o
         out.kind = EventKind::device_removed;
         out.device = e.gdevice.which;
         return true;
+    case SDL_EVENT_JOYSTICK_ADDED: {
+        bool emitted = false;
+        open_stick(e.jdevice.which, out, emitted);
+        return emitted;
+    }
+    case SDL_EVENT_JOYSTICK_REMOVED:
+        if (!close_stick(e.jdevice.which))
+            return false;
+        out.kind = EventKind::joystick_removed;
+        out.device = e.jdevice.which;
+        return true;
+    case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
+    case SDL_EVENT_JOYSTICK_BUTTON_UP:
+        if (!find_stick(e.jbutton.which))
+            return false;
+        out.kind = EventKind::joystick_input;
+        out.device = e.jbutton.which;
+        out.raw = {RawKind::button, e.jbutton.button, e.jbutton.down ? 1 : 0};
+        out.input.time_ns = time;
+        return true;
+    case SDL_EVENT_JOYSTICK_AXIS_MOTION:
+        if (!find_stick(e.jaxis.which))
+            return false;
+        out.kind = EventKind::joystick_input;
+        out.device = e.jaxis.which;
+        out.raw = {RawKind::axis, e.jaxis.axis, e.jaxis.value};
+        out.input.time_ns = time;
+        return true;
+    case SDL_EVENT_JOYSTICK_HAT_MOTION:
+        if (!find_stick(e.jhat.which))
+            return false;
+        out.kind = EventKind::joystick_input;
+        out.device = e.jhat.which;
+        out.raw = {RawKind::hat, e.jhat.hat, e.jhat.value};
+        out.input.time_ns = time;
+        return true;
     default: return false;
     }
 }
@@ -308,6 +462,11 @@ sl_result init(const char* video_driver) {
     g_state.video = true;
     const char* driver = SDL_GetCurrentVideoDriver();
     g_state.placed = !driver || SDL_strcmp(driver, "wayland") != 0;
+    // Every pad SDL has a HIDAPI driver for goes through it (SDL's default, which the environment may still turn
+    // off), and a GameCube controller's motor coasts on a stop and brakes on a hard one, as the console's did.
+    // SDL reads SDL_GAMECONTROLLERCONFIG and SDL_GAMECONTROLLERCONFIG_FILE itself; add_gamepad_mappings adds more.
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE_RUMBLE_BRAKE, "1");
     // Gamepads are optional: a system without joystick support still gets windows.
     g_state.gamepads = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     if (!g_state.gamepads)
@@ -323,10 +482,13 @@ void shutdown() {
         return;
     for (Gamepad& pad : g_state.pads)
         if (pad.pad) {
-            if (pad.motor)
+            if (pad.motor || pad.coasting)
                 SDL_RumbleGamepad(pad.pad, 0, 0, 0);
             SDL_CloseGamepad(pad.pad);
         }
+    for (Joystick& stick : g_state.sticks)
+        if (stick.joystick)
+            SDL_CloseJoystick(stick.joystick);
     if (g_state.gamepads)
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
@@ -554,6 +716,7 @@ uint32_t poll(Event* out, uint32_t cap) {
             e.kind = EventKind::device_added;
             e.device = device;
             e.device_kind = device == keyboard_device ? SL_INPUT_DEVICE_KEYBOARD : SL_INPUT_DEVICE_MOUSE;
+            copy_utf8(e.name, device == keyboard_device ? "Keyboard" : "Mouse");
         }
     }
     SDL_PumpEvents();
@@ -604,17 +767,61 @@ uint32_t device_snapshot(uint64_t device, uint64_t time_ns, sl_input_event* out,
     return written;
 }
 
-void rumble(uint64_t device, float intensity) {
+void rumble(uint64_t device, float intensity, bool hard_stop) {
     Gamepad* pad = find_pad(device);
     if (!pad)
         return;
     const float clamped = std::clamp(intensity, 0.0f, 1.0f);
     const uint16_t motor = static_cast<uint16_t>(clamped * 65535.0f + 0.5f);
-    if (motor == pad->motor)
+    const bool coasting = motor == 0 && pad->gamecube && !hard_stop;
+    if (motor == pad->motor && coasting == pad->coasting)
         return;
     pad->motor = motor;
+    pad->coasting = coasting;
     pad->rumble_sdl_ns = SDL_GetTicksNS();
-    SDL_RumbleGamepad(pad->pad, motor, motor, motor ? rumble_duration_ms : 0);
+    // With the brake hint (init), SDL's GameCube driver takes a stopped low motor beside a running high one as the
+    // soft stop, and both stopped as the hard one.
+    SDL_RumbleGamepad(pad->pad, motor, coasting ? 1 : motor, motor ? rumble_duration_ms : 0);
+}
+
+uint32_t add_gamepad_mappings(const char* text, size_t size) {
+    if (!g_state.gamepads || !text)
+        return 0;
+    // Line by line, as SDL_AddGamepadMappingsFromIO skips a line without a platform field, which a mapping typed by
+    // hand often lacks; a line for another platform is still skipped.
+    const char* const platform = SDL_GetPlatform();
+    const size_t platform_size = std::strlen(platform);
+    constexpr char field[] = "platform:";
+    uint32_t added = 0;
+    char line[1024];
+    for (size_t at = 0; at < size;) {
+        size_t end = at;
+        while (end < size && text[end] != '\n' && text[end] != '\r')
+            ++end;
+        const size_t length = end - at;
+        const char* const start = text + at;
+        at = end + 1;
+        if (length == 0 || *start == '#')
+            continue;
+        if (length >= sizeof line) {
+            SL_WARN(log_module, "gamepad mapping longer than %zu bytes; skipped", sizeof line - 1);
+            continue;
+        }
+        std::memcpy(line, start, length);
+        line[length] = '\0';
+        if (const char* named = SDL_strstr(line, field)) {
+            named += sizeof field - 1;
+            if (SDL_strncasecmp(named, platform, platform_size) != 0 ||
+                (named[platform_size] != ',' && named[platform_size] != '\0'))
+                continue;
+        }
+        const int result = SDL_AddGamepadMapping(line);
+        if (result < 0)
+            SL_WARN(log_module, "cannot add gamepad mapping \"%.40s...\": %s", line, SDL_GetError());
+        else if (result == 1)
+            ++added;
+    }
+    return added;
 }
 
 void text_input(uint32_t window, bool on) {

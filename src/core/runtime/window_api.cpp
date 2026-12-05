@@ -12,10 +12,9 @@ namespace {
 
 WindowSystem* g_windows = nullptr;
 
-void rumble(void*, sl_input_device device, uint64_t backend_id, float intensity, int) {
-    // A hard stop and a stop are the same to SDL: the motor stops.
+void rumble(void*, sl_input_device device, uint64_t backend_id, float intensity, int hard_stop) {
     if (g_windows)
-        g_windows->rumble(device, backend_id, intensity);
+        g_windows->rumble(device, backend_id, intensity, hard_stop != 0);
 }
 
 } // namespace

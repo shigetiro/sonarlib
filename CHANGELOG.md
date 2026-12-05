@@ -68,6 +68,20 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   Windows and macOS.
 - `sl-capture`: `trace` plays a port's pads into the original in Dolphin and `compare-trace` finds the first tick
   where the two part; `compare` takes `--region`, `--port-reference` and `--uniform-rows`.
+- Controllers: every pad SDL's gamepad layer knows, with its HIDAPI drivers; mappings from
+  `SDL_GAMECONTROLLERCONFIG` and the config directory's `gamecontrollerdb.txt`; a notice in the overlay when a pad
+  comes or goes or has no mapping; and a GameCube motor that coasts or brakes as the game stops it.
+- Input devices' names and products (`sl_input_device_desc.name`, `product`), listed with their ports by
+  `sl_input_device_list` and `sl_input_device_get_info`.
+- Seats by first press (`sl_input_set_seating`, `sonar.input.seats`, press by default once bound): the first device
+  to press Start, or Enter on a keyboard, is player 1, the next player 2, and a pad that comes back returns to its
+  port. Until someone plays, any bound button or key is player 1's, so one player needs no join; the keypad's Enter is
+  Start as Return is. `sl_input_port_swap` and `sl_input_device_set_port` move players; a device script says
+  `seats press` for it.
+- A device's own bindings (`sl_input_device_set_bindings`), kept for its model of controller, or its name, in
+  `sonar.input.layout.<profile>.<device>` and back after a restart; bindings as a line of text to copy out and paste in
+  (`sl_input_bindings_to_text`, `sl_input_bindings_from_text`).
+- The overlay's Players page: each player's devices and every device's player, with Swap, Join and Leave.
 - `sl_port.py symbols`, which fails when an object, library or program a port links defines or uses a symbol a
   pattern finds, such as GX's in a port whose every GX call is a seam.
 - Backdrops in the Ninja kit's screen draws (`SL_NINJA_SCREEN_BACKDROP` and its kinds): a menu's or loading screen's

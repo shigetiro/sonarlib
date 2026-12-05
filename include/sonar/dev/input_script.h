@@ -18,11 +18,12 @@ SL_EXTERN_C_BEGIN
      <retrace> size <width> <height>
      <retrace> close
 
-   A device is 0 to 15, the script's own number. A control is a gamepad button's or key's name in input.h after its
-   prefix, lowercase with hyphens: south, start, dpad-up for a gamepad, a, return, space for a keyboard. An axis is
-   left-x, left-y, right-x or right-y, from -32768 to 32767, or left-trigger or right-trigger, from 0 to 32767. A
-   set step's value is read as by sl_settings_set_text. `#` starts a comment, CR LF ends a line as LF does, and a
-   blank line is skipped. Retraces never decrease from one line to the next.
+   and, once before every step, `seats press` or `seats plug`: how its devices take ports (sl_input_set_seating),
+   plug without one. A device is 0 to 15, the script's own number. A control is a gamepad button's or key's name in
+   input.h after its prefix, lowercase with hyphens: south, start, dpad-up for a gamepad, a, return, space for a
+   keyboard. An axis is left-x, left-y, right-x or right-y, from -32768 to 32767, or left-trigger or right-trigger, from
+   0 to 32767. A set step's value is read as by sl_settings_set_text. `#` starts a comment, CR LF ends a line as LF
+   does, and a blank line is skipped. Retraces never decrease from one line to the next.
 
    Each device step goes through the bindings, profiles and ports as a backend's event does, stamped at its
    retrace's virtual time (sl_rate_time_ns of the video rate and the retrace), so it lands in its retrace's
@@ -32,7 +33,8 @@ SL_EXTERN_C_BEGIN
    platform's quit (sl_window_quit_requested); without a window it does nothing. A size step, of 1 to 16384 on each
    side, is made there too and resizes the window bound to the video settings (sl_window_settings_bind) as a player's
    drag does: the window's next pump asks the platform for it, as sl_window_set_size does; without a bound window it
-   does nothing. While a script is loaded, a window adds no host device to input, and sl_runtime_start runs only
+   does nothing. While a script is loaded, a window adds no host device to input, sonar.input.seats leaves the
+   seating alone, and sl_runtime_start runs only
    deterministic at the script's video rate. A script stays loaded until input stops. */
 typedef struct sl_input_script_desc {
     const char* text; /* need not be NUL-terminated; copied */

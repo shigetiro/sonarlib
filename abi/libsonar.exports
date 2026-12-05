@@ -255,12 +255,20 @@ sl_import_write_entry
 sl_init_versioned
 sl_input_begin_retrace
 sl_input_begin_tick
+sl_input_bindings_from_text
+sl_input_bindings_to_text
 sl_input_default_bindings
 sl_input_device_add
 sl_input_device_event
+sl_input_device_get_bindings
+sl_input_device_get_info
 sl_input_device_get_port
+sl_input_device_list
 sl_input_device_remove
+sl_input_device_set_bindings
+sl_input_device_set_port
 sl_input_gc_read
+sl_input_get_seating
 sl_input_init
 sl_input_is_initialized
 sl_input_port_count
@@ -273,6 +281,7 @@ sl_input_port_is_connected
 sl_input_port_set_bindings
 sl_input_port_set_stick
 sl_input_port_set_trigger
+sl_input_port_swap
 sl_input_read
 sl_input_record_get_state
 sl_input_record_start
@@ -283,6 +292,7 @@ sl_input_replay_read_info
 sl_input_replay_start
 sl_input_replay_stop
 sl_input_rumble
+sl_input_set_seating
 sl_input_settings_bind
 sl_input_shutdown
 sl_input_update

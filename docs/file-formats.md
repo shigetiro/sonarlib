@@ -324,12 +324,15 @@ format is stable; `sl_input_script_load` in `sonar/dev/input_script.h`, which lo
 | `RETRACE set KEY=VALUE` | changes a setting, its value read as `sl_settings_set_text` reads text |
 | `RETRACE size WIDTH HEIGHT` | resizes the window bound to the video settings as a player's drag does, 1 to 16384 a side |
 | `RETRACE close` | closes the window as a player's close does |
+| `seats press` or `seats plug` | how the devices take ports (`sl_input_set_seating`); once, before every step |
 
 A device is 0 to 15, and must be added before its other steps. A control is a gamepad button's or key's name from
 `sonar/input.h` without its prefix, in lowercase with hyphens, such as `south`, `start`, `left-shoulder` and
 `dpad-up`, or `a`, `return` and `space`. An axis is `left-x`, `left-y`, `right-x` or `right-y`, from -32768 to 32767,
 or `left-trigger` or `right-trigger`, from 0 to 32767. Retraces never decrease, and none is past the last the run's
-clock reaches.
+clock reaches. Without a `seats` line, the devices take ports as they are plugged in, whatever `sonar.input.seats` says;
+with `seats press`, a gamepad's `start` or a keyboard's `return` takes a port, and before any device has one, any
+button or key port 0's bindings read takes port 0.
 
 ## Schema files
 

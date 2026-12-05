@@ -30,6 +30,8 @@ add_library(sonar_core STATIC
     input/bindings.cpp
     input/input.cpp
     input/input_api.cpp
+    input/layout.cpp
+    input/names.cpp
     input/profile.cpp
     input/replay.cpp
     input/script.cpp
@@ -145,6 +147,7 @@ if(SONAR_WITH_UI)
         ui/markup.cpp
         ui/markup_page.cpp
         ui/overlay.cpp
+        ui/players_page.cpp
         ui/rml_render.cpp
         ui/rml_system.cpp
         ui/saves_page.cpp

@@ -68,9 +68,16 @@ bool binding_valid(const ProfileDesc& profile, const sl_input_binding& binding) 
 // changed or the device joined the port does not flip a toggle.
 void reset_toggles(const PortSettings& port, sl_input_device_kind kind, const DeviceRaw& raw,
                    ToggleState& toggles) noexcept;
+// The same with bindings of the device's own, for the port's profile.
+void reset_toggles(const sl_input_binding* bindings, uint32_t count, sl_input_device_kind kind, const DeviceRaw& raw,
+                   ToggleState& toggles) noexcept;
 // Applies the port's bindings to one device. Updates the device's toggles.
 void evaluate(const PortSettings& port, sl_input_device_kind kind, const DeviceRaw& raw, ToggleState& toggles,
               Contribution& out) noexcept;
+// The same with bindings of the device's own, valid for the port's profile, and the port's stick and trigger
+// settings.
+void evaluate(const PortSettings& port, const sl_input_binding* bindings, uint32_t count, sl_input_device_kind kind,
+              const DeviceRaw& raw, ToggleState& toggles, Contribution& out) noexcept;
 // Folds `from` into `into`.
 void combine(Contribution& into, const Contribution& from) noexcept;
 // The profile's button bits and axis values for a combined contribution. axes holds the profile's axis count.

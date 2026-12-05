@@ -72,7 +72,13 @@ void route_gamepad(uint8_t family, const char* face) {
         u->set_pad(family, face);
 }
 
-constexpr EventRoute event_route{route_event, route_wants, route_visible, route_gamepad};
+void route_notice(const char* text, int warn) {
+    Use u;
+    if (u)
+        u->notice(text, warn != 0);
+}
+
+constexpr EventRoute event_route{route_event, route_wants, route_visible, route_gamepad, route_notice};
 
 } // namespace
 

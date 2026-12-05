@@ -31,7 +31,7 @@ constexpr const char* overlay[] = {"sonar.ui.effects", "sonar.ui.hud", "sonar.ui
 
 // ---- Audio and input ----
 constexpr const char* sound[] = {"sonar.audio.volume"};
-constexpr const char* controllers[] = {"sonar.input.rumble"};
+constexpr const char* controllers[] = {"sonar.input.seats", "sonar.input.rumble"};
 
 // ---- Console ----
 constexpr const char* system_menu[] = {"sonar.system.language", "sonar.system.sound_mode",
@@ -64,6 +64,7 @@ constexpr LayoutPage pages[] = {
 
 } // namespace
 
+const PageLook look_players{"&#xE0DF;", "Who plays which player, and with what."};           // gamepad-2
 const PageLook look_other{"&#xE29A;", "Every other setting sonarlib has."};                  // sliders-horizontal
 const PageLook look_port{"&#xE529;", "'s own settings."};                                    // layers
 const PageLook look_saves{"&#xE14D;", "The saves in the store: export, import and remove."}; // save

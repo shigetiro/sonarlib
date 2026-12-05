@@ -139,14 +139,36 @@ sl_input_desc idesc = {SL_SIZE(sl_input_desc)};
 idesc.port_count = 4;
 if (sl_input_init(&idesc) != SL_OK)
     return 1;
-sl_input_settings_bind(); /* sonar.input.rumble */
+sl_input_settings_bind(); /* sonar.input.rumble, sonar.input.seats */
 ```
 
-`sl_input_init` and `sl_window_init` may start in either order. Keyboards and mice join `keyboard_port` (port 0 by
-default, so port 0 reads as connected whenever a keyboard is present). A gamepad that reconnects returns to its old port
-by its persistent ID; a new one takes the lowest port without a gamepad. A program with its own platform layer reports
-devices and events with `sl_input_device_add`, `sl_input_device_remove` and `sl_input_device_event`, and calls
-`sl_input_update` once per iteration.
+`sl_input_init` and `sl_window_init` may start in either order. How devices take ports is the seating
+(`sl_input_set_seating`). By plug, input's own default, keyboards and mice join `keyboard_port` (port 0 by default, so
+port 0 reads as connected whenever a keyboard is present), and a new gamepad takes the lowest port without a gamepad. By
+press, which `sonar.input.seats` makes the default once bound, no device has a port until it presses Start, or a
+keyboard Enter: that press takes the lowest port with no device and reaches the game, so whatever presses first is
+player 1 with no setup, and the overlay names the player. Until someone plays, any button or key the device's bindings
+on port 0 read, such as A or Space, takes port 0 the same way, so one player never has to join; after that, a new player
+joins with Start or Enter. Keyboards and mice join the port a keyboard claimed. Either way, a gamepad that reconnects
+returns to its old port by its persistent ID while the port waits for it; a press gives a waiting port away only when no
+other is free. `sl_input_port_swap` makes two players change places and `sl_input_device_set_port` moves one device;
+each port keeps its own bindings. A device script picks its own seating (`seats press`), plug without one, so scripts
+and replays stay as they were. A program with its own platform layer reports devices and events with
+`sl_input_device_add`, `sl_input_device_remove` and `sl_input_device_event`, and calls `sl_input_update` once per
+iteration. `sl_input_device_list` and `sl_input_device_get_info` give the devices in the order they came, each with its
+port and the name and product it was added with, for a page that shows them.
+
+### Controllers
+
+The window system takes every controller SDL's gamepad layer knows, with SDL's HIDAPI drivers on: Xbox, PlayStation
+3, 4 and 5, Switch Pro and Joy-Cons, GameCube adapters and the many in SDL's mapping database. Controls follow their
+position, not their letters, so a GameCube controller's big A is A, its small B is B, and on any other pad the south
+face button is A and the west one B. A controller may come and go at any time; the overlay shows a notice naming it
+and its port. Mappings for a model SDL doesn't know come from `SDL_GAMECONTROLLERCONFIG` and from
+`gamecontrollerdb.txt` in the config directory (`SL_USER_DIR_CONFIG`), one line each in SDL's format and read at
+`sl_window_init`; a line whose `platform:` names another system is skipped. A joystick with no mapping drives nothing,
+and the overlay says so. A GameCube controller's motor coasts at `SL_INPUT_RUMBLE_STOP` and brakes at
+`SL_INPUT_RUMBLE_HARD_STOP`, as on the console; other pads simply stop.
 
 ### Reading pads
 
@@ -190,7 +212,7 @@ Each port starts with its profile's defaults:
 | GameCube control | Gamepad | Keyboard |
 |---|---|---|
 | A, B, X, Y | South, West, East, North | Space, Left Shift, E, Q |
-| Z, Start | right shoulder, Start | R, Return |
+| Z, Start | right shoulder, Start | R, Return or the keypad's Enter |
 | D-pad | D-pad | arrow keys |
 | Main stick, C stick | left stick, right stick | W A S D, I J K L |
 | L, R triggers | left, right trigger | 1, 3 |
@@ -209,8 +231,26 @@ const uint64_t now = sl_runtime_is_running() ? sl_runtime_time_ns() : sl_time_no
 sl_input_port_set_bindings(0, bindings, count, now);
 ```
 
-The library doesn't save bindings, and the overlay has no page for them: a port that lets the player rebind keeps the
-bindings itself.
+A device can also have bindings of its own, which it keeps on whichever port it takes, while the port's serve every
+other device: `sl_input_device_set_bindings` sets them for a profile, and `SL_INPUT_PROFILE_NONE` gives the device the
+port's again. Once `sl_input_settings_bind` ran, they are kept in `sonar.input.layout.<profile>.<device>`, a hidden
+setting the device is named in by its product (SDL's GUID, one for each model of controller), else its name, else its
+kind, so the same model of controller has them again after a restart and on any port. Each is a line of text, which
+`sl_input_bindings_to_text` writes and `sl_input_bindings_from_text` reads, so a player can copy one out or paste one
+in:
+
+```text
+a=pad:east b=pad:south start=pad:start stick=axis:left-x+axis:-left-y z=key:j+key:k,toggle
+```
+
+A word is a control, `=`, and one source or several joined by `+`, then `,toggle` for a button that toggles. The
+GameCube's controls are `a`, `b`, `x`, `y`, `z`, `l`, `r`, `start`, `up`, `down`, `left` and `right`, the sticks `stick`
+and `substick` (X from the first source, Y from the second) with their directions `stick-up` to `substick-right`, and
+the triggers `trigger-l` and `trigger-r`. A source is `pad:` a gamepad button, `axis:` a gamepad axis with `-` to turn
+it over, `key:` a key, each by the names device scripts use ([File formats](file-formats.md#device-scripts)) or by
+number, or `mouse:` a mouse button's number. A value the file or the command line changes reaches the devices at the
+next `sl_input_update`; one that does not read is logged and leaves the device as it was. Port bindings are not saved: a
+port that lets the player change them keeps them itself.
 
 The GameCube profile shapes sticks as a real controller reports them: a radial deadzone and saturation, a round or
 octagonal gate, about 101 counts at full for the main stick and 92 for the C stick (Dolphin's averages of genuine

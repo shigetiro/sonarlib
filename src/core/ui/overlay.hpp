@@ -70,6 +70,8 @@ class Overlay {
     // The family (platform::PadFamily's value: 0 generic, 1 Xbox, 2 PlayStation, 3 Nintendo) and the face buttons'
     // letters (south, east, north) of the pad whose event comes next, for the hints.
     void set_pad(uint8_t family, const char* face);
+    // A line for the player from outside the overlay, such as a controller connecting: a toast, shown hidden or not.
+    void notice(const char* text, bool warn) { toast(text, warn); }
     sl_result frame(const sl_ui_frame_desc& desc);
 
     sl_result add_page(const sl_ui_page_desc& desc, sl_ui_page* out);
@@ -102,9 +104,9 @@ class Overlay {
     bool element_property(const char* id, const char* name, char* out, size_t size);
 
   private:
-    // The rail's groups' order: the Game group (layout, other), the port's (items and markup in the order added,
-    // then saves), Developer (stats, classes).
-    enum class Kind : uint8_t { layout, other, items, markup, saves, stats, classes };
+    // The rail's groups' order: the Game group (layout, players, other), the port's (items and markup in the order
+    // added, then saves), Developer (stats, classes).
+    enum class Kind : uint8_t { layout, players, other, items, markup, saves, stats, classes };
     enum class Nav : uint8_t { up, down, left, right, accept, back, prev_page, next_page, undo };
     enum class Device : uint8_t { keyboard, gamepad };
 
@@ -273,6 +275,7 @@ class Overlay {
 
     StatsPage stats_page_;
     ClassesPage classes_page_;
+    PlayersPage players_page_;
     SavesPage saves_page_;
     bool saves_shown_ = false; // the Saves page showed in the frame built
     bool flush_ = false;       // textures released while hidden, destroyed at the next frame

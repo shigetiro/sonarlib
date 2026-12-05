@@ -49,6 +49,10 @@
 
 namespace sonar {
 
+namespace platform {
+struct Event;
+}
+
 // How the pump hands input to the overlay, which the runtime does not link: sl_ui_init installs one and
 // sl_ui_shutdown clears it.
 struct EventRoute {
@@ -58,6 +62,9 @@ struct EventRoute {
     // Before a gamepad's event: that pad's family (platform::PadFamily's value) and the letters on its south, east
     // and north buttons, for the hints. May be null.
     void (*gamepad)(uint8_t family, const char* face);
+    // A line for the player, such as a controller coming or going, shown a few seconds; warn for one that asks
+    // something of them. May be null.
+    void (*notice)(const char* text, int warn);
 };
 
 // Installs the route every pump uses, or clears it with null. It outlives a stopped window system and a restarted
@@ -295,8 +302,8 @@ class WindowSystem {
     void drop_gpu_device(gpu::Device* device);
 
     // Input's rumble request for one of the devices: ignored unless the handle and backend id are a device this
-    // system added, so a stale or foreign handle never reaches a pad.
-    void rumble(sl_input_device device, uint64_t backend_id, float intensity);
+    // system added, so a stale or foreign handle never reaches a pad. hard_stop as the backend's (input.h).
+    void rumble(sl_input_device device, uint64_t backend_id, float intensity, bool hard_stop);
 
   private:
     class SurfaceTarget final : public PresentTarget {
@@ -360,9 +367,20 @@ class WindowSystem {
         sl_input_device input = {0}; // 0 while input is not running
         Held held = {};              // as its events said; kept for keyboards and gamepads
         Held told = {};              // as input was told
+        char name[64] = {};          // as the platform names it
+        char product[33] = {};       // its model's id (platform::Event::product)
+    };
+
+    // A joystick the platform has no gamepad mapping for: it drives nothing until the player maps it.
+    struct Joystick {
+        uint64_t backend_id = 0; // 0: a free entry
+        char name[64] = {};
+        char product[33] = {};
+        uint8_t buttons = 0, axes = 0, hats = 0;
     };
 
     static constexpr uint32_t max_devices = 64;
+    static constexpr uint32_t max_joysticks = 16;
     static constexpr uint32_t max_snapshot = 64;
 
     Window* find_platform_window(uint32_t id);
@@ -376,6 +394,18 @@ class WindowSystem {
     void route_input(Device& d, const sl_input_event& event, uint64_t pump_ns);
     // Hands the route an event of its own; true when it took it.
     bool route(const sl_ui_event& event);
+    // Hands the route a line for the player (EventRoute::notice). None while a device script runs, whose devices are
+    // the only ones, so a host's pad coming or going never shows in its pictures.
+    void notice(bool warn, const char* format, ...);
+    // A device's name for the player: the platform's, or its kind's.
+    static const char* device_name(const Device& d);
+    // A device or joystick the platform added or removed: the device table, input and the player's notice.
+    void device_added(const platform::Event& e, uint64_t time_ns);
+    void device_removed(uint64_t backend_id, uint64_t time_ns);
+    void joystick_added(const platform::Event& e);
+    void joystick_removed(uint64_t backend_id);
+    // Adds the player's gamepad mappings, config:gamecontrollerdb.txt, when the file system is running and it exists.
+    void load_mappings();
     // Reads the route's wants, and at a change starts or stops text input and lets input let go or catch up.
     void follow_wants(uint64_t time_ns);
     // Tells input the difference between what it was told the device holds and `target`.
@@ -468,6 +498,7 @@ class WindowSystem {
     uint64_t ticks_without_frame_ = 0;                // as the last frame_begin saw them
     HandlePool<Window, SL_WINDOW_MAX> windows_{SL_WINDOW_MAX};
     Device devices_[max_devices];
+    Joystick joysticks_[max_joysticks];
     // Moves the window to a swapchain on the device, or to its surface with null, as set_gpu_device.
     sl_result move_to(Window& w, gpu::Device* device);
     // Attaches the window's swapchain to the device: claims its platform window, or makes a virtual window's image.

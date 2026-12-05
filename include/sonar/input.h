@@ -410,7 +410,26 @@ typedef struct sl_input_device_desc {
     uint64_t backend_id;    /**< the backend's own id for the device, handed back to it in callbacks */
     uint64_t persistent_id; /**< the same for one physical device across reconnects, such as a hash of its GUID
                                  and serial; 0: none, so a reconnect is a new device */
+    const char* name;       /**< UTF-8, for the player to know it by, such as "DualSense Wireless Controller";
+                                 copied, cut to SL_INPUT_DEVICE_NAME_SIZE - 1 bytes; NULL: none */
+    const char* product;    /**< UTF-8, the same for every device of its model and different between models, such
+                                 as SDL's GUID in hex, for settings kept by model; copied and cut as name; NULL: none */
 } sl_input_device_desc;
+
+/** sl_input_device_info's name and product: their size with the terminator. */
+#define SL_INPUT_DEVICE_NAME_SIZE 64
+
+/** A device as sl_input_device_get_info gives it. */
+typedef struct sl_input_device_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_input_device_info); /**< in C: SL_SIZE(sl_input_device_info) */
+    sl_input_device_kind kind;                               /**< as added */
+    uint32_t caps;                                           /**< SL_INPUT_DEVICE_* */
+    uint32_t port;                                           /**< SL_INPUT_PORT_NONE: none */
+    uint64_t backend_id;                                     /**< as added */
+    uint64_t persistent_id;                                  /**< as added */
+    char name[SL_INPUT_DEVICE_NAME_SIZE];                    /**< as added, terminated; empty for none */
+    char product[SL_INPUT_DEVICE_NAME_SIZE];                 /**< as added, terminated; empty for none */
+} sl_input_device_info;
 
 /** What an sl_input_event reports; each kind of device reports its own. */
 typedef enum sl_input_event_type {
@@ -453,10 +472,10 @@ typedef struct sl_input_desc {
 /* ---- Lifetime ---------------------------------------------------------------------------------------------- */
 
 /** Starts the library's input module; NULL desc means every default. Every port starts disconnected, with the
-    default bindings of its profile. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED while
-    started, SL_ERROR_INVALID_ARGUMENT for a port_count above SL_INPUT_MAX_PORTS, an event_capacity above 1048576,
-    an unknown profile or a keyboard_port at or above the port count other than SL_INPUT_PORT_NONE,
-    SL_ERROR_OUT_OF_MEMORY when memory runs out. Main thread. */
+    default bindings of its profile, and devices take ports by plug (sl_input_set_seating). SL_ERROR_NOT_INITIALIZED
+    before sl_init, SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for a port_count above
+    SL_INPUT_MAX_PORTS, an event_capacity above 1048576, an unknown profile or a keyboard_port at or above the port
+    count other than SL_INPUT_PORT_NONE, SL_ERROR_OUT_OF_MEMORY when memory runs out. Main thread. */
 SL_API sl_result sl_input_init(const sl_input_desc* desc);
 /** Stops it: rumbling devices get a stop through the backend, devices are forgotten, a replay ends and a recording in
     progress is dropped without its end (stop it first to keep it). Calls running on other threads finish first; later
@@ -470,11 +489,13 @@ SL_API uint32_t sl_input_port_count(void);
 
 /* ---- Main side: the backend -------------------------------------------------------------------------------- */
 
-/** Adds a device at time_ns and assigns it a port: keyboards and mice join desc.keyboard_port; a gamepad returns
-    to the port it was removed from when its persistent_id matches, or else takes the lowest port with no
-    gamepad, preferring ports no removed gamepad is waiting for; with every port's gamepad taken, a gamepad gets no
-    port. A port with a device reads as connected. Returns the zero handle while input is stopped, when the device
-    table (64 devices) is full, and for a NULL desc or one of an unknown kind. Main thread. */
+/** Adds a device at time_ns and assigns it a port by the seating (sl_input_set_seating). By plug, keyboards and
+    mice join desc.keyboard_port; a gamepad returns to the port it was removed from when its persistent_id matches,
+    or else takes the lowest port with no gamepad, preferring ports no removed gamepad is waiting for; with every
+    port's gamepad taken, a gamepad gets no port. By press, a gamepad returns to its port as by plug but otherwise
+    gets none until it claims one, and keyboards and mice join the port a keyboard claimed, or none. A port with a
+    device reads as connected. Returns the zero handle while input is stopped, when the device table (64 devices) is
+    full, and for a NULL desc or one of an unknown kind. Main thread. */
 SL_API sl_input_device sl_input_device_add(const sl_input_device_desc* desc, uint64_t time_ns);
 /** Removes a device at time_ns. A port left without devices reads as disconnected, and keeps its place for the
     device: reconnecting it restores the port. SL_ERROR_INVALID_ARGUMENT for a stale device. Main thread. */
@@ -494,6 +515,44 @@ SL_API void sl_input_update(void);
 SL_API uint32_t sl_input_device_get_port(sl_input_device device);
 /** Devices assigned to `port`; 0 for a port out of range. Main thread. */
 SL_API uint32_t sl_input_port_device_count(uint32_t port);
+/** How devices take ports. */
+typedef enum sl_input_seating {
+    /** As they are added: keyboards and mice the keyboard port, each gamepad the lowest free one. The default. */
+    SL_INPUT_SEATING_PLUG = 0,
+    /** As they first press: a device without a port takes the lowest port with no device when it presses Start on a
+        gamepad, or Return or the keypad's Enter on a keyboard, and the press reaches the game. While no port has a
+        device or waits for one, any button or key the device's bindings on port 0 read takes port 0 too, so one
+        player needs no join; sticks, triggers and mice never take a port. Ports no removed gamepad is waiting for go
+        first; with none left, a waiting port is given away. Every keyboard and mouse without a port joins the one a
+        keyboard claims, and a gamepad that comes back returns to its port while it waits. With desc.keyboard_port
+        SL_INPUT_PORT_NONE, keyboards claim none. */
+    SL_INPUT_SEATING_PRESS = 1
+} sl_input_seating;
+
+/** Sets how devices take ports from now on. Devices with ports keep them; going to plug, each device without one
+    takes a port as plug adds it, in the order they were added. SL_ERROR_INVALID_ARGUMENT for an unknown seating,
+    SL_ERROR_NOT_INITIALIZED while input is stopped. sonar.input.seats sets it (sl_input_settings_bind), and a device
+    script sets its own (input_script.h). Main thread. */
+SL_API sl_result sl_input_set_seating(sl_input_seating seating, uint64_t time_ns);
+/** The seating; SL_INPUT_SEATING_PLUG while input is stopped. Main thread. */
+SL_API sl_input_seating sl_input_get_seating(void);
+/** Moves a device to `port`, or out of every port with SL_INPUT_PORT_NONE, at time_ns, as the player asked: what it
+    holds leaves its old port and reaches the new one. A gamepad moved in ends the waiting of a removed one for that
+    port. SL_ERROR_INVALID_ARGUMENT for a stale device or a port out of range, SL_ERROR_NOT_INITIALIZED while input
+    is stopped. Main thread. */
+SL_API sl_result sl_input_device_set_port(sl_input_device device, uint32_t port, uint64_t time_ns);
+/** Swaps two ports' devices at time_ns, and which removed gamepads wait for each: the players change places. Each
+    port keeps its own bindings and stick and trigger settings. SL_ERROR_INVALID_ARGUMENT for a port out of range,
+    SL_ERROR_NOT_INITIALIZED while input is stopped; the same port twice does nothing. Main thread. */
+SL_API sl_result sl_input_port_swap(uint32_t a, uint32_t b, uint64_t time_ns);
+
+/** Writes up to `capacity` of the devices added and not removed, in the order they were added, and returns how many
+    there are; `out` may be NULL to count them. 0 while input is stopped. Main thread. */
+SL_API uint32_t sl_input_device_list(sl_input_device* out, uint32_t capacity);
+/** Fills `out` with what the device was added with and its port. SL_ERROR_INVALID_ARGUMENT for a stale device, a NULL
+    `out` or one whose struct_size this library cannot fill; SL_ERROR_NOT_INITIALIZED while input is stopped. Main
+    thread. */
+SL_API sl_result sl_input_device_get_info(sl_input_device device, sl_input_device_info* out);
 
 /** Writes up to `capacity` of a profile's default bindings and returns how many it has; `out` may be NULL to
     count them. 0 for SL_INPUT_PROFILE_NONE and unknown profiles. Any thread, started or not. */
@@ -508,6 +567,44 @@ SL_API sl_result sl_input_port_set_bindings(uint32_t port, const sl_input_bindin
 /** Writes up to `capacity` of the port's bindings and returns how many it has; `out` may be NULL to count them. 0
     for a port out of range. Main thread. */
 SL_API uint32_t sl_input_port_get_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity);
+
+/** Gives a device bindings of its own for a profile, as a controller or a keyboard laid out its own way: on a port of
+    that profile it uses them in place of the port's, with the port's stick and trigger settings. Profile
+    SL_INPUT_PROFILE_NONE returns it to its port's bindings, and `bindings` and `count` are then not read. Effective at
+    time_ns; its toggles start released. Once sl_input_settings_bind ran, the settings file keeps them for each model
+    of device and gives them back as one is added (sl_input_settings_bind). SL_ERROR_INVALID_ARGUMENT, the bindings
+    before kept, for a stale device, an unknown profile, or bindings sl_input_port_set_bindings refuses for that
+    profile; SL_ERROR_NOT_INITIALIZED while input is stopped. Main thread. */
+SL_API sl_result sl_input_device_set_bindings(sl_input_device device, sl_input_profile profile,
+                                              const sl_input_binding* bindings, uint32_t count, uint64_t time_ns);
+/** Writes up to `capacity` of the device's own bindings and returns how many it has, and their profile to *profile
+    when profile is not NULL: SL_INPUT_PROFILE_NONE and 0 while it uses its port's, for a stale device and while input
+    is stopped. `out` may be NULL to count them. Main thread. */
+SL_API uint32_t sl_input_device_get_bindings(sl_input_device device, sl_input_profile* profile, sl_input_binding* out,
+                                             uint32_t capacity);
+
+/** Bindings as text, which a player can read, copy out and paste back, and which the settings file keeps: one binding
+    a word, words apart by spaces, `<control>=<source>[+<source>...][,toggle]`. A control is the profile's button name
+    (the GameCube's: a b x y z l r start up down left right), a stick's (stick, substick), a stick direction's
+    (stick-up, substick-left) or a trigger's (trigger-l, trigger-r). A source is `pad:<button>`, `axis:<axis>` or
+    `axis:-<axis>` for an axis turned the other way, `key:<key>` or `mouse:<n>`, the button, axis and key by the names
+    device scripts use (south, left-x, space; docs/file-formats.md) or by number. A stick takes its X from the first
+    source and its Y from the second. The GameCube's defaults begin "a=pad:south b=pad:west x=pad:east". */
+#define SL_INPUT_BINDINGS_TEXT_SIZE 8192 /**< room for the text of SL_INPUT_MAX_BINDINGS bindings, with the NUL */
+/** Writes `count` bindings of a profile as text, NUL-terminated, into `buffer`, which may be NULL when capacity is 0;
+    the text's length without the NUL goes to *length when length is not NULL, also when the buffer is too small. A
+    binding the profile cannot use is left out. SL_ERROR_INVALID_ARGUMENT for an unknown profile, NULL bindings with a
+    nonzero count, a NULL buffer with a nonzero capacity or a buffer too small. Any thread, started or not. */
+SL_API sl_result sl_input_bindings_to_text(sl_input_profile profile, const sl_input_binding* bindings, uint32_t count,
+                                           char* buffer, size_t capacity, size_t* length);
+/** Reads bindings of a profile from `size` bytes of text, which need not end in a NUL, into `out`, at most `capacity`
+    of them, and their number to *count. SL_ERROR_INVALID_ARGUMENT, with the byte offset of the word refused in
+    *error_at when error_at is not NULL, for an unknown profile, a NULL count, NULL text with a nonzero size, a NULL
+    out with a nonzero capacity, more bindings than capacity, or a word that is not a binding the profile can use.
+    Any thread, started or not. */
+SL_API sl_result sl_input_bindings_from_text(sl_input_profile profile, const char* text, size_t size,
+                                             sl_input_binding* out, uint32_t capacity, uint32_t* count,
+                                             size_t* error_at);
 
 /** A stick's settings, in device space: deflections from 0 at rest to 1 at full. A port starts with its profile's;
     the GameCube's are a deadzone of 0.08, a saturation of 0.95, a round gate and a centered origin. */
@@ -551,15 +648,21 @@ SL_API sl_result sl_input_port_get_trigger(uint32_t port, uint32_t trigger, sl_i
     port out of range. Any thread. */
 SL_API float sl_input_port_get_rumble_strength(uint32_t port);
 
-/** Registers the rumble strength as a library setting (settings.h), so the settings file keeps it and the overlay
-    shows it, on the first call, and sets every port's strength to it over 100 now and at each change:
+/** Registers the rumble strength, the seating and the devices' layouts as library settings (settings.h), so the
+    settings file keeps them and the overlay shows the first two, on the first call; sets every port's strength to the
+    first over 100 now and at each change, and the seating to the second now and at the next sl_input_update after
+    each change:
       sonar.input.rumble  int 0 to 100, default 100, applied at once
+      sonar.input.seats   press (default) or plug, the seating (sl_input_seating); left alone while a device
+                          script is loaded, as the script has its own
+      sonar.input.layout.*  hidden strings, `sonar.input.layout.<profile>.<device>` a device's own bindings as
+                          text (sl_input_device_set_bindings), registered as a device is added and read again at
+                          the next sl_input_update after a change; none while a device script is loaded
     A value the settings file or the command line holds is adopted at registration. A restarted input starts every
-    port at full strength, so bind again after each sl_input_init; the setting stays registered until sl_shutdown.
-    A call after one that failed finishes what it left, and the watch is never installed twice.
+    port at full strength and seats by plug, so bind again after each sl_input_init; the settings stay registered
+    until sl_shutdown. A call after one that failed finishes what it left, and the watch is never installed twice.
     SL_ERROR_NOT_INITIALIZED before sl_init or while input is stopped, or the registration's or the watch's error
-    (sl_settings_add_watch). Main thread. A change to the setting may come from any thread, which sets the
-    strengths. */
+    (sl_settings_add_watch). Main thread. A change to a setting may come from any thread. */
 SL_API sl_result sl_input_settings_bind(void);
 
 /* ---- Game side: partitions and reads ----------------------------------------------------------------------- */

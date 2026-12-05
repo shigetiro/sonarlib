@@ -147,6 +147,20 @@ typedef enum sl_window_mode {
 #define SL_WINDOW_AT_POSITION 0x8u
 /** Opens the window maximized, where the desktop allows it; width and height are then its size when restored. */
 #define SL_WINDOW_MAXIMIZED 0x10u
+/** Remembers where the player leaves the window and opens it there the next time: its windowed size and place, whether
+    it is maximized, and the display it is on, which each presented frame records (sl_window_frame_begin) in hidden
+    settings that the settings file saves with the rest (sonar/settings.h): sonar.window.width and .height (screen
+    coordinates, 0 for none yet), .x and .y with .placed (whether the platform told the place: a Wayland desktop never
+    does), .maximized, and .display (the display's name, as sl_display_info gives it). It opens in the mode
+    sonar.video.mode chose (sl_window_settings_bind), at once. What is remembered takes the place of width, height,
+    display, x and y, and SL_WINDOW_MAXIMIZED, which is then only the first run's. A window left partly off its display
+    opens moved as little as keeps it whole there, with safe fallbacks: a place whose middle is off every display now
+    connected opens centered on the remembered display, or on display as asked when that one is not connected; a size
+    bigger than its display opens at width x height; and a size that still does not fit is made smaller, to nine tenths
+    of the display, keeping its shape. The settings are registered at create, so the file is loaded before it. One
+    window remembers, the last created with the flag; a virtual window ignores it. A port that sizes its window from the
+    command line leaves the flag off for that run. */
+#define SL_WINDOW_REMEMBER 0x20u
 /** @} */
 
 /** How each presented frame is paced. */

@@ -39,6 +39,7 @@ struct State {
     bool video = false;
     bool gamepads = false;
     bool announced = false; // the keyboard and the mouse were added
+    bool placed = false;    // the video driver reports where windows are: not Wayland's, whose desktop never says
     Gamepad pads[max_gamepads];
 };
 
@@ -305,6 +306,8 @@ sl_result init(const char* video_driver) {
     }
     g_state = State{};
     g_state.video = true;
+    const char* driver = SDL_GetCurrentVideoDriver();
+    g_state.placed = !driver || SDL_strcmp(driver, "wayland") != 0;
     // Gamepads are optional: a system without joystick support still gets windows.
     g_state.gamepads = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     if (!g_state.gamepads)
@@ -527,9 +530,10 @@ bool window_state(uint32_t window, WindowState* out) {
     out->minimized = (flags & SDL_WINDOW_MINIMIZED) != 0;
     out->maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
     int x = 0, y = 0;
-    if (SDL_GetWindowPosition(w, &x, &y)) {
+    if (g_state.placed && SDL_GetWindowPosition(w, &x, &y)) {
         out->x = x;
         out->y = y;
+        out->placed = true;
     }
     return true;
 }

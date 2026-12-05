@@ -41,6 +41,17 @@ windows). A zeroed `sl_window_desc` opens a 1280 by 960 window on the primary di
 fixed size, a position (`SL_WINDOW_AT_POSITION`), a maximized start, no high-DPI drawing, or a virtual window with no
 platform window at all, for tests ([Testing a port](testing.md)).
 
+`SL_WINDOW_REMEMBER` opens the window where the player left it last time. Each presented frame records the windowed
+size, the position, whether it's maximized and the display's name in hidden settings, `sonar.window.*`, which the
+settings file saves with the rest. The next create with the flag reads them back, and the window opens in the mode
+`sonar.video.mode` holds, so it doesn't open windowed and then switch. Load the settings file before the create.
+The restore falls back safely. A window left partly off its display opens moved just enough to be whole on it. A
+position whose middle is off every connected display opens the window centered on the remembered display, and a
+display that is no longer connected opens it on the asked one. A remembered size bigger than its display opens at
+the desc's size, and any size that still doesn't fit shrinks to nine tenths of the display. A Wayland desktop never
+reports positions, so there only the size, the maximized state and the display are remembered. Leave the flag off
+for a run whose size comes from the command line.
+
 `sl_window_set_size`, `sl_window_set_position`, `sl_window_set_mode`, `sl_window_set_pacing` and
 `sl_window_set_icon` change an open window. Size and position are requests the platform may adjust, and a Wayland
 desktop refuses positions. Exclusive fullscreen uses the display's desktop resolution and rate; it never switches

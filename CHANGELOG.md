@@ -25,6 +25,8 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   and stable view ids (`sl_view_ids`). Smooth motion for marked 2D (`SL_DRAW_SMOOTH_2D`) and for looping motions
   (`sonar.video.smooth_motion`).
 - A game's windows laid out on any display and at any UI scale (`sl_panel_layout`, `sl_view_desc.ui_scale`).
+- Windows that open where the player left them (`SL_WINDOW_REMEMBER`): the size, position, maximized state, display
+  and mode are kept in hidden `sonar.window.*` settings, and a place that no longer fits falls back safely.
 - A device script's `size` step, which resizes the bound window as a player's drag does.
 - `sonar.video.draw_distance`, `sonar.video.reflections` (planar or screen) and lights of the scene from a kit
   (`sl_frame_scene_light`).

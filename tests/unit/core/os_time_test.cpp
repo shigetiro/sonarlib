@@ -455,15 +455,17 @@ sl_result relaunch_reset(void*, const void*, size_t) { _Exit(3); }
 enum class Driver { player, script, headless, paced };
 
 // Resets in a child whose run the driver drives, and reports how the child ended: 3 for the handler's re-launch, 10
-// when the run did not start. With `user_root`, the child saves its settings under that user directory as they
-// change, and resets with a change that would hold an hour first.
+// when the run did not start. With `user_root`, the child logs its info lines to a file in its logs directory, saves
+// its settings under it as they change, and resets with a change that would hold an hour first.
 int reset_in_child(Driver driver, const char* user_root = nullptr) {
     std::fflush(nullptr);
+    const std::string logs = user_root ? std::string(user_root) + "/logs" : std::string();
     const pid_t pid = fork();
     REQUIRE(pid >= 0);
     if (pid == 0) {
         sl_init_desc init{};
-        init.log_level = SL_LOG_WARN;
+        init.log_level = user_root ? SL_LOG_INFO : SL_LOG_WARN;
+        init.log_dir = user_root ? logs.c_str() : nullptr;
         if (sl_init(&init) != SL_OK)
             _Exit(10);
         if (user_root) {
@@ -524,8 +526,9 @@ TEST_CASE("a run no player drives ends at its reset instead of booting again") {
     }
 }
 
-TEST_CASE("a reset first writes a setting the player changed that still settles") {
-    // The program ends or is launched again without sl_shutdown, so the autosave writes its change before either.
+TEST_CASE("a reset first writes a setting the player changed that still settles, and the log") {
+    // The program ends or is launched again without sl_shutdown, so the autosave writes its change before either,
+    // and the log file holds the reset's line.
     for (const Driver driver : {Driver::player, Driver::script}) {
         sonar::test::TempDir tmp("reset_settings");
         const std::string root = tmp.str();
@@ -533,10 +536,15 @@ TEST_CASE("a reset first writes a setting the player changed that still settles"
         REQUIRE(WIFEXITED(ended));
         CHECK_EQ(WEXITSTATUS(ended), driver == Driver::player ? 3 : 0);
         std::string settings;
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(root))
+        std::string log;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
             if (entry.path().filename() == "settings.toml")
                 settings = sonar::test::read_host_file(entry.path().string());
+            else if (entry.path().extension() == ".log")
+                log += sonar::test::read_host_file(entry.path().string());
+        }
         CHECK(settings.find("volume = 30\n") != std::string::npos);
+        CHECK(log.find("reset with code 2147483648 and 0 bytes kept") != std::string::npos);
     }
 }
 #endif

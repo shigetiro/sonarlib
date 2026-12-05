@@ -103,6 +103,7 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - Shadows: wedges and boxes over caves and ruins, a dark shape over a scene lit from its side, characters left unlit
   in shadow, and patterns that changed every few steps.
 - Planar reflections that popped from one floor to another.
+- A reset that launches the program again (`sl_os_reset`) losing the log file's last lines, its own line among them.
 - The porting tools: `sl_port.py update` losing merges when its gate failed, the rewrite step running again on every
   build after a configure, and the `host64` pass narrowing an address a variadic function reads.
 - The game's C library on the host: `rand`'s range as MSL's, `memcpy` between overlapping bytes in the console's

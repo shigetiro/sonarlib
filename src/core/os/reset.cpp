@@ -198,8 +198,9 @@ sl_result sl_os_reset(const sl_os_reset_desc* desc) {
         std::memcpy(state + header_size, desc->region, desc->region_size);
     SL_INFO("os", "reset with code %u and %zu bytes kept", desc->code, desc->region_size);
     // The program ends or is launched again without sl_shutdown: a setting the player changed and that still settles
-    // is written first.
+    // is written first, and the log file gets every line so far, this one among them.
     (void)settings_autosave_flush();
+    sl_log_flush();
     if (const char* reason = reset_end_reason()) {
         SL_INFO("os", "the reset ends the program: %s", reason);
         sl_mem_free(state, size, 16);

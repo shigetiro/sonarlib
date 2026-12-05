@@ -2808,6 +2808,41 @@ TEST_CASE("what the game moves of the world casts") {
     }
 }
 
+TEST_CASE("what a cut places anew has not moved") {
+    // A part of the world whose transform is at another place across a cut or a scene load, a new place the game shows
+    // (a scene of the gpu tests, a floor it loads), has not moved: it stays static and casts nothing, as the opaque
+    // one, and stays world, as the blended one; even with the classes kept from scene to scene, as the scene of rays
+    // keeps them. What the game moves after the cut casts from its move, as before it, but not at the scene load.
+    Scene scene("classes_cut_places");
+    classes_want(classes_want_goldens, true);
+    const sl_mesh box = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_material alpha = make_material(SL_BLEND_ALPHA);
+    for (uint32_t tick = 0; tick <= 7; ++tick) {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        if (tick == 2)
+            REQUIRE_EQ(sl_view_snap(r.f, w), SL_OK);
+        if (tick == 6)
+            sl_frame_snap_all(r.f);
+        const float x = tick < 2 ? 0.0f : tick < 6 ? 10.0f : 20.0f;
+        const float ship_x = tick >= 4 ? 2.0f * static_cast<float>(tick) : 0.0f; // still, then flying after the cut
+        const sl_xform slab[1] = {r.place(xid(70), x, -1.0f)};
+        const sl_xform pane[1] = {r.place(xid(71), x, 1.0f)};
+        const sl_xform ship[1] = {r.place(xid(72), ship_x, 5.0f)};
+        r.draw_at(0, w, draw_of(box, opaque, slab, 1));
+        r.draw_at(1, w, draw_of(box, alpha, pane, 1));
+        r.draw_at(2, w, draw_of(box, opaque, ship, 1));
+        r.submit();
+        CHECK_CLASS_AT(tick, r.f, 0, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        CHECK_CLASS_AT(tick, r.f, 1, SL_DRAW_CLASS_WORLD, R::world, f_receives | f_static);
+        CHECK_CLASS_AT(tick, r.f, 2, SL_DRAW_CLASS_WORLD, R::world,
+                       tick < 4    ? f_receives | f_static
+                       : tick == 6 ? f_receives
+                                   : f_casts | f_receives);
+    }
+}
+
 // ---- Hidden classes -------------------------------------------------------------------------------------------
 
 TEST_CASE("hidden classes") {

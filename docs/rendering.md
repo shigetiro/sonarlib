@@ -492,14 +492,15 @@ them smooth, and so do blended layers such as glows and screens. The light baked
 too: its bumps catch the sky from above and, with shadows on, the key light from its side, and over a texture they
 average to the baked light as it was.
 
-A character always casts a shadow, and so does a part of the world the game lights or moves. A prelit part of the
-world, which its maker already shaded, doesn't cast map shadows unless a rule file adds `+casts_shadows`, or once the
-game moves it through the world, as a ship that flies or a door that slides, whose shade its maker could not put in the
-world under it; `-receives_shadows` keeps any draw as the game shaded it. A game that renders its own shadow from a
-shadow map marks that view `SL_VIEW_SHADOW_MAP`, and while shadows are on its draws are hidden so the scene has one set
-of shadows. So is the round blob a game lays under a monster: a dark effect on the ground (blended, flat and level,
-writing no depth) recorded under an owner (`sl_owner_begin_keyed`) that also draws a character. A dark mark on the
-ground under an owner of its own, with no character, is kept.
+A character always casts a shadow, and so does a part of the world the game lights or moves. A prelit part of the world,
+which its maker already shaded, doesn't cast map shadows unless a rule file adds `+casts_shadows`, or once the game
+moves it through the world, as a ship that flies or a door that slides, whose shade its maker could not put in the world
+under it; its jump at a camera cut or a scene load (`sl_view_snap`, `sl_frame_snap_all`) is no move. `-receives_shadows`
+keeps any draw as the game shaded it. A game that renders its own shadow from a shadow map marks that view
+`SL_VIEW_SHADOW_MAP`, and while shadows are on its draws are hidden so the scene has one set of shadows. So is the round
+blob a game lays under a monster: a dark effect on the ground (blended, flat and level, writing no depth) recorded under
+an owner (`sl_owner_begin_keyed`) that also draws a character. A dark mark on the ground under an owner of its own, with
+no character, is kept.
 
 At `rays` each pixel traces toward the key light and toward each added light that reaches it, so a lamp's light stays
 on its side of a wall. Ray queries are sonarlib's own patch on SDL_GPU, built with `SONAR_SDL3_RAYS`. Without

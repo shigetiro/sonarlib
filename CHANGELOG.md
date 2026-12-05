@@ -63,6 +63,8 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   where the two part; `compare` takes `--region`, `--port-reference` and `--uniform-rows`.
 - `sl_port.py symbols`, which fails when an object, library or program a port links defines or uses a symbol a
   pattern finds, such as GX's in a port whose every GX call is a seam.
+- `SL_NET_INIT_LIVE` (`sl_net_desc.flags`): sockets and lookups in a deterministic run, for a test that drives one
+  against a server on the host.
 
 ### Changed
 

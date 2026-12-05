@@ -95,6 +95,9 @@ sending a packet.
 While the CPU model runs in deterministic mode ([Deterministic mode](threads-and-memory.md#deterministic-mode)),
 `sl_net_init`, sockets and lookups return `SL_ERROR_UNSUPPORTED`, so nothing from outside reaches a run that replays.
 A kit treats that as a console with no network adapter.
+A network started with `SL_NET_INIT_LIVE` in `sl_net_desc.flags` is the exception: its sockets and lookups work in
+deterministic mode, for a test that drives a deterministic run against a server on the host. What they bring is not
+recorded, so such a run is not one a recording replays. The flag lasts until `sl_net_shutdown`.
 
 The module uses POSIX sockets on Linux and macOS and Winsock on Windows. Only Linux is tested. On Windows before
 Windows 10 version 2004 a refused connection stays connecting and its watch is never called.

@@ -24,7 +24,8 @@
    sends and receives on a failed socket return SL_ERROR_IO. Every function may be called from any thread.
 
    Deterministic mode. While sonar/os.h's CPU model runs in deterministic mode, no socket is made and no name looked
-   up: those calls return SL_ERROR_UNSUPPORTED, so nothing from outside reaches a run that replays. */
+   up: those calls return SL_ERROR_UNSUPPORTED, so nothing from outside reaches a run that replays. A network started
+   with SL_NET_INIT_LIVE is the exception, for a test against a server on the host. */
 #ifndef SONAR_NET_H
 #define SONAR_NET_H
 
@@ -79,13 +80,22 @@ typedef struct sl_net_desc {
     uint32_t max_sockets;
     /** Most lookups not yet freed; 0 means 32, at most 1024. */
     uint32_t max_lookups;
+    /** SL_NET_INIT_* flags; 0 for none. */
+    uint32_t flags;
 } sl_net_desc;
+
+/** @name sl_net_desc flags */
+/** @{ */
+/** Sockets and lookups also while the CPU model runs in deterministic mode: for a test that drives a deterministic run
+    against a server on the host. What they bring is not recorded, so such a run is not one a recording replays. */
+#define SL_NET_INIT_LIVE 0x1u
+/** @} */
 
 /** Starts the network: the host's sockets, net's thread, which watches the sockets and makes every call back, and a
     thread that looks names up. NULL means every default. Returns SL_ERROR_NOT_INITIALIZED before sl_init;
-    SL_ERROR_ALREADY_INITIALIZED while the network runs; SL_ERROR_INVALID_ARGUMENT for a count out of range;
-    SL_ERROR_UNSUPPORTED on a host without sockets, or in deterministic mode; SL_ERROR_OUT_OF_MEMORY when it cannot
-    allocate or its threads do not start. */
+    SL_ERROR_ALREADY_INITIALIZED while the network runs; SL_ERROR_INVALID_ARGUMENT for a count out of range or a flag
+    it does not know; SL_ERROR_UNSUPPORTED on a host without sockets, or in deterministic mode without
+    SL_NET_INIT_LIVE; SL_ERROR_OUT_OF_MEMORY when it cannot allocate or its threads do not start. */
 SL_API sl_result sl_net_init(const sl_net_desc* desc);
 /** Stops the network: every socket is closed, as SL_NET_CLOSE_ABORT closes it, every lookup is dropped, and net's
     threads are joined, after any call back being made returns and any name the host's resolver is answering is

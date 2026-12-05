@@ -243,12 +243,16 @@ SL_DEV_API sl_result sl_render_set_bloom(sl_bloom bloom);
    depth, at half the drawn region's size, at most 1280 pixels on its longer side, its radius a share of the scene
    view's height at every depth, blurred across and down by depth, and multiplied into the target's color. Faces that
    meet at a shallow angle do not darken each other, and what is seen past an edge takes none of the darkening in front
-   of it. Where a see-through draw, blended without writing the depth, lies well in front of what it darkens, the
-   darkening is lessened by the share of what is behind that the draw's blend hides; an opaque cutout, such as a leaf or
-   a fence, darkens what is near it but is not darkened itself. It fades out from a share of the projection's far
-   distance to the far distance, and never darkens a pixel at the far depth. Turning it on or off makes the main target
-   and the pipelines that draw into it again, as a change of samples does (sl_render_set_shader_wait). A device that
-   samples neither the depth nor, multisampled, a resolved copy of it draws none, logged once. */
+   of it. A present that continues the scene view (sl_resolved_frame::view_history) blends in 85% of the darkening the
+   last present kept at each surface it saw at the same w, found by the two cameras, so it neither crawls nor flickers
+   as the camera moves; the first present, one after a cut and what the last one did not see take their own alone,
+   and a view that holds still draws the same darkening at every present. Where a see-through draw, blended without
+   writing the depth, lies well in front of what it darkens, the darkening is lessened by the share of what is behind
+   that the draw's blend hides; an opaque cutout, such as a leaf or a fence, darkens what is near it but is not
+   darkened itself. It fades out from a share of the projection's far distance to the far distance, and never darkens
+   a pixel at the far depth. Turning it on or off makes the main target and the pipelines that draw into it again, as
+   a change of samples does (sl_render_set_shader_wait). A device that samples neither the depth nor, multisampled, a
+   resolved copy of it draws none, logged once. */
 SL_DEV_API sl_result sl_render_set_ambient_occlusion(int on);
 
 /* sl_render_set_lighting's flags. */

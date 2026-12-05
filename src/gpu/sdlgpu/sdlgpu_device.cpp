@@ -14,6 +14,7 @@
 // succeeds: a lost device, or a window that cannot present, fails each frame and would flood the log.
 #include "backend.hpp"
 
+#include <sonar/hash.h>
 #include <sonar/log.h>
 #include <sonar/base/memory.hpp>
 
@@ -29,6 +30,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstring>
+#include <iterator>
 
 namespace sonar::gpu {
 namespace {
@@ -335,6 +337,88 @@ void release_video() {
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     if (SDL_WasInit(0) == 0)
         SDL_Quit();
+}
+
+// ---- NVIDIA's compiler setup ---------------------------------------------------------------------------------------
+
+// NVIDIA's Vulkan driver (seen on Linux, 615.78.08) sets its shader compiler up for a device the first time the
+// device compiles a pipeline, and that setup is unsafe from two threads: its "begun" byte is read and set without a
+// lock, and its "done" byte is set only after it drops its lock. A second thread's first compile can then clear the
+// compiler's entry table while the first thread calls through it, and the process dies at address 0x8 inside
+// libnvidia-glcore. A pipeline the driver finds in a cache compiles nothing, so that first compile can come at any
+// time, on any thread. So a device on that driver compiles one tiny compute pipeline alone as it is made, one that no
+// cache holds, and every pipeline after it is made in parallel as before.
+//
+// The primer, by `glslc -O --target-env=vulkan1.0`:
+//     #version 450
+//     layout(local_size_x = 1) in;
+//     layout(std430, set = 1, binding = 0) writeonly buffer Out { uint value; } result;
+//     void main() { result.value = 0x5eed5eedu; }
+// Its constant, word primer_constant, is replaced by one new to each device, so the driver must compile it.
+constexpr uint32_t primer_spirv[] = {
+    0x07230203, 0x00010000, 0x000d000b, 0x00000012, 0x00000000, 0x00020011, 0x00000001, 0x0006000b, 0x00000001,
+    0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001, 0x0005000f, 0x00000005,
+    0x00000004, 0x6e69616d, 0x00000000, 0x00060010, 0x00000004, 0x00000011, 0x00000001, 0x00000001, 0x00000001,
+    0x00030047, 0x00000007, 0x00000003, 0x00040048, 0x00000007, 0x00000000, 0x00000019, 0x00050048, 0x00000007,
+    0x00000000, 0x00000023, 0x00000000, 0x00030047, 0x00000009, 0x00000019, 0x00040047, 0x00000009, 0x00000021,
+    0x00000000, 0x00040047, 0x00000009, 0x00000022, 0x00000001, 0x00040047, 0x00000011, 0x0000000b, 0x00000019,
+    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000000,
+    0x0003001e, 0x00000007, 0x00000006, 0x00040020, 0x00000008, 0x00000002, 0x00000007, 0x0004003b, 0x00000008,
+    0x00000009, 0x00000002, 0x00040015, 0x0000000a, 0x00000020, 0x00000001, 0x0004002b, 0x0000000a, 0x0000000b,
+    0x00000000, 0x0004002b, 0x00000006, 0x0000000c, 0x5eed5eed, 0x00040020, 0x0000000d, 0x00000002, 0x00000006,
+    0x00040017, 0x0000000f, 0x00000006, 0x00000003, 0x0004002b, 0x00000006, 0x00000010, 0x00000001, 0x0006002c,
+    0x0000000f, 0x00000011, 0x00000010, 0x00000010, 0x00000010, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+    0x00000003, 0x000200f8, 0x00000005, 0x00050041, 0x0000000d, 0x0000000e, 0x00000009, 0x0000000b, 0x0003003e,
+    0x0000000e, 0x0000000c, 0x000100fd, 0x00010038,
+};
+constexpr size_t primer_constant = 85;
+static_assert(primer_spirv[primer_constant] == 0x5eed5eedu, "the primer's constant moved");
+
+// Whether a device's driver needs the primer: NVIDIA's, on Vulkan.
+bool needs_primer(SDL_GPUDevice* gpu) {
+    const char* backend = SDL_GetGPUDeviceDriver(gpu);
+    const char* driver =
+        SDL_GetStringProperty(SDL_GetGPUDeviceProperties(gpu), SDL_PROP_GPU_DEVICE_DRIVER_NAME_STRING, nullptr);
+    return backend && std::strcmp(backend, "vulkan") == 0 && driver && std::strcmp(driver, "NVIDIA") == 0 &&
+           (SDL_GetGPUShaderFormats(gpu) & SDL_GPU_SHADERFORMAT_SPIRV);
+}
+
+// Compiles the primer on a new device, before any other thread can make a pipeline on it.
+void prime_compiler(SDL_GPUDevice* gpu) {
+    if (!needs_primer(gpu))
+        return;
+    // A constant no earlier device had: the clock, a count and the device's address, hashed. Two devices that drew
+    // the same would only leave the second unprimed.
+    static std::atomic<uint64_t> primed{0};
+    const uint64_t seed[3] = {SDL_GetTicksNS() ^ SDL_GetPerformanceCounter(),
+                              primed.fetch_add(1, std::memory_order_relaxed),
+                              static_cast<uint64_t>(reinterpret_cast<uintptr_t>(gpu))};
+    uint32_t code[std::size(primer_spirv)];
+    std::memcpy(code, primer_spirv, sizeof(code));
+    code[primer_constant] = static_cast<uint32_t>(sl_hash_xxh3(seed, sizeof(seed), 0));
+    SDL_GPUComputePipelineCreateInfo info = {};
+    info.code_size = sizeof(code);
+    info.code = reinterpret_cast<const Uint8*>(code);
+    info.entrypoint = "main";
+    info.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    info.num_readwrite_storage_buffers = 1;
+    info.threadcount_x = 1;
+    info.threadcount_y = 1;
+    info.threadcount_z = 1;
+#if SONAR_SDL3_PIPELINE_CACHE
+    // Kept out of the device's pipeline cache, which would find it there on no later run and only grow.
+    info.props = SDL_CreateProperties();
+    if (info.props)
+        SDL_SetBooleanProperty(info.props, SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_SONAR_UNCACHED_BOOLEAN, true);
+#endif
+    SDL_GPUComputePipeline* pipeline = SDL_CreateGPUComputePipeline(gpu, &info);
+    SDL_DestroyProperties(info.props);
+    if (!pipeline) {
+        SL_WARN(log_module, "NVIDIA's compiler was not set up alone (%s): pipelines made at once may crash it",
+                SDL_GetError());
+        return;
+    }
+    SDL_ReleaseGPUComputePipeline(gpu, pipeline);
 }
 
 // ---- The device -----------------------------------------------------------------------------------------------------
@@ -1304,6 +1388,7 @@ sl_result create_sdlgpu_device(const DeviceDesc& desc, Device** out) {
         return SL_ERROR_OUT_OF_MEMORY;
     }
     device->init_caps(formats);
+    prime_compiler(gpu);
     SL_INFO(log_module, "SDL_GPU on %s: %s", device->caps().driver, device->caps().device_name);
     *out = device;
     return SL_OK;

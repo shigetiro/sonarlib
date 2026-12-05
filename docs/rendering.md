@@ -281,7 +281,9 @@ shaders off; tests turn them on with the calls in `sonar/dev/render.h`.
 
 The GPU sink lists the pipelines a run made (`sl_render_desc.pipeline_cache`) and makes them again at the next start,
 so later runs draw with native shaders from their first frames. A program that ends without `sl_render_shutdown`
-calls `sl_render_save_pipelines` first.
+calls `sl_render_save_pipelines` first. It makes them on several threads at once. NVIDIA's Vulkan driver sets its
+compiler up on a device's first compile, unsafely from two threads, so on it the device compiles one small pipeline
+alone as it is made, kept out of the pipeline cache, and every pipeline after that is made in parallel.
 
 ### Lighting
 

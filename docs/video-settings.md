@@ -155,8 +155,8 @@ only while made normals are on.
 largest reflecting surface in view, and is heavy. `rays` traces each reflective pixel's reflection through the scene,
 so a floor, a wall or a pillar shows what is off the screen or hidden, lit by the key light, at a ray a pixel at half
 size; it needs ray queries as shadows' `rays` does, and is `screen` without them. It is heavy. A port tunes the
-effects' strength and which draws are world, sky or effect: see [Lighting and shadows](rendering.md#lighting-and-shadows)
-and [Reflections](rendering.md#reflections).
+effects' strength and which draws are world, sky or effect: see
+[Lighting and shadows](rendering.md#lighting-and-shadows) and [Reflections](rendering.md#reflections).
 
 ### Distance
 

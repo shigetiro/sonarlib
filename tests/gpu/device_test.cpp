@@ -6,15 +6,20 @@
 // skips.
 #include <gpu/device.hpp>
 #include <sonar/endian.h>
+#include <sonar/hash.h>
 #include <sonar/shaders/builtin_shaders.hpp>
 
 #include "sl_test.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <thread>
 
 namespace gpu = sonar::gpu;
 
@@ -810,6 +815,103 @@ TEST_CASE("gpu: two devices, one after the other and at once") {
     close(open());
 }
 
+// NVIDIA's Vulkan driver sets its compiler up on a device's first compile, unsafely from two threads; the backend
+// compiles one pipeline alone as it makes the device (prime_compiler() in src/gpu/sdlgpu/sdlgpu_device.cpp). A new
+// device's first pipelines are made here from many threads at once, each a compute shader no cache holds, and each
+// pipeline then writes its own value. Without the primer the driver crashed on such a start only now and then.
+TEST_CASE("gpu: a new device's first pipelines, made on many threads at once, each work") {
+    // `glslc -O --target-env=vulkan1.0` of:
+    //     #version 450
+    //     layout(local_size_x = 1) in;
+    //     layout(std430, set = 1, binding = 0) writeonly buffer Out { uint value; } result;
+    //     void main() { result.value = 0x5eed5eedu; }
+    // with its constant at word 85.
+    static constexpr uint32_t spirv[] = {
+        0x07230203, 0x00010000, 0x000d000b, 0x00000012, 0x00000000, 0x00020011, 0x00000001, 0x0006000b, 0x00000001,
+        0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001, 0x0005000f, 0x00000005,
+        0x00000004, 0x6e69616d, 0x00000000, 0x00060010, 0x00000004, 0x00000011, 0x00000001, 0x00000001, 0x00000001,
+        0x00030047, 0x00000007, 0x00000003, 0x00040048, 0x00000007, 0x00000000, 0x00000019, 0x00050048, 0x00000007,
+        0x00000000, 0x00000023, 0x00000000, 0x00030047, 0x00000009, 0x00000019, 0x00040047, 0x00000009, 0x00000021,
+        0x00000000, 0x00040047, 0x00000009, 0x00000022, 0x00000001, 0x00040047, 0x00000011, 0x0000000b, 0x00000019,
+        0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000000,
+        0x0003001e, 0x00000007, 0x00000006, 0x00040020, 0x00000008, 0x00000002, 0x00000007, 0x0004003b, 0x00000008,
+        0x00000009, 0x00000002, 0x00040015, 0x0000000a, 0x00000020, 0x00000001, 0x0004002b, 0x0000000a, 0x0000000b,
+        0x00000000, 0x0004002b, 0x00000006, 0x0000000c, 0x5eed5eed, 0x00040020, 0x0000000d, 0x00000002, 0x00000006,
+        0x00040017, 0x0000000f, 0x00000006, 0x00000003, 0x0004002b, 0x00000006, 0x00000010, 0x00000001, 0x0006002c,
+        0x0000000f, 0x00000011, 0x00000010, 0x00000010, 0x00000010, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+        0x00000003, 0x000200f8, 0x00000005, 0x00050041, 0x0000000d, 0x0000000e, 0x00000009, 0x0000000b, 0x0003003e,
+        0x0000000e, 0x0000000c, 0x000100fd, 0x00010038,
+    };
+    constexpr size_t constant = 85;
+    REQUIRE_EQ(spirv[constant], 0x5eed5eedu);
+    constexpr uint32_t threads = 16;
+    constexpr uint32_t per_thread = 2;
+    constexpr uint32_t count = threads * per_thread;
+    gpu::Device* device = open();
+    if (!(device->caps().shader_formats & gpu::shader_spirv)) {
+        close(device);
+        return;
+    }
+    // Values no earlier run had, so the driver compiles every pipeline.
+    const uint64_t run = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    uint32_t values[count];
+    for (uint32_t i = 0; i < count; ++i)
+        values[i] = static_cast<uint32_t>(sl_hash_xxh3(&run, sizeof run, i));
+    gpu::ComputePipeline* pipelines[count] = {};
+    std::atomic<uint32_t> waiting{threads};
+    std::thread workers[threads];
+    for (uint32_t t = 0; t < threads; ++t)
+        workers[t] = std::thread([&, t] {
+            // Every thread starts at once.
+            waiting.fetch_sub(1, std::memory_order_acq_rel);
+            while (waiting.load(std::memory_order_acquire) != 0)
+                std::this_thread::yield();
+            for (uint32_t k = 0; k < per_thread; ++k) {
+                const uint32_t i = t * per_thread + k;
+                uint32_t code[std::size(spirv)];
+                std::memcpy(code, spirv, sizeof code);
+                code[constant] = values[i];
+                gpu::ComputePipelineDesc desc{};
+                desc.format = gpu::shader_spirv;
+                desc.code = code;
+                desc.code_size = sizeof code;
+                desc.write_storage_buffers = 1;
+                desc.threads_x = desc.threads_y = desc.threads_z = 1;
+                pipelines[i] = device->create_compute_pipeline(desc);
+            }
+        });
+    for (std::thread& worker : workers)
+        worker.join();
+    for (uint32_t i = 0; i < count; ++i)
+        REQUIRE(pipelines[i] != nullptr);
+    CHECK_EQ(device->pipelines_created(), count);
+
+    gpu::Buffer* buffers[count] = {};
+    for (gpu::Buffer*& buffer : buffers) {
+        buffer = device->create_buffer({gpu::buffer_compute_write, 4, "value"});
+        REQUIRE(buffer != nullptr);
+    }
+    gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+    REQUIRE(cmd != nullptr);
+    for (uint32_t i = 0; i < count; ++i) {
+        const gpu::WriteBufferBinding binding{buffers[i], false};
+        gpu::ComputePass* pass = device->begin_compute_pass(cmd, &binding, 1);
+        REQUIRE(pass != nullptr);
+        device->bind_pipeline(pass, pipelines[i]);
+        device->dispatch(pass, 1, 1, 1);
+        device->end_compute_pass(pass);
+    }
+    finish(*device, cmd);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t value = 0;
+        REQUIRE_EQ(gpu::read_buffer(*device, {buffers[i], 0, 4}, &value), SL_OK);
+        CHECK_EQ(value, values[i]);
+        device->release(buffers[i]);
+        device->release(pipelines[i]);
+    }
+    close(device);
+}
+
 // SDL's Vulkan backend defragments its memory inside a submit: it moves a block's resources to new memory, copies
 // their contents there and re-points their handles. sonarlib's SDL fix 0003 (third_party/sdl3/patches) lets it do so
 // only while no other command buffer is being recorded. Without it, another command buffer's submit moves targets a
@@ -963,6 +1065,15 @@ TEST_CASE("gpu: a pipeline cache keeps a device's pipelines for the next device"
     REQUIRE(device->pipeline_cache_id(id, used));
     CHECK_EQ(id.format, gpu::pipeline_cache_vulkan);
     CHECK(!used);
+    // A new device's cache holds nothing: the pipeline the backend compiles alone on NVIDIA's driver, new to each
+    // device, is kept out of it, so two new devices' data are the same.
+    REQUIRE(device->pipeline_cache_data(data));
+    close(device);
+    device = open_cached(nullptr, nullptr);
+    sonar::ByteBuffer empty;
+    REQUIRE(device->pipeline_cache_data(empty));
+    CHECK_EQ(empty.size(), data.size());
+    CHECK(std::memcmp(empty.data(), data.data(), data.size()) == 0);
     const uint32_t before = device->pipelines_created();
     REQUIRE(make_triangle_pipeline(*device));
     CHECK_EQ(device->pipelines_created(), before + 1);

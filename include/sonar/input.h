@@ -422,13 +422,13 @@ typedef struct sl_input_device_desc {
 /** A device as sl_input_device_get_info gives it. */
 typedef struct sl_input_device_info {
     uint32_t struct_size SL_SIZE_INIT(sl_input_device_info); /**< in C: SL_SIZE(sl_input_device_info) */
-    sl_input_device_kind kind;
-    uint32_t caps;                           /**< SL_INPUT_DEVICE_* */
-    uint32_t port;                           /**< SL_INPUT_PORT_NONE: none */
-    uint64_t backend_id;                     /**< as added */
-    uint64_t persistent_id;                  /**< as added */
-    char name[SL_INPUT_DEVICE_NAME_SIZE];    /**< as added, terminated; empty for none */
-    char product[SL_INPUT_DEVICE_NAME_SIZE]; /**< as added, terminated; empty for none */
+    sl_input_device_kind kind;                               /**< as added */
+    uint32_t caps;                                           /**< SL_INPUT_DEVICE_* */
+    uint32_t port;                                           /**< SL_INPUT_PORT_NONE: none */
+    uint64_t backend_id;                                     /**< as added */
+    uint64_t persistent_id;                                  /**< as added */
+    char name[SL_INPUT_DEVICE_NAME_SIZE];                    /**< as added, terminated; empty for none */
+    char product[SL_INPUT_DEVICE_NAME_SIZE];                 /**< as added, terminated; empty for none */
 } sl_input_device_info;
 
 /** What an sl_input_event reports; each kind of device reports its own. */
@@ -520,10 +520,12 @@ typedef enum sl_input_seating {
     /** As they are added: keyboards and mice the keyboard port, each gamepad the lowest free one. The default. */
     SL_INPUT_SEATING_PLUG = 0,
     /** As they first press: a device without a port takes the lowest port with no device when it presses Start on a
-        gamepad, or Return or the keypad's Enter on a keyboard, and the press reaches the game. Ports no removed
-        gamepad is waiting for go first; with none left, a waiting port is given away. Every keyboard and mouse
-        without a port joins the one a keyboard claims, and a gamepad that comes back returns to its port while it
-        waits. With desc.keyboard_port SL_INPUT_PORT_NONE, keyboards claim none. */
+        gamepad, or Return or the keypad's Enter on a keyboard, and the press reaches the game. While no port has a
+        device or waits for one, any button or key the device's bindings on port 0 read takes port 0 too, so one
+        player needs no join; sticks, triggers and mice never take a port. Ports no removed gamepad is waiting for go
+        first; with none left, a waiting port is given away. Every keyboard and mouse without a port joins the one a
+        keyboard claims, and a gamepad that comes back returns to its port while it waits. With desc.keyboard_port
+        SL_INPUT_PORT_NONE, keyboards claim none. */
     SL_INPUT_SEATING_PRESS = 1
 } sl_input_seating;
 

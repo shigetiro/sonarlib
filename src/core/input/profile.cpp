@@ -53,6 +53,7 @@ constexpr sl_input_binding gc_bindings[] = {
     bind(gc_button(SL_INPUT_GC_BIT_Y), key(SL_INPUT_KEY_Q)),
     bind(gc_button(SL_INPUT_GC_BIT_Z), key(SL_INPUT_KEY_R)),
     bind(gc_button(SL_INPUT_GC_BIT_START), key(SL_INPUT_KEY_RETURN)),
+    bind(gc_button(SL_INPUT_GC_BIT_START), key(SL_INPUT_KEY_KP_ENTER)),
     bind(gc_button(SL_INPUT_GC_BIT_UP), key(SL_INPUT_KEY_UP)),
     bind(gc_button(SL_INPUT_GC_BIT_DOWN), key(SL_INPUT_KEY_DOWN)),
     bind(gc_button(SL_INPUT_GC_BIT_LEFT), key(SL_INPUT_KEY_LEFT)),

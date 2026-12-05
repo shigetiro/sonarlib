@@ -65,7 +65,8 @@ void PlayersPage::write(Markup& m) {
     m.raw("Players");
     m.leaf("div", "pl-how", "lines");
     m.raw(sl_input_get_seating() == SL_INPUT_SEATING_PRESS
-              ? "<div class=\"line\">A controller joins with Start, the keyboard with Enter.</div>"
+              ? "<div class=\"line\">Any button makes player 1; then a controller joins with Start, the keyboard "
+                "with Enter.</div>"
               : "<div class=\"line\">Each controller takes a player as it is plugged in.</div>");
     m.open("div", "pl-players-box", "box");
     m.open("table", "pl-ports", "t");

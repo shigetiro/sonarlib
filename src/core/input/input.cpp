@@ -235,6 +235,24 @@ uint8_t Input::free_seat() const {
     return port_none;
 }
 
+// Nobody plays yet: no port has a device or waits for one that left.
+bool Input::nobody_seated() const {
+    for (uint8_t p = 0; p < port_count_; ++p)
+        if (ports_[p].devices != 0 || ports_[p].waiting_for != 0)
+            return false;
+    return true;
+}
+
+// One of port p's bindings reads the source.
+bool Input::reads(uint8_t p, uint8_t kind, uint16_t code) const {
+    const PortSettings& settings = ports_[p].settings;
+    for (uint32_t b = 0; b < settings.binding_count; ++b)
+        for (const sl_input_source& source : settings.bindings[b].sources)
+            if (source.kind == kind && source.code == code)
+                return true;
+    return false;
+}
+
 // A press seats a device without a port: the caller evaluates it and refreshes its port.
 void Input::claim(Device& d) {
     const bool gamepad = d.kind == SL_INPUT_DEVICE_GAMEPAD;
@@ -302,13 +320,19 @@ sl_result Input::device_event(sl_input_device device, const sl_input_event* even
         return SL_ERROR_INVALID_ARGUMENT;
     DeviceRaw& raw = d->raw;
     const bool down = event->value != 0;
-    bool claims = false; // a press of Start or Enter, which seats a device without a port by press
+    // By press, a press of Start or Enter seats a device without a port; while nobody plays, so does any press
+    // the first port's bindings read, so one player needs no join.
+    bool claims = false;
+    uint8_t source = SL_INPUT_SOURCE_NONE; // the kind of source a fresh press is
     switch (event->type) {
     case SL_INPUT_EVENT_GAMEPAD_BUTTON: {
         if (d->kind != SL_INPUT_DEVICE_GAMEPAD || event->code >= SL_INPUT_GAMEPAD_BUTTON_COUNT)
             return SL_ERROR_INVALID_ARGUMENT;
         const uint32_t bit = 1u << event->code;
-        claims = down && !(raw.buttons & bit) && event->code == SL_INPUT_GAMEPAD_START;
+        if (down && !(raw.buttons & bit)) {
+            claims = event->code == SL_INPUT_GAMEPAD_START;
+            source = SL_INPUT_SOURCE_GAMEPAD_BUTTON;
+        }
         raw.buttons = down ? raw.buttons | bit : raw.buttons & ~bit;
         break;
     }
@@ -322,7 +346,10 @@ sl_result Input::device_event(sl_input_device device, const sl_input_event* even
             return SL_ERROR_INVALID_ARGUMENT;
         const uint64_t bit = uint64_t{1} << (event->code % 64);
         uint64_t& word = raw.keys[event->code / 64];
-        claims = down && !(word & bit) && (event->code == SL_INPUT_KEY_RETURN || event->code == SL_INPUT_KEY_KP_ENTER);
+        if (down && !(word & bit)) {
+            claims = event->code == SL_INPUT_KEY_RETURN || event->code == SL_INPUT_KEY_KP_ENTER;
+            source = SL_INPUT_SOURCE_KEY;
+        }
         word = down ? word | bit : word & ~bit;
         break;
     }
@@ -336,7 +363,8 @@ sl_result Input::device_event(sl_input_device device, const sl_input_event* even
     default: return SL_ERROR_INVALID_ARGUMENT;
     }
     send_pending();
-    if (claims && d->port == port_none && seating_ == SL_INPUT_SEATING_PRESS)
+    if (source != SL_INPUT_SOURCE_NONE && d->port == port_none && seating_ == SL_INPUT_SEATING_PRESS &&
+        (claims || (nobody_seated() && reads(0, source, event->code))))
         claim(*d);
     if (d->port != port_none) {
         evaluate_device(*d);

@@ -1248,22 +1248,31 @@ TEST_CASE("seats by press: the first Start or Enter takes the lowest free port")
     const sl_input_device mouse = rig.add(1, SL_INPUT_DEVICE_MOUSE);
     const sl_input_device a = rig.add(2, SL_INPUT_DEVICE_GAMEPAD, 111);
     const sl_input_device b = rig.add(2, SL_INPUT_DEVICE_GAMEPAD, 222);
-    // Nothing has a port, and no port reads as connected, until a press; other buttons and keys seat nothing.
-    rig.button(b, 3, SL_INPUT_GAMEPAD_SOUTH, true);
-    rig.key(kb, 3, SL_INPUT_KEY_SPACE, true);
+    // Nothing has a port, and no port reads as connected, until a press: a button or key no binding reads, a
+    // stick and a mouse button seat nothing.
+    rig.button(b, 3, SL_INPUT_GAMEPAD_GUIDE, true);
+    rig.axis(a, 3, SL_INPUT_GAMEPAD_LEFT_X, 32767);
+    rig.key(kb, 3, SL_INPUT_KEY_F1, true);
+    rig.raw(mouse, 3, SL_INPUT_EVENT_MOUSE_BUTTON, 1, 1);
     for (const sl_input_device d : {kb, mouse, a, b})
         CHECK_EQ(rig.in.device_port(d), SL_INPUT_PORT_NONE);
     rig.in.begin_tick(5);
     for (uint32_t p = 0; p < 4; ++p)
         CHECK(!rig.tick(p).connected);
 
-    // The second pad presses Start first: it is player 1, holding what it held, and its Start reaches the game.
+    // The second pad presses Start first: it is player 1, and its Start reaches the game.
     rig.button(b, 10, SL_INPUT_GAMEPAD_START, true);
     CHECK_EQ(rig.in.device_port(b), 0u);
     rig.in.begin_tick(20);
     sl_input_gc_pad p = rig.pad(0);
     CHECK_EQ(p.connected, uint8_t{1});
-    CHECK_EQ(p.buttons, uint16_t(SL_INPUT_GC_BUTTON_A | SL_INPUT_GC_BUTTON_START));
+    CHECK_EQ(p.buttons, uint16_t{SL_INPUT_GC_BUTTON_START});
+    // Once someone plays, only Start or Enter seats: the keyboard's Space and the first pad's A take nothing.
+    rig.key(kb, 20, SL_INPUT_KEY_SPACE, true);
+    rig.button(a, 20, SL_INPUT_GAMEPAD_SOUTH, true);
+    CHECK_EQ(rig.in.device_port(kb), SL_INPUT_PORT_NONE);
+    CHECK_EQ(rig.in.device_port(a), SL_INPUT_PORT_NONE);
+    rig.button(a, 20, SL_INPUT_GAMEPAD_SOUTH, false);
     // Enter on the keyboard: player 2, and the mouse with it.
     rig.key(kb, 21, SL_INPUT_KEY_RETURN, true);
     CHECK_EQ(rig.in.device_port(kb), 1u);
@@ -1326,6 +1335,70 @@ TEST_CASE("seats by press: the first Start or Enter takes the lowest free port")
     CHECK_EQ(rig.in.device_port(c2), 2u);
 }
 
+TEST_CASE("seats by press: while nobody plays, any press a binding reads makes player 1") {
+    // A keyboard alone: its first Space is player 1's A, with no Enter first.
+    {
+        Rig rig;
+        REQUIRE_EQ(rig.in.set_seating(SL_INPUT_SEATING_PRESS, 0), SL_OK);
+        const sl_input_device kb = rig.add(1, SL_INPUT_DEVICE_KEYBOARD);
+        const sl_input_device mouse = rig.add(1, SL_INPUT_DEVICE_MOUSE);
+        const sl_input_device pad = rig.add(1, SL_INPUT_DEVICE_GAMEPAD, 111);
+        rig.key(kb, 2, SL_INPUT_KEY_SPACE, true);
+        CHECK_EQ(rig.in.device_port(kb), 0u);
+        CHECK_EQ(rig.in.device_port(mouse), 0u);
+        rig.in.begin_tick(10);
+        sl_input_gc_pad p = rig.pad(0);
+        CHECK_EQ(p.connected, uint8_t{1});
+        CHECK_EQ(p.buttons, uint16_t{SL_INPUT_GC_BUTTON_A});
+        // A second player still joins with Start: the pad's A takes nothing.
+        rig.button(pad, 11, SL_INPUT_GAMEPAD_SOUTH, true);
+        CHECK_EQ(rig.in.device_port(pad), SL_INPUT_PORT_NONE);
+        rig.button(pad, 12, SL_INPUT_GAMEPAD_START, true);
+        CHECK_EQ(rig.in.device_port(pad), 1u);
+    }
+    // A pad alone: its first A is player 1's A.
+    {
+        Rig rig;
+        REQUIRE_EQ(rig.in.set_seating(SL_INPUT_SEATING_PRESS, 0), SL_OK);
+        const sl_input_device pad = rig.add(1, SL_INPUT_DEVICE_GAMEPAD, 111);
+        const sl_input_device kb = rig.add(1, SL_INPUT_DEVICE_KEYBOARD);
+        rig.button(pad, 2, SL_INPUT_GAMEPAD_SOUTH, true);
+        CHECK_EQ(rig.in.device_port(pad), 0u);
+        rig.in.begin_tick(10);
+        CHECK_EQ(rig.pad(0).buttons, uint16_t{SL_INPUT_GC_BUTTON_A});
+        // The keyboard's Space takes nothing now; its Enter is player 2.
+        rig.key(kb, 11, SL_INPUT_KEY_SPACE, true);
+        CHECK_EQ(rig.in.device_port(kb), SL_INPUT_PORT_NONE);
+        // The pad leaves: its port waits for it, which counts as playing, so the keyboard's Space still takes
+        // nothing, and the pad comes back to player 1.
+        CHECK_EQ(rig.in.device_remove(pad, 12), SL_OK);
+        rig.key(kb, 13, SL_INPUT_KEY_SPACE, false);
+        rig.key(kb, 14, SL_INPUT_KEY_SPACE, true);
+        CHECK_EQ(rig.in.device_port(kb), SL_INPUT_PORT_NONE);
+        const sl_input_device back = rig.add(15, SL_INPUT_DEVICE_GAMEPAD, 111);
+        CHECK_EQ(rig.in.device_port(back), 0u);
+        rig.key(kb, 16, SL_INPUT_KEY_RETURN, true);
+        CHECK_EQ(rig.in.device_port(kb), 1u);
+    }
+    // A press player 1's bindings no longer read seats nothing: with A on the keyboard moved to Z, Space is
+    // nothing, and Z is player 1.
+    {
+        Rig rig;
+        REQUIRE_EQ(rig.in.set_seating(SL_INPUT_SEATING_PRESS, 0), SL_OK);
+        sl_input_binding z{};
+        z.control = SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_A);
+        z.sources[0] = {SL_INPUT_SOURCE_KEY, 0, SL_INPUT_KEY_Z};
+        REQUIRE_EQ(rig.in.port_set_bindings(0, &z, 1, 0), SL_OK);
+        const sl_input_device kb = rig.add(1, SL_INPUT_DEVICE_KEYBOARD);
+        rig.key(kb, 2, SL_INPUT_KEY_SPACE, true);
+        CHECK_EQ(rig.in.device_port(kb), SL_INPUT_PORT_NONE);
+        rig.key(kb, 3, SL_INPUT_KEY_Z, true);
+        CHECK_EQ(rig.in.device_port(kb), 0u);
+        rig.in.begin_tick(10);
+        CHECK_EQ(rig.pad(0).buttons, uint16_t{SL_INPUT_GC_BUTTON_A});
+    }
+}
+
 TEST_CASE("seats: going to plug seats the waiting devices in their order, and a keyboard port of none") {
     sl_input_desc desc{};
     desc.keyboard_port = SL_INPUT_PORT_NONE;
@@ -1362,9 +1435,11 @@ TEST_CASE("seats by press from a keyboard on the keyboard port, which mice then 
     REQUIRE_EQ(rig.in.set_seating(SL_INPUT_SEATING_PRESS, 0), SL_OK);
     const sl_input_device pad = rig.add(1, SL_INPUT_DEVICE_GAMEPAD, 111);
     const sl_input_device kb = rig.add(1, SL_INPUT_DEVICE_KEYBOARD);
-    // The keypad's Enter claims as Return does: player 1, as it pressed first.
+    // The keypad's Enter claims as Return does: player 1, as it pressed first, pressing Start.
     rig.key(kb, 2, SL_INPUT_KEY_KP_ENTER, true);
     CHECK_EQ(rig.in.device_port(kb), 0u);
+    rig.in.begin_tick(3);
+    CHECK_EQ(rig.pad(0).buttons, uint16_t{SL_INPUT_GC_BUTTON_START});
     rig.button(pad, 3, SL_INPUT_GAMEPAD_START, true);
     CHECK_EQ(rig.in.device_port(pad), 1u);
     // A mouse and a second keyboard that come later join the keyboard's port at once.

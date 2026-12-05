@@ -211,6 +211,8 @@ class Input {
     // By press: the port a keyboard claimed, which keyboards and mice join, and the port a press claims.
     uint8_t keyboard_seat() const;
     uint8_t free_seat() const;
+    bool nobody_seated() const;
+    bool reads(uint8_t p, uint8_t kind, uint16_t code) const;
     void claim(Device& d);
     MainPort* port_at(uint32_t p) { return p < port_count_ ? &ports_[p] : nullptr; }
     const MainPort* port_at(uint32_t p) const { return p < port_count_ ? &ports_[p] : nullptr; }

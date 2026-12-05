@@ -330,7 +330,8 @@ A device is 0 to 15, and must be added before its other steps. A control is a ga
 `dpad-up`, or `a`, `return` and `space`. An axis is `left-x`, `left-y`, `right-x` or `right-y`, from -32768 to 32767,
 or `left-trigger` or `right-trigger`, from 0 to 32767. Retraces never decrease, and none is past the last the run's
 clock reaches. Without a `seats` line, the devices take ports as they are plugged in, whatever `sonar.input.seats` says;
-with `seats press`, a gamepad's `start` or a keyboard's `return` takes a port.
+with `seats press`, a gamepad's `start` or a keyboard's `return` takes a port, and before any device has one, any
+button or key port 0's bindings read takes port 0.
 
 ## Schema files
 

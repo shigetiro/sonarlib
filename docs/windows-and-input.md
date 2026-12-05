@@ -136,14 +136,16 @@ sl_input_settings_bind(); /* sonar.input.rumble, sonar.input.seats */
 port 0 reads as connected whenever a keyboard is present), and a new gamepad takes the lowest port without a gamepad. By
 press, which `sonar.input.seats` makes the default once bound, no device has a port until it presses Start, or a
 keyboard Enter: that press takes the lowest port with no device and reaches the game, so whatever presses first is
-player 1 with no setup, and the overlay names the player. Keyboards and mice join the port a keyboard claimed. Either
-way, a gamepad that reconnects returns to its old port by its persistent ID while the port waits for it; a press gives a
-waiting port away only when no other is free. `sl_input_port_swap` makes two players change places and
-`sl_input_device_set_port` moves one device; each port keeps its own bindings. A device script picks its own seating
-(`seats press`), plug without one, so scripts and replays stay as they were. A program with its own platform layer
-reports devices and events with `sl_input_device_add`, `sl_input_device_remove` and `sl_input_device_event`, and calls
-`sl_input_update` once per iteration. `sl_input_device_list` and `sl_input_device_get_info` give the devices in the
-order they came, each with its port and the name and product it was added with, for a page that shows them.
+player 1 with no setup, and the overlay names the player. Until someone plays, any button or key the device's bindings
+on port 0 read, such as A or Space, takes port 0 the same way, so one player never has to join; after that, a new player
+joins with Start or Enter. Keyboards and mice join the port a keyboard claimed. Either way, a gamepad that reconnects
+returns to its old port by its persistent ID while the port waits for it; a press gives a waiting port away only when no
+other is free. `sl_input_port_swap` makes two players change places and `sl_input_device_set_port` moves one device;
+each port keeps its own bindings. A device script picks its own seating (`seats press`), plug without one, so scripts
+and replays stay as they were. A program with its own platform layer reports devices and events with
+`sl_input_device_add`, `sl_input_device_remove` and `sl_input_device_event`, and calls `sl_input_update` once per
+iteration. `sl_input_device_list` and `sl_input_device_get_info` give the devices in the order they came, each with its
+port and the name and product it was added with, for a page that shows them.
 
 ### Controllers
 
@@ -199,7 +201,7 @@ Each port starts with its profile's defaults:
 | GameCube control | Gamepad | Keyboard |
 |---|---|---|
 | A, B, X, Y | South, West, East, North | Space, Left Shift, E, Q |
-| Z, Start | right shoulder, Start | R, Return |
+| Z, Start | right shoulder, Start | R, Return or the keypad's Enter |
 | D-pad | D-pad | arrow keys |
 | Main stick, C stick | left stick, right stick | W A S D, I J K L |
 | L, R triggers | left, right trigger | 1, 3 |

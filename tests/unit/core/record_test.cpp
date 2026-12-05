@@ -209,12 +209,13 @@ TEST_CASE("a scripted recording replays to the same partitions and settings") {
     }
 }
 
-// Two pads seated by press: the second presses Start first and is player 1, then the first is player 2.
+// Two pads seated by press: the second presses Start first and is player 1; the first's A then takes nothing, and
+// its Start makes it player 2.
 constexpr char seats_script[] = "seats press\n"
                                 "0 0 add gamepad\n"
                                 "0 1 add gamepad\n"
-                                "1 0 press south\n"
                                 "3 1 press start\n"
+                                "4 0 press south\n"
                                 "5 1 release start\n"
                                 "7 0 press start\n"
                                 "9 0 release start\n"

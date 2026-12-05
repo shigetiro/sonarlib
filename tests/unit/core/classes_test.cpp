@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -1853,75 +1854,83 @@ TEST_CASE("an effect's glow near grey gives no light") {
 }
 
 TEST_CASE("a light comes and goes by steps") {
-    // The game's culling or its draw distance adds and drops what gives light: a light new to its view comes in from a
-    // sixth of its light, a sixth more a frame, and one gone stays at its last place, an eighth less a frame, the last
-    // frame's light of its view and kind nearest it within half its reach being the same light. An effect's new light
-    // comes at once, and all of a view's on its first frame.
+    // The game's culling or its draw distance adds and drops what gives light: a draw's light new to its view comes in
+    // from a sixth of its light, a sixth more a frame, and one gone stays at its last place, an eighth less a frame,
+    // the last frame's light of its view and kind nearest it within half its reach being the same light. All of a
+    // view's come at once on its first frame. An effect's light comes and goes with its effect, and a kit's light of
+    // the scene is the frame's as given.
     Scene scene("classes_light_fades");
     classes_want(classes_want_goldens | classes_want_lights, true);
     const sl_mesh cube = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
     const sl_material add = make_material(SL_BLEND_ADD, no_depth_write);
-    // The scene's lights of reach 4 at x along x, x below 0 for none, and the orange effect's at 20 if wanted.
-    const auto frame = [&](float first_x, float second_x, bool effect) {
+    // Static draws of the world's that give light, at x for each of `at` that is 0 or more (a map's fixture, at 0.6 of
+    // white, reaching 20), the orange effect's at 80 and the kit's light of the scene at 60, reaching 4, if wanted.
+    const auto frame = [&](std::initializer_list<float> at, bool effect, bool scene_light) {
         auto r = std::make_unique<Recorder>();
         const sl_view w = r->view(world_view(0.0f));
-        for (const float x : {first_x, second_x}) {
+        uint32_t n = 0;
+        for (const float x : at) {
             if (x < 0.0f)
                 continue;
-            sl_scene_light_desc light{};
-            light.struct_size = sizeof light;
-            light.position = {x, 0.0f, 0.0f};
-            light.radius = 4.0f;
-            light.color = {1.0f, 0.5f, 0.25f};
-            REQUIRE_EQ(sl_frame_scene_light(r->f, w, &light), SL_OK);
+            const sl_xform xf[1] = {r->place(xid(127, static_cast<uint32_t>(x)), x)};
+            sl_draw_desc d = draw_of(cube, opaque, xf, 1);
+            d.flags = SL_DRAW_GIVES_LIGHT;
+            r->draw_at(n++, w, d);
         }
         if (effect) {
-            const sl_xform xf[1] = {r->place(xid(126), 20.0f)};
+            const sl_xform xf[1] = {r->place(xid(126), 80.0f)};
             sl_draw_desc d = draw_of(cube, add, xf, 1);
             d.cls = SL_DRAW_CLASS_EFFECT;
             d.color = {1.0f, 100.0f / 255.0f, 0.0f, 1.0f};
-            r->draw_at(0, w, d);
+            r->draw_at(n++, w, d);
+        }
+        if (scene_light) {
+            sl_scene_light_desc light{};
+            light.struct_size = sizeof light;
+            light.position = {60.0f, 0.0f, 0.0f};
+            light.radius = 4.0f;
+            light.color = {1.0f, 0.5f, 0.25f};
+            REQUIRE_EQ(sl_frame_scene_light(r->f, w, &light), SL_OK);
         }
         r->submit();
         return r;
     };
     const uint32_t none = UINT32_MAX;
-    const float in = 1.0f / 6.0f, out = 1.0f - 1.0f / 8.0f;
+    const float in = 0.6f / 6.0f, out = 0.6f * (1.0f - 1.0f / 8.0f);
     {
         // The view's first frame: at once.
-        const auto r = frame(1.0f, -1.0f, false);
-        const WantLight want[] = {{none, {1.0f, 0.0f, 0.0f}, 4.0f, {1.0f, 0.5f, 0.25f}}};
+        const auto r = frame({1.0f}, false, false);
+        const WantLight want[] = {{0, {1.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}}};
         CHECK_LIGHTS(r->f, want);
     }
     {
-        // The first again, moved within half its reach; a second, new, from a sixth; the effect's at once.
-        const auto r = frame(1.5f, 10.0f, true);
-        const WantLight want[] = {{none, {1.5f, 0.0f, 0.0f}, 4.0f, {1.0f, 0.5f, 0.25f}},
-                                  {0, {20.5f, 0.5f, 0.5f}, 4.0f, {1.0f, tinted_part(100), 0.0f}},
-                                  {none, {10.0f, 0.0f, 0.0f}, 4.0f, {in, 0.5f * in, 0.25f * in}}};
+        // The first again; a second, new, from a sixth; the kit's and the effect's at once.
+        const auto r = frame({1.0f, 40.0f}, true, true);
+        const WantLight want[] = {{0, {1.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}},
+                                  {1, {40.5f, 0.5f, 0.5f}, 20.0f, {in, in, in}},
+                                  {none, {60.0f, 0.0f, 0.0f}, 4.0f, {1.0f, 0.5f, 0.25f}},
+                                  {2, {80.5f, 0.5f, 0.5f}, 4.0f, {1.0f, tinted_part(100), 0.0f}}};
         CHECK_LIGHTS(r->f, want);
     }
     {
-        // The first gone, an eighth less at its last place, and the effect's; the second a sixth more, moved.
-        const auto r = frame(-1.0f, 10.5f, false);
-        const WantLight want[] = {{none, {1.5f, 0.0f, 0.0f}, 4.0f, {out, 0.5f * out, 0.25f * out}},
-                                  {none, {10.5f, 0.0f, 0.0f}, 4.0f, {2.0f * in, in, 0.5f * in}},
-                                  {none, {20.5f, 0.5f, 0.5f}, 4.0f, {out, out * tinted_part(100), 0.0f}}};
+        // The first gone, an eighth less at its last place; the second a sixth more; the kit's and the effect's gone.
+        const auto r = frame({-1.0f, 40.0f}, false, false);
+        const WantLight want[] = {{none, {1.5f, 0.5f, 0.5f}, 20.0f, {out, out, out}},
+                                  {0, {40.5f, 0.5f, 0.5f}, 20.0f, {2.0f * in, 2.0f * in, 2.0f * in}}};
         CHECK_LIGHTS(r->f, want);
     }
     {
-        // A cut: the gone lights are dropped and the second is whole at once.
+        // A cut: the gone light is dropped and the second is whole at once.
         auto r = std::make_unique<Recorder>();
         const sl_view w = r->view(world_view(0.0f));
         REQUIRE_EQ(sl_view_snap(r->f, w), SL_OK);
-        sl_scene_light_desc light{};
-        light.struct_size = sizeof light;
-        light.position = {10.5f, 0.0f, 0.0f};
-        light.radius = 4.0f;
-        light.color = {1.0f, 0.5f, 0.25f};
-        REQUIRE_EQ(sl_frame_scene_light(r->f, w, &light), SL_OK);
+        const sl_xform xf[1] = {r->place(xid(127, 40), 40.0f)};
+        sl_draw_desc d = draw_of(cube, opaque, xf, 1);
+        d.flags = SL_DRAW_GIVES_LIGHT;
+        r->draw_at(0, w, d);
         r->submit();
-        const WantLight want[] = {{none, {10.5f, 0.0f, 0.0f}, 4.0f, {1.0f, 0.5f, 0.25f}}};
+        const WantLight want[] = {{0, {40.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}}};
         CHECK_LIGHTS(r->f, want);
     }
 }

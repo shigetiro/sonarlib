@@ -1399,6 +1399,7 @@ struct LampOptions {
 };
 
 // Each list of lamps drawn over the quad as two frames, the second's pixels kept, with sl_render_set_lighting's flags.
+// Each list is a new place, its first frame a cut, so the last list's lights go at once rather than fading out.
 LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one_cell,
                       const std::vector<std::vector<Lamp>>& frames, const LampOptions& options = {}) {
     LampFrames out;
@@ -1570,6 +1571,8 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
             REQUIRE(frame != nullptr);
             const sl_view view = sl_frame_view(frame, &vd);
             REQUIRE(view.id != 0);
+            if (pass == 0)
+                REQUIRE_EQ(sl_view_snap(frame, view), SL_OK);
             // Of the world, so that it receives the lights.
             const sl_mat34 still = sl_mat34_identity();
             const sl_xform surface_xf = sl_xform_set(frame, 0x8FFu, &still, 0);
@@ -2485,6 +2488,9 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
             }
             const sl_view view = sl_frame_view(frame, &vd);
             REQUIRE(view.id != 0);
+            // Each scene a new place, its first frame a cut, so the last scene's lamp goes at once.
+            if (pass == 0)
+                REQUIRE_EQ(sl_view_snap(frame, view), SL_OK);
             const sl_mat34 floor_at = translation(0.0f, static_cast<float>(-h), 0.0f);
             const sl_xform floor_xf = sl_xform_set(frame, 0xA00u, &floor_at, 0);
             const sl_mat34 caster_at = span(c.lo, c.hi);

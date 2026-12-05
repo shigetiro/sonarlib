@@ -477,8 +477,9 @@ a map's lamp (`SL_SCENE_LIGHT_FIXED`) or a charge that lights only its owner (`S
 console's positional lights a draw binds. Set `sl_render_desc.world_meter` to the game's units per meter: the
 default reaches are in meters, and a scene light with a radius of 0 needs it.
 
-An added light fades in over six frames when it appears and out over eight when it goes, so a lamp the game stops
-recording far away doesn't pop; an effect's light comes at once, with its flash. A light's highlight is as sharp as
+A draw's added light fades in over six frames when it appears and out over eight when it goes, so a lamp the game
+stops recording far away doesn't pop. An effect's light comes and goes with its effect, so a shot leaves no trail, and
+a scene light is the frame's as the game gives it. A light's highlight is as sharp as
 the surface's texture is smooth, and a surface the game gives an environment map or a specular channel shines as a
 metal does, in its own color. With made normals the world's opaque surfaces, cutouts too, take the relief of their
 textures, three texels deep from darkest to brightest; characters, which the game lights by their own normals, keep

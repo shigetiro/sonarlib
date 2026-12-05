@@ -73,11 +73,12 @@ constexpr float coverage_side = 0.2f;
 // light is weighed by how colored the glow shows, 1 less its least channel over its greatest, none below pale_chroma,
 // all from colored_chroma, smoothly between. A fire's, a photon's or a saber's glow is colored.
 constexpr float pale_chroma = 0.1f, colored_chroma = 0.25f;
-// A light comes and goes by steps a frame, never at once, as the game's culling or its draw distance adds or drops
-// what gives it: one new to its view from a sixth of its light, a sixth more each frame, and one gone from it at its
-// last place, an eighth less each frame (fade_lights). A light is the last frame's of its view and kind nearest it
-// within half its reach. An effect's new light comes at once, as the spell or the shot it lights does, and so do all
-// of a view's on its first frame and on the first after a cut.
+// A draw's light comes and goes by steps a frame, never at once, as the game's culling or its draw distance adds or
+// drops what gives it: one new to its view from a sixth of its light, a sixth more each frame, and one gone from it at
+// its last place, an eighth less each frame (fade_lights). A light is the last frame's of its view and kind nearest it
+// within half its reach. All of a view's come at once on its first frame and on the first after a cut. An effect's
+// light comes and goes with its effect, as the spell or the shot it lights does, so a shot leaves no trail; a kit's
+// light of the scene is the frame's as the kit gives it.
 constexpr float fade_in_step = 1.0f / 6.0f, fade_out_step = 1.0f / 8.0f;
 // Without the world's units (sl_render_desc.world_meter 0), a light's reach in its glow's (or piece's) largest sides,
 // a fixed one's as pso-rewritten's Forest gate lamp beside its size (110 by 5.65).
@@ -1106,10 +1107,13 @@ Vec3 light_place(const Frame& f, const FrameLight& l) {
     return l.xform != UINT32_MAX ? transform_point(Mat34(f.xforms[l.xform].world), at) : at;
 }
 
-// Whether a light fades (fade_in_step): any but the console's and an owner's alone, which come and go with what binds
-// them, and one whose view the frame has.
+// Whether a light of a view the frame has fades (fade_in_step): a draw's, but not an effect's, the console's or an
+// owner's alone, which come and go with what gives them, nor a kit's light of the scene; and one gone, left fading at
+// its last place (fade_lights), of no draw and below 1.
 bool fades(const Frame& f, const FrameLight& l) {
-    return l.owner == 0 && l.kind != LightKind::console && l.view < f.view_count;
+    if (l.owner != 0 || l.kind == LightKind::console || l.view >= f.view_count)
+        return false;
+    return l.draw < f.draw_count ? f.classes[l.draw].cls != SL_DRAW_CLASS_EFFECT : l.fade < 1.0f;
 }
 
 // Each of the frame's lights' fade (FrameLight::fade, fade_in_step) by kept, the last frame's sorted along x, and those
@@ -1148,7 +1152,7 @@ void fade_lights(Frame& f, const Vector<KeptLight>& kept, Vector<uint8_t>& match
         if (best != kept.size()) {
             matched[best] = 1;
             l.fade = std::min(kept[best].fade + fade_in_step, 1.0f);
-        } else if (!(l.draw < f.draw_count && f.classes[l.draw].cls == SL_DRAW_CLASS_EFFECT)) {
+        } else {
             l.fade = fade_in_step;
         }
     }

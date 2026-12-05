@@ -327,8 +327,10 @@ typedef enum sl_shadows {
    otherwise. The scene's classes are wanted while shadows are on. A draw that blends nothing and writes depth casts
    (SL_DRAW_CASTS_SHADOWS) when it is a character's, or the world's in a material that lights a channel; a part of the
    world in a material that lights none, a prelit one, whose shade is in its colors already, casts only by a rule file's
-   flag. A draw of the world, a character or water receives (SL_DRAW_RECEIVES_SHADOWS). In a material that lights a
-   channel (SL_DRAW_LIT) it is lit at each pixel even with SL_LIGHTING_PER_PIXEL off, the key light's share of its light
+   flag, or from the first move of its transform through the world on, as a ship that flies or a door that slides,
+   whose maker could not shade the world under it, but not while the camera holds it before itself nor at a cut. A draw
+   of the world, a character or water receives (SL_DRAW_RECEIVES_SHADOWS). In a material that lights a channel
+   (SL_DRAW_LIT) it is lit at each pixel even with SL_LIGHTING_PER_PIXEL off, the key light's share of its light
    darkened where the maps shadow it, its other lights and ambient as they are; under the sky, 0.6 of its ambient light.
    In a material that lights none, its color is darkened where the maps shadow it and its surface faces the key light:
    by sl_effects_tuning.shadow_prelit, or by default by the key light's share of the light of the lit draws it lights,
@@ -340,8 +342,11 @@ typedef enum sl_shadows {
    agree, a shadow's edge, and 4 times more over the tenth of a cascade that blends into the next, in a filter whose
    radius in the world is a thirtieth of the radius of the character the first cascade ends by, under the sky 0.43 of
    it, and at least 1.5 texels. The game's blob shadows (SL_DRAW_CLASS_BLOB_SHADOW) are hidden, but those whose color is
-   bright, a glow, and the hidden classes are left as they are (sl_render_set_hidden_classes). The draws of a view of
-   the game's own shadow map (SL_VIEW_SHADOW_MAP) are hidden too, so that its copy holds the view's clear and the game's
+   bright, a glow, and the hidden classes are left as they are (sl_render_set_hidden_classes). An effect or a part of
+   the world that a kit classes, laid on the ground (blended, flat and level, writing no depth) in a dark color and a
+   blend that adds nothing, and that no rule file classes, is one too while shadows are on, where the innermost owner it
+   was recorded in (sl_owner_begin_keyed) draws a character in any of its runs that frame. The draws of a view of the
+   game's own shadow map (SL_VIEW_SHADOW_MAP) are hidden too, so that its copy holds the view's clear and the game's
    projected shadow is none. Frames and their hashes do not change. A change of level draws by the general shader,
    unshadowed, until its pipelines are made, and a caster whose pipeline is not made does not cast
    (sl_render_stats.shadow_casters_unmade). Where the device takes no native shader the call succeeds and changes

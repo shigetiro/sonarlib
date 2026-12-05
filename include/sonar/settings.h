@@ -2,7 +2,8 @@
 /** @file
    Settings: typed values under dotted keys, which the port loads from a TOML file and saves to it
    (sl_settings_load_file, sl_settings_save_file; SL_SETTINGS_DEFAULT_PATH unless it names another). The library
-   never loads or saves the file itself.
+   never loads or saves the file itself, unless the port asks it to save on a thread of its own as the values
+   change (sl_settings_autosave).
 
    Namespaces. A key is two or more bare-key segments ([A-Za-z0-9_-]+) joined by '.', at most
    SL_SETTINGS_KEY_SIZE - 1 bytes, in one of four namespaces:
@@ -294,6 +295,25 @@ SL_API sl_result sl_settings_load_file(const char* path, sl_settings_error* erro
     atomically. SL_ERROR_OUT_OF_MEMORY when the document cannot be built in memory; otherwise what
     sl_fs_write_atomic returns. Needs sl_fs_init. Main thread. */
 SL_API sl_result sl_settings_save_file(const char* path);
+/** Saves the stored values to the file at a virtual path, NULL meaning SL_SETTINGS_DEFAULT_PATH, on a thread of the
+    library's own, so that no frame waits for the disk: once a change has held `settle_ns` nanoseconds of the host's
+    clock with no other, the document is built under the settings lock, as sl_settings_save_file builds it, and
+    written as sl_settings_save_file writes it, atomically. It is written only when it differs from the file's: from
+    the document this call found, then from the last one written. So a slider's drag or a window's resize is one write
+    when it stops, a change undone before it settles is none, and a change that has settled survives a crash or a
+    kill. A write that fails is logged and made again at the next change. SL_ERROR_ALREADY_INITIALIZED while one
+    runs; SL_ERROR_UNSUPPORTED when the host starts no thread; SL_ERROR_OUT_OF_MEMORY. Needs sl_fs_init until it
+    stops. Main thread. */
+SL_API sl_result sl_settings_autosave(const char* path, uint64_t settle_ns);
+/** Stops sl_settings_autosave after writing at once a document that differs from the file's, a change still settling
+    or one whose write failed, and returns that write's outcome; SL_OK when there was nothing to write or none runs.
+    sl_shutdown stops it so, before the file system stops. Main thread. */
+SL_API sl_result sl_settings_autosave_stop(void);
+/** Has sl_settings_autosave write at once a change it still lets settle, and waits for that write, for a program that
+    ends without sl_shutdown: sl_os_reset flushes so before it launches the program again or ends it, and a port
+    flushes so before its own exit. Returns the write's outcome; SL_OK when nothing waits to be written or none runs.
+    The autosave goes on. Any thread. */
+SL_API sl_result sl_settings_autosave_flush(void);
 
 /** Runs after a setting's value in effect changes, with the `user` given to sl_settings_add_watch and the setting.
     It runs on the thread that applied the change, outside the settings lock. */

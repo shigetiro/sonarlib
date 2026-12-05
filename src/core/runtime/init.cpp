@@ -136,7 +136,8 @@ void sl_shutdown(void) {
     sonar::runtime_shutdown();
     sonar::net::net_shutdown(); // before the CPU model: its call backs raise a kit's interrupts
     sl_os_stop();
-    sl_fs_shutdown(); // after the game threads that read through it
+    (void)sonar::settings_autosave_stop(); // after the last change, before the file system it writes through
+    sl_fs_shutdown();                      // after the game threads that read through it
     (void)render::user_files_set_game_id(nullptr);
     sonar::settings_shutdown();
     app_name[0] = '\0';

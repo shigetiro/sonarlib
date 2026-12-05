@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The C API over the library's one settings store: a lock around Settings, and the watches, which run after the
-// lock is released.
+// The C API over the library's one settings store: a lock around Settings, the watches, which run after the
+// lock is released, and the autosave's thread.
 #include "runtime/settings.hpp"
+
+#include "os/host_thread.hpp"
 
 #include <sonar/base/byte_buffer.hpp>
 #include <sonar/base/config.h>
 #include <sonar/base/sized.h>
 #include <sonar/fs.h>
+#include <sonar/log.h>
 
 #include <atomic>
+#include <chrono>
 #include <cinttypes>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <new>
 
 namespace sonar {
 namespace {
@@ -44,11 +50,104 @@ struct Snapshot {
 };
 constinit Snapshot snapshot{};
 
-// After every change, with the settings lock held. Proportional to the number of settings, never per tick.
+// sl_settings_autosave's thread and what it shares. `on` through `flush_result` are under the settings lock, which
+// the thread's waits release; `path`, `settle_ns` and `saved` are set before the thread starts, then only the thread
+// touches `saved`, and `result` is read once it has ended.
+struct Autosave {
+    std::condition_variable wake;    // the thread waits here for a change, its settling, a flush or the stop
+    std::condition_variable written; // a flush waits here for the round that serves it
+    os::HostThread thread;
+    bool on = false;                // the thread is running and counts changes
+    bool stopping = false;          // the thread writes what changed and ends
+    bool ended = false;             // the thread has served its last round
+    bool idle = false;              // the thread waits for a first change, so that change wakes it
+    bool writing = false;           // the thread writes a round's document, outside the lock
+    uint64_t changed_ns = 0;        // steady-clock time of the last change not yet written; 0 for none
+    uint64_t flushes = 0;           // flushes asked for, ever: each is served by a round that starts after it
+    uint64_t flushed = 0;           // flushes the rounds have served, ever
+    sl_result flush_result = SL_OK; // the outcome of the round that served the last flush
+    String path;                    // the file's virtual path
+    uint64_t settle_ns = 0;         // how long a change holds before it is written
+    String saved;                   // the document as the file holds it: as autosave found it, or as last written
+    sl_result result = SL_OK;       // the last write's outcome
+};
+
+// Never destroyed: a program that exits without sl_shutdown may leave the thread waiting on `wake`, and a condition
+// variable destroyed under a waiter blocks the exit.
+Autosave& autosave() {
+    alignas(Autosave) static unsigned char storage[sizeof(Autosave)];
+    static Autosave* const instance = new (storage) Autosave;
+    return *instance;
+}
+
+uint64_t steady_ns() {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    const uint64_t ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+    return ns != 0 ? ns : 1;
+}
+
+// After every change, with the settings lock held. Proportional to the number of settings, never per tick. Wakes
+// the autosave only when it waits for a first change: one that comes while a change settles moves the time it
+// waits for, and the thread finds that when its wait ends.
 void refresh_snapshot() {
     const uint32_t next = snapshot.published.load(std::memory_order_relaxed) ^ 1u;
     snapshot.size[next] = state().settings.describe(snapshot.text[next], Snapshot::capacity);
     snapshot.published.store(next, std::memory_order_release);
+    Autosave& a = autosave();
+    if (!a.on)
+        return;
+    a.changed_ns = steady_ns();
+    if (a.idle) {
+        a.idle = false;
+        a.wake.notify_one();
+    }
+}
+
+// The autosave's thread: waits for a change, then for it to hold settle_ns with no other, then writes the document
+// when it differs from the file's. A flush writes at once what changed, and a stop does and ends the thread. The
+// document is built under the settings lock, as sl_settings_save_file builds it; the disk is written outside it.
+void autosave_main(void*) {
+    os::host_thread_set_name("sl-settings");
+    Autosave& a = autosave();
+    std::unique_lock lock(state().mutex);
+    for (;;) {
+        a.idle = a.changed_ns == 0;
+        a.wake.wait(lock, [&] { return a.stopping || a.changed_ns != 0 || a.flushes != a.flushed; });
+        a.idle = false;
+        for (;;) {
+            const uint64_t now = steady_ns();
+            const uint64_t due =
+                a.settle_ns > UINT64_MAX - a.changed_ns ? UINT64_MAX : a.changed_ns + a.settle_ns; // saturated
+            if (a.stopping || a.flushes != a.flushed || a.changed_ns == 0 || now >= due)
+                break;
+            constexpr uint64_t hour = uint64_t{3600} * 1000000000u; // a wait the clocks' types always hold
+            a.wake.wait_for(lock, std::chrono::nanoseconds(static_cast<int64_t>(due - now < hour ? due - now : hour)));
+        }
+        const bool stopping = a.stopping;
+        const uint64_t serving = a.flushes; // asked before this round's document, so it holds their changes
+        a.changed_ns = 0;
+        a.writing = true;
+        String text;
+        sl_result result = state().settings.save(text);
+        lock.unlock();
+        if (result == SL_OK && text != a.saved) {
+            result = sl_fs_write_atomic(a.path.c_str(), text.c_str(), text.size());
+            if (result == SL_OK)
+                a.saved = std::move(text);
+        }
+        if (result != SL_OK)
+            SL_WARN("settings", "cannot save the settings to %s: %s", a.path.c_str(), sl_result_string(result));
+        lock.lock();
+        a.writing = false;
+        a.flushed = stopping ? a.flushes : serving; // the last round answers every flush: none follows it
+        a.flush_result = result;
+        a.written.notify_all();
+        if (stopping) {
+            a.ended = true;
+            a.result = result;
+            return;
+        }
+    }
 }
 
 // Runs every watch for one setting, outside the lock. The watches are copied first, so one may add or remove
@@ -138,7 +237,40 @@ void settings_apply(sl_setting_apply mode) {
     notify_changed(mode, count);
 }
 
+sl_result settings_autosave_stop() {
+    Autosave& a = autosave();
+    {
+        std::lock_guard lock(state().mutex);
+        if (!a.on)
+            return SL_OK;
+        a.stopping = true;
+        a.wake.notify_one();
+    }
+    os::host_thread_join(a.thread);
+    std::lock_guard lock(state().mutex);
+    a.on = false;
+    a.stopping = false;
+    a.ended = false;
+    a.idle = false;
+    a.changed_ns = 0;
+    a.path = String{};
+    a.saved = String{};
+    return a.result;
+}
+
+sl_result settings_autosave_flush() {
+    Autosave& a = autosave();
+    std::unique_lock lock(state().mutex);
+    if (!a.on || a.ended || (a.changed_ns == 0 && !a.writing))
+        return SL_OK; // nothing changed that the file does not hold, or is not being written
+    const uint64_t ticket = ++a.flushes;
+    a.wake.notify_one();
+    a.written.wait(lock, [&] { return a.flushed >= ticket; });
+    return a.flush_result;
+}
+
 void settings_shutdown() {
+    SL_ASSERT(!autosave().on);
     std::lock_guard lock(state().mutex);
     state().settings = Settings{};
     state().watch_count = 0;
@@ -552,6 +684,44 @@ sl_result sl_settings_save_file(const char* path) {
             return result;
     }
     return sl_fs_write_atomic(path ? path : SL_SETTINGS_DEFAULT_PATH, text.c_str(), text.size());
+}
+
+sl_result sl_settings_autosave(const char* path, uint64_t settle_ns) {
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    Autosave& a = autosave();
+    {
+        std::lock_guard lock(state().mutex);
+        if (a.on)
+            return SL_ERROR_ALREADY_INITIALIZED;
+        if (!a.path.assign(path ? path : SL_SETTINGS_DEFAULT_PATH))
+            return SL_ERROR_OUT_OF_MEMORY;
+        if (const sl_result result = state().settings.save(a.saved); result != SL_OK)
+            return result;
+        a.settle_ns = settle_ns;
+        a.result = SL_OK;
+        a.on = true;
+    }
+    if (!os::host_thread_start(a.thread, autosave_main, nullptr, 0)) {
+        std::lock_guard lock(state().mutex);
+        a.on = false;
+        a.path = String{};
+        a.saved = String{};
+        return SL_ERROR_UNSUPPORTED;
+    }
+    return SL_OK;
+}
+
+sl_result sl_settings_autosave_stop(void) {
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    return settings_autosave_stop();
+}
+
+sl_result sl_settings_autosave_flush(void) {
+    if (!sl_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    return settings_autosave_flush();
 }
 
 sl_result sl_settings_add_watch(sl_settings_watch_fn fn, void* user) {

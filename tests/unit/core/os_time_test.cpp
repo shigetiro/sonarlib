@@ -2,10 +2,12 @@
 // The time base's conversions, the calendar, system settings and reset state.
 #include "os/cpu.hpp"
 #include "os/time_source.hpp"
+#include "fs_test_util.hpp"
 #include "os_test_util.hpp"
 #include "runtime/settings.hpp"
 
 #include <sonar/dev/input_script.h>
+#include <sonar/fs.h>
 #include <sonar/input.h>
 #include <sonar/rate.h>
 #include <sonar/runtime.h>
@@ -453,8 +455,9 @@ sl_result relaunch_reset(void*, const void*, size_t) { _Exit(3); }
 enum class Driver { player, script, headless, paced };
 
 // Resets in a child whose run the driver drives, and reports how the child ended: 3 for the handler's re-launch, 10
-// when the run did not start.
-int reset_in_child(Driver driver) {
+// when the run did not start. With `user_root`, the child saves its settings under that user directory as they
+// change, and resets with a change that would hold an hour first.
+int reset_in_child(Driver driver, const char* user_root = nullptr) {
     std::fflush(nullptr);
     const pid_t pid = fork();
     REQUIRE(pid >= 0);
@@ -463,6 +466,21 @@ int reset_in_child(Driver driver) {
         init.log_level = SL_LOG_WARN;
         if (sl_init(&init) != SL_OK)
             _Exit(10);
+        if (user_root) {
+            sl_fs_desc fs{};
+            fs.user_root = user_root;
+            fs.io_threads = 1;
+            sl_setting_desc desc{};
+            desc.key = "sonar.audio.volume";
+            desc.type = SL_SETTING_INT;
+            desc.default_int = 100;
+            desc.max_int = 100;
+            sl_setting volume{};
+            if (sl_fs_init(&fs) != SL_OK || sl_settings_register(&desc, &volume) != SL_OK ||
+                sl_settings_autosave(nullptr, uint64_t{3600} * 1000000000u) != SL_OK ||
+                sl_settings_set_int(volume, 30) != SL_OK)
+                _Exit(10);
+        }
         if (driver == Driver::script) {
             sl_input_desc input{};
             const char text[] = "0 0 add gamepad\n";
@@ -503,6 +521,22 @@ TEST_CASE("a run no player drives ends at its reset instead of booting again") {
         const int relaunched = reset_in_child(driver);
         REQUIRE(WIFEXITED(relaunched));
         CHECK_EQ(WEXITSTATUS(relaunched), 3);
+    }
+}
+
+TEST_CASE("a reset first writes a setting the player changed that still settles") {
+    // The program ends or is launched again without sl_shutdown, so the autosave writes its change before either.
+    for (const Driver driver : {Driver::player, Driver::script}) {
+        sonar::test::TempDir tmp("reset_settings");
+        const std::string root = tmp.str();
+        const int ended = reset_in_child(driver, root.c_str());
+        REQUIRE(WIFEXITED(ended));
+        CHECK_EQ(WEXITSTATUS(ended), driver == Driver::player ? 3 : 0);
+        std::string settings;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(root))
+            if (entry.path().filename() == "settings.toml")
+                settings = sonar::test::read_host_file(entry.path().string());
+        CHECK(settings.find("volume = 30\n") != std::string::npos);
     }
 }
 #endif

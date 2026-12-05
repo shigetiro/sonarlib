@@ -28,6 +28,10 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - Windows that open where the player left them (`SL_WINDOW_REMEMBER`): the size, position, maximized state, display
   and mode are kept in hidden `sonar.window.*` settings, and a place that no longer fits falls back safely.
 - A device script's `size` step, which resizes the bound window as a player's drag does.
+- Settings saved as they change on a thread of the library's own (`sl_settings_autosave`,
+  `sl_settings_autosave_stop`, `sl_settings_autosave_flush`), once a change holds and only when the file would change,
+  so no frame waits for the disk and a crash loses no change that has settled. A reset that launches the program again
+  writes a change still settling first.
 - `sonar.video.draw_distance`, `sonar.video.reflections` (planar or screen) and lights of the scene from a kit
   (`sl_frame_scene_light`).
 - Shadows by ray queries (`sonar.video.shadows` `rays`, `SL_RENDER_FEATURE_RAYS`) where the GPU has them, on SDL_GPU

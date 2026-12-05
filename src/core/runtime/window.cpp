@@ -1483,8 +1483,7 @@ sl_result WindowSystem::pump() {
     const uint64_t generation = input_generation();
     if (!pump_rule_.drains(runtime_frame_time(sl_time_now_ns()), runtime_next_partition_deadline(),
                            generation != input_generation_ || overlay_visible())) {
-        if (input_take_script_close())
-            quit_ = true;
+        take_script_requests();
         sl_input_update();
         return SL_OK;
     }
@@ -1584,12 +1583,19 @@ sl_result WindowSystem::pump() {
         if (count < poll_batch)
             break;
     }
-    // A device script's close step, made at its tick boundary, is the platform's quit (input.h).
-    if (input_take_script_close())
-        quit_ = true;
+    take_script_requests();
     update_pointer();
     sl_input_update();
     return SL_OK;
+}
+
+void WindowSystem::take_script_requests() {
+    // A close step is the platform's quit (input.h); a size step a player's drag of the bound window's edge.
+    if (input_take_script_close())
+        quit_ = true;
+    uint32_t width = 0, height = 0;
+    if (input_take_script_size(width, height) && windows_.get(bound_))
+        (void)set_size(bound_, width, height);
 }
 
 void WindowSystem::rumble(sl_input_device device, uint64_t backend_id, float intensity) {

@@ -221,6 +221,13 @@ const char* parse_line(std::string_view line, const sl_input_device_kind* added,
         step.kind = ScriptStep::close;
         return word(rest).empty() ? nullptr : "close takes nothing after it";
     }
+    if (device == "size") {
+        step.kind = ScriptStep::size;
+        constexpr uint32_t max_side = 16384;
+        const bool sides = number(word(rest), step.width) && number(word(rest), step.height) && step.width &&
+                           step.height && step.width <= max_side && step.height <= max_side;
+        return sides && word(rest).empty() ? nullptr : "size takes a width and a height, each 1 to 16384";
+    }
     if (!number(device, step.device) || step.device >= script_devices)
         return "the device is not 0 to 15";
     const sl_input_device_kind kind = added[step.device];

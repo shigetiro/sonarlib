@@ -54,7 +54,7 @@ ports 1
 ### Device scripts
 
 A device script works the host's devices instead: gamepads and keyboards plugged in and pressed through the port's
-bindings, settings changed and the window closed, each at a retrace of a deterministic run
+bindings, settings changed and the window resized or closed, each at a retrace of a deterministic run
 ([Device scripts](file-formats.md#device-scripts)). The test loads it with `sl_input_script_load` on the main thread,
 after `sl_input_init` and before the runtime starts. While it is loaded, a window adds no host device.
 

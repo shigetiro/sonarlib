@@ -370,6 +370,9 @@ class WindowSystem {
     void ease_delay(Window& w, sl_window window, uint64_t present_ns);
     // Hides the pointer over the fullscreen bound window while the route wants nothing; shows it otherwise.
     void update_pointer();
+    // A device script's requests (sonar/dev/input_script.h), made at their tick boundaries, for the pump: its close,
+    // the platform's quit, and its size, for the bound window.
+    void take_script_requests();
 
     bool initialized_ = false;
     bool quit_ = false;

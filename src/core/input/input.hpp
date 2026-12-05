@@ -141,8 +141,9 @@ class Input {
     // a range of indexes into script_step; they stay valid while the module lives.
     struct SetStep {
         uint64_t time_ns = 0;
-        String key; // empty for a close step
+        String key; // empty for a close or a size step
         String value;
+        uint32_t width = 0, height = 0; // a size step's; 0 for the others
     };
     void script_set(Vector<SetStep>&& steps, sl_rate video_rate);
     bool script_loaded() const { return script_loaded_.load(std::memory_order_acquire); }
@@ -152,6 +153,16 @@ class Input {
     // A script's close step, made at its boundary, for the window's pump to take as the platform's quit.
     void script_close() { script_close_.store(true, std::memory_order_release); }
     bool take_script_close() { return script_close_.exchange(false, std::memory_order_acq_rel); }
+    // A script's size step, made at its boundary, for the window's pump to ask of the bound window: the last made.
+    void script_size(uint32_t width, uint32_t height) {
+        script_size_.store(uint64_t{width} << 32 | height, std::memory_order_release);
+    }
+    bool take_script_size(uint32_t& width, uint32_t& height) {
+        const uint64_t size = script_size_.exchange(0, std::memory_order_acq_rel);
+        width = static_cast<uint32_t>(size >> 32);
+        height = static_cast<uint32_t>(size);
+        return size != 0;
+    }
 
   private:
     static constexpr uint32_t max_devices = 64;
@@ -236,6 +247,7 @@ class Input {
     sl_rate script_rate_ = {};
     Vector<SetStep> set_steps_;
     std::atomic<bool> script_close_{false};
+    std::atomic<uint64_t> script_size_{0}; // width << 32 | height; 0 while none waits
     size_t set_next_ = 0;
 };
 
@@ -264,6 +276,8 @@ void input_boundary_after();
 void input_runtime_stopped();
 // Whether a script's close step was made since the last call, for the window's pump: once each.
 bool input_take_script_close();
+// Whether a script's size step was made since the last call, and the last one's size, for the window's pump.
+bool input_take_script_size(uint32_t& width, uint32_t& height);
 // sl_input_script_is_loaded and its video rate, for sl_runtime_start. False, leaving `rate` alone, without a script.
 bool input_script_rate(sl_rate& rate);
 

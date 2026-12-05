@@ -15,6 +15,7 @@ SL_EXTERN_C_BEGIN
      <retrace> <device> press <control>    <retrace> <device> release <control>
      <retrace> <device> axis <axis> <value>
      <retrace> set <key>=<value>
+     <retrace> size <width> <height>
      <retrace> close
 
    A device is 0 to 15, the script's own number. A control is a gamepad button's or key's name in input.h after its
@@ -28,9 +29,11 @@ SL_EXTERN_C_BEGIN
    partition and its tick's, paced or not; retrace 0 too. A set step is made on the game side at the boundary of
    the first tick whose partition takes its retrace, before settings_apply: tick r, at a retrace a tick. A close
    step is made there too and closes the window as a player's close does: the window's next pump takes it as the
-   platform's quit (sl_window_quit_requested); without a window it does nothing. While a script is loaded, a
-   window adds no host device to input, and sl_runtime_start runs only deterministic at the script's video rate. A
-   script stays loaded until input stops. */
+   platform's quit (sl_window_quit_requested); without a window it does nothing. A size step, of 1 to 16384 on each
+   side, is made there too and resizes the window bound to the video settings (sl_window_settings_bind) as a player's
+   drag does: the window's next pump asks the platform for it, as sl_window_set_size does; without a bound window it
+   does nothing. While a script is loaded, a window adds no host device to input, and sl_runtime_start runs only
+   deterministic at the script's video rate. A script stays loaded until input stops. */
 typedef struct sl_input_script_desc {
     const char* text; /* need not be NUL-terminated; copied */
     size_t size;

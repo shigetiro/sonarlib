@@ -561,6 +561,38 @@ TEST_CASE("window: a script's close is a quit") {
     sl_shutdown();
 }
 
+TEST_CASE("window: a script's size resizes the bound window") {
+    start();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    sl_window_desc wd{};
+    wd.width = 320;
+    const sl_window window = sl_window_create(&wd);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const char script[] = "0 0 add gamepad\n2 size 400 300\n3 size 360 270\n";
+    const sl_input_script_desc desc{script, sizeof script - 1, {}};
+    REQUIRE_EQ(sl_input_script_load(&desc, nullptr), SL_OK);
+    sl_runtime_desc rd{};
+    rd.deterministic = 1;
+    rd.tick_rate = {60000, 1001};
+    REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+    // Each is made at its tick's boundary, and the first pump after it asks the platform, as a player's drag does:
+    // SDL's dummy driver takes it at once.
+    sl_tick_info tick{};
+    for (uint64_t index = 1; index <= 4; ++index) {
+        REQUIRE_EQ(sl_tick_wait(&tick), SL_OK);
+        REQUIRE_EQ(tick.index, index);
+        CHECK_EQ(sl_window_pump(), SL_OK);
+        sl_window_info info{};
+        REQUIRE_EQ(sl_window_get_info(window, &info), SL_OK);
+        CHECK_EQ(info.width, index < 2 ? 320u : index < 3 ? 400u : 360u);
+        CHECK_EQ(info.height, index < 2 ? 240u : index < 3 ? 300u : 270u);
+    }
+    CHECK_EQ(sl_window_quit_requested(), 0);
+    sl_runtime_stop();
+    sl_shutdown();
+}
+
 // Key presses waiting in SDL's queue, which a pump that drains empties.
 int queued_keys() { return SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP); }
 

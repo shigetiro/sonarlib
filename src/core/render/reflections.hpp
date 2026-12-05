@@ -191,8 +191,8 @@ bool clip_from_eye(const double (&clip_from_world)[4][4], const sl_mat34& view, 
 
 // The march through a kept scene (MarchUniforms::trace): pso-rewritten's medium, its steps, stopped at the first that
 // lands, then 4 halvings, with a length that scales with the surface's distance in place of its world units.
-constexpr float march_steps = 24.0f;
-constexpr float march_length = 2.0f;     // times the surface's eye distance
+constexpr float march_steps = 32.0f;
+constexpr float march_length = 4.0f;     // times the surface's eye distance
 constexpr float march_thickness = 0.02f; // times the scene's w there; at least a step's w
 
 // The march's block (effect_chain.cpp, effects_reflect.frag): what a pass at half the main target's size reads to
@@ -229,9 +229,9 @@ bool march_uniforms(const ScreenHistory& history, const sl_mat34& view, MarchUni
 // and takes what the kept scene shows, and the rest from the surroundings before it, each of its points found again
 // from the new center by its distance. A reflected ray the march does not land is followed through their distances
 // (pso-rewritten's probeReflection, a parallax without authored volumes).
-constexpr uint32_t surround_side = 128;
+constexpr uint32_t surround_side = 256;
 // Steps a ray is followed through the surroundings, fewer on a rougher surface as the march's.
-constexpr float surround_steps = 16.0f;
+constexpr float surround_steps = 20.0f;
 // How often they are updated while the kept camera holds still, in presents: once it moves or turns, at each.
 constexpr uint32_t surround_still_presents = 8;
 // A move of the center past this share of the far distance in one update starts them again: another place.

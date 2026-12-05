@@ -1161,6 +1161,8 @@ class ChannelLighting {
         has_key_visibility_ = true;
     }
     Value key_row() const { return key_row_; }
+    bool has_shine_f0() const { return has_shine_f0_; }
+    const F3& shine_f0() const { return shine_f0_; }
     // The map's paint's relief in its baked light (FragmentLowering::relieve), 0.4 to 1.6: from here on it scales the
     // colors of the channels that light nothing, which are their maker's baked light, under the added lights' light.
     void relieve(Value relief) {
@@ -1262,12 +1264,12 @@ class ChannelLighting {
     // Their specular light there: the fixed lights', the moving ones' and the scene key light's, the console's giving
     // none, as GX lights with them already; and how much of the fixed lights' channel 0 takes, where it lights nothing
     // (baked_seen).
-    F3 specular_fixed_{}, specular_moving_{}, specular_key_{};
+    F3 specular_fixed_{}, specular_moving_{}, specular_key_{}, shine_f0_{};
     Value specular_seen_{};
     bool has_specular_seen_ = false;
     Value visibility_{}, stand_in_{}, ambient_{}, relief_{}, key_visibility_{}, key_row_{};
     bool added_on_ = false, scale_unlit_ = false, shadowed_ = false, relieved_ = false, has_key_visibility_ = false,
-         has_key_specular_ = false;
+         has_key_specular_ = false, has_shine_f0_ = false;
     F3 past_{};
     bool has_past_ = false;
     // start_rays': the rays' start in the world, with 0 for their least length; the rows that take an eye-space point
@@ -1326,6 +1328,8 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const F3 f0{g_.sel(own, part(channel_words_[0], 24), g_.cf(polished_f0)),
                 g_.sel(own, part(channel_words_[1], 16), g_.cf(polished_f0)),
                 g_.sel(own, part(channel_words_[1], 24), g_.cf(polished_f0))};
+    shine_f0_ = f0;
+    has_shine_f0_ = true;
     if (rays) {
         start_rays(normal, h4);
     }
@@ -2489,9 +2493,9 @@ F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* c
         return normal;
     }
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
-    // Symmetric central-difference gradient in linear luminance, stepped to the mip footprint and scaled to the
-    // logical texture's texel size (so HD packs keep true bevel scale without collapsing or amplifying sharpen noise),
-    // with cavity derived from the same four neighbours.
+    // Symmetric central-difference gradient in perceptual luminance, stepped to half the mip footprint (preventing
+    // double attenuation on distant walls while avoiding HD sharpen noise) and scaled to the logical texture's texel
+    // size, with linear cavity derived from the same four neighbours.
     const Value dims = g_.to(texture_dims(map), f32);
     const Value width = g_.extract(dims, 0), rows = g_.extract(dims, 1);
     const Value logical = g_.to(coord_dims(coord, map), f32);
@@ -2501,18 +2505,17 @@ F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* c
     const Value du = g_.ddx(at), dv = g_.ddy(at);
     const Value du_x = g_.extract(du, 0), du_y = g_.extract(du, 1);
     const Value dv_x = g_.extract(dv, 0), dv_y = g_.extract(dv, 1);
-    const Value foot_u = g_.mul(g_.cf(0.5f), g_.add(g_.abs(du_x), g_.abs(dv_x)));
-    const Value foot_v = g_.mul(g_.cf(0.5f), g_.add(g_.abs(du_y), g_.abs(dv_y)));
+    const Value foot_u = g_.mul(g_.cf(0.25f), g_.add(g_.abs(du_x), g_.abs(dv_x)));
+    const Value foot_v = g_.mul(g_.cf(0.25f), g_.add(g_.abs(du_y), g_.abs(dv_y)));
     const Value eff_w = g_.min(width, g_.mul(logical_w, g_.cf(2.0f)));
     const Value eff_h = g_.min(rows, g_.mul(logical_h, g_.cf(2.0f)));
-    const Value step_u = g_.clamp(g_.max(g_.div(one, eff_w), foot_u), g_.div(one, width), g_.cf(0.125f));
-    const Value step_v = g_.clamp(g_.max(g_.div(one, eff_h), foot_v), g_.div(one, rows), g_.cf(0.125f));
+    const Value step_u = g_.clamp(g_.max(g_.div(one, eff_w), foot_u), g_.div(one, width), g_.cf(0.0625f));
+    const Value step_v = g_.clamp(g_.max(g_.div(one, eff_h), foot_v), g_.div(one, rows), g_.cf(0.0625f));
     const auto height = [&](Value uv) {
         const Value t = texel(map, g_.sample_bias(map, uv, bias));
         const Value r = g_.extract(t, 0), gr = g_.extract(t, 1), b = g_.extract(t, 2);
-        const Value r2 = g_.mul(r, r), g2 = g_.mul(gr, gr), b2 = g_.mul(b, b);
-        const Value rg = g_.add(g_.mul(r2, g_.cf(0.2126f)), g_.mul(g2, g_.cf(0.7152f)));
-        return g_.add(rg, g_.mul(b2, g_.cf(0.0722f)));
+        const Value rg = g_.add(g_.mul(r, g_.cf(0.2126f)), g_.mul(gr, g_.cf(0.7152f)));
+        return g_.add(rg, g_.mul(b, g_.cf(0.0722f)));
     };
     const Value h_r = height(g_.add(at, g_.construct({step_u, zero})));
     const Value h_l = height(g_.sub(at, g_.construct({step_u, zero})));
@@ -2521,9 +2524,9 @@ F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* c
     if (cavity) {
         const Value here = height(at);
         const Value avg4 = g_.mul(g_.cf(0.25f), g_.add(g_.add(h_r, h_l), g_.add(h_d, h_u)));
-        const Value cav_num = g_.mul(g_.cf(0.35f), g_.sub(here, avg4));
+        const Value cav_num = g_.mul(g_.cf(0.55f), g_.sub(here, avg4));
         const Value cav_den = g_.max(avg4, g_.cf(0.08f));
-        *cavity = g_.clamp(g_.add(one, g_.div(cav_num, cav_den)), g_.cf(0.8f), g_.cf(1.2f));
+        *cavity = g_.clamp(g_.add(one, g_.div(cav_num, cav_den)), g_.cf(0.72f), g_.cf(1.28f));
     }
     // Slope per logical texel along u and v, then height change per screen pixel.
     const Value slope_u = g_.div(g_.sub(h_r, h_l), g_.mul(g_.mul(g_.cf(2.0f), step_u), logical_w));
@@ -3434,9 +3437,16 @@ Value FragmentLowering::reflected(Value color) {
         bias = g_.add(a104, low);
     }
     // Each draw gives its strength of that share, the share its own data gives it, a polished level one its polish
-    // of it (DrawClass::strength).
-    Value fresnel = g_.clamp(g_.add(g_.mul(f0, scale), bias), zero, one);
-    fresnel = g_.mul(fresnel, fword(reflect_strength_word));
+    // of it (DrawClass::strength). Metallic surfaces with their own RGB Fresnel (DrawClass::shine) use per-channel
+    // metallic f0 so metal walls, rails, and armor reflect with physical metallic strength and tint.
+    const Value strength = fword(reflect_strength_word);
+    const bool metallic = lighting_ && lighting_->has_shine_f0();
+    F3 fresnel_rgb{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value fk = metallic ? g_.max(f0, lighting_->shine_f0()[k]) : f0;
+        fresnel_rgb[k] = g_.mul(g_.clamp(g_.add(g_.mul(fk, scale), bias), zero, one), strength);
+    }
+    const Value fresnel = g_.max(fresnel_rgb[0], g_.max(fresnel_rgb[1], fresnel_rgb[2]));
     // The mirror at the pixel over the main target's size; a rough surface's blurred, at its roughness squared times
     // the mirror's levels (pso-rewritten's planarSample), at most the roughest step's, the last level made
     // (reflect_levels_made).
@@ -3486,7 +3496,12 @@ Value FragmentLowering::reflected(Value color) {
     const Value cover = mix(one, screen_share);
     const Value mirror_part = g_.div(on, g_.max(cover, g_.cf(1e-6f)));
     const Value march_part = g_.sub(one, mirror_part);
-    const Value share = g_.clamp(g_.mul(g_.mul(fresnel, g_.extract(mirror, 2)), cover), zero, one);
+    const Value mirror_weight = g_.mul(g_.extract(mirror, 2), cover);
+    const Value share = g_.clamp(g_.mul(fresnel, mirror_weight), zero, one);
+    F3 share_rgb{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        share_rgb[k] = g_.clamp(g_.mul(fresnel_rgb[k], mirror_weight), zero, one);
+    }
     // Blend in linear radiance (gamma 2.2) so bright neon strips and sky reflections keep their punch on dark metal
     // and polished surfaces instead of washing out to muddy grey. mirrored is sRGB; marched is already linear.
     const auto to_linear = [&](Value x) { return g_.exp2(g_.mul(g_.log2(g_.max(x, g_.cf(1e-6f))), g_.cf(2.2f))); };
@@ -3507,17 +3522,17 @@ Value FragmentLowering::reflected(Value color) {
         const Value a = g_.extract(color, 3);
         const Value alpha = g_.sub(one, g_.mul(g_.sub(one, a), keep));
         const Value inverse = g_.div(one, g_.max(alpha, g_.cf(1e-6f)));
-        const Value kept_share = g_.mul(a, keep);
         for (uint32_t k = 0; k < 3; ++k) {
             const Value c_lin = to_linear(g_.extract(color, k));
-            const Value blended = g_.mul(g_.add(g_.mul(c_lin, kept_share), g_.mul(m[k], share)), inverse);
+            const Value kept_share = g_.mul(a, g_.sub(one, share_rgb[k]));
+            const Value blended = g_.mul(g_.add(g_.mul(c_lin, kept_share), g_.mul(m[k], share_rgb[k])), inverse);
             out[k] = g_.min(to_srgb(blended), one);
         }
         out[3] = alpha;
     } else {
         for (uint32_t k = 0; k < 3; ++k) {
             const Value c_lin = to_linear(g_.extract(color, k));
-            const Value blended = g_.add(g_.mul(c_lin, keep), g_.mul(m[k], share));
+            const Value blended = g_.add(g_.mul(c_lin, g_.sub(one, share_rgb[k])), g_.mul(m[k], share_rgb[k]));
             out[k] = g_.min(to_srgb(blended), one);
         }
         out[3] = g_.extract(color, 3);

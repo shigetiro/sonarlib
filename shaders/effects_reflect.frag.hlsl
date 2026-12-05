@@ -88,7 +88,7 @@ float4 surrounding_filtered(float3 lookup, float roughness) {
     const float3 ref = abs(dir.y) < 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
     const float3 t1 = normalize(cross(ref, dir));
     const float3 t2 = cross(dir, t1);
-    const float spread = roughness * roughness * 0.35;
+    const float spread = roughness * roughness * 0.4;
     float3 sum = c_lin * 2.0;
     float weight = 2.0;
     const float4 s0 = surrounding(dir + t1 * spread);
@@ -103,48 +103,48 @@ float4 surrounding_filtered(float3 lookup, float roughness) {
 }
 
 // The ray from origin, a place in the world less the surroundings' center, along the unit direction: the color the
-// surroundings hold where it lands, or in its direction where it lands nowhere or is not followed, w 1 where they saw
-// something there, else 0.
-float4 surrounded(float3 origin, float3 direction, float roughness, float nv, float noise) {
-    // pso-rewritten's environmentBrdf (Karis) at f0 0.04, its weight for a dielectric of strength 1.
-    const float4 r = roughness * float4(-1.0, -0.0275, -0.572, 0.022) + float4(1.0, 0.0425, 1.04, -0.04);
-    const float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
-    const float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
-    const float weight = 0.04 * ab.x + ab.y;
+// surroundings hold where it lands (with parallax march through the probe's stored distances on every surface so walls
+// and distant panels reflect nearby lights and rooms accurately), or in its direction where it lands nowhere, w 1 where
+// they saw something there, else 0.
+float4 surrounded(float3 origin, float3 direction, float roughness, float noise) {
     float3 lookup = direction;
-    if (weight > 0.08 || roughness < 0.2) {
-        const uint steps = max(4u, uint(surround.y * (1.0 - 0.6 * roughness)));
-        float previous = 0.0, t = 0.0;
-        bool hit = false, front = false;
-        [loop] for (uint i = 1; i <= steps; ++i) {
-            const float s = (float(i) - noise * 0.5) / float(steps);
-            t = surround.x * s * s;
-            const float3 q = origin + direction * t;
+    const uint steps = max(6u, uint(surround.y * (1.0 - 0.5 * roughness)));
+    // Skip hits within a few probe texels of the starting point so a surface present in the probe (such as a floor)
+    // cannot self-intersect against its own interpolated probe depth.
+    const float min_t = length(origin) * (3.0 / max(surround.w, 1.0));
+    float previous = 0.0, t = 0.0;
+    bool hit = false, front = false;
+    [loop] for (uint i = 1; i <= steps; ++i) {
+        const float s = (float(i) - noise * 0.5) / float(steps);
+        t = surround.x * s * s;
+        const float3 q = origin + direction * t;
+        const float stored = surrounding(q).a;
+        const float away = length(q);
+        // Behind a stored point by no more than this step and 5 % of its distance, after passing clearly in front of
+        // the probe's surface and past the origin's own probe-texel footprint.
+        const bool behind = stored > 0.0 && away > stored;
+        if (t > min_t && behind && front && away - stored < (t - previous) + 0.05 * stored) {
+            hit = true;
+            break;
+        }
+        if (!(stored > 0.0) || away < stored * 0.99)
+            front = true;
+        else if (behind)
+            front = false;
+        previous = t;
+    }
+    if (hit) {
+        float low = previous, high = t;
+        [unroll] for (uint h = 0; h < 4; ++h) {
+            const float middle = 0.5 * (low + high);
+            const float3 q = origin + direction * middle;
             const float stored = surrounding(q).a;
-            const float away = length(q);
-            // Behind a stored point by no more than this step and a tenth of its distance, from a step in front of what
-            // they hold: a ray that starts behind the distances blended over its own surface's edge lands nowhere.
-            const bool behind = stored > 0.0 && away > stored;
-            if (behind && front && away - stored < (t - previous) + 0.1 * stored) {
-                hit = true;
-                break;
-            }
-            front = !behind;
-            previous = t;
+            if (stored > 0.0 && length(q) > stored)
+                high = middle;
+            else
+                low = middle;
         }
-        if (hit) {
-            float low = previous, high = t;
-            [unroll] for (uint h = 0; h < 4; ++h) {
-                const float middle = 0.5 * (low + high);
-                const float3 q = origin + direction * middle;
-                const float stored = surrounding(q).a;
-                if (stored > 0.0 && length(q) > stored)
-                    high = middle;
-                else
-                    low = middle;
-            }
-            lookup = origin + direction * high;
-        }
+        lookup = origin + direction * high;
     }
     return surrounding_filtered(lookup, roughness);
 }
@@ -210,7 +210,10 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float4 faced = face_texture.Load(texel);
     const float3 face = faced.xyz;
     const float3 view_dir = eye.xyz / distance;
-    const float3 ray = view_dir - 2.0 * dot(view_dir, face) * face;
+    float3 ray = view_dir - 2.0 * dot(view_dir, face) * face;
+    const float above = dot(ray, face);
+    if (above < 0.05)
+        ray = normalize(ray + face * (0.05 - above));
     const float3 start = eye.xyz + face * (distance * 0.004);
     // A pixel's own offset into the first step, interleaved gradient noise, so the steps' bands dither away.
     const float noise = frac(52.9829189 * frac(dot(v.position.xy, float2(0.06711056, 0.00583715))));
@@ -221,7 +224,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float4 at = float4(start, 1.0);
     const float3 origin = float3(dot(around_x, at), dot(around_y, at), dot(around_z, at));
     const float3 direction = float3(dot(around_x.xyz, ray), dot(around_y.xyz, ray), dot(around_z.xyz, ray));
-    const float4 held = surrounded(origin, normalize(direction), faced.w, saturate(-dot(view_dir, face)), noise);
+    const float4 held = surrounded(origin, normalize(direction), faced.w, noise);
     const float rest = (1.0 - screened.a) * held.a;
     return float4(screened.rgb + held.rgb * rest, screened.a + rest);
 }

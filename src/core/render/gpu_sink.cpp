@@ -1033,6 +1033,7 @@ struct PreparedBatch {
     gpu::GraphicsPipeline* mirrored = nullptr;
     gpu::GraphicsPipeline* surface = nullptr;
     bool mirrors = false;
+    bool probe = false;
     bool mirror_normals = false;
     uint8_t reflects = 0;
     // Its draws are the HUD's, as the frame classes its first (SL_DRAW_CLASS_HUD): on the main target, drawn at the
@@ -2335,10 +2336,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // camera), and its specialized combiner material draws no particles and does not write its own depth; a reflective
     // draw with a plane (DrawClass::plane) is not, as the mirror is drawn about its plane. A glossy wall, reflective
     // with none, is.
-    bool mirrored(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material) const {
+    bool mirrored(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material,
+                  bool allow_plane = false) const {
         if (i >= frame.classes.size() || material.specialization == 0 || !material.combiner ||
             mesh.layout.primitive == SL_PRIMITIVE_PARTICLES || material.combiner_shader == combiner_writes_depth ||
-            frame.classes[i].plane)
+            (!allow_plane && frame.classes[i].plane))
             return false;
         const uint32_t view = frame.draws[i].view.id - 1;
         return view < frame.view_count && lights_view(frame.views[view]) &&
@@ -7456,7 +7458,7 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
                 const RecordCall& call = r.calls[k];
                 const PreparedBatch& entry = prepared.batches[call.batch];
                 const uint32_t run = std::max(call.run, 1u);
-                if (call.pass != 0 || !entry.mirrors || !entry.mirrored) {
+                if (call.pass != 0 || !entry.probe || !entry.mirrored) {
                     k += run - 1;
                     continue;
                 }
@@ -8478,7 +8480,7 @@ void GpuSink::classified(const Frame& frame) {
         const bool blocker = !caster && blocks(frame, i, mesh, material);
         // An unseen draw is never drawn in the mirror or blending it in (PreparedBatch::unseen).
         const bool seen = !frame.unseen[i];
-        const bool mirror = reflecting && seen && mirrored(frame, i, mesh, material);
+        const bool mirror = reflecting && seen && mirrored(frame, i, mesh, material, true);
         const bool reflective = reflecting && seen && (frame.classes[i].flags & SL_DRAW_REFLECTIVE);
         if (!lights && !shadows && !caster && !blocker && !mirror && !reflective)
             continue;
@@ -9242,14 +9244,15 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             }
             batch->surface = last_surface;
         }
-        if (reflecting && !unseen && mirrored(frame, order[head], mesh, material)) {
+        if (reflecting && !unseen && mirrored(frame, order[head], mesh, material, true)) {
             const uint32_t mirror = mirror_own(d, mesh, material);
             const PipelineKey key = mirrored_key(passes[0].key, mirror);
             if (!(key == last_mirror_key)) {
                 last_mirror_key = key;
                 last_mirror = find_pipeline(key);
             }
-            batch->mirrors = true;
+            batch->mirrors = !frame.classes[order[head]].plane;
+            batch->probe = true;
             batch->mirrored = last_mirror;
             batch->mirror_normals = (mirror & own_made_normals) != 0;
         }
@@ -11619,7 +11622,7 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         if (m.layout.primitive == SL_PRIMITIVE_PARTICLES || n.layout.primitive == SL_PRIMITIVE_PARTICLES)
             return false;
         if (x.pipelines[a.pass] != y.pipelines[b.pass] || x.caster != y.caster || x.blocker != y.blocker ||
-            x.mirrored != y.mirrored || x.surface != y.surface || x.mirrors != y.mirrors ||
+            x.mirrored != y.mirrored || x.surface != y.surface || x.mirrors != y.mirrors || x.probe != y.probe ||
             x.mirror_normals != y.mirror_normals || x.reflects != y.reflects || x.hud != y.hud || x.unseen != y.unseen)
             return false;
         if (m.vertices != n.vertices || m.vertex_offset != n.vertex_offset ||

@@ -149,11 +149,42 @@ void main() {
     while (rayQueryProceedEXT(q)) {
     }
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
-        // What the surroundings saw that way: their axes are the world's.
+        // What the surroundings saw that way: roughness-prefiltered linear radiance in world space.
         if (surround.z > 0.0) {
-            const vec4 held = textureLod(surroundings, surround_place(direction, surround.w), 0.0);
-            if (held.a > 0.0) {
-                result = vec4(decode(held.rgb), 1.0);
+            const vec4 center = textureLod(surroundings, surround_place(direction, surround.w), 0.0);
+            if (center.a > 0.0) {
+                const vec3 c_lin = decode(center.rgb);
+                if (faced.w < 0.15) {
+                    result = vec4(c_lin, 1.0);
+                    return;
+                }
+                const vec3 ref_up = abs(direction.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+                const vec3 t1 = normalize(cross(ref_up, direction));
+                const vec3 t2 = cross(direction, t1);
+                const float spread = faced.w * faced.w * 0.4;
+                vec3 sum = c_lin * 2.0;
+                float weight = 2.0;
+                const vec4 s0 = textureLod(surroundings, surround_place(direction + t1 * spread, surround.w), 0.0);
+                if (s0.a > 0.0) {
+                    sum += decode(s0.rgb);
+                    weight += 1.0;
+                }
+                const vec4 s1 = textureLod(surroundings, surround_place(direction - t1 * spread, surround.w), 0.0);
+                if (s1.a > 0.0) {
+                    sum += decode(s1.rgb);
+                    weight += 1.0;
+                }
+                const vec4 s2 = textureLod(surroundings, surround_place(direction + t2 * spread, surround.w), 0.0);
+                if (s2.a > 0.0) {
+                    sum += decode(s2.rgb);
+                    weight += 1.0;
+                }
+                const vec4 s3 = textureLod(surroundings, surround_place(direction - t2 * spread, surround.w), 0.0);
+                if (s3.a > 0.0) {
+                    sum += decode(s3.rgb);
+                    weight += 1.0;
+                }
+                result = vec4(sum / weight, 1.0);
                 return;
             }
         }

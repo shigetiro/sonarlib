@@ -235,7 +235,7 @@ bool mesh_bounds(const Mesh& mesh, const void* vertices, const uint32_t* term_st
         if (!boxes.resize(size_t{joint_count} * 6))
             return false;
         for (uint32_t j = 0; j < joint_count; ++j)
-            for (int k = 0; k < 3; ++k) {
+            for (size_t k = 0; k < 3; ++k) {
                 boxes[size_t{j} * 6 + k] = far;
                 boxes[size_t{j} * 6 + 3 + k] = -far;
             }

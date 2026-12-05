@@ -13,7 +13,6 @@
 #include <sonar/fs.h>
 
 #include <algorithm>
-#include <cfloat>
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
@@ -997,69 +996,6 @@ struct CasterBox {
     float low[3], high[3];
 };
 
-// The frame's contacts (sl_frame::contacts) from its characters' boxes, an owner's together (owner 0 each alone): those
-// whose centers are nearest a camera of a view of the world (view_camera, 3 floats a view), at most max_contacts, by
-// owner. Where more are near, each kept fades out over the last fifth of the way to the first one left out, so that one
-// takes another's place by degrees.
-static void pick_contacts(Frame& f, Vector<CasterBox>& boxes, const float* view_camera) {
-    std::sort(boxes.begin(), boxes.end(), [](const CasterBox& a, const CasterBox& b) {
-        return a.owner != b.owner ? a.owner < b.owner : a.draw < b.draw;
-    });
-    struct Near {
-        float distance;
-        FrameContact contact;
-    };
-    Near nearest[max_contacts + 1];
-    uint32_t count = 0;
-    for (size_t b = 0; b < boxes.size();) {
-        CasterBox box = boxes[b];
-        size_t e = b + 1;
-        for (; box.owner != 0 && e < boxes.size() && boxes[e].owner == box.owner; ++e)
-            for (int k = 0; k < 3; ++k) {
-                box.low[k] = std::min(box.low[k], boxes[e].low[k]);
-                box.high[k] = std::max(box.high[k], boxes[e].high[k]);
-            }
-        b = e;
-        Near n{FLT_MAX, FrameContact{box.owner, {}, {}, 1.0f}};
-        for (int k = 0; k < 3; ++k) {
-            n.contact.center[k] = 0.5f * (box.low[k] + box.high[k]);
-            n.contact.half[k] = 0.5f * (box.high[k] - box.low[k]);
-        }
-        if (!(std::min(n.contact.half[0], std::min(n.contact.half[1], n.contact.half[2])) > 0.0f))
-            continue;
-        for (uint32_t v = 0; v < f.view_count; ++v) {
-            if (!lights_view(f.views[v]))
-                continue;
-            const float* camera = view_camera + size_t{v} * 3;
-            float d2 = 0.0f;
-            for (int k = 0; k < 3; ++k)
-                d2 += (n.contact.center[k] - camera[k]) * (n.contact.center[k] - camera[k]);
-            n.distance = std::min(n.distance, d2);
-        }
-        // Kept in order of distance, the one past max_contacts the cut.
-        uint32_t at = count;
-        while (at > 0 && nearest[at - 1].distance > n.distance) {
-            if (at < max_contacts + 1)
-                nearest[at] = nearest[at - 1];
-            --at;
-        }
-        if (at < max_contacts + 1)
-            nearest[at] = n;
-        count = std::min(count + 1, max_contacts + 1);
-    }
-    const uint32_t kept = std::min(count, max_contacts);
-    const float cut = count > max_contacts ? std::sqrt(nearest[max_contacts].distance) : 0.0f;
-    for (uint32_t k = 0; k < kept; ++k) {
-        FrameContact c = nearest[k].contact;
-        if (cut > 0.0f)
-            c.fade = std::clamp((cut - std::sqrt(nearest[k].distance)) / (0.2f * cut), 0.0f, 1.0f);
-        if (c.fade > 0.0f)
-            (void)f.contacts.push_back(c);
-    }
-    std::sort(f.contacts.begin(), f.contacts.end(),
-              [](const FrameContact& a, const FrameContact& b) { return a.owner < b.owner; });
-}
-
 // A flat draw of the world that stops rays (DrawClass::occludes), for finding the layers laid on others
 // (DrawClass::layer): its transform's matrix, null for none, its thin axis and level, its box's center and half sides
 // across that axis, in its mesh's units, and whether its material tests alpha, a cut-out.
@@ -1089,7 +1025,6 @@ struct Classes::State {
     HashMap<uint64_t, uint32_t> places; // the frame's draws counted by their mesh, range, material and transform
     Vector<uint64_t> owners;            // the frame's owners of draws with joints or transforms, sorted
     Vector<CasterBox> caster_boxes;     // the frame's, while shadows are wanted
-    Vector<CasterBox> contact_boxes;    // the frame's, by their transformed boxes, while contacts are wanted
     Vector<FlatOccluder> flats;         // the frame's, while the scene of rays is kept
     Vector<uint64_t> keys;              // a sweep's
     Vector<uint32_t> unnamed;           // the frame's first textures without a name
@@ -1317,8 +1252,6 @@ void Classes::submit(Frame& f, Resources& r) {
             f.reflectors.reset();
         if (f.shadow_casters.capacity())
             f.shadow_casters.reset();
-        if (f.contacts.capacity())
-            f.contacts.reset();
         return;
     }
     if (!state_) {
@@ -1349,7 +1282,6 @@ void Classes::classify(Frame& f, Resources& r) {
     s.unshaped = 0;
     const bool lights = (g_wanted.load(std::memory_order_relaxed) & classes_want_lights) != 0;
     const bool shadows = (g_wanted.load(std::memory_order_relaxed) & classes_want_shadows) != 0;
-    const bool contacts = (g_wanted.load(std::memory_order_relaxed) & classes_want_contacts) != 0;
     const bool rays = (g_wanted.load(std::memory_order_relaxed) & classes_want_rays) != 0;
     uint64_t blobs_hidden = 0;
     const bool reflections =
@@ -1368,11 +1300,6 @@ void Classes::classify(Frame& f, Resources& r) {
     else if (f.shadow_casters.capacity())
         f.shadow_casters.reset();
     s.caster_boxes.clear();
-    s.contact_boxes.clear();
-    if (contacts)
-        f.contacts.clear();
-    else if (f.contacts.capacity())
-        f.contacts.reset();
     s.flats.clear();
     uint32_t unshaped_lights = 0;
 
@@ -1831,29 +1758,6 @@ void Classes::classify(Frame& f, Resources& r) {
             }
         }
 
-        // A casting character's box in the world, while contacts are wanted: its range's box by its transform.
-        if (contacts && cls == SL_DRAW_CLASS_CHARACTER && (flags & SL_DRAW_CASTS_SHADOWS) && shape.ok &&
-            lights_view(view)) {
-            float at[3], half[3];
-            for (int k = 0; k < 3; ++k) {
-                at[k] = shape.center[k];
-                half[k] = shape.half[k];
-            }
-            if (xf) {
-                const auto& m = xf->world.m;
-                for (int k = 0; k < 3; ++k) {
-                    at[k] = m[k][0] * shape.center[0] + m[k][1] * shape.center[1] + m[k][2] * shape.center[2] + m[k][3];
-                    half[k] = std::fabs(m[k][0]) * shape.half[0] + std::fabs(m[k][1]) * shape.half[1] +
-                              std::fabs(m[k][2]) * shape.half[2];
-                }
-            }
-            if (std::isfinite(at[0] + at[1] + at[2] + half[0] + half[1] + half[2]))
-                (void)s.contact_boxes.push_back(CasterBox{xf ? owner_prefix(xf->id) : 0,
-                                                          i,
-                                                          {at[0] - half[0], at[1] - half[1], at[2] - half[2]},
-                                                          {at[0] + half[0], at[1] + half[1], at[2] + half[2]}});
-        }
-
         // A casting character's box in the world, while shadows are wanted: a cube of its range's largest side.
         if (shadows && cls == SL_DRAW_CLASS_CHARACTER && (flags & SL_DRAW_CASTS_SHADOWS) && shape.ok &&
             lights_view(view)) {
@@ -2032,8 +1936,6 @@ void Classes::classify(Frame& f, Resources& r) {
                             box.owner});
         }
     }
-    if (contacts && !s.contact_boxes.empty())
-        pick_contacts(f, s.contact_boxes, s.view_camera.data());
     if (blobs_hidden)
         blobs_hidden_.fetch_add(blobs_hidden, std::memory_order_relaxed);
 

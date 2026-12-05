@@ -271,15 +271,12 @@ inline constexpr sl_effects_tuning default_effects_tuning = {.bloom_threshold = 
 // on by its own setting.
 struct Effects {
     sl_bloom bloom = SL_BLOOM_OFF;
-    // The baked occlusion and the contacts (world_occlusion.hpp), which the native materials' programs read: no pass
-    // of the effects' own.
     bool occlusion = false;
     // The scene kept at the point for the next present's reflective draws (reflections.hpp, ScreenHistory): while
     // reflections are on.
     bool history = false;
     sl_effects_tuning tuning = default_effects_tuning;
-    // Whether the effects' passes are drawn: the bloom, or the scene kept for the reflections.
-    bool on() const { return bloom != SL_BLOOM_OFF || history; }
+    bool on() const { return bloom != SL_BLOOM_OFF || occlusion || history; }
     bool operator==(const Effects& other) const {
         const sl_effects_tuning &a = tuning, &b = other.tuning;
         return bloom == other.bloom && occlusion == other.occlusion && history == other.history &&
@@ -422,12 +419,8 @@ class RenderSink {
     // frame.hash when hashing is on.
     virtual void submitted(Frame& frame, const Resources& resources) = 0;
     // Game thread, at sl_frame_submit after submitted and the scene's classes (Classes::submit, frame.classes), before
-    // the preparation: claims what the classes decide, the pipelines of the draws that receive added lights, and
-    // walks the still world for the baked ambient occlusion.
-    virtual void classified(const Frame& frame, const Resources& resources) {
-        (void)frame;
-        (void)resources;
-    }
+    // the preparation: claims what the classes decide, the pipelines of the draws that receive added lights.
+    virtual void classified(const Frame& frame) { (void)frame; }
     // The preparation worker, once the frame's derived data is ready: works out ahead of present() what it can for
     // the frame, kept by its slot until the slot is reused. The game thread may meanwhile create resources and
     // submit the next frame.

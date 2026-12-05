@@ -13,6 +13,8 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <type_traits>
 
 namespace sonar::ninja {
 
@@ -80,9 +82,11 @@ struct GinjaKey {
     uint8_t cull = 0; // sl_cull
     uint8_t reserved = 0;
     Swap swap; // stage 0's
-    bool operator==(const GinjaKey&) const = default;
+    // Its bytes compared at once: a memo find compares the key it hits, and member by member that cost as much as the
+    // rest of the find. Equal bytes are equal fields, as the key has no padding and no floats.
+    bool operator==(const GinjaKey& o) const { return std::memcmp(this, &o, sizeof *this) == 0; }
 };
-static_assert(sizeof(GinjaKey) == 141);
+static_assert(sizeof(GinjaKey) == 141 && std::has_unique_object_representations_v<GinjaKey>);
 
 // What a draw with GX's indirect stages draws with: its Ginja key, and its indirect lookups and the stages' uses of
 // them as the combiner's fields. Only draws that use one take it, so the Ginja keys stay as they were.
@@ -92,9 +96,9 @@ struct IndirectKey {
     uint8_t indirects[4][4] = {};        // per lookup: its binding, coordinates, scale_s and scale_t
     uint8_t stage_indirects[16][8] = {}; // per stage: sl_combiner_stage_indirect's fields in its order
     uint8_t reserved[2] = {};
-    bool operator==(const IndirectKey&) const = default;
+    bool operator==(const IndirectKey& o) const { return std::memcmp(this, &o, sizeof *this) == 0; } // as GinjaKey's
 };
-static_assert(sizeof(IndirectKey) == 288);
+static_assert(sizeof(IndirectKey) == 288 && std::has_unique_object_representations_v<IndirectKey>);
 
 struct Entry {
     sl_material material{};

@@ -1857,8 +1857,8 @@ TEST_CASE("a light comes and goes by steps") {
     // The game's culling or its draw distance adds and drops what gives light: a draw's light new to its view comes in
     // from a sixth of its light, a sixth more a frame, and one gone stays at its last place, an eighth less a frame,
     // the last frame's light of its view and kind nearest it within half its reach being the same light. All of a
-    // view's come at once on its first frame. An effect's light comes and goes with its effect, and a kit's light of
-    // the scene is the frame's as given.
+    // view's come at once on its first frame, after a cut and when lights are turned on. An effect's light comes and
+    // goes with its effect, and a kit's light of the scene is the frame's as given.
     Scene scene("classes_light_fades");
     classes_want(classes_want_goldens | classes_want_lights, true);
     const sl_mesh cube = make_mesh(cube_desc());
@@ -1918,6 +1918,16 @@ TEST_CASE("a light comes and goes by steps") {
         const auto r = frame({-1.0f, 40.0f}, false, false);
         const WantLight want[] = {{none, {1.5f, 0.5f, 0.5f}, 20.0f, {out, out, out}},
                                   {0, {40.5f, 0.5f, 0.5f}, 20.0f, {2.0f * in, 2.0f * in, 2.0f * in}}};
+        CHECK_LIGHTS(r->f, want);
+    }
+    {
+        // Lights turned off for a frame and on again: all at once, the new one too, as a run started with them.
+        classes_want(classes_want_lights, false);
+        (void)frame({40.0f}, false, false);
+        classes_want(classes_want_lights, true);
+        const auto r = frame({20.0f, 40.0f}, false, false);
+        const WantLight want[] = {{0, {20.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}},
+                                  {1, {40.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}}};
         CHECK_LIGHTS(r->f, want);
     }
     {

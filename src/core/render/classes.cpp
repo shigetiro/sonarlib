@@ -76,9 +76,10 @@ constexpr float pale_chroma = 0.1f, colored_chroma = 0.25f;
 // A draw's light comes and goes by steps a frame, never at once, as the game's culling or its draw distance adds or
 // drops what gives it: one new to its view from a sixth of its light, a sixth more each frame, and one gone from it at
 // its last place, an eighth less each frame (fade_lights). A light is the last frame's of its view and kind nearest it
-// within half its reach. All of a view's come at once on its first frame and on the first after a cut. An effect's
-// light comes and goes with its effect, as the spell or the shot it lights does, so a shot leaves no trail; a kit's
-// light of the scene is the frame's as the kit gives it.
+// within half its reach. All of a view's come at once on its first frame, on the first after a cut and on the first
+// that wants lights, as a run started with them shows them. An effect's light comes and goes with its effect, as the
+// spell or the shot it lights does, so a shot leaves no trail; a kit's light of the scene is the frame's as the kit
+// gives it.
 constexpr float fade_in_step = 1.0f / 6.0f, fade_out_step = 1.0f / 8.0f;
 // Without the world's units (sl_render_desc.world_meter 0), a light's reach in its glow's (or piece's) largest sides,
 // a fixed one's as pso-rewritten's Forest gate lamp beside its size (110 by 5.65).
@@ -1117,8 +1118,8 @@ bool fades(const Frame& f, const FrameLight& l) {
 }
 
 // Each of the frame's lights' fade (FrameLight::fade, fade_in_step) by kept, the last frame's sorted along x, and those
-// of kept it has not, at their places, an eighth further gone. fresh: per view, 1 on its first frame or the first after
-// a cut, whose lights come at once and whose last lights are gone. matched: scratch.
+// of kept it has not, at their places, an eighth further gone. fresh: per view, 1 on its first frame, the first after a
+// cut or the first that wants lights, whose lights come at once and whose last lights are gone. matched: scratch.
 void fade_lights(Frame& f, const Vector<KeptLight>& kept, Vector<uint8_t>& matched, const Vector<uint8_t>& fresh,
                  uint32_t& unshaped) {
     if (!matched.resize(kept.size()))
@@ -1222,7 +1223,8 @@ struct Classes::State {
     Vector<uint8_t> console_taken;      // per frame light: its positional light is given
     Vector<KeptLight> kept_lights;      // the last frame's lights that fade (fade_lights), while lights are wanted
     Vector<uint8_t> kept_matched;       // fade_lights' scratch
-    Vector<uint8_t> view_fresh;         // per view: its first frame, or the first after a cut
+    Vector<uint8_t> view_fresh;         // per view: its first frame, the first after a cut or the first wanting lights
+    uint64_t lights_frame = 0;          // the last frame that wanted lights
     uint32_t unshaped = 0;              // the frame's
     // Textures' first names, NUL-terminated, each kept once: by its hash, its offset in name_chars.
     Vector<char> name_chars;
@@ -1484,6 +1486,10 @@ void Classes::classify(Frame& f, Resources& r) {
         if (s.kept_lights.capacity())
             s.kept_lights.reset();
     }
+    // Lights wanted now and not on the last frame, turned on, come at once (view_fresh).
+    const bool lights_new = s.lights_frame + 1 != frame;
+    if (lights)
+        s.lights_frame = frame;
     f.light_owner_count = 0;
     if (reflections)
         f.reflectors.clear();
@@ -1519,7 +1525,7 @@ void Classes::classify(Frame& f, Resources& r) {
         if (!entry.value)
             continue;
         ViewMotion& m = *entry.value;
-        s.view_fresh[v] = entry.inserted || f.cut[v] || m.seen + 1 != frame;
+        s.view_fresh[v] = entry.inserted || f.cut[v] || m.seen + 1 != frame || lights_new;
         s.view_moved[v] = !entry.inserted && m.seen + 1 == frame && differs(camera, m.camera, 3, moved_distance);
         std::memcpy(m.camera, camera, sizeof camera);
         m.seen = frame;

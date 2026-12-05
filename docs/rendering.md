@@ -478,7 +478,8 @@ console's positional lights a draw binds. Set `sl_render_desc.world_meter` to th
 default reaches are in meters, and a scene light with a radius of 0 needs it.
 
 A draw's added light fades in over six frames when it appears and out over eight when it goes, so a lamp the game
-stops recording far away doesn't pop. An effect's light comes and goes with its effect, so a shot leaves no trail, and
+stops recording far away doesn't pop. Turning added lights on shows them all at once, as a game started with them on
+does. An effect's light comes and goes with its effect, so a shot leaves no trail, and
 a scene light is the frame's as the game gives it. A light's highlight is as sharp as
 the surface's texture is smooth, and a surface the game gives an environment map or a specular channel shines as a
 metal does, in its own color. With made normals the world's opaque surfaces, cutouts too, take the relief of their

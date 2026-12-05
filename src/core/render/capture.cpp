@@ -524,10 +524,10 @@ sl_capture_vertex evaluate(const DrawEval& e, uint32_t v) {
     return out;
 }
 
-// Sets up draw i of f for evaluation; false for a draw a capture leaves out: one the sink's checks refused, a
-// particle set, or one whose mesh has no position the GPU sink can draw.
+// Sets up draw i of f for evaluation; false for a draw a capture leaves out: one the sink's checks refused, an
+// unseen one (sl_frame_unseen), a particle set, or one whose mesh has no position the GPU sink can draw.
 bool prepare_draw(const Frame& f, const Resources& resources, uint32_t i, DrawEval& e) {
-    if (!f.draw_ok[i])
+    if (!f.draw_ok[i] || f.unseen[i])
         return false;
     const sl_resolved_draw& rd = f.draws[i];
     const sl_draw_desc& d = rd.desc;

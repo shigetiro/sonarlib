@@ -282,6 +282,9 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         w.u32(d.desc.light_count);
         for (uint32_t r = 0; r < d.desc.light_count; ++r)
             w.u32(d.desc.lights[r].id);
+        // Its unseen mark only where it has one (sl_frame_unseen), so a frame without keeps its hash.
+        if (f.unseen[i])
+            w.u32(1);
     }
     for (uint32_t i = 0; i < f.copy_count; ++i) {
         const sl_copy_desc& c = f.copies[i];

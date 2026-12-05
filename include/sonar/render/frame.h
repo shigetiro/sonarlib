@@ -954,6 +954,26 @@ SL_API sl_result sl_frame_submit(sl_frame* frame);
     a NULL frame or one not being recorded, counted as a problem. Game thread. */
 SL_API void sl_frame_label(sl_frame* frame, uint64_t label);
 
+/** Marks the draws recorded after it in frame, until the next call, as unseen (nonzero) or not (0): what a culling
+    hook keeps beside or behind the view only because it may light the view or cast a shadow into it
+    (sl_render_get_reach, sl_render_get_shadow_throw, docs/rendering.md, Culling at the wider edges). An unseen draw is
+    left out of the view's own pass, its reflections and captures, and kept where it lights or shades what the view
+    shows: the shadow maps, the lights the frame's draws give and the occlusion around characters. Each frame starts at
+    0. Instances' draws take the mark current at sl_frame_instance. Ignored when the module is stopped, and for a NULL
+    frame or one not being recorded, counted as a problem. Game thread. */
+SL_API void sl_frame_unseen(sl_frame* frame, int unseen);
+
+/** Marks the draws recorded after it in frame, until the next call, as unseen for their light alone (nonzero) or
+    not marked at all (0): what a culling hook keeps beside or behind the view only because it may light the view,
+    past where its shadow could fall. It shares sl_frame_unseen's mark, and a draw recorded under it is an unseen one,
+    but only a draw that may give light is recorded: one whose flags hold SL_DRAW_GIVES_LIGHT, or whose material adds
+    (SL_BLEND_ADD, or a custom equation adding the source to the target) and lights no channel. Every other draw,
+    and an instance's every other section, is left out with SL_OK, as though never asked for; a rule file's
+    +gives_light does not keep one. Returns how many draws the frame recorded under this mark before the call, so a
+    hook that marks one thing at a time learns whether it gave any light. 0 when the module is stopped, and for a NULL
+    frame or one not being recorded, counted as a problem. Game thread. */
+SL_API uint32_t sl_frame_unseen_light(sl_frame* frame, int light_only);
+
 SL_EXTERN_C_END
 
 #endif

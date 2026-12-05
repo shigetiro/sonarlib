@@ -643,6 +643,30 @@ float sl_render_get_widening(void) {
 
 float sl_render_get_draw_distance(void) { return sonar::window_draw_distance(); }
 
+float sl_render_get_reach(float radius) {
+    Use r;
+    return r ? r->reach(radius) : 0.0f;
+}
+
+float sl_render_get_shadow_throw(float way[3]) {
+    float own[3] = {};
+    Use r;
+    const float share = r ? r->shadow_throw(own) : 0.0f;
+    if (way)
+        std::memcpy(way, own, sizeof own);
+    return share;
+}
+
+void sl_frame_unseen(sl_frame* frame, int unseen) {
+    if (Use r; r)
+        r->unseen(frame, unseen != 0);
+}
+
+uint32_t sl_frame_unseen_light(sl_frame* frame, int light_only) {
+    Use r;
+    return r ? r->unseen_light(frame, light_only != 0) : 0;
+}
+
 int sl_view_spans_width(const sl_view_desc* view, uint32_t width) {
     sl_view_desc scratch;
     if (!view || !width || !(view = SL_SIZED_READ_GROWN(sl_view_desc, ui_scale, view, &scratch)))

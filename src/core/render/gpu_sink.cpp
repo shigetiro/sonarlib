@@ -1047,6 +1047,9 @@ struct PreparedBatch {
     // Its draws are the HUD's, as the frame classes its first (SL_DRAW_CLASS_HUD): on the main target, drawn at the
     // effect point when their view is before it (effects.hpp, hud_at_point).
     bool hud = false;
+    // Its draws are unseen (sl_frame_unseen): left out of the main pass, the mirror and the surface pass, and drawn
+    // where they cast or block.
+    bool unseen = false;
 };
 
 // Views' batches, each view's in order, with the uniforms and bindings they use. Consecutive batches that push or
@@ -2002,6 +2005,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return true;
     }
     float widening() const override;
+    Reach reach() const override {
+        Reach out{reach_lights_.load(std::memory_order_relaxed), reach_share_.load(std::memory_order_relaxed)};
+        for (int k = 0; k < 3; ++k)
+            out.shadow_way[k] = reach_way_[k].load(std::memory_order_relaxed);
+        return out;
+    }
     uint32_t samples() const override { return shown_samples_.load(std::memory_order_relaxed); }
     uint32_t features() const override { return features_; }
     RaysMissing rays_missing() const override { return rays_built_ ? RaysMissing::unsupported : RaysMissing::unbuilt; }
@@ -3185,6 +3194,18 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // widening()'s display width with no bound window, for any thread: init's or the last set_aspect's, from the
     // call, or what the target last followed.
     std::atomic<uint32_t> shown_columns_{0};
+    // reach()'s, for any thread: whether the added lights are drawn (use_lighting, use_specialized), and where the key
+    // light throws a caster's shadow while shadows are drawn (choose_key; none from use_shadows and use_specialized
+    // while they are off, reach_shadow). A reader between a frame's stores may take some of each frame's, which only
+    // moves the way by the light's change in a frame.
+    std::atomic<bool> reach_lights_{false};
+    std::atomic<float> reach_share_{0.0f};
+    std::atomic<float> reach_way_[3] = {};
+    void reach_shadow(float share = 0.0f, const double* way = nullptr) {
+        reach_share_.store(share, std::memory_order_relaxed);
+        for (int k = 0; k < 3; ++k)
+            reach_way_[k].store(way ? static_cast<float>(way[k]) : 0.0f, std::memory_order_relaxed);
+    }
     uint32_t pending_scale_ = 0;   // sl_render_set_scale's, for the next present; 0: none
     uint32_t pending_display_ = 0; // sl_render_set_aspect's display width, for the next present; 0: none
     uint32_t failed_scale_ = 0;    // the followed target the GPU could not make, not tried again; 0: none
@@ -6020,6 +6041,9 @@ void GpuSink::use_specialized(bool on) {
     classes_want(classes_want_lights, on && (lighting_ & SL_LIGHTING_ADDED) != 0);
     classes_want(classes_want_shadows, on && shadow_level_ != 0);
     classes_want(classes_want_reflections, on && reflections_ != 0);
+    reach_lights_.store(on && (lighting_ & SL_LIGHTING_ADDED) != 0, std::memory_order_relaxed);
+    if (!on)
+        reach_shadow();
     // The list's, made from the first time the switch is on, at the samples the target has then.
     if (on && !special_listed_.empty())
         queue_specialized(special_listed_);
@@ -6071,6 +6095,7 @@ void GpuSink::use_lighting(uint32_t flags) {
     }
     // Only native shaders draw them, so the classes the general shader would draw stay drawn without.
     classes_want(classes_want_lights, specialized_ && (flags & SL_LIGHTING_ADDED) != 0);
+    reach_lights_.store(specialized_ && (flags & SL_LIGHTING_ADDED) != 0, std::memory_order_relaxed);
     if (flags == lighting_)
         return;
     {
@@ -6146,6 +6171,8 @@ void GpuSink::use_shadows(uint32_t level) {
         }
     }
     classes_want(classes_want_shadows, specialized_ && level != 0);
+    if (!level)
+        reach_shadow();
     if (level == shadow_level_)
         return;
     {
@@ -6585,6 +6612,7 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
     KeyReach reach{};
     if (v == UINT32_MAX || !key_reach(current.views[v], reach) || !shadow_.candidates.resize(current.light_count)) {
         shadow_.key.reset();
+        reach_shadow();
         return;
     }
     // A light no transform places is no candidate: black, with no identity.
@@ -6606,21 +6634,31 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
     shadow_.sky = shadow_.chosen == UINT32_MAX && level != UINT32_MAX;
     if (shadow_.chosen != UINT32_MAX && !shadow_.marks.resize(current.light_count, uint8_t{0}))
         shadow_.chosen = UINT32_MAX;
-    if (shadow_.chosen == UINT32_MAX && !shadow_.sky)
+    if (shadow_.chosen == UINT32_MAX && !shadow_.sky) {
+        reach_shadow();
         return;
+    }
     const uint32_t light = shadow_.sky ? level : shadow_.chosen;
     const KeyCandidate& key = shadow_.candidates[light];
+    if (specialized_) {
+        double way[3];
+        const double share = shadow_throw(key, reach, shadow_.sky, way);
+        reach_shadow(static_cast<float>(share), way);
+    } else {
+        reach_shadow();
+    }
     for (uint32_t i = 0; !shadow_.sky && i < current.light_count; ++i)
         shadow_.marks[i] = same_key(shadow_.candidates[i], key, reach) ? 1
                            : far_light(shadow_.candidates[i], reach)   ? 2
                                                                        : 0;
 
-    // The shares, from the ambient of the draws the light lights: the register ambient of their lit color channel 0.
+    // The shares, from the ambient of the draws the light lights that the view shows (sl_frame_unseen): the register
+    // ambient of their lit color channel 0.
     double ambient = 0.0;
     uint32_t lit = 0;
     for (uint32_t d = 0; d < current.draw_count; ++d) {
         const sl_draw_desc& desc = current.draws[d].desc;
-        if (!current.draw_ok[d] || !desc.combiner_params || !desc.lights)
+        if (!current.draw_ok[d] || current.unseen[d] || !desc.combiner_params || !desc.lights)
             continue;
         const MaterialMirror& material = materials_[handle_index(desc.material.id)];
         const uint32_t channel = material.channels[0];
@@ -8131,8 +8169,10 @@ void GpuSink::classified(const Frame& frame, const Resources& resources) {
         const uint32_t shadows = receives_shadows(frame, i, mesh, material);
         const bool caster = casts(frame, i, mesh, material);
         const bool blocker = !caster && blocks(frame, i, mesh, material);
-        const bool mirror = reflecting && mirrored(frame, i, mesh, material);
-        const bool reflective = reflecting && (frame.classes[i].flags & SL_DRAW_REFLECTIVE);
+        // An unseen draw is never drawn in the mirror or blending it in (PreparedBatch::unseen).
+        const bool seen = !frame.unseen[i];
+        const bool mirror = reflecting && seen && mirrored(frame, i, mesh, material);
+        const bool reflective = reflecting && seen && (frame.classes[i].flags & SL_DRAW_REFLECTIVE);
         const uint32_t parts = occluding ? occlusion_parts(frame, i, mesh, material) : 0u;
         if (parts)
             occlusion_draws_[i] = {parts, mesh.indices && !counts_base ? 0u : mesh.base_vertex};
@@ -8943,6 +8983,12 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         const MaterialMirror& material = materials_[handle_index(d.material.id)];
         if (!mesh.vertices)
             continue;
+        // An unseen batch (frame.hpp, batch) is drawn only where it casts or blocks, never in the mirror or blending
+        // it in; one that does neither is skipped.
+        const bool unseen = frame.unseen[order[head]] != 0;
+        if (unseen &&
+            !(shadowed && (casts(frame, order[head], mesh, material) || blocks(frame, order[head], mesh, material))))
+            continue;
         const TextureMirror* texture = material.combiner ? nullptr : draw_texture(d, mesh);
         SamplerSet set;
         if (texture) {
@@ -9007,7 +9053,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         // A reflective draw's first pass blends the mirror in once its reflects pipeline is made; until then it draws
         // as it would without.
         uint32_t reflects = reflects_none;
-        if (reflecting && specialized) {
+        if (reflecting && specialized && !unseen) {
             reflects = reflect_blend(frame, order[head], mesh, material, passes[0].key);
             if (reflects != reflects_none) {
                 const PipelineKey key = specialized_key(passes[0].key, own | reflects << own_reflects_shift);
@@ -9091,6 +9137,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         batch->made_normals = specialized && (own & own_made_normals) != 0;
         batch->receives = specialized && (own & own_shadows) != 0;
         batch->hud = hud_view && frame.classes[order[head]].cls == SL_DRAW_CLASS_HUD;
+        batch->unseen = unseen;
         if (shadowed && own && pass_count == 1 && casts(frame, order[head], mesh, material)) {
             const PipelineKey key = caster_key(passes[0].key, own);
             if (!(key == last_caster_key)) {
@@ -9118,7 +9165,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             }
             batch->surface = last_surface;
         }
-        if (reflecting && mirrored(frame, order[head], mesh, material)) {
+        if (reflecting && !unseen && mirrored(frame, order[head], mesh, material)) {
             // It reads the baked occlusion in the mirror where it does in the main pass, once that pipeline is made;
             // until then, as it draws without.
             const uint32_t mirror = mirror_own(d, mesh, material);
@@ -11058,7 +11105,10 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         const PreparedBatch& entry = prepared.batches[next];
         if (!entry.pipelines[0])
             continue;
+        // The draws the main pass draws: an unseen batch's are only cast or blocked (PreparedBatch::unseen).
         const auto drew = [&out, &entry](uint32_t n) {
+            if (entry.unseen)
+                return;
             out.draws += n;
             if (entry.specialized)
                 out.specialized += n;
@@ -11431,7 +11481,7 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
             return false;
         if (x.pipelines[a.pass] != y.pipelines[b.pass] || x.caster != y.caster || x.blocker != y.blocker ||
             x.mirrored != y.mirrored || x.surface != y.surface || x.mirrors != y.mirrors ||
-            x.mirror_normals != y.mirror_normals || x.reflects != y.reflects || x.hud != y.hud)
+            x.mirror_normals != y.mirror_normals || x.reflects != y.reflects || x.hud != y.hud || x.unseen != y.unseen)
             return false;
         if (m.vertices != n.vertices || m.vertex_offset != n.vertex_offset ||
             m.layout.vertex_blend != n.layout.vertex_blend || (m.layout.vertex_blend && &m != &n))
@@ -11693,8 +11743,10 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     for (uint32_t c = records.first; c < records.end; ++c) {
         const RecordCall& call = r.calls[c];
         const PreparedBatch& entry = prepared.batches[call.batch];
-        if (calls != Calls::all && entry.hud != (calls == Calls::hud)) {
-            c += std::max(call.run, 1u) - 1; // a run's calls are all the HUD's or none (write_view)
+        // A run's calls are all the HUD's or none, and all unseen or none (write_view): an unseen one is only cast or
+        // blocked.
+        if (entry.unseen || (calls != Calls::all && entry.hud != (calls == Calls::hud))) {
+            c += std::max(call.run, 1u) - 1;
             continue;
         }
         const MeshMirror& mesh = *entry.mesh;

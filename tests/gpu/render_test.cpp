@@ -4761,6 +4761,45 @@ TEST_CASE("gpu render: the widening follows the aspect asked") {
     CHECK_EQ(sl_render_get_widening(), 1.0f);
 }
 
+TEST_CASE("gpu render: the reach outside the view is the added lights' from the next frame") {
+    sl_init_desc init{};
+    init.app_name = "gpu-render-test";
+    init.log_level = SL_LOG_ERROR;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_render_desc desc{};
+    desc.sink = SL_RENDER_SINK_GPU;
+    desc.width = 640;
+    desc.height = 480;
+    desc.world_meter = 10.0f;
+    REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    const auto frame = [] {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f != nullptr);
+        REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+    };
+    frame();
+    CHECK_EQ(sl_render_get_reach(1.0f), 0.0f);
+    REQUIRE_EQ(sl_render_set_lighting(SL_LIGHTING_ADDED), SL_OK);
+    frame();
+    CHECK_EQ(sl_render_get_reach(1.0f), 0.0f); // only native shaders draw added lights
+    specialize();
+    CHECK_EQ(sl_render_get_reach(1.0f), 0.0f); // the frame recording keeps its own
+    frame();
+    CHECK_EQ(sl_render_get_reach(1.0f), 110.0f); // a fixed light's 11 m
+    // Shadows with no key light yet throw none, and leave the lights' reach.
+    REQUIRE_EQ(sl_render_set_shadows(SL_SHADOWS_LOW), SL_OK);
+    frame();
+    CHECK_EQ(sl_render_get_reach(1.0f), 110.0f);
+    float way[3] = {1.0f, 1.0f, 1.0f};
+    CHECK_EQ(sl_render_get_shadow_throw(way), 0.0f);
+    CHECK_EQ(way[1], 0.0f);
+    REQUIRE_EQ(sl_render_set_lighting(0), SL_OK);
+    frame();
+    CHECK_EQ(sl_render_get_reach(1.0f), 0.0f);
+    sl_shutdown();
+}
+
 TEST_CASE("gpu render: the post chain is checked, and set at init too") {
     sl_post_desc post{};
     CHECK_EQ(sl_render_set_post(&post), SL_ERROR_NOT_INITIALIZED);

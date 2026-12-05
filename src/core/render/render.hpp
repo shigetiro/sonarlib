@@ -103,9 +103,9 @@ struct PrepareMemo {
         Vector<T> in, out;
         uint32_t count = 0;
     };
-    // A place in the draws' order before its runs are sorted: its draw and whether it is order-independent, and in
-    // a run of more than one, the draw's material and textures' hash and the top half of its state's, which the
-    // sorts take.
+    // A place in the draws' order before its runs are sorted: its draw, whether it is order-independent (bit 0) and
+    // unseen (bit 1, sl_frame_unseen), and in a run of more than one, the draw's material and textures' hash and the
+    // top half of its state's, which the sorts take.
     struct Place {
         uint32_t draw;
         uint32_t independent;
@@ -213,6 +213,8 @@ class Renderer {
     sl_result forget(uint64_t owner);
     sl_result submit(Frame* frame);
     void label(Frame* frame, uint64_t label);
+    void unseen(Frame* frame, bool unseen);
+    uint32_t unseen_light(Frame* frame, bool light_only);
     sl_capture* capture_take();
 
     // ---- Main thread ----
@@ -235,6 +237,11 @@ class Renderer {
     sl_result target_size(uint32_t* width, uint32_t* height) const;
     sl_result target_layout(sl_target_layout* out) const;
     float widening() const { return sink_->widening(); }
+    // sl_render_get_reach: how far outside the view the light a thing of `radius` gives may still light it; and
+    // sl_render_get_shadow_throw: where a thing's shadow may fall, in its radii. As the sink had them when the frame
+    // recording now began. Any thread.
+    float reach(float radius) const;
+    float shadow_throw(float (&way)[3]) const;
     uint32_t features() const { return sink_->features(); }
     RaysMissing rays_missing() const { return sink_->rays_missing(); }
     // Whether the sink is the GPU sink, whose features gate the video settings (render_mark_video_settings).
@@ -332,6 +339,8 @@ class Renderer {
 
     // The frame being recorded, when `frame` is it; counts a refused call otherwise.
     bool recording(const Frame* frame);
+    // Whether a draw kept for the light alone may give it: the kit says so, or its material glows (material_glows_).
+    bool may_give_light(const sl_draw_desc& desc) const;
     // Copies a checked draw that fits into the frame being recorded, from the instance `from`. With a joint map, the
     // draw's transform n is desc.xforms[joint_map[n]]. With weights_stored, its morph weights are in the frame's
     // already, as an instance's.
@@ -516,6 +525,8 @@ class Renderer {
     // Per material by handle index, from its creation on the game thread, read for the materials of the frames the
     // presenter holds, as the sinks' mirrors are.
     Vector<TexgenUse> texgen_uses_;
+    // Per material by handle index, from its creation on the game thread: 1 when its draws may give light (glows).
+    Vector<uint8_t> material_glows_;
     Vector<uint32_t> view_candidates_; // per view, for cut detection: uses of transforms its previous frame had
     Vector<uint32_t> view_jumps_;      // and of those that turned or moved too far
     uint32_t snap_counts_[SL_SNAP_CAUSE_COUNT] = {};
@@ -600,6 +611,10 @@ class Renderer {
     Preparation preparations_[slot_count];
     PrepareMemo memo_;
     JobSystem jobs_; // one worker, which prepares frames; after preparations_, so it stops before they go
+    // reach()'s, for any thread: the sink's (RenderSink::reach) as the frame recording now began.
+    std::atomic<bool> reach_lights_{false};
+    std::atomic<float> reach_share_{0.0f};
+    std::atomic<float> reach_way_[3] = {};
     TexturePacks packs_;
     Classes classes_;          // the scene's, while wanted; game thread
     bool packs_asked_ = false; // sl_render_set_texture_packs's; main thread

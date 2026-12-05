@@ -406,6 +406,30 @@ view shows: 854 / 640 at 16:9, 1 with widescreen off or on the null sink. Where 
 1, the hook draws within the widening and hands game code its own result, since many games decide what is simulated
 from the same check. As with [draw distance](#distance-and-detail), it changes only at `sl_window_frame_begin`.
 
+What the game culls beside or behind the view can still light it or cast a shadow into it, and the added lights and
+shadows come from what is drawn: a lamp or a tree that leaves the view would take its light or its shadow with it.
+`sl_render_get_reach` gives, for a thing's bounding radius, how far outside the view its light can reach, in the
+world's units, while the added lights are drawn. `sl_render_get_shadow_throw` gives where its shadow can fall while
+shadows are drawn: along the way the key light's light travels, as far as it takes to fall the thing's diameter, with
+the sky's spread beside it. The hook draws for drawing only a thing that gives light within the reach of the view, or
+whose sphere swept along that way comes into it; past them a light gives nothing and a shadow falls outside the view,
+so what is dropped there changes nothing shown. With shadows and added lights off both are 0, and the game's cull
+stands. They change only at `sl_frame_begin`.
+
+What the hook keeps only for its light or shadow, it records between `sl_frame_unseen(frame, 1)` and
+`sl_frame_unseen(frame, 0)`. Its draws are unseen: the main pass, the mirror, the surface pass and captures leave them
+out, so the view draws nothing more for them. They still cast into the shadow maps and block the sky's, give their
+lights, bind the console's lights to the frame's, place the occlusion around characters and the ray scene, and, with
+shadows off, an unseen draw costs the GPU nothing. Unseen draws batch apart from seen ones, a state's seen draws
+first, and do not choose the mirror's plane or the key light's share.
+
+What lies within a light's reach of the view but outside where its shadow can fall the hook may record between
+`sl_frame_unseen_light(frame, 1)` and `sl_frame_unseen_light(frame, 0)`. Of it only the draws that may give light are
+kept: those flagged `SL_DRAW_GIVES_LIGHT`, and those whose material adds and lights nothing, what the frame's lights are
+found from. The rest is left out as though never recorded, so the hook need not know which parts of a thing glow. The
+call returns how many such draws the frame has kept so far, so a hook that marks one thing at a time can learn which
+things give no light and skip them in later frames.
+
 ## Distance and detail
 
 A game hides what lies past a distance by its own code. `sonar.video.draw_distance` changes that for drawing only:

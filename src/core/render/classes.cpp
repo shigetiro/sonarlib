@@ -790,6 +790,11 @@ sl_result classes_tsv(String& out) {
         const ClassesRow& row = s.rows[i];
         char flags[96];
         class_flags_text(row.flags, flags);
+        // An unseen draw's (sl_frame_unseen) end in "unseen".
+        if (row.unseen) {
+            const size_t at = flags[0] == '-' ? 0 : std::strlen(flags);
+            std::snprintf(flags + at, sizeof flags - at, "%sunseen", at ? "|" : "");
+        }
         char line[160 + class_text_max];
         const int n =
             std::snprintf(line, sizeof line, "%u\t%u\t%s\t%s\t%s\t%s\n", row.draw, row.view, class_name(row.cls),
@@ -1314,6 +1319,10 @@ void Classes::take_loaded() {
     mem_delete(set);
     rules_.store(static_cast<uint32_t>(state_->rules.names.size()), std::memory_order_relaxed);
     bad_lines_.store(state_->rules.bad_lines, std::memory_order_relaxed);
+    float rule_reach = 0.0f;
+    for (const ClassRule& rule : state_->rules.rules)
+        rule_reach = std::max(rule_reach, rule.reach);
+    rule_reach_.store(rule_reach, std::memory_order_relaxed);
     // Each texture is named again at its next find, and matched against these rules.
     g_generation.store(next_generation(), std::memory_order_release);
 }
@@ -1355,6 +1364,7 @@ void Classes::stop(Resources& r) {
     state_ = nullptr;
     g_generation.store(0, std::memory_order_release);
     rules_.store(0, std::memory_order_relaxed);
+    rule_reach_.store(0.0f, std::memory_order_relaxed);
     bad_lines_.store(0, std::memory_order_relaxed);
     r.meshes.for_each([&](uint32_t, Mesh& m) {
         m.shapes.reset();
@@ -1413,6 +1423,11 @@ std::string_view Classes::texture_name(const Texture& t) const {
 
 float Classes::light_reach(bool fixed) const {
     return world_meter_ * (fixed ? fixed_reach_meters : moving_reach_meters);
+}
+
+float Classes::farthest_light(float radius) const {
+    const float own = world_meter_ > 0.0f ? world_meter_ * fixed_reach_meters : fixture_reach_sides * 2.0f * radius;
+    return std::max(rule_reach_.load(std::memory_order_relaxed), own);
 }
 
 void Classes::stats(sl_render_stats& out) const {
@@ -2008,9 +2023,9 @@ void Classes::classify(Frame& f, Resources& r) {
         }
         out.flags = flags;
         // Its plane, while reflections are wanted: a reflective draw's that has one (DrawClass::plane) in a view of the
-        // world, at its level along its thin axis, a piece at a time: a pooled triangle mesh's range's flat pieces,
-        // found once (find_reflect_pieces), else its whole box.
-        if (reflections && out.plane && cls != SL_DRAW_CLASS_HUD && shape.ok) {
+        // world and is not unseen (sl_frame_unseen), at its level along its thin axis, a piece at a time: a pooled
+        // triangle mesh's range's flat pieces, found once (find_reflect_pieces), else its whole box.
+        if (reflections && out.plane && cls != SL_DRAW_CLASS_HUD && shape.ok && !f.unseen[i]) {
             const float largest = shape.largest * (xf ? largest_scale(xf->world) : 1.0f);
             const ReflectPiece whole{
                 {shape.center[0], shape.center[1], shape.center[2]}, shape.largest, shape.largest * shape.largest};
@@ -2446,6 +2461,7 @@ void Classes::publish(const Frame& f, const Resources& r) {
         row.cls = c.cls;
         row.reason = c.reason;
         row.flags = c.flags;
+        row.unseen = f.unseen[i];
         copy_text(row.name, texture ? texture_name(*texture) : std::string_view());
         row.rule[0] = '\0';
         if (c.rule && c.rule <= s.rules.rules.size()) {

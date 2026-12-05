@@ -42,7 +42,7 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
            particle_sorted.resize(caps.frame_mesh_bytes / sizeof(sl_particle)) && lights.resize(caps.lights) &&
            light_refs.resize(caps.light_refs) && scene_lights.resize(sonar::render::max_given_lights) &&
            normals.resize(caps.xforms) && has_normal.resize(caps.xforms) && phases.resize(caps.xforms) &&
-           labels.resize(caps.draws) && morph_weights.resize(caps.morph_weights);
+           labels.resize(caps.draws) && unseen.resize(caps.draws) && morph_weights.resize(caps.morph_weights);
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
@@ -56,6 +56,9 @@ void sl_frame::begin(uint64_t frame_serial) {
     owner_depth = owner_underflows = owner_overflows = owner_span_count = 0;
     sorted_count = mesh_sorted_count = instance_sorted_count = 0;
     label = 0;
+    unseen_mark = 0;
+    any_unseen = false;
+    light_only_draws = 0;
     hash = 0;
     problems = 0;
 }
@@ -319,6 +322,21 @@ bool valid_material(const sl_material_desc& desc) {
            (!desc.combiner || valid_combiner(*desc.combiner));
 }
 
+// Whether a draw of the material may give light: it adds, and lights no channel, as classes.cpp's "What glows" asks
+// before it looks at the draw's class.
+bool glows(const Material& m) {
+    const bool additive =
+        m.blend == SL_BLEND_ADD || (m.blend == SL_BLEND_CUSTOM && m.blend_equation.color_dst == SL_BLEND_FACTOR_ONE &&
+                                    m.blend_equation.color_op == SL_BLEND_OP_ADD);
+    if (!additive)
+        return false;
+    if (m.has_combiner)
+        for (uint32_t c = 0; c < m.combiner.channel_count && c < 2; ++c)
+            if (m.combiner.lighting[c].lit || m.combiner.lighting[c + 2].lit)
+                return false;
+    return true;
+}
+
 // A texture's sides, format and levels; its data is read as data_bytes() of them. A copy target is RGBA8 with one
 // level, and may have no data.
 bool valid_texture(const sl_texture_desc& desc) {
@@ -558,6 +576,14 @@ void order_draws(Frame& f, PrepareMemo* memo) {
     const auto before = [](const IdIndex& a, const IdIndex& b) {
         return a.id != b.id ? a.id < b.id : a.index < b.index;
     };
+    // And, where the frame has unseen draws (sl_frame_unseen), a state's seen draws before its unseen ones, so each
+    // makes one batch.
+    const uint8_t* unseen = f.unseen.data();
+    const auto before_seen = [unseen](const IdIndex& a, const IdIndex& b) {
+        return a.id != b.id                         ? a.id < b.id
+               : unseen[a.index] != unseen[b.index] ? unseen[a.index] < unseen[b.index]
+                                                    : a.index < b.index;
+    };
     // With the memo: each place's input to the sorts below, which is all they read, and whether the views' first
     // places and every place's input are the kept ones.
     PrepareMemo::Place* places = memo ? memo->new_places.data() : nullptr;
@@ -567,7 +593,7 @@ void order_draws(Frame& f, PrepareMemo* memo) {
         for (uint32_t v = 0; v < f.view_count; ++v) {
             for (uint32_t k = first[v]; k < first[v + 1];) {
                 if (!independent(k)) {
-                    places[k] = {order[k], 0, 0, 0};
+                    places[k] = {order[k], uint32_t{f.unseen[order[k]]} << 1, 0, 0};
                     ++k;
                     continue;
                 }
@@ -576,7 +602,7 @@ void order_draws(Frame& f, PrepareMemo* memo) {
                     ++end;
                 const bool run = end - k > 1;
                 for (; k < end; ++k) {
-                    places[k] = {order[k], 1, 0, 0};
+                    places[k] = {order[k], 1u | uint32_t{f.unseen[order[k]]} << 1, 0, 0};
                     if (run) {
                         const sl_draw_desc& d = f.draws[order[k]].desc;
                         places[k].material = material_hash(d);
@@ -623,14 +649,17 @@ void order_draws(Frame& f, PrepareMemo* memo) {
                             group | (states ? states[keys[j].index] : state_hash(f.draws[keys[j].index].desc) >> 32);
                     a = b;
                 }
-                std::sort(keys + k, keys + end, before);
+                if (f.any_unseen)
+                    std::sort(keys + k, keys + end, before_seen);
+                else
+                    std::sort(keys + k, keys + end, before);
                 for (uint32_t j = k; j < end; ++j)
                     order[j] = keys[j].index;
             }
             while (k < end) {
                 uint32_t n = 1;
                 while (k + n < end && same_state(f.draws[order[k]].desc, f.draws[order[k + n]].desc) &&
-                       hud(k + n) == hud(k))
+                       hud(k + n) == hud(k) && unseen[order[k + n]] == unseen[order[k]])
                     ++n;
                 f.batch[k] = n;
                 k += n;
@@ -714,13 +743,13 @@ sl_result Renderer::init(const sl_render_desc& asked) {
         !xform_relative_.resize(caps_.xforms) || !view_match_.resize(caps_.views) ||
         !wrap_candidates_.resize(caps_.xforms) || !xform_wrap_.resize(caps_.xforms) ||
         !wrap_shifts_.resize(caps_.xforms) || !texgen_uses_.resize(max_materials) ||
-        !camera_pairs_.resize(caps_.views) || !view_candidates_.resize(caps_.views) ||
-        !view_jumps_.resize(caps_.views) || !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views) ||
-        !shown_xforms_.resize(caps_.xforms) || !shown_views_.resize(caps_.views) ||
-        !previous_xforms_.resize(caps_.xforms) || !xform_history_.resize(caps_.xforms) ||
-        !previous_cameras_.resize(caps_.views) || !view_history_.resize(caps_.views) ||
-        !draw_match_.resize(caps_.draws) || !blended_draws_.resize(caps_.draws) || !draw_blends_.resize(caps_.draws) ||
-        !out_draws_.resize(caps_.draws) || !out_params_.resize(caps_.draws) ||
+        !material_glows_.resize(max_materials) || !camera_pairs_.resize(caps_.views) ||
+        !view_candidates_.resize(caps_.views) || !view_jumps_.resize(caps_.views) ||
+        !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views) || !shown_xforms_.resize(caps_.xforms) ||
+        !shown_views_.resize(caps_.views) || !previous_xforms_.resize(caps_.xforms) ||
+        !xform_history_.resize(caps_.xforms) || !previous_cameras_.resize(caps_.views) ||
+        !view_history_.resize(caps_.views) || !draw_match_.resize(caps_.draws) || !blended_draws_.resize(caps_.draws) ||
+        !draw_blends_.resize(caps_.draws) || !out_draws_.resize(caps_.draws) || !out_params_.resize(caps_.draws) ||
         !mesh_match_.resize(caps_.frame_meshes) || !mesh_cause_.resize(caps_.frame_meshes) ||
         !previous_meshes_.resize(caps_.frame_meshes) || !previous_made_.resize(caps_.frame_mesh_bytes) ||
         !place_draws_.resize(caps_.frame_meshes) || !prev_place_draws_.resize(caps_.frame_meshes) ||
@@ -925,6 +954,7 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
     }
     copy_name(m.name, desc.debug_name);
     texgen_uses_[handle_index(id)] = texgen_use(m);
+    material_glows_[handle_index(id)] = glows(m) ? 1 : 0;
     sink_->material_created(id, m);
     materials_.fetch_add(1, std::memory_order_relaxed);
     return {id};
@@ -1213,6 +1243,24 @@ void Renderer::label(Frame* frame, uint64_t label) {
         frame->label = label;
 }
 
+void Renderer::unseen(Frame* frame, bool unseen) {
+    if (recording(frame))
+        frame->unseen_mark = unseen ? 1 : 0;
+}
+
+uint32_t Renderer::unseen_light(Frame* frame, bool light_only) {
+    if (!recording(frame))
+        return 0;
+    frame->unseen_mark = light_only ? 2 : 0;
+    return frame->light_only_draws;
+}
+
+// Read before a left-out section's references are checked, so a handle past the table counts as none.
+bool Renderer::may_give_light(const sl_draw_desc& desc) const {
+    const uint32_t m = handle_index(desc.material.id);
+    return (desc.flags & SL_DRAW_GIVES_LIGHT) || (desc.material.id && m < material_glows_.size() && material_glows_[m]);
+}
+
 Frame* Renderer::frame_begin() {
     if (recording_)
         return nullptr;
@@ -1228,6 +1276,13 @@ Frame* Renderer::frame_begin() {
     wait_prepared(slot, begin_waits_, begin_wait_ns_);
     recording_ = &frames_[slot];
     recording_->begin(++serial_);
+    // What sl_render_get_reach and sl_render_get_shadow_throw give while the frame records, so that all of its hooks
+    // answer alike.
+    const RenderSink::Reach reach = sink_->reach();
+    reach_lights_.store(reach.lights, std::memory_order_relaxed);
+    reach_share_.store(reach.shadow_share, std::memory_order_relaxed);
+    for (int k = 0; k < 3; ++k)
+        reach_way_[k].store(reach.shadow_way[k], std::memory_order_relaxed);
     // sl_owner_id counts afresh: the entries of earlier frames' stamps are empty.
     if (++pair_stamp_ == 0) {
         std::fill(pair_counts_.begin(), pair_counts_.end(), PairCount{});
@@ -1316,6 +1371,9 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
     }
+    // Kept for the light alone, a draw that gives none is left out (sl_frame_unseen_light).
+    if (frame->unseen_mark == 2 && !may_give_light(desc))
+        return SL_OK;
     if (frame->draw_count == caps_.draws) {
         count_overflow(Limit::draws);
         return SL_ERROR_BUSY;
@@ -1340,8 +1398,13 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
     // the instance is recorded whole or not at all.
     const uint32_t section_count = valid ? static_cast<uint32_t>(model->sections.size()) : 0;
     uint64_t draws = 0, refs = 0, textures = 0, lights = 0;
+    // Kept for the light alone, the sections that give none are left out (sl_frame_unseen_light).
+    const bool light_only = frame->unseen_mark == 2;
+    const auto left_out = [&](uint32_t s) {
+        return skipped(desc, s) || (light_only && !may_give_light(section_draw(*model, s, desc)));
+    };
     for (uint32_t s = 0; valid && s < section_count; ++s) {
-        if (skipped(desc, s))
+        if (left_out(s))
             continue;
         const sl_draw_desc d = section_draw(*model, s, desc);
         valid = valid_references(*frame, d);
@@ -1374,7 +1437,7 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
         id = sl_id_make(owner->owner, owner->next_instance++);
     const uint32_t instance = ++frame->instance_count;
     for (uint32_t s = 0; s < section_count; ++s) {
-        if (skipped(desc, s))
+        if (left_out(s))
             continue;
         // A section drawn from its own mesh names the joints of its range; one an instance gives a mesh, that mesh's.
         const bool own_mesh = !desc.sections || desc.sections[s].mesh.id == 0;
@@ -1480,6 +1543,9 @@ void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, 
     }
     frame->draw_instances[frame->draw_count] = from;
     frame->labels[frame->draw_count] = frame->label;
+    frame->unseen[frame->draw_count] = frame->unseen_mark != 0 ? 1 : 0;
+    frame->any_unseen = frame->any_unseen || frame->unseen_mark;
+    frame->light_only_draws += frame->unseen_mark == 2 ? 1u : 0u;
     sl_resolved_draw& d = frame->draws[frame->draw_count++];
     d.view.id = handle_index(view.id);
     d.desc = desc;
@@ -1511,6 +1577,20 @@ sl_light Renderer::frame_light(Frame* frame, const sl_light_desc& desc) {
     frame->lights[frame->light_count] = desc;
     frame->lights[frame->light_count].xform.id = xform;
     return {frame_handle(*frame, ++frame->light_count)};
+}
+
+float Renderer::reach(float radius) const {
+    // A light gives none past its reach, so what lies farther from the view lights none of it. A fixed light reaches
+    // the farthest of a light's kinds.
+    if (!(radius > 0.0f) || !std::isfinite(radius))
+        radius = 0.0f;
+    return reach_lights_.load(std::memory_order_relaxed) ? classes_.farthest_light(radius) : 0.0f;
+}
+
+float Renderer::shadow_throw(float (&way)[3]) const {
+    for (int k = 0; k < 3; ++k)
+        way[k] = reach_way_[k].load(std::memory_order_relaxed);
+    return reach_share_.load(std::memory_order_relaxed);
 }
 
 sl_result Renderer::frame_scene_light(Frame* frame, sl_view view, const sl_scene_light_desc& desc) {

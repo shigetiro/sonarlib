@@ -515,6 +515,16 @@ class RenderSink {
     }
     // Any thread: sl_render_get_widening, the display's width over the logical width; 1 when the sink has no display.
     virtual float widening() const { return 1.0f; }
+    // Any thread: what sl_render_get_reach and sl_render_get_shadow_throw read, as the sink's last settings and key
+    // light left them: whether the added lights are drawn, and where the key light throws a caster's shadow
+    // (shadow_throw, in the caster's radii: the way and the share beside it; all 0 with shadows off or no key). None
+    // from a sink that draws neither.
+    struct Reach {
+        bool lights = false;
+        float shadow_share = 0.0f;
+        float shadow_way[3] = {};
+    };
+    virtual Reach reach() const { return {}; }
     // Any thread: the main target's samples a pixel; 0 when the sink has none.
     virtual uint32_t samples() const { return 0; }
     // Any thread: sl_render_get_features, the SL_RENDER_FEATURE_* bits the sink can draw; set once at init.

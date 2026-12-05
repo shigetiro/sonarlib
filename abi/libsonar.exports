@@ -168,6 +168,8 @@ sl_frame_particles
 sl_frame_scene_light
 sl_frame_snap_all
 sl_frame_submit
+sl_frame_unseen
+sl_frame_unseen_light
 sl_frame_view
 sl_fs_close
 sl_fs_create_directory
@@ -582,6 +584,8 @@ sl_rate_to_double
 sl_render_frame_hash
 sl_render_get_draw_distance
 sl_render_get_features
+sl_render_get_reach
+sl_render_get_shadow_throw
 sl_render_get_stats
 sl_render_get_target_layout
 sl_render_get_target_size

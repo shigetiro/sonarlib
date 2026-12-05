@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The GPU sink's ambient occlusion at the target's size, drawn with fullscreen.vert over the scene's pixels: the four
 // nearest half-size texels, weighted bilinearly, those whose w is within 1/20 of the pixel's alike and those beyond
-// 1/10 of it a thousandth as much, so a pixel blends the texels of its own surface where there are any and all of
-// them where there are none, never snapping to the one texel whose w is nearest. A pixel at the far plane, or whose
-// texels are all at it, is not darkened. Fragment uniform buffer 0 holds the occlusion (effects.hlsli; origin the
-// scene's top-left, ratio half-size texels a pixel, low and high the half-size part); fragment texture 0 is the main
-// depth, 1 the blurred occlusion and 2 the cover, read by their texels.
+// 1/10 of it a thousandth as much, so a pixel blends the texels of its own surface where there are any and all of them
+// where there are none, never snapping to the one texel whose w is nearest. A texel the pixel lies behind by more than
+// 1/20 of its w gives it less of its darkening, none beyond 1/10: past an edge, what is seen beyond it takes no halo of
+// the darkening its texels hold. A pixel at the far plane, or whose texels are all at it, is not darkened. Fragment
+// uniform buffer 0 holds the occlusion (effects.hlsli; origin the scene's top-left, ratio half-size texels a pixel, low
+// and high the half-size part); fragment texture 0 is the main depth, 1 the blurred occlusion and 2 the cover, read by
+// their texels.
 //
 // The cover, with mode 1: where a see-through layer lies in front of the pixel by more than a tenth of the darkening's
 // reach, the share of the pixel it hides is kept from the darkening, faded in up to three tenths. A decal on the
@@ -33,7 +35,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
         if (s.y > 0.0) {
             const float bilinear = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
             const float weight = bilinear * (1.001 - smoothstep(0.05, 0.1, abs(s.y - w) / w));
-            sum += s.x * weight;
+            sum += lerp(s.x, 1.0, smoothstep(0.05, 0.1, (w - s.y) / w)) * weight;
             total += weight;
         }
     }

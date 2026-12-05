@@ -9,11 +9,12 @@
 // out to the radius, squared toward the texel. Each side's horizon is the highest angle of what lies within reach,
 // weighted down over the last 61.5% of the radius; the two bound the arc the texel sees, integrated against the cosine
 // about the normal projected into the slice. The normal is from the texel's neighbors on each axis whose w is nearer
-// its own. Unlike XeGTAO, each horizon is first lowered by an angle bias of 30 degrees, scaled so a right-angle corner
-// keeps all its darkening: the creases of low-poly ground, where faces meet at shallow angles, are not drawn as lines.
-// And the slices turn evenly about the texel's own ray where XeGTAO turns them evenly across the screen, so open ground
-// off the screen's center is not darkened or lightened by the angle it is seen at. The visibility, raised to 2.2 times
-// the strength and kept above 0.03, fades out toward the far distance. Each tap's weight is scaled by the share of its
+// its own, of those on its surface, within a twentieth of its w; where an axis has none, the texel faces the eye.
+// Unlike XeGTAO, each horizon is first lowered by an angle bias of 30 degrees, scaled so a right-angle corner keeps all
+// its darkening: the creases of low-poly ground, where faces meet at shallow angles, are not drawn as lines. And the
+// slices turn evenly about the texel's own ray where XeGTAO turns them evenly across the screen, so open ground off the
+// screen's center is not darkened or lightened by the angle it is seen at. The visibility, raised to 2.2 times the
+// strength and kept above 0.03, fades out toward the far distance. Each tap's weight is scaled by the share of its
 // texel's footprint the texel's surface covers, and the texel keeps its own share of its darkening: where leaves
 // smaller than a texel lie against the sky, the darkening follows how much of each texel they fill, which changes
 // little as they move, and not whether they touch it. It writes the occlusion and the texel's w; a texel at the far
@@ -67,14 +68,16 @@ float2 texel_at(int2 q) {
 // The center, in the target's pixels, of the footprint a half-size texel holds the w of, within the scene's pixels.
 float2 pixel_of(int2 q) { return clamp(origin + (float2(q) + 0.5) * ratio, float2(low) + 0.5, float2(high) + 0.5); }
 
-// The difference along one axis from the texel to the neighbor whose w is nearer its own; 0 with neither.
+// The difference along one axis from the texel to the neighbor whose w is nearer its own, of those within a twentieth
+// of it; 0 with neither. A neighbor across a step in depth is another surface: taken, it tilts the normal toward the
+// step, and a texel of sky between two leaves, or at a leaf's edge, is darkened as if it lay in a crease.
 float3 side(int2 q, int2 axis, float3 c, float w) {
     const int2 a = clamp(q + axis, int2(0, 0), half_high);
     const int2 b = clamp(q - axis, int2(0, 0), half_high);
     const float wa = w_at(a);
     const float wb = w_at(b);
-    const bool use_a = wa > 0.0 && any(a != q);
-    const bool use_b = wb > 0.0 && any(b != q);
+    const bool use_a = wa > 0.0 && any(a != q) && abs(wa - w) <= 0.05 * w;
+    const bool use_b = wb > 0.0 && any(b != q) && abs(wb - w) <= 0.05 * w;
     if (use_a && (!use_b || abs(wa - w) <= abs(wb - w)))
         return view_position(pixel_of(a), wa) - c;
     if (use_b)

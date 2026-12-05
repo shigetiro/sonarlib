@@ -61,12 +61,12 @@ std::string describe(const ShaderVariant& v) {
         text, sizeof text,
         "vertex_inputs 0x%04x inputs 0x%05x combiner %u motion %d depth_color %d particles %d skinned %d "
         "weighted %d terms %d blended %d points %d gradients %d floats %d cover %u lighting %u made_normals %d "
-        "caster %d blocker %d shadows %u smooth_text %d edges %d coverage %u mirrored %d reflects %u blended_color %d "
-        "blended_uv %d",
+        "relief %d caster %d blocker %d shadows %u smooth_text %d edges %d coverage %u mirrored %d reflects %u "
+        "blended_color %d blended_uv %d",
         unsigned{v.vertex_inputs}, unsigned{v.inputs}, unsigned{v.combiner}, v.motion, v.depth_color, v.particles,
         v.skinned, v.weighted, v.terms, v.blended, v.points, v.gradients, v.floats, unsigned{v.cover},
-        unsigned{v.lighting}, v.made_normals, v.caster, v.blocker, unsigned{v.shadows}, v.smooth_text, v.edges,
-        unsigned{v.coverage}, v.mirrored, unsigned{v.reflects}, v.blended_color, v.blended_uv);
+        unsigned{v.lighting}, v.made_normals, v.relief, v.caster, v.blocker, unsigned{v.shadows}, v.smooth_text,
+        v.edges, unsigned{v.coverage}, v.mirrored, unsigned{v.reflects}, v.blended_color, v.blended_uv);
     return text;
 }
 
@@ -147,9 +147,9 @@ bool same_variant(const ShaderVariant& a, const ShaderVariant& b) {
            a.motion == b.motion && a.depth_color == b.depth_color && a.particles == b.particles &&
            a.skinned == b.skinned && a.weighted == b.weighted && a.terms == b.terms && a.blended == b.blended &&
            a.points == b.points && a.gradients == b.gradients && a.floats == b.floats && a.cover == b.cover &&
-           a.lighting == b.lighting && a.made_normals == b.made_normals && a.caster == b.caster &&
-           a.blocker == b.blocker && a.shadows == b.shadows && a.smooth_text == b.smooth_text && a.edges == b.edges &&
-           a.coverage == b.coverage && a.mirrored == b.mirrored && a.reflects == b.reflects &&
+           a.lighting == b.lighting && a.made_normals == b.made_normals && a.relief == b.relief &&
+           a.caster == b.caster && a.blocker == b.blocker && a.shadows == b.shadows && a.smooth_text == b.smooth_text &&
+           a.edges == b.edges && a.coverage == b.coverage && a.mirrored == b.mirrored && a.reflects == b.reflects &&
            a.reflect_rough == b.reflect_rough && a.blended_color == b.blended_color && a.blended_uv == b.blended_uv;
 }
 
@@ -198,6 +198,7 @@ std::vector<Lowered> made_normals_corpus() {
         }
         c.variant.vertex_inputs = static_cast<uint16_t>(c.variant.vertex_inputs & ~0x400u);
         c.variant.made_normals = true;
+        c.variant.relief = true;
         out.push_back(std::move(c));
     }
     return out;
@@ -215,6 +216,7 @@ std::vector<Lowered> added_corpus() {
             if ((out.size() & 4) != 0 && !c.variant.points && !c.variant.blended) {
                 c.variant.vertex_inputs = static_cast<uint16_t>(c.variant.vertex_inputs & ~0x400u);
                 c.variant.made_normals = true;
+                c.variant.relief = true;
             }
             out.push_back(std::move(c));
         }
@@ -227,6 +229,7 @@ std::vector<Lowered> added_corpus() {
         c.variant.vertex_inputs = static_cast<uint16_t>(c.variant.vertex_inputs & ~0x400u);
         c.variant.lighting = lighting_added;
         c.variant.made_normals = true;
+        c.variant.relief = true;
         c.variant.floats = (out.size() & 1) != 0;
         out.push_back(std::move(c));
     }
@@ -255,6 +258,7 @@ std::vector<Lowered> caster_corpus() {
         c.variant.caster = true;
         c.variant.lighting = lighting_vertices;
         c.variant.made_normals = false;
+        c.variant.relief = false;
         c.variant.motion = false;
         c.variant.depth_color = false;
         c.variant.cover = cover_none;
@@ -312,6 +316,7 @@ std::vector<Lowered> terms_corpus() {
         c.variant.weighted = false;
         c.variant.terms = true;
         c.variant.made_normals = false;
+        c.variant.relief = false;
     }
     return out;
 }
@@ -1320,6 +1325,7 @@ TEST_CASE("made normals light as a normal stream does, and no generator reads th
         Lowered stream = made;
         stream.variant.vertex_inputs = static_cast<uint16_t>(stream.variant.vertex_inputs | 0x400u);
         stream.variant.made_normals = false;
+        stream.variant.relief = false;
         LoweredPrograms by_stream;
         REQUIRE(lower(stream, &by_stream));
         if (!reads_normal) {
@@ -1342,6 +1348,7 @@ TEST_CASE("made normals light as a normal stream does, and no generator reads th
         // Without the stream or made normals, nothing reads location 12.
         Lowered none = made;
         none.variant.made_normals = false;
+        none.variant.relief = false;
         if (lower(none, &programs)) {
             for (const ir::Instruction& in : programs.vertex.instructions()) {
                 CHECK(!(in.op == Op::attribute && in.literals[0] == 12));
@@ -1360,6 +1367,93 @@ TEST_CASE("made normals light as a normal stream does, and no generator reads th
     CHECK(read > 0);
     CHECK(unread > 0);
     CHECK(turned > 0);
+}
+
+TEST_CASE("the map's made normals take its paint's relief, a lit record's none") {
+    // With the added lights, a prelit record's made normals tilt by its paint's relief, which reads its paint three
+    // times more, here and a texel on along each axis, or not at all where no stage reads the mesh's coordinates; a
+    // record that lights a channel, as the game lights characters, reads none more than by a normal stream.
+    const auto samples = [](const ir::Program& p) {
+        size_t n = 0;
+        for (const ir::Instruction& in : p.instructions()) {
+            n += in.op == Op::sample_bias ? 1u : 0u;
+        }
+        return n;
+    };
+    const auto loads = [](const ir::Program& p) {
+        size_t n = 0;
+        for (const ir::Instruction& in : p.instructions()) {
+            n += in.op == Op::storage_load ? 1u : 0u;
+        }
+        return n;
+    };
+    size_t relief = 0, flat = 0, lit = 0;
+    for (const Lowered& made : added_corpus()) {
+        if (!made.variant.made_normals) {
+            continue;
+        }
+        const int before = sonar::test::case_failures();
+        Lowered stream = made;
+        stream.variant.vertex_inputs = static_cast<uint16_t>(stream.variant.vertex_inputs | 0x400u);
+        stream.variant.made_normals = false;
+        stream.variant.relief = false;
+        LoweredPrograms a, b;
+        REQUIRE(lower(made, &a));
+        REQUIRE(lower(stream, &b));
+        const size_t by_made = samples(a.fragment), by_stream = samples(b.fragment);
+        if (lights_channels(made.special)) {
+            CHECK_EQ(by_made, by_stream);
+            ++lit;
+        } else {
+            CHECK((by_made == by_stream || by_made == by_stream + 3));
+            relief += by_made == by_stream + 3 ? 1u : 0u;
+            flat += by_made == by_stream ? 1u : 0u;
+        }
+        print_case(made, before);
+        if (sonar::test::case_failures() != before) {
+            return;
+        }
+    }
+    std::printf("  relief: %zu prelit records with their paint's, %zu with none, %zu lit records\n", relief, flat, lit);
+    CHECK(lit > 0);
+    // The map's own record: its paint at the mesh's first coordinates times its vertex color, its channel unlit. Its
+    // relief reads the paint three times more; from a generator of positions, which no paint is laid by, it reads none,
+    // lit by its channel, as a character is, none, and drawn blended, as a glow or a screen is, none.
+    const auto map_record = [&](uint32_t source, uint32_t lit_channel, bool opaque = true) {
+        Specialization s = modulated();
+        s.texgen_count = 1;
+        s.texgens[0] = texgen(0, source);
+        s.channel_count = 1;
+        s.channels[0] = channel(lit_channel, 1, 1, 2, 2, lit_channel);
+        Lowered made{
+            "map", s,
+            variant_of(s, static_cast<uint16_t>(full_layout & ~0x400u), combiner_plain, false, false, Draw::mesh)};
+        made.variant.lighting = lighting_added;
+        made.variant.made_normals = true;
+        made.variant.relief = opaque;
+        Lowered stream = made;
+        stream.variant.vertex_inputs = full_layout;
+        stream.variant.made_normals = false;
+        stream.variant.relief = false;
+        LoweredPrograms a, b;
+        REQUIRE(lower(made, &a));
+        REQUIRE(lower(stream, &b));
+        return std::array{samples(a.fragment), samples(b.fragment), loads(a.fragment), loads(b.fragment)};
+    };
+    // Where its paint tilts its normal, its baked light takes the relief too, by the world's up, which the view's
+    // header in the lights buffer gives: that row read once more, its slot's word the one the added lights read.
+    const auto painted = map_record(5, 0);
+    CHECK_EQ(painted[0], painted[1] + 3);
+    CHECK_EQ(painted[2], painted[3] + 1);
+    const auto placed = map_record(0, 0);
+    CHECK_EQ(placed[0], placed[1]);
+    CHECK_EQ(placed[2], placed[3]);
+    const auto lit_map = map_record(5, 1);
+    CHECK_EQ(lit_map[0], lit_map[1]);
+    CHECK_EQ(lit_map[2], lit_map[3]);
+    const auto layer = map_record(5, 0, false);
+    CHECK_EQ(layer[0], layer[1]);
+    CHECK_EQ(layer[2], layer[3]);
 }
 
 // How many of a program's loads may read a light's distance row's fourth component, the key light's mark: a load of the
@@ -1738,6 +1832,7 @@ TEST_CASE("the mirror's vertex program reads its five rows, and a reflective sur
         shading.variant.shadows = 0;
         shading.variant.lighting = 0;
         shading.variant.made_normals = false;
+        shading.variant.relief = false;
         shading.variant.smooth_text = false;
         shading.variant.coverage = 0;
         shading.variant.motion = false;
@@ -2156,7 +2251,12 @@ TEST_CASE("a record and variant's text reads back as them") {
     REQUIRE(parse_native((std::string(text) + " 0 3 0").c_str(), &special, &variant));
     CHECK_EQ(variant.lighting, lighting_vertices_added);
     CHECK(!parse_native((std::string(text) + " 0 4 0").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 0 1 2").c_str(), &special, &variant));
+    CHECK(!variant.relief);
+    // Made normals of 2 take their relief; 3 is refused.
+    REQUIRE(parse_native((std::string(text) + " 0 2 2").c_str(), &special, &variant));
+    CHECK(variant.made_normals);
+    CHECK(variant.relief);
+    CHECK(!parse_native((std::string(text) + " 0 1 3").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 7 1 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 1 0 1").c_str(), &special, &variant));
     // Five fields add the caster and the shadows, one of the two not 0; a seventeenth is refused.

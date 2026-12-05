@@ -29,6 +29,9 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   (`sl_frame_scene_light`).
 - Shadows by ray queries (`sonar.video.shadows` `rays`, `SL_RENDER_FEATURE_RAYS`) where the GPU has them, on SDL_GPU
   built with sonarlib's own patches (`SONAR_SDL3_RAYS`, off by default).
+- Reflections by ray queries (`sonar.video.reflections` `rays`, `SL_REFLECTIONS_RAYS`), each hit shaded by its draw's
+  own material from a small copy of its texture; `sl_render_stats` gains `reflect_ray_presents`,
+  `hit_texture_layers` and `hit_textures_missed`.
 - `sl_render_save_pipelines`, so a game's pipelines are compiled once and not at every start.
 - Porting tools: the `layout` rewrite pass (fields at the console's raw offsets, records at their console size, byte
   counts by `sizeof`) and the `convert` pass (float-to-integer conversions as the console's); pools that count the
@@ -75,6 +78,9 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - Shadows fall on a prelit world and follow the scene, and a prelit world no longer casts them by default. Bloom takes
   only what a pixel has over its threshold, and the HUD's draws take no bloom or ambient occlusion.
 - `sonar.video.ui_scale` takes 50 to 150 percent.
+- Reflections reach past the screen: what the screen saw about the camera is kept in a small cube, read where the
+  march or a ray finds nothing. Walls, ceilings, pillars and machines reflect at their paint's own roughness, 0.6
+  where it cannot be measured, as pso-rewritten reflects a surface it has not reviewed; floors are unchanged.
 - An input recording is written as the game runs, so one cut short by a crash still replays.
 
 ### Removed

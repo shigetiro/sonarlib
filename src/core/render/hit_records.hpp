@@ -27,11 +27,13 @@ inline constexpr uint32_t hit_rasterized = 1u;      // times the rasterized colo
 inline constexpr uint32_t hit_lit = 2u;             // the rasterized color is lit: its material times its light
 inline constexpr uint32_t hit_vertex_material = 4u; // its material color is the vertex's, not the record's
 inline constexpr uint32_t hit_vertex_ambient = 8u;  // its ambient color is the vertex's, not the record's
+inline constexpr uint32_t hit_channel = 64u;        // a lighting channel gives it, which the added lights reach
 // The recipe's alone: the constant is the draw's color (a material without a combiner), and the rasterized color is
 // color channel 1's.
 inline constexpr uint32_t hit_draw_color = 16u;
 inline constexpr uint32_t hit_channel1 = 32u;
-inline constexpr uint32_t hit_record_flags = hit_rasterized | hit_lit | hit_vertex_material | hit_vertex_ambient;
+inline constexpr uint32_t hit_record_flags =
+    hit_rasterized | hit_lit | hit_vertex_material | hit_vertex_ambient | hit_channel;
 
 // What a material's hits are, from its combiner, at its make:
 // - texture: the draw's texture slot the first stage samples whose color unit takes its texture's color or alpha, kept
@@ -39,8 +41,8 @@ inline constexpr uint32_t hit_record_flags = hit_rasterized | hit_lit | hit_vert
 //   nor normalized, with no indirect lookup on the stage; generator the generator, or none for the mesh's coordinates
 //   as they are. Else none.
 // - hit_rasterized: a stage's color unit up to and including the last that writes PREV takes the rasterized color,
-//   of color 0 or 1 (hit_channel1); with lighting channels, that channel's lit flag and sources. A channel that gives
-//   zero is not taken.
+//   of color 0 or 1 (hit_channel1); with lighting channels, hit_channel and that channel's lit flag and sources. A
+//   channel that gives zero is not taken.
 // - the constant: what the textured stage's color unit takes of KONST (konst, its selection) or a register's starting
 //   value (reg, REG0 to REG2 as 1 to 3), or else the first stage's up to the last that writes PREV; none otherwise.
 // Without a combiner: slot 0 at the first coordinates as they are, the vertex color and the draw's color.
@@ -66,7 +68,7 @@ struct HitRecord {
     uint32_t material;   // the rasterized channel's material color, where it is not the vertex's
     uint32_t ambient;    // its ambient color, the same way
     uint32_t flags;      // hit_record_flags
-    uint32_t unused;
+    uint32_t sampling;   // how the copy is sampled: hit_sampling's
 };
 static_assert(sizeof(HitRecord) == 64);
 
@@ -90,10 +92,19 @@ uint32_t hit_rgba8(float r, float g, float b, float a);
 // The recipe's constant from the draw's values: params (null: all 0) or the draw's color; white for none.
 uint32_t hit_constant(const HitRecipe& recipe, const sl_combiner_params* params, const sl_vec4& color);
 
-// A draw's record by its recipe, its place, its values (null: all 0), its matrix and its texture's layer (hit_none:
-// none, or none sampled). The rasterized channel's material and ambient colors are params' for its channel.
+// HitRecord.sampling: the draw's wraps of s and t (sl_wrap) in bits 0 to 1 and 2 to 3, and its texture's channels as
+// the copy holds them in bits 4 to 5: 0 RGBA, 1 red as all four (a one-channel texture), 2 red as color and green as
+// alpha (a two-channel one), as the draws sample them.
+inline constexpr uint32_t hit_swizzle_rgba = 0, hit_swizzle_rrrr = 1, hit_swizzle_rrrg = 2;
+constexpr uint32_t hit_sampling(uint32_t wrap_s, uint32_t wrap_t, uint32_t swizzle) {
+    return (wrap_s & 3u) | (wrap_t & 3u) << 2 | (swizzle & 3u) << 4;
+}
+
+// A draw's record by its recipe, its place, its values (null: all 0), its matrix, its texture's layer (hit_none:
+// none, or none sampled) and how the layer is sampled (hit_sampling). The rasterized channel's material and ambient
+// colors are params' for its channel.
 HitRecord hit_record(const HitRecipe& recipe, const HitPlace& place, const sl_combiner_params* params,
-                     const sl_vec4& color, const float (&matrix)[2][3], uint32_t layer);
+                     const sl_vec4& color, const float (&matrix)[2][3], uint32_t layer, uint32_t sampling = 0);
 
 // A traceable mesh's attributes (ray_kind not none) as the trace reads them: vertex_count vertices of 24 bytes, its
 // position in the mesh's space as three floats (0 for a skinned mesh, whose positions are skinned each present), its

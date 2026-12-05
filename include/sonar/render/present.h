@@ -177,6 +177,13 @@ typedef struct sl_render_stats {
         was not submitted yet: a load, a stall, or a tick's frame not in by the time sl_window_alpha presents at,
         sonar.video.present_delay on or off. Each is the picture standing still for a present. */
     uint64_t presents_held;
+    /** Presents whose reflective draws read what rays reflected from them meet (SL_REFLECTIONS_RAYS), while
+        reflections are on. 0 on the null sink. */
+    uint64_t reflect_ray_presents;
+    /** The layers of the textures' small copies a reflected ray's hit samples, held at the present (docs/rendering.md,
+        Ray tracing). 0 on the null sink. */
+    uint64_t hit_texture_layers;
+    uint64_t hit_textures_missed; /**< textures made with no small copy, every layer taken, summed */
 } sl_render_stats;
 
 /** The counters since sl_render_init. While stopped, zeros and SL_ERROR_NOT_INITIALIZED; SL_ERROR_INVALID_ARGUMENT for

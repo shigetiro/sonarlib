@@ -49,6 +49,7 @@ enum class ClassReason : uint8_t {
     world,          // world: the rest
     shadow_map,     // blob shadow: a draw of the game's own shadow map (SL_VIEW_SHADOW_MAP)
     warped,         // water: an indirect read offsets a scrolled texture's coordinates or a frame copy, its own still
+    owned_ground,   // blob shadow, with shadows on: a dark ground effect whose owner draws a character
     count
 };
 

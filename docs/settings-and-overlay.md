@@ -74,7 +74,8 @@ A module that cannot honor a setting on this system, such as the renderer on a G
 calls `sl_settings_set_available` with 0 and a one-line note. The value stays stored and saved, so a settings file
 copied to another computer loses nothing, and the overlay shows the row disabled with the note.
 `sl_settings_set_choice_available` does the same for one choice of a choice setting, which stays selectable and is
-stored like any other; the renderer marks `sonar.video.shadows`'s `rays` so while there is no scene of rays
+stored like any other; the renderer marks `sonar.video.shadows`'s and
+`sonar.video.reflections`'s `rays` so while there is no scene of rays
 ([Settings the GPU cannot honor](video-settings.md#settings-the-gpu-cannot-honor)).
 
 ### Replays

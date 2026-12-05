@@ -3292,9 +3292,13 @@ TEST_CASE("window: the shadows setting") {
 }
 
 TEST_CASE("window: the reflections setting") {
-    // sonar.video.reflections, a choice of off and planar, off by default, read by its chosen name, applied at a
-    // frame, which the preset never sets.
+    // sonar.video.reflections, a choice of off, planar, screen and rays, off by default, read by its chosen name,
+    // applied at a frame, which only the original preset sets. Rays are known as chosen before the window registers
+    // it.
     start();
+    CHECK(!sonar::window_reflections_rays_chosen());
+    REQUIRE_EQ(sl_settings_override("sonar.video.reflections=rays"), SL_OK);
+    CHECK(sonar::window_reflections_rays_chosen());
     sl_window_desc desc{};
     desc.flags = SL_WINDOW_VIRTUAL;
     desc.width = 64;
@@ -3310,19 +3314,27 @@ TEST_CASE("window: the reflections setting") {
     CHECK_EQ(info.type, SL_SETTING_CHOICE);
     CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
     CHECK_EQ(std::strcmp(info.label, "Reflections"), 0);
-    REQUIRE_EQ(info.choice_count, 3u);
+    REQUIRE_EQ(info.choice_count, 4u);
     CHECK_EQ(std::strcmp(sl_settings_get_choice_name(reflections, 0), "off"), 0);
     CHECK_EQ(std::strcmp(sl_settings_get_choice_name(reflections, 1), "planar"), 0);
     CHECK_EQ(std::strcmp(sl_settings_get_choice_name(reflections, 2), "screen"), 0);
-    CHECK_EQ(sl_settings_get_choice(reflections), 0u);
+    CHECK_EQ(std::strcmp(sl_settings_get_choice_name(reflections, 3), "rays"), 0);
+    CHECK(sonar::window_reflections_rays_chosen());
+    CHECK_EQ(sl_settings_get_choice(reflections), 3u);
     CHECK_EQ(sl_settings_get_cost(reflections, 0), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_cost(reflections, 1), SL_SETTING_COST_HEAVY);
     CHECK_EQ(sl_settings_get_cost(reflections, 2), SL_SETTING_COST_MODERATE);
-
-    // What the bound window's frames record: off by default, planar by the next frame's begin, then off again.
+    CHECK_EQ(sl_settings_get_cost(reflections, 3), SL_SETTING_COST_HEAVY);
     sonar::WindowSystem* windows = sonar::window_system();
     REQUIRE(windows != nullptr);
     sonar::WindowSystem::Followed followed{};
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.reflections, SL_REFLECTIONS_RAYS);
+    REQUIRE_EQ(sl_settings_reset(reflections), SL_OK); // back to off from the next frame
+    CHECK(!sonar::window_reflections_rays_chosen());
+
+    // What the bound window's frames record: off by default, planar by the next frame's begin, then off again.
     present_frame(window);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.reflections, SL_REFLECTIONS_OFF);

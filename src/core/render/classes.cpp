@@ -27,7 +27,7 @@ constexpr const char* class_names[class_count] = {"unknown", "world",  "characte
 constexpr const char* reason_names[static_cast<uint32_t>(ClassReason::count)] = {
     "none",       "refused", "view_2d",        "orthographic", "anchored",    "rule",   "kit",
     "scrolling",  "decal",   "mask",           "reads_alpha",  "moving_quad", "moving", "particles",
-    "frame_mesh", "skinned", "follows_camera", "world",        "shadow_map",  "warped"};
+    "frame_mesh", "skinned", "follows_camera", "world",        "shadow_map",  "warped", "owned_ground"};
 
 struct FlagName {
     const char* name;
@@ -68,6 +68,18 @@ constexpr float fixed_reach_meters = 11.0f, moving_reach_meters = 5.0f;
 constexpr float fixed_intensity = 0.6f, moving_intensity = 1.0f;
 constexpr float fixed_least_peak = 0.01f, fixed_least_reach = 0.4f;
 constexpr float coverage_side = 0.2f;
+// An effect's glow near grey (spray, mist, rain, ripples) shows the light around it rather than giving its own: its
+// light is weighed by how colored the glow shows, 1 less its least channel over its greatest, none below pale_chroma,
+// all from colored_chroma, smoothly between. A fire's, a photon's or a saber's glow is colored.
+constexpr float pale_chroma = 0.1f, colored_chroma = 0.25f;
+// A draw's light comes and goes by steps a frame, never at once, as the game's culling or its draw distance adds or
+// drops what gives it: one new to its view from a sixth of its light, a sixth more each frame, and one gone from it at
+// its last place, an eighth less each frame (fade_lights). A light is the last frame's of its view and kind nearest it
+// within half its reach. All of a view's come at once on its first frame, on the first after a cut and on the first
+// that wants lights, as a run started with them shows them. An effect's light comes and goes with its effect, as the
+// spell or the shot it lights does, so a shot leaves no trail; a kit's light of the scene is the frame's as the kit
+// gives it.
+constexpr float fade_in_step = 1.0f / 6.0f, fade_out_step = 1.0f / 8.0f;
 // Without the world's units (sl_render_desc.world_meter 0), a light's reach in its glow's (or piece's) largest sides,
 // a fixed one's as pso-rewritten's Forest gate lamp beside its size (110 by 5.65).
 constexpr float light_reach_sides = 4.0f, fixture_reach_sides = 20.0f;
@@ -1016,6 +1028,114 @@ int flat_order(const FlatOccluder& a, const FlatOccluder& b) {
     return order != 0 ? order : static_cast<int>(a.axis) - static_cast<int>(b.axis);
 }
 
+// An added light as a frame left it, for the next frame's fades (fade_lights): its place in its view's world, its color
+// before its fade, its reach, coverage and size, its fade, its view and its kind.
+struct KeptLight {
+    float at[3];
+    float color[3];
+    float reach, coverage, size, fade;
+    uint32_t view;
+    LightKind kind;
+};
+
+// A light's place in its view's world, by the frame's transforms.
+Vec3 light_place(const Frame& f, const FrameLight& l) {
+    const Vec3 at{l.center[0], l.center[1], l.center[2]};
+    return l.xform != UINT32_MAX ? transform_point(Mat34(f.xforms[l.xform].world), at) : at;
+}
+
+// Whether a light of a view the frame has fades (fade_in_step): a draw's, but not an effect's, the console's or an
+// owner's alone, which come and go with what gives them, nor a kit's light of the scene; and one gone, left fading at
+// its last place (fade_lights), of no draw and below 1.
+bool fades(const Frame& f, const FrameLight& l) {
+    if (l.owner != 0 || l.kind == LightKind::console || l.view >= f.view_count)
+        return false;
+    return l.draw < f.draw_count ? f.classes[l.draw].cls != SL_DRAW_CLASS_EFFECT : l.fade < 1.0f;
+}
+
+// Each of the frame's lights' fade (FrameLight::fade, fade_in_step) by kept, the last frame's sorted along x, and those
+// of kept it has not, at their places, an eighth further gone. fresh: per view, 1 on its first frame, the first after a
+// cut or the first that wants lights, whose lights come at once and whose last lights are gone. matched: scratch.
+void fade_lights(Frame& f, const Vector<KeptLight>& kept, Vector<uint8_t>& matched, const Vector<uint8_t>& fresh,
+                 uint32_t& unshaped) {
+    if (!matched.resize(kept.size()))
+        return;
+    std::fill(matched.begin(), matched.end(), uint8_t{0});
+    const size_t given = f.given_lights.size();
+    for (size_t n = 0; n < given; ++n) {
+        FrameLight& l = f.given_lights[n];
+        if (!fades(f, l) || fresh[l.view])
+            continue;
+        const Vec3 at = light_place(f, l);
+        const float radius = 0.5f * l.reach;
+        if (!std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z) || !(radius >= 0.0f))
+            continue;
+        // The nearest of kept of its view and kind within half its reach, by x first.
+        const KeptLight* first = std::lower_bound(kept.begin(), kept.end(), at.x - radius,
+                                                  [](const KeptLight& k, float x) { return k.at[0] < x; });
+        size_t best = kept.size();
+        float best_d2 = radius * radius;
+        for (const KeptLight* k = first; k != kept.end() && k->at[0] <= at.x + radius; ++k) {
+            const size_t j = static_cast<size_t>(k - kept.begin());
+            if (matched[j] || k->view != l.view || k->kind != l.kind)
+                continue;
+            const float dx = k->at[0] - at.x, dy = k->at[1] - at.y, dz = k->at[2] - at.z;
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= best_d2) {
+                best = j;
+                best_d2 = d2;
+            }
+        }
+        if (best != kept.size()) {
+            matched[best] = 1;
+            l.fade = std::min(kept[best].fade + fade_in_step, 1.0f);
+        } else {
+            l.fade = fade_in_step;
+        }
+    }
+    for (size_t j = 0; j < kept.size(); ++j) {
+        const KeptLight& k = kept[j];
+        if (matched[j] || k.view >= f.view_count || fresh[k.view] || !(k.fade > fade_out_step))
+            continue;
+        FrameLight light{UINT32_MAX,
+                         UINT32_MAX,
+                         {k.at[0], k.at[1], k.at[2]},
+                         k.reach,
+                         {k.color[0], k.color[1], k.color[2]},
+                         k.coverage,
+                         k.kind,
+                         k.view};
+        light.size = k.size;
+        light.fade = k.fade - fade_out_step;
+        if (!f.given_lights.push_back(light))
+            ++unshaped;
+    }
+}
+
+// The frame's lights that fade, kept for the next frame's (fade_lights), sorted along x; and each light's color times
+// its fade.
+void keep_lights(Frame& f, Vector<KeptLight>& kept) {
+    kept.clear();
+    for (FrameLight& l : f.given_lights) {
+        if (fades(f, l)) {
+            const Vec3 at = light_place(f, l);
+            if (std::isfinite(at.x) && std::isfinite(at.y) && std::isfinite(at.z))
+                (void)kept.push_back(KeptLight{{at.x, at.y, at.z},
+                                               {l.color[0], l.color[1], l.color[2]},
+                                               l.reach,
+                                               l.coverage,
+                                               l.size,
+                                               l.fade,
+                                               l.view,
+                                               l.kind});
+        }
+        if (l.fade < 1.0f)
+            for (float& c : l.color)
+                c *= l.fade;
+    }
+    std::sort(kept.begin(), kept.end(), [](const KeptLight& a, const KeptLight& b) { return a.at[0] < b.at[0]; });
+}
+
 struct Classes::State {
     RuleSet rules;
     uint64_t frame = 0; // frames classed since classes were wanted, from 1
@@ -1026,6 +1146,7 @@ struct Classes::State {
     Vector<uint64_t> owners;            // the frame's owners of draws with joints or transforms, sorted
     Vector<CasterBox> caster_boxes;     // the frame's, while shadows are wanted
     Vector<FlatOccluder> flats;         // the frame's, while the scene of rays is kept
+    Vector<uint32_t> ground_shades;     // the frame's dark ground effects (owned_ground), while shadows are wanted
     Vector<uint64_t> keys;              // a sweep's
     Vector<uint32_t> unnamed;           // the frame's first textures without a name
     Vector<uint8_t> view_moved;         // per view
@@ -1036,6 +1157,10 @@ struct Classes::State {
     Vector<FoundPiece> glow_found;      // the same
     Vector<GlowPiece> frame_pieces;     // a draw's glow pieces, found this frame
     Vector<uint8_t> console_taken;      // per frame light: its positional light is given
+    Vector<KeptLight> kept_lights;      // the last frame's lights that fade (fade_lights), while lights are wanted
+    Vector<uint8_t> kept_matched;       // fade_lights' scratch
+    Vector<uint8_t> view_fresh;         // per view: its first frame, the first after a cut or the first wanting lights
+    uint64_t lights_frame = 0;          // the last frame that wanted lights
     uint32_t unshaped = 0;              // the frame's
     // Textures' first names, NUL-terminated, each kept once: by its hash, its offset in name_chars.
     Vector<char> name_chars;
@@ -1286,10 +1411,18 @@ void Classes::classify(Frame& f, Resources& r) {
     uint64_t blobs_hidden = 0;
     const bool reflections =
         (g_wanted.load(std::memory_order_relaxed) & (classes_want_reflections | classes_want_reflections_chosen)) != 0;
-    if (lights)
+    if (lights) {
         f.given_lights.clear();
-    else if (f.given_lights.capacity())
-        f.given_lights.reset();
+    } else {
+        if (f.given_lights.capacity())
+            f.given_lights.reset();
+        if (s.kept_lights.capacity())
+            s.kept_lights.reset();
+    }
+    // Lights wanted now and not on the last frame, turned on, come at once (view_fresh).
+    const bool lights_new = s.lights_frame + 1 != frame;
+    if (lights)
+        s.lights_frame = frame;
     f.light_owner_count = 0;
     if (reflections)
         f.reflectors.clear();
@@ -1301,10 +1434,11 @@ void Classes::classify(Frame& f, Resources& r) {
         f.shadow_casters.reset();
     s.caster_boxes.clear();
     s.flats.clear();
+    s.ground_shades.clear();
     uint32_t unshaped_lights = 0;
 
     // Each view's camera, and whether it moved since the last frame.
-    if (!s.view_moved.resize(f.view_count) || !s.view_cut.resize(f.view_count) ||
+    if (!s.view_moved.resize(f.view_count) || !s.view_cut.resize(f.view_count) || !s.view_fresh.resize(f.view_count) ||
         !s.view_camera.resize(size_t{f.view_count} * 3))
         return;
     for (uint32_t v = 0; v < f.view_count; ++v) {
@@ -1314,11 +1448,13 @@ void Classes::classify(Frame& f, Resources& r) {
         std::memcpy(&s.view_camera[size_t{v} * 3], camera, sizeof camera);
         s.view_cut[v] = f.cut[v];
         s.view_moved[v] = 0;
+        s.view_fresh[v] = 1;
         const uint64_t key = view.id ? hash_combine(1, view.id) : hash_combine(2, v);
         const auto entry = s.view_motions.try_emplace(key, ViewMotion{});
         if (!entry.value)
             continue;
         ViewMotion& m = *entry.value;
+        s.view_fresh[v] = entry.inserted || f.cut[v] || m.seen + 1 != frame || lights_new;
         s.view_moved[v] = !entry.inserted && m.seen + 1 == frame && differs(camera, m.camera, 3, moved_distance);
         std::memcpy(m.camera, camera, sizeof camera);
         m.seen = frame;
@@ -1394,7 +1530,7 @@ void Classes::classify(Frame& f, Resources& r) {
             key = hash_combine(key, (*place.value)++);
 
         // The transform's moves.
-        bool moved = false, ever = false, still = false;
+        bool moved = false, ever = false, still = false, held = false;
         bool tracked = false;
         if (xf) {
             const uint64_t motion_key = xf->id ? hash_combine(3, xf->id) : hash_combine(4, key);
@@ -1427,6 +1563,7 @@ void Classes::classify(Frame& f, Resources& r) {
                 moved = m.moved || (m.ever && m.since < moving_frames);
                 ever = m.ever;
                 still = m.still >= sky_ticks;
+                held = m.still != 0 || s.view_cut[v];
             }
         }
 
@@ -1505,6 +1642,8 @@ void Classes::classify(Frame& f, Resources& r) {
         }
         const bool flat = shape.ok && shape.flat < flat_ratio;
         const bool level = shape.ok && level_of(xf, shape.axis) > level_cosine;
+        // Laid on the ground as a shadow is: blended over it, flat and level, writing no depth.
+        const bool ground = blended && no_depth_write && flat && level;
         const uint32_t primitive = own ? raw(own->primitive) : mesh ? raw(mesh->primitive) : 0;
         const bool additive = material && (material->blend == SL_BLEND_ADD ||
                                            (material->blend == SL_BLEND_CUSTOM &&
@@ -1539,7 +1678,6 @@ void Classes::classify(Frame& f, Resources& r) {
         // 4. The hardware model and analysis across ticks.
         if (cls == SL_DRAW_CLASS_UNKNOWN) {
             const uint32_t vertices = own ? own->vertex_count : mesh ? mesh->vertex_count : 0;
-            const bool ground = blended && no_depth_write && flat && level;
             const uint8_t color_src = material ? material->blend_equation.color_src : 0;
             const uint8_t color_dst = material ? material->blend_equation.color_dst : 0;
             const bool reads_alpha =
@@ -1589,9 +1727,12 @@ void Classes::classify(Frame& f, Resources& r) {
                 if (material->combiner.lighting[c].lit || material->combiner.lighting[c + 2].lit)
                     flags |= SL_DRAW_LIT;
         const bool solid = cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER;
-        // A character casts, and of the world what the game lights. A prelit part of the world, whose material lights
-        // no channel, has its shade in its colors: it would cast on the world its maker shaded already.
-        if (solid && !blended && !no_depth_write && (cls == SL_DRAW_CLASS_CHARACTER || (flags & SL_DRAW_LIT)))
+        // A character casts, and of the world what the game lights or moves. A prelit part of the world, whose
+        // material lights no channel, has its shade in its colors: it would cast on the world its maker shaded already.
+        // One the game has moved through the world, a ship that flies or a door that slides, its maker could not shade
+        // into the world under it: not one it holds before the camera, nor at a cut, where what holds is not known.
+        if (solid && !blended && !no_depth_write &&
+            (cls == SL_DRAW_CLASS_CHARACTER || (flags & SL_DRAW_LIT) || (ever && !held)))
             flags |= SL_DRAW_CASTS_SHADOWS;
         // A prelit part of the world stops the added lights all the same: its maker shaded none of them.
         bool occludes = solid && !blended && !no_depth_write;
@@ -1616,15 +1757,30 @@ void Classes::classify(Frame& f, Resources& r) {
         };
         const float* const shape_ras = shape.colored ? shape.color : nullptr;
 
+        // A floor: level, and seen from above, its plane under the eye. A flat level surface over the eye, a ceiling
+        // or an overhang's underside, stands for what it reflects, as a wall does; one not flat, ground with hills,
+        // stays a floor wherever the eye is.
+        bool underfoot = level;
+        if (level && flat) {
+            float at[3] = {shape.center[0], shape.center[1], shape.center[2]};
+            at[shape.axis] = shape.level;
+            const float height = xf ? xf->world.m[1][0] * at[0] + xf->world.m[1][1] * at[1] +
+                                          xf->world.m[1][2] * at[2] + xf->world.m[1][3]
+                                    : at[1];
+            underfoot = s.view_camera[size_t{v} * 3 + 1] >= height;
+        }
+
         // What reflects (17k.2, reflections.hpp), each at the gloss its own data gives, the share of Fresnel's it
         // takes: flat, level water, sharp at all of it; and an opaque part of the world, at any angle, a floor, a
-        // wall, a pillar or a machine's panel alike, by its maker's gloss where its maker gave it one, the share of
-        // what it shows that its environment maps and specular channels give (maker_gloss), else by how smooth its
-        // paint is (paint_gloss), polish rather than a mirror: a maker's gloss at the glossiest step, a paint at its
-        // own roughness (roughness_step), never as glossy as a shine its maker gave. Not one that reads a copy of the
-        // frame, which shows the game's own reflection or refraction there. Like water, only a mesh with a shape,
-        // which every retained mesh has from its kept data (Mesh::data), whenever it was made.
-        float maker = 0.0f, gloss = 0.0f;
+        // wall, a ceiling, a pillar or a machine's panel alike, by its maker's gloss where its maker gave it one, the
+        // share of what it shows that its environment maps and specular channels give (maker_gloss), else by its
+        // paint, polish rather than a mirror: a maker's gloss at the glossiest step, a paint at its own roughness
+        // (roughness_step), never as glossy as a shine its maker gave. A floor by how smooth its paint is
+        // (paint_gloss); one that stands, every surface pso-rewritten has not reviewed, at its paint's roughness
+        // (paint_roughness), 0.6 where it cannot be measured. Not one that reads a copy of the frame, which shows the
+        // game's own reflection or refraction there. Like water, only a mesh with a shape, which every retained mesh
+        // has from its kept data (Mesh::data), whenever it was made.
+        float maker = 0.0f, gloss = 0.0f, stood = 0.0f;
         uint8_t rough = 0;
         if (copied == 0 && cls == SL_DRAW_CLASS_WATER && flat && level) {
             gloss = 1.0f;
@@ -1636,11 +1792,14 @@ void Classes::classify(Frame& f, Resources& r) {
                 rough = 1;
             } else if (const Texture* paint =
                            d.textures && d.texture_count ? r.texture(d.textures[0].texture.id, f.serial) : nullptr) {
-                gloss = paint_gloss(paint->paint_detail);
-                rough = gloss > 0.0f ? roughness_step(paint->paint_detail) : uint8_t{0};
+                if (underfoot)
+                    gloss = paint_gloss(paint->paint_detail);
+                else
+                    stood = paint_roughness(paint->paint_detail);
+                rough = gloss > 0.0f || stood > 0.0f ? roughness_step(paint->paint_detail) : uint8_t{0};
             }
         }
-        if (gloss > 0.0f || maker > 0.0f)
+        if (gloss > 0.0f || maker > 0.0f || stood > 0.0f)
             flags |= SL_DRAW_REFLECTIVE;
         if (tracked ? !ever : !xf && !own)
             flags |= SL_DRAW_STATIC;
@@ -1682,24 +1841,33 @@ void Classes::classify(Frame& f, Resources& r) {
         out.cls = static_cast<uint8_t>(cls);
         out.reason = static_cast<uint8_t>(reason);
         out.rough = (flags & SL_DRAW_REFLECTIVE) ? rough : uint8_t{0};
-        // A plane to mirror, for a reflective draw that is flat and level, or flat and sharp, a mirror a rule file
-        // marks at any angle. Any other reflective draw, a glossy wall, a pillar or a draw with no shape that a rule
-        // file marks, reads the screen.
-        out.plane = (flags & SL_DRAW_REFLECTIVE) && flat && (level || out.rough == 0) ? 1 : 0;
+        // A plane to mirror, for a reflective draw that is a flat floor, or flat and sharp, a mirror a rule file marks
+        // at any angle. Any other reflective draw, a glossy wall, a ceiling, a pillar or a draw with no shape that a
+        // rule file marks, reads the screen.
+        out.plane = (flags & SL_DRAW_REFLECTIVE) && flat && (underfoot || out.rough == 0) ? 1 : 0;
         // A polished one with no plane a step rougher than a floor of its paint, to the roughest: a wall shows the
         // march as a trace, blurred and weaker, where a floor shows its mirror.
         if (!out.plane && out.rough != 0 && out.rough + 1 < reflect_rough_steps)
             ++out.rough;
         // Its Fresnel reflectance, water's or a dielectric's, and its strength: a draw a rule file marks reflective
-        // takes all of the share, as water does; a glossy one its paint's gloss, or the share that makes its maker's
-        // gloss what it reflects at a grazing angle, its most (grazing_share), at most all of it. One whose most is
-        // under what shows (visible_share) reflects nothing: it would cost the reflections' draws and show none.
+        // takes all of the share, as water does; a glossy floor its paint's gloss; one that stands the share that
+        // makes what it reflects at a grazing angle, its most (grazing_share), its paint's at its own roughness
+        // (grazing_at), and one its maker made glossy the share that makes it its maker's gloss, each at most all of
+        // it. A polished floor gives its polish, 1 less its roughness, of that, polish over paint rather than glass
+        // under the eye; one that stands, a wall, a ceiling, a pillar or a machine, all of it, as pso-rewritten's walls
+        // take theirs. One whose most is under what shows (visible_share) reflects nothing: it would cost the
+        // reflections' draws and show none; a standing one whose paint is rougher than about 0.79.
         if (flags & SL_DRAW_REFLECTIVE) {
             const bool marked = rule_index != UINT32_MAX && (s.rules.rules[rule_index].add & SL_DRAW_REFLECTIVE);
             out.f0 = cls == SL_DRAW_CLASS_WATER ? reflect_f0 : polished_f0;
-            const float most = grazing_share(out.f0, out.rough);
-            out.strength = marked ? 1.0f : gloss > 0.0f ? gloss : std::min(1.0f, maker / most);
-            if (!marked && out.strength * most < visible_share) {
+            const float polish = underfoot && out.rough != 0 ? 1.0f - reflect_roughness[out.rough] : 1.0f;
+            const float most = grazing_share(out.f0, out.rough) * polish;
+            const float share = marked ? 1.0f
+                                : gloss > 0.0f
+                                    ? gloss
+                                    : std::min(1.0f, (stood > 0.0f ? grazing_at(out.f0, stood) : maker) / most);
+            out.strength = share * polish;
+            if (!marked && share * most < visible_share) {
                 flags &= ~uint32_t{SL_DRAW_REFLECTIVE};
                 out.rough = out.plane = 0;
                 out.strength = out.f0 = 0.0f;
@@ -1723,6 +1891,47 @@ void Classes::classify(Frame& f, Resources& r) {
             const uint32_t bound = d.textures ? std::min<uint32_t>(d.texture_count, SL_DRAW_MAX_TEXTURES) : 0;
             return material ? shown_light(*material, d, white, bound, ras) : 0u;
         };
+        // The added lights' highlight on it (DrawClass::shine), while lights are wanted, an opaque draw's of the world
+        // or a character that writes depth, from its own data as pso-rewritten's from its table: as rough as its paint
+        // is busy (paint_roughness), its first texture that no environment map reads, and as much a metal as its
+        // maker's gloss says (maker_gloss), the share of what it shows that its environment maps and specular
+        // channels give. A metal's is as sharp as the reflections' glossiest step at all of it, and its Fresnel
+        // reflectance the color it shows in linear light where that is known, f0 = lerp(0.04, albedo, metalness).
+        if (lights && material && !blended && !no_depth_write &&
+            (cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER)) {
+            const uint32_t env = env_textures(*material);
+            const uint32_t bound = d.textures ? std::min<uint32_t>(d.texture_count, SL_DRAW_MAX_TEXTURES) : 0;
+            float roughness = paint_roughness(detail_unmeasured);
+            for (uint32_t t = 0; t < bound; ++t) {
+                if (env >> t & 1u)
+                    continue;
+                if (const Texture* paint = r.texture(d.textures[t].texture.id, f.serial))
+                    roughness = paint_roughness(paint->paint_detail);
+                break;
+            }
+            // The reflections weighed a shaped draw of the world's above.
+            const bool weighed = copied == 0 && cls == SL_DRAW_CLASS_WORLD && shape.ok;
+            float metal = maker;
+            if (!weighed && (env || specular_channels(*material))) {
+                TextureMean means[SL_DRAW_MAX_TEXTURES];
+                metal = maker_gloss(*material, d, means, means_of(false, means), shape_ras);
+            }
+            float f0[3] = {polished_f0, polished_f0, polished_f0};
+            if (metal > 0.0f) {
+                roughness += (reflect_roughness[1] - roughness) * metal;
+                const uint32_t color = shown(false, shape_ras);
+                for (int k = 0; color && k < 3; ++k) {
+                    const float albedo = std::pow(static_cast<float>(color >> (16 - 8 * k) & 255u) / 255.0f, 2.2f);
+                    f0[k] += (albedo - polished_f0) * metal;
+                }
+            }
+            const auto byte = [](float x) {
+                return static_cast<uint8_t>(std::lround(std::clamp(x, 1.0f / 255.0f, 1.0f) * 255.0f));
+            };
+            out.shine[0] = byte(roughness);
+            for (int k = 0; k < 3; ++k)
+                out.shine[1 + k] = byte(f0[k]);
+        }
         // Its plane, while reflections are wanted: a reflective draw's that has one (DrawClass::plane) in a view of the
         // world, at its level along its thin axis, a piece at a time: a pooled triangle mesh's range's flat pieces,
         // found once (find_reflect_pieces), else its whole box.
@@ -1785,6 +1994,13 @@ void Classes::classify(Frame& f, Resources& r) {
             ++blobs_hidden;
             continue;
         }
+        // While it does, an effect or a part of the world laid on the ground, in a blend that does not add and a dark
+        // color, is a blob shadow where its owner draws a character (owned_ground, below): a kit that draws a game's
+        // effects knows the draw is one, not that its game meant it for the shadow its character casts.
+        if (shadows && ground && !additive && (cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_WORLD) &&
+            rule_index == UINT32_MAX && !(flags & SL_DRAW_GIVES_LIGHT) &&
+            !(shown_luminance(shown(false, shape_ras)) > 0.5f))
+            (void)s.ground_shades.push_back(i);
 
         // Its light, at its box's center, its color the rule's or the one it shows.
         if (!lights || !(flags & SL_DRAW_GIVES_LIGHT) || cls == SL_DRAW_CLASS_HUD)
@@ -1839,6 +2055,20 @@ void Classes::classify(Frame& f, Resources& r) {
                 ++unshaped_lights;
                 continue;
             }
+            // An effect's by how colored its glow shows (pale_chroma).
+            float colored = 1.0f;
+            if (cls == SL_DRAW_CLASS_EFFECT && !rule_color) {
+                const uint32_t red = piece_color >> 16 & 255u, green = piece_color >> 8 & 255u,
+                               blue = piece_color & 255u;
+                const uint32_t most = std::max({red, green, blue});
+                const float chroma =
+                    most > 0 ? 1.0f - static_cast<float>(std::min({red, green, blue})) / static_cast<float>(most)
+                             : 0.0f;
+                const float t = std::clamp((chroma - pale_chroma) / (colored_chroma - pale_chroma), 0.0f, 1.0f);
+                colored = t * t * (3.0f - 2.0f * t);
+                if (!(colored > 0.0f))
+                    continue;
+            }
             // Its light, linear, at its intensity; a moving one's tint taken as it is.
             const uint32_t tinted = fixed || rule_color ? 0u : tint(own_color ? pieces[p].color : shape_ras);
             float light_color[3];
@@ -1850,7 +2080,7 @@ void Classes::classify(Frame& f, Resources& r) {
                     const float tint01 = static_cast<float>(tinted >> (16 - 8 * k) & 255u) / 255.0f;
                     linear = tint01 > 0.0f ? std::min(linear * tint01 / std::pow(tint01, 2.2f), 1.0f) : 0.0f;
                 }
-                light_color[k] = intensity * linear;
+                light_color[k] = intensity * colored * linear;
                 peak = std::max(peak, light_color[k]);
             }
             if (fixed && !rule_reach) {
@@ -1934,6 +2164,34 @@ void Classes::classify(Frame& f, Resources& r) {
                              0.5f * (box.low[2] + box.high[2])},
                             0.5f * std::sqrt(side2),
                             box.owner});
+        }
+    }
+    // The dark ground effects whose owner draws a character are its blob shadows, hidden: the innermost owner each was
+    // recorded in, the first run that holds it of those ending past it (OwnerSpan, kept in the order they end, an
+    // inner one before the one around it), and a character's draw in any run of that owner's, as a game that draws an
+    // object's model later than its shadow, apart, keeps it.
+    if (!s.ground_shades.empty() && f.owner_span_count != 0) {
+        const OwnerSpan* const spans = f.owner_spans.data();
+        const OwnerSpan* const spans_end = spans + f.owner_span_count;
+        for (const uint32_t i : s.ground_shades) {
+            const OwnerSpan* at = std::upper_bound(
+                spans, spans_end, i, [](uint32_t draw, const OwnerSpan& span) { return draw < span.end; });
+            while (at != spans_end && at->first > i)
+                ++at;
+            if (at == spans_end || at->owner == 0)
+                continue;
+            bool character = false;
+            for (const OwnerSpan* span = spans; span != spans_end && !character; ++span)
+                for (uint32_t j = span->first; span->owner == at->owner && j < span->end && !character; ++j)
+                    character = f.classes[j].cls == SL_DRAW_CLASS_CHARACTER;
+            if (!character)
+                continue;
+            DrawClass& out = f.classes[i];
+            out.cls = SL_DRAW_CLASS_BLOB_SHADOW;
+            out.reason = static_cast<uint8_t>(ClassReason::owned_ground);
+            out.flags &= ~uint32_t{SL_DRAW_RECEIVES_SHADOWS};
+            f.draw_ok[i] = 0;
+            ++blobs_hidden;
         }
     }
     if (blobs_hidden)
@@ -2023,14 +2281,16 @@ void Classes::classify(Frame& f, Resources& r) {
             const float s2 = bright / (1.0f + d2 / (l.reach * l.reach));
             return std::isnan(s2) ? 0.0f : s2;
         };
+        fade_lights(f, s.kept_lights, s.kept_matched, s.view_fresh, unshaped_lights);
         for (FrameLight& l : f.given_lights)
-            l.score = score(l);
+            l.score = score(l) * l.fade;
         std::sort(f.given_lights.begin(), f.given_lights.end(), [&](const FrameLight& a, const FrameLight& b) {
             return a.score != b.score ? a.score > b.score : a.draw < b.draw;
         });
         const size_t count = f.given_lights.size();
         if (count > max_given_lights)
             (void)f.given_lights.resize(max_given_lights); // shrinks, which cannot fail
+        keep_lights(f, s.kept_lights);
         // Each draw's tag: the innermost tagged owner's it was recorded in. An inner owner's run of draws is kept
         // before the one around it (OwnerSpan), so the runs taken from the last are outer ones first.
         if (f.light_owner_count != 0 && f.draw_light_owners.resize(f.draw_count)) {

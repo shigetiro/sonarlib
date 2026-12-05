@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string_view>
@@ -159,19 +160,20 @@ constexpr FeatureSetting feature_settings[] = {
      "This GPU backend cannot time its frames beside its submits"},
 };
 
-// sonar.video.shadows's rays, traced only where the sink can make the scene of rays: without it, the choice says why
-// and what is drawn instead, the medium maps (GpuSink::use_shadows).
-void mark_rays_choice(uint32_t features, RaysMissing missing) {
-    const sl_setting setting = sl_settings_find("sonar.video.shadows");
+// sonar.video.shadows's and sonar.video.reflections's rays, traced only where the sink can make the scene of rays:
+// without it, the choice says why and what is drawn instead, the medium maps (GpuSink::use_shadows) or the screen's
+// reflections.
+void mark_rays_choice(const char* key, const char* instead, uint32_t features, RaysMissing missing) {
+    const sl_setting setting = sl_settings_find(key);
     sl_setting_info info{};
     if (!setting.id || sl_settings_get_info(setting, &info) != SL_OK || info.type != SL_SETTING_CHOICE)
         return;
+    char note[128];
+    std::snprintf(note, sizeof note, "%s has no ray queries: %s instead",
+                  missing == RaysMissing::unbuilt ? "This build" : "This GPU", instead);
     for (uint32_t i = 0; i < info.choice_count; ++i)
         if (const char* name = sl_settings_get_choice_name(setting, i); name && std::strcmp(name, "rays") == 0)
-            (void)sl_settings_set_choice_available(
-                setting, i, (features & SL_RENDER_FEATURE_RAYS) != 0,
-                missing == RaysMissing::unbuilt ? "This build has no ray queries: medium shadow maps are drawn instead"
-                                                : "This GPU has no ray queries: medium shadow maps are drawn instead");
+            (void)sl_settings_set_choice_available(setting, i, (features & SL_RENDER_FEATURE_RAYS) != 0, note);
 }
 
 } // namespace
@@ -186,7 +188,8 @@ void render_mark_video_settings() {
     for (const FeatureSetting& f : feature_settings)
         if (const sl_setting setting = sl_settings_find(f.key); setting.id)
             (void)sl_settings_set_available(setting, (features & f.feature) != 0, f.note);
-    mark_rays_choice(features, missing);
+    mark_rays_choice("sonar.video.shadows", "medium shadow maps are drawn", features, missing);
+    mark_rays_choice("sonar.video.reflections", "the screen is reflected", features, missing);
 }
 
 void render_shutdown() {

@@ -104,6 +104,10 @@ struct ShaderVariant {
     uint8_t lighting;
     // Location 12 read from the mesh's made normals rather than its own.
     bool made_normals;
+    // With made normals, an opaque draw's, a cutout's too, whose made normals take its paint's relief where the added
+    // lights reach it prelit (material_lowering.cpp, reliefs()), as pso-rewritten's opaque and cutout surfaces do
+    // (SceneShading.hlsli, paintRelief): a blended layer's, a glow's, a screen's or a decal's, keeps them smooth.
+    bool relief;
     // A shadow caster's programs: its position the light's clip in a cascade, the four rows of vertex uniform slot 0
     // times the draw's own clip; and no fragment output, the alpha test's discards alone. A mesh's whose material does
     // not write its depth.
@@ -207,10 +211,10 @@ struct LoweredShaders {
 // order as 8 hex digits each, a space, then the variant's fields in hex, space-separated: vertex_inputs, inputs,
 // combiner, motion, depth_color, particles, skinned (2 where weighted, 3 with terms), blended (2 with blended_color, 3
 // with blended_uv too), points, gradients and floats, then cover where it is not cover_none, or where lighting,
-// made_normals, caster, shadows, smooth_text, edges or coverage is not 0, and then lighting and made_normals where one
-// of those is not 0, and then caster and shadows where caster, shadows, smooth_text, edges or coverage is not 0, and
-// then smooth_text where it is 1 or edges or coverage is not 0, and then edges where it is 1 or coverage is not 0, and
-// then coverage where it is not 0.
+// made_normals, caster, shadows, smooth_text, edges or coverage is not 0, and then lighting and made_normals (2 with
+// relief) where one of those is not 0, and then caster and shadows where caster, shadows, smooth_text, edges or
+// coverage is not 0, and then smooth_text where it is 1 or edges or coverage is not 0, and then edges where it is 1 or
+// coverage is not 0, and then coverage where it is not 0.
 constexpr size_t record_words = sizeof(Specialization) / 4;
 constexpr size_t native_text_size = 8 * record_words + 64; // with the terminator
 void format_native(const Specialization& special, const ShaderVariant& variant, char (&out)[native_text_size]);

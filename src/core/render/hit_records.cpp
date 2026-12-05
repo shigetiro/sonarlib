@@ -127,7 +127,7 @@ HitRecipe hit_recipe(const Material& material) {
             r.flags |= hit_rasterized | hit_vertex_material | channel;
         } else if (n < c.channel_count) {
             const sl_combiner_lighting& l = c.lighting[n];
-            r.flags |= hit_rasterized | channel | (l.lit ? hit_lit : 0u) |
+            r.flags |= hit_rasterized | hit_channel | channel | (l.lit ? hit_lit : 0u) |
                        (l.material_source == SL_CHANNEL_FROM_VERTEX ? hit_vertex_material : 0u) |
                        (l.lit && l.ambient_source == SL_CHANNEL_FROM_VERTEX ? hit_vertex_ambient : 0u);
         }
@@ -192,7 +192,7 @@ uint32_t hit_constant(const HitRecipe& recipe, const sl_combiner_params* params,
 }
 
 HitRecord hit_record(const HitRecipe& recipe, const HitPlace& place, const sl_combiner_params* params,
-                     const sl_vec4& color, const float (&matrix)[2][3], uint32_t layer) {
+                     const sl_vec4& color, const float (&matrix)[2][3], uint32_t layer, uint32_t sampling) {
     HitRecord r{};
     r.attributes = place.attributes;
     r.indices = place.indices;
@@ -206,7 +206,7 @@ HitRecord hit_record(const HitRecipe& recipe, const HitPlace& place, const sl_co
     r.material = params ? rgba(params->material[n]) : pack(0, 0, 0, 0);
     r.ambient = params ? rgba(params->ambient[n]) : pack(0, 0, 0, 0);
     r.flags = recipe.flags & hit_record_flags;
-    r.unused = 0;
+    r.sampling = r.layer == hit_none ? 0u : sampling;
     return r;
 }
 

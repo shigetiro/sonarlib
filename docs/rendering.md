@@ -464,15 +464,31 @@ Per-pixel lighting, made normals, added lights and shadows need native shaders. 
 the brightest far light above the camera's level, in place of the game's blob shadows.
 
 What gives light is what the game says gives light: a draw whose material adds its color and lights no channel, such
-as a lamp's halo; a point light a kit records with `sl_frame_scene_light` from the game's data, such as a map's lamp
-(`SL_SCENE_LIGHT_FIXED`) or a charge that lights only its owner (`SL_SCENE_LIGHT_OWNER_ONLY`); and the console's
-positional lights a draw binds. Set `sl_render_desc.world_meter` to the game's units per meter: the default reaches
-are in meters, and a scene light with a radius of 0 needs it.
+as a lamp's halo (an effect's only as far as its glow is colored, so a fire or a spell lights its surroundings and a
+splash, mist or rain does not); a point light a kit records with `sl_frame_scene_light` from the game's data, such as
+a map's lamp (`SL_SCENE_LIGHT_FIXED`) or a charge that lights only its owner (`SL_SCENE_LIGHT_OWNER_ONLY`); and the
+console's positional lights a draw binds. Set `sl_render_desc.world_meter` to the game's units per meter: the
+default reaches are in meters, and a scene light with a radius of 0 needs it.
 
-A character always casts a shadow, and so does a part of the world the game lights. A prelit part of the world, which
-its maker already shaded, doesn't cast map shadows unless a rule file adds `+casts_shadows`; `-receives_shadows` keeps
-any draw as the game shaded it. A game that renders its own shadow from a shadow map marks that view
-`SL_VIEW_SHADOW_MAP`, and while shadows are on its draws are hidden so the scene has one set of shadows.
+A draw's added light fades in over six frames when it appears and out over eight when it goes, so a lamp the game
+stops recording far away doesn't pop. Turning added lights on shows them all at once, as a game started with them on
+does. An effect's light comes and goes with its effect, so a shot leaves no trail, and
+a scene light is the frame's as the game gives it. A light's highlight is as sharp as
+the surface's texture is smooth, and a surface the game gives an environment map or a specular channel shines as a
+metal does, in its own color. With made normals the world's opaque surfaces, cutouts too, take the relief of their
+textures, three texels deep from darkest to brightest; characters, which the game lights by their own normals, keep
+them smooth, and so do blended layers such as glows and screens. The light baked into the world takes that relief
+too: its bumps catch the sky from above and, with shadows on, the key light from its side, and over a texture they
+average to the baked light as it was.
+
+A character always casts a shadow, and so does a part of the world the game lights or moves. A prelit part of the
+world, which its maker already shaded, doesn't cast map shadows unless a rule file adds `+casts_shadows`, or once the
+game moves it through the world, as a ship that flies or a door that slides, whose shade its maker could not put in the
+world under it; `-receives_shadows` keeps any draw as the game shaded it. A game that renders its own shadow from a
+shadow map marks that view `SL_VIEW_SHADOW_MAP`, and while shadows are on its draws are hidden so the scene has one set
+of shadows. So is the round blob a game lays under a monster: a dark effect on the ground (blended, flat and level,
+writing no depth) recorded under an owner (`sl_owner_begin_keyed`) that also draws a character. A dark mark on the
+ground under an owner of its own, with no character, is kept.
 
 At `rays` each pixel traces toward the key light and toward each added light that reaches it, so a lamp's light stays
 on its side of a wall. Ray queries are sonarlib's own patch on SDL_GPU, built with `SONAR_SDL3_RAYS`. Without
@@ -481,13 +497,25 @@ on its side of a wall. Ray queries are sonarlib's own patch on SDL_GPU, built wi
 ### Reflections
 
 Reflections need native shaders. What reflects is found from the frames: water that is flat and level, a glossy
-surface of the world (an opaque world draw that writes depth, by its environment map or how smooth its texture is),
-and a draw a rule file marks `+reflective`. Characters, effects, blended draws and draws that read a copy of the frame,
-where the game draws its own reflection, do not reflect. Each surface takes Fresnel's share for its angle and
-roughness, times `sl_effects_tuning.reflection_strength`.
+surface of the world (an opaque world draw that writes depth: a floor by its environment map or how smooth its
+texture is; a wall, a ceiling, a pillar or a machine by its environment map or at its texture's own roughness, 0.6
+where that cannot be measured, as pso-rewritten reflects a surface it has not reviewed, unless rougher than about
+0.79, where it would show nothing), and a draw a rule file marks `+reflective`. Characters, effects, blended draws
+and draws that read a copy of the frame, where the game draws its own reflection, do not reflect. Each surface takes
+Fresnel's share for its angle and roughness, times `sl_effects_tuning.reflection_strength`.
 
-`screen` reflects only what the screen showed. `planar` also mirrors the world about the largest reflective plane in
-view, drawing it again at half size.
+`screen` reflects what the screen showed and, where the screen did not show the ray's way, what it showed before
+from about the camera: a small cube of six 128-texel faces of the colors seen each way and how far, made again when
+the view or the choice changes and every 8 presents while the view holds, and carried along by those distances as the
+camera walks. `planar` also mirrors the world about the largest reflective floor in view, drawing it again at half
+size. A floor gives 1 less its roughness of its share, polish rather than glass; a wall, a ceiling over the camera, a
+pillar or a machine gives all of it, so they show their reflections as a floor does.
+
+`rays` casts a ray in place of the screen's march, from each reflective pixel at half size through the scene of
+rays, so a floor, a wall or a pillar shows what is off the screen or hidden. A hit is shaded by its draw's own
+material: its texture from a small copy made once a texture, its colors, and its lit channels by the key light and,
+with added lights on, the frame's brightest added lights. A ray that meets nothing reads the cube, then the screen.
+It needs ray queries and is `screen` without them.
 
 ### Draw classes and rule files
 
@@ -547,7 +575,7 @@ Replacements load off the game thread, so a texture shows the game's own texels 
 All three backends run through SDL_GPU, and only Vulkan is tested, on 64-bit Linux. The native shaders are SPIR-V the
 library writes itself, with no writer for DXIL or MSL yet, so on Direct3D 12 and Metal a slower general shader draws
 every material for now. Per-pixel lighting, added lights, shadows and reflections need native shaders, and ray-traced
-shadows need Vulkan. Windows, macOS and 32-bit hosts are build targets but untested.
+shadows and reflections need Vulkan. Windows, macOS and 32-bit hosts are build targets but untested.
 
 The development API (`sonar/dev/render.h`) adds render controls, captures and goldens for tests. It is outside the
 version promise; [Testing a port](testing.md) describes it.

@@ -17,6 +17,7 @@
 
 namespace sonar::render {
 
+struct PlacedLight; // lights.hpp
 struct TextureMean; // lights.hpp
 
 // A piece of a reflective draw's plane in the world at a present (sl_frame::reflectors).
@@ -118,8 +119,9 @@ constexpr uint8_t polished_detail = 39;
 // never as glossy as a maker's shine (step 1) or pso-rewritten's polished class (0.08 to 0.3), whose floors read as
 // glass. Its step (reflect_roughness): the nearest of 0.45 and 0.6 to paint_roughness, 2 or 3.
 uint8_t roughness_step(uint8_t detail);
-// A paint's gloss, the share of Fresnel's at its step a surface of it takes: all of it at the glossiest paint's
-// roughness, 0.45, falling as its roughness rises to none at 0.75, polished_detail's; none unmeasured.
+// A paint's gloss, the share of Fresnel's at its step a floor of it takes: all of it at the glossiest paint's
+// roughness, 0.45, falling as its roughness rises to none at 0.75, polished_detail's; none unmeasured. A surface that
+// stands reflects at its paint's roughness itself (classes.cpp, grazing_at).
 float paint_gloss(uint8_t detail);
 
 // The textures a material's stages read at coordinates made from the normals, its environment maps: bit t for the
@@ -135,8 +137,10 @@ float maker_gloss(const Material& material, const sl_draw_desc& d, const Texture
                   const float* ras);
 // A sharp or polished surface's share of what it reflects at a grazing angle, its most, at f0 and roughness step
 // `rough` (reflect_roughness), as material_lowering.cpp's reflected() takes it before a draw's strength: Karis's
-// analytic environment BRDF at a cosine of 0, times 1 less the roughness where it is not 0.
+// analytic environment BRDF at a cosine of 0.
 float grazing_share(float f0, uint8_t rough);
+// The same at any roughness from 0 to 1.
+float grazing_at(float f0, float roughness);
 // A share of the reflection under this, at its most, is not drawn: under 8 of 255 steps against the most contrast.
 constexpr float visible_share = 1.0f / 32.0f;
 
@@ -158,6 +162,11 @@ struct ScreenHistory {
     // Its textures' places for its clip's x / w and y / w, and the part drawn (MarchUniforms::screen and ::limit).
     float screen[4] = {};
     float limit[4] = {};
+    // Of a perspective view, which the surroundings are kept around (SurroundUniforms): true, its camera's place in the
+    // world and its far distance in the world's units (shadows.hpp, key_reach).
+    bool around = false;
+    double eye[3] = {};
+    double far = 0.0;
 };
 
 // The clip from the world of a view: its projection times its eye from the world.
@@ -186,12 +195,117 @@ struct MarchUniforms {
     // The march's steps, its length over the surface's eye distance, the thickness a surface is taken to have behind
     // its w over that w, then 0.
     float trace[4];
+    // The kept surroundings (around_rows), where the march leaves a share: the rows of a point's place in the world
+    // less their center, from the surfaces' eye space, each times (x, y, z, 1); then how far a ray is followed through
+    // them, its steps, 1 where they are kept and 0 where they are not (the rest then unread), and a face's texels.
+    float around[3][4];
+    float surround[4];
 };
-static_assert(sizeof(MarchUniforms) == 6 * 16);
+static_assert(sizeof(MarchUniforms) == 10 * 16);
 
 // The march's block for surfaces drawn in the eye space of view (its eye from the world), through the scene history
-// kept. False, the block zeroed, where it was not kept, or the view or the rows cannot be inverted or made.
+// kept. False, the block zeroed, where it was not kept, or the view or the rows cannot be inverted or made. Its
+// surroundings' rows zeroed: none kept.
 bool march_uniforms(const ScreenHistory& history, const sl_mat34& view, MarchUniforms& out);
+
+// The kept surroundings (17k.5), what the screen does not hold: the scenes the presents kept (ScreenHistory) gathered
+// around the camera into the six faces of a cube, side surround_side texels each, as pso-rewritten's probe holds the
+// scene around it: each texel the color met in its direction from the center and that point's distance, 0 where none
+// has been seen (effect_chain.hpp, EffectChain::surround; surround.hlsli). Each update centers them on the kept camera
+// and takes what the kept scene shows, and the rest from the surroundings before it, each of its points found again
+// from the new center by its distance. A reflected ray the march does not land is followed through their distances
+// (pso-rewritten's probeReflection, a parallax without authored volumes).
+constexpr uint32_t surround_side = 128;
+// Steps a ray is followed through the surroundings, fewer on a rougher surface as the march's.
+constexpr float surround_steps = 16.0f;
+// How often they are updated while the kept camera holds still, in presents: once it moves or turns, at each.
+constexpr uint32_t surround_still_presents = 8;
+// A move of the center past this share of the far distance in one update starts them again: another place.
+constexpr double surround_jump = 0.1;
+// The farthest distance they hold, and a ray is followed through them: under half floats' largest.
+constexpr double surround_most_distance = 65000.0;
+
+// The surroundings kept: whether there are any, their center in the world, the kept clip they were last updated from
+// and the presents since then that kept it.
+struct Surroundings {
+    bool kept = false;
+    double center[3] = {};
+    double clip[4][4] = {};
+    uint32_t still = 0;
+};
+
+// Whether the surroundings are updated from the scene kept at the last present, a perspective view's: when none are
+// kept, its clip is not the one they were last updated from, or it held still for surround_still_presents presents;
+// counting one more present held still where it is not.
+bool surround_due(const ScreenHistory& history, Surroundings& surroundings);
+
+// The update's block (effect_chain.cpp, effects_surround.frag): what a pass over the faces' texels reads to take each
+// one's direction from the kept scene, or from the surroundings before it.
+struct SurroundUniforms {
+    // The rows of x, y and w of the kept clip for a point in the world less the new center: times a direction, its
+    // xyz; the w, the center's own.
+    float kept[3][4];
+    float screen[4]; // MarchUniforms::screen
+    float limit[4];  // MarchUniforms::limit
+    // The new center less the old, then 1 where the surroundings before it are read, else 0.
+    float moved[4];
+    // A face's texels, their inverse, the farthest distance kept (the far distance), then 0.
+    float side[4];
+};
+static_assert(sizeof(SurroundUniforms) == 7 * 16);
+
+// The update's block from the scene kept at the last present, its surroundings before it `before`; the new ones, about
+// the kept camera and updated from its clip, put in `after`. False, the block zeroed and after not kept, where the
+// scene was not kept or was not a perspective view's, or its clip is not finite. The ones before are read where kept,
+// about a center that moved under surround_jump of the far distance and by an amount that is finite.
+bool surround_uniforms(const ScreenHistory& history, const Surroundings& before, SurroundUniforms& out,
+                       Surroundings& after);
+
+// Puts into out's around and surround rows those of the surroundings for surfaces drawn in the eye space of view, a ray
+// followed through them as far as far: false, those rows zeroed, where they are not kept, or the view cannot be
+// inverted, or far is not above 0.
+bool around_rows(const Surroundings& surroundings, const sl_mat34& view, double far, MarchUniforms& out);
+
+// The most of the frame's added lights a reflected ray's hit takes (place_hit_lights).
+constexpr uint32_t ray_hit_lights = 8;
+
+// The rays' block (effect_chain.cpp, effects_reflect_rays.frag, M6 step 17m.1): the march's, for the misses, then
+// what a pass of the same texels reads to trace each one's reflected ray through the scene of rays and shade its hit.
+struct RayReflectUniforms {
+    MarchUniforms march;
+    // The rows of the world from the surfaces' eye space, each times (x, y, z, 1).
+    float world[3][4];
+    // The key light (shadows.hpp): its world position, w 1; the direction toward it, w 2; or none, w 0. Then its
+    // color, 0 to 1.
+    float key[4];
+    float key_color[4];
+    // A half-size texel's angle in radians, the rays' reach (ray_reach times the view's far), the copies' side and
+    // their levels (hit_textures.hpp).
+    float cone[4];
+    // The frame's added lights a hit takes (place_hit_lights): how many in the first, then 0; and each one's place in
+    // the world and its reach there, then its color in linear light and its kind (PlacedLight::kind).
+    float light_count[4];
+    float lights[ray_hit_lights][2][4];
+};
+static_assert(sizeof(RayReflectUniforms) == (17 + 2 * ray_hit_lights) * 16);
+
+// How far a reflected ray reaches, times the view's far plane.
+constexpr double ray_reach = 100.0;
+
+// The rays' block for surfaces drawn in the eye space of view, by projection as the view's draws have it, at
+// half-size height texels high, whose far plane is far; the key light none. False, the block zeroed, where
+// march_uniforms is, or the view cannot be inverted.
+bool ray_reflect_uniforms(const ScreenHistory& history, const sl_mat34& view, const sl_mat44& projection, double far,
+                          uint32_t height, RayReflectUniforms& out);
+
+// Puts into out, whose world rows ray_reflect_uniforms made for surfaces drawn by views[surfaces] (of view_count), the
+// frame's added lights a reflected ray's hit takes: the first ray_hit_lights of lights (light_count of them), in their
+// order, the brightest at the eye first (place_lights, merge_lights), that light every draw (owner 0) and whose reach
+// comes within the view's far plane far of the eye, past which the game draws nothing to hit. Each is in the surfaces'
+// eye space as LightsWriter::write places it, by its own view's camera where that view is of the surfaces' lens, else
+// by theirs, then in the world by out's rows, its reach scaled with both. The rest of out's lights zeroed; how many.
+uint32_t place_hit_lights(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views,
+                          uint32_t view_count, uint32_t surfaces, double far, RayReflectUniforms& out);
 
 // The plane of a block with none: a normal of 0 and a d no point's eye distance is a hundred times.
 constexpr float no_plane_d = 3.0e38f;

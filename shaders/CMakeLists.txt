@@ -15,6 +15,7 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     effects_occlusion_depth.frag.hlsl
     effects_occlusion_temporal.frag.hlsl
     effects_reflect.frag.hlsl
+    effects_surround.frag.hlsl
     effects_tent.frag.hlsl
     effects_upsample.frag.hlsl
     fsr_easu.frag.hlsl
@@ -151,7 +152,8 @@ STORAGE_SOURCES
     particles_combiner_motion.vert.hlsl
     particles_motion.vert.hlsl
 )
-# The GPU sink's ray query shaders (M6 steps 17l.2 and 17l.3), as sonar::ray_shaders in
+# The GPU sink's ray query shaders (M6 steps 17l.2, 17l.3 and 17m.1), as sonar::ray_shaders in
 # <sonar/shaders/ray_shaders.hpp>: SPIR-V for Vulkan only, given only to a device with rays.
-sonar_add_shaders(sonar_shaders LIBRARY ray_shaders RAY_SOURCES rays_skin.comp.glsl rays_trace.comp.glsl)
+sonar_add_shaders(sonar_shaders LIBRARY ray_shaders RAY_SOURCES rays_skin.comp.glsl rays_trace.comp.glsl
+                  effects_reflect_rays.frag.glsl)
 sl_target_defaults(sonar_shaders)

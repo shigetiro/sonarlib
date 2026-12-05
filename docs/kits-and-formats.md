@@ -346,7 +346,12 @@ lines. The port's seam substitutes the game's screen draws and passes `sl_ninja_
 primitive and an `sl_ninja_screen_state` kept from the game's own state calls. Draws batch into frame meshes that pair
 with the last frame's by what they draw, so menus slide and fade between ticks. A quad that covers the frame stretches
 across a wider display, and the rest scales with the UI, centered unless the state's `anchor` or kind says otherwise
-(`SL_NINJA_SCREEN_OVER_SCENE`, `SL_NINJA_SCREEN_EDGES`). `sl_ninja_screen_draw_world` draws the 3D a game writes with
+(`SL_NINJA_SCREEN_OVER_SCENE`, `SL_NINJA_SCREEN_EDGES`). A backdrop (`SL_NINJA_SCREEN_BACKDROP`), the art behind a
+menu or a loading screen, keeps its shape at the frame's height on any display, never scaled with the UI; on a wider
+display its kind fills the columns past the frame's sides with copies a frame's width over (`_REPEATED`, a pattern
+that tiles), with copies mirrored about the frame's sides (`_MIRRORED`, a picture that does not tile), or with its
+edges on the frame's sides swept outward (`_HELD`, a plate of one colour at its edges, or a logo's). Only an
+orthographic draw fills; the 4:3 frame draws as before. `sl_ninja_screen_draw_world` draws the 3D a game writes with
 `GXBegin` each frame, such as trails, into the scene view. The port calls `sl_ninja_screen_flush` before it records by
 other means and `sl_ninja_screen_end_frame` once a frame.
 

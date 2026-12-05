@@ -1510,7 +1510,7 @@ void Classes::classify(Frame& f, Resources& r) {
     s.ground_shades.clear();
     uint32_t unshaped_lights = 0;
 
-    // Each view's camera, and whether it moved since the last frame.
+    // Each view's camera, and whether it moved since the last frame. A scene load (sl_frame_snap_all) cuts every view.
     if (!s.view_moved.resize(f.view_count) || !s.view_cut.resize(f.view_count) || !s.view_fresh.resize(f.view_count) ||
         !s.view_camera.resize(size_t{f.view_count} * 3))
         return;
@@ -1519,7 +1519,7 @@ void Classes::classify(Frame& f, Resources& r) {
         float camera[3];
         camera_position(view.camera.view, camera);
         std::memcpy(&s.view_camera[size_t{v} * 3], camera, sizeof camera);
-        s.view_cut[v] = f.cut[v];
+        s.view_cut[v] = f.cut[v] || f.snap_all;
         s.view_moved[v] = 0;
         s.view_fresh[v] = 1;
         const uint64_t key = view.id ? hash_combine(1, view.id) : hash_combine(2, v);
@@ -1527,7 +1527,7 @@ void Classes::classify(Frame& f, Resources& r) {
         if (!entry.value)
             continue;
         ViewMotion& m = *entry.value;
-        s.view_fresh[v] = entry.inserted || f.cut[v] || m.seen + 1 != frame || lights_new;
+        s.view_fresh[v] = entry.inserted || s.view_cut[v] || m.seen + 1 != frame || lights_new;
         s.view_moved[v] = !entry.inserted && m.seen + 1 == frame && differs(camera, m.camera, 3, moved_distance);
         std::memcpy(m.camera, camera, sizeof camera);
         m.seen = frame;
@@ -1615,8 +1615,10 @@ void Classes::classify(Frame& f, Resources& r) {
                 const float* camera = &s.view_camera[size_t{v} * 3];
                 const float rel[3] = {t[0] - camera[0], t[1] - camera[1], t[2] - camera[2]};
                 if (m.seen != frame) {
+                    // Its jump at a cut is no move: the camera's cut put it at its place anew, as a scene load
+                    // puts the world.
                     const bool previous = !entry.inserted && m.seen + 1 == frame;
-                    m.moved = previous && differs(t, m.t, 3, moved_distance);
+                    m.moved = previous && !s.view_cut[v] && differs(t, m.t, 3, moved_distance);
                     m.ever = !entry.inserted && (m.ever || m.moved);
                     m.since = m.moved ? 0 : m.since < moving_frames ? uint8_t(m.since + 1) : moving_frames;
                     // A sky follows the camera: its place from the camera holds from where the count began, not

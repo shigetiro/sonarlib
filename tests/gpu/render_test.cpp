@@ -7972,6 +7972,49 @@ TEST_CASE("gpu render: the occlusion leaves open ground alone at any angle it is
     CHECK(every_byte(on, off, false));
 }
 
+TEST_CASE("gpu render: the occlusion darkens ground and a wall seen at a steep slant evenly from pixel to pixel") {
+    Library lib;
+    // Seen from beside the wall, half from it and 1 above the floor, along it: the wall stands at x 0.5 in the view
+    // and the floor at y -1, so their crease runs through column 32 + (row - 32) / 2, the wall right of it out to the
+    // near plane at column 48 and the floor left of it and below. Near the crease either's w changes by more than
+    // 1/20 from one pixel to the next, as that of ground seen at a grazing angle does. Away from the crease the
+    // darkening falls down the floor's columns and along the wall's rows, no pixel lighter than the next one out:
+    // matched to its texels by w alone, every other row or column lay behind its own surface's texels and lost their
+    // darkening.
+    sl_effects_tuning tuning{};
+    tuning.occlusion_radius = 0.25f;
+    REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
+    const EffectScene scene;
+    // From (3.5, 0, -5.5), looking down -x.
+    scene.look(Mat34{0.0f, 0.0f, -1.0f, -5.5f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, -3.5f});
+    scene.present(0.3f, false, false);
+    const std::vector<uint8_t> off = target_pixels();
+    REQUIRE_EQ(sl_render_set_ambient_occlusion(1), SL_OK);
+    scene.present(0.3f, false, false);
+    const std::vector<uint8_t> on = target_pixels();
+    const auto dark = [&](uint32_t x, uint32_t y) {
+        const size_t i = (size_t{y} * size + x) * 4;
+        return int{off[i]} - int{on[i]};
+    };
+    // From 3 past the crease, which the texels astride it blur: the floor's columns 36 to 40 for 7 rows, and the
+    // wall's rows 40 to 56 out to column 46, short of the near plane; by a step of rounding at most.
+    uint32_t rises = 0;
+    for (uint32_t x = 36; x <= 40; ++x) {
+        const uint32_t crease = 32 + 2 * (x - 32);
+        for (uint32_t y = crease + 4; y < crease + 10; ++y)
+            rises += dark(x, y) > dark(x, y - 1) + 1 ? 1u : 0u;
+    }
+    for (uint32_t y = 40; y <= 56; ++y) {
+        const uint32_t crease = 32 + (y - 32) / 2;
+        for (uint32_t x = crease + 4; x < 47; ++x)
+            rises += dark(x, y) > dark(x - 1, y) + 1 ? 1u : 0u;
+    }
+    CHECK_EQ(rises, 0u);
+    CHECK(dark(36, 43) >= 8);
+    CHECK(dark(44, 50) >= 4);
+    CHECK(every_byte(on, off, false));
+}
+
 TEST_CASE("gpu render: a cut-out moved by part of an occlusion texel darkens the ground in front of it as before") {
     Library lib;
     // A fence standing on the floor where the card stands, 4 from the eye: 8 slats a pixel wide and a pixel apart, as

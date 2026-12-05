@@ -64,6 +64,8 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - Controllers: every pad SDL's gamepad layer knows, with its HIDAPI drivers; mappings from
   `SDL_GAMECONTROLLERCONFIG` and the config directory's `gamecontrollerdb.txt`; a notice in the overlay when a pad
   comes or goes or has no mapping; and a GameCube motor that coasts or brakes as the game stops it.
+- Input devices' names and products (`sl_input_device_desc.name`, `product`), listed with their ports by
+  `sl_input_device_list` and `sl_input_device_get_info`.
 - `sl_port.py symbols`, which fails when an object, library or program a port links defines or uses a symbol a
   pattern finds, such as GX's in a port whose every GX call is a seam.
 

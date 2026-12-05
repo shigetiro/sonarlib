@@ -80,6 +80,9 @@ class Input {
 
     sl_result device_set_port(sl_input_device device, uint32_t port, uint64_t time_ns);
     uint32_t device_port(sl_input_device device) const;
+    // sl_input_device_list and sl_input_device_get_info.
+    uint32_t device_list(sl_input_device* out, uint32_t capacity) const;
+    bool device_info(sl_input_device device, sl_input_device_info& out) const;
     uint32_t port_device_count(uint32_t port) const;
     sl_result port_set_profile(uint32_t port, sl_input_profile profile, uint64_t time_ns);
     sl_result port_set_bindings(uint32_t port, const sl_input_binding* bindings, uint32_t count, uint64_t time_ns);
@@ -162,6 +165,9 @@ class Input {
         uint64_t backend_id = 0;
         uint64_t persistent_id = 0;
         uint8_t port = SL_INPUT_PORT_NONE;
+        uint64_t order = 0; // when it was added, counting devices
+        char name[SL_INPUT_DEVICE_NAME_SIZE] = {};
+        char product[SL_INPUT_DEVICE_NAME_SIZE] = {};
         DeviceRaw raw;
         ToggleState toggles;
         Contribution contribution;
@@ -211,6 +217,7 @@ class Input {
     HandlePool<Device, 16> devices_{max_devices};
     MainPort ports_[SL_INPUT_MAX_PORTS];
     uint8_t keyboard_port_ = 0;
+    uint64_t added_ = 0;     // devices added, for their order
     uint64_t sent_time_ = 0; // the latest time sent: event times never go back
     bool any_pending_ = false;
 

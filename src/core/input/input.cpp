@@ -18,6 +18,19 @@ constexpr uint8_t port_none = SL_INPUT_PORT_NONE;
 
 bool valid_float_range(float lo, float hi, float v) { return v >= lo && v <= hi; }
 
+// Copies a device's name, cut at the last whole UTF-8 character that fits, and terminated; empty for NULL.
+void copy_name(char (&out)[SL_INPUT_DEVICE_NAME_SIZE], const char* in) {
+    size_t size = in ? std::strlen(in) : 0;
+    if (size >= sizeof out) {
+        size = sizeof out - 1;
+        while (size > 0 && (static_cast<unsigned char>(in[size]) & 0xC0) == 0x80)
+            --size;
+    }
+    if (size)
+        std::memcpy(out, in, size);
+    out[size] = '\0';
+}
+
 } // namespace
 
 // ---- Lifetime ---------------------------------------------------------------------------------------------------
@@ -209,6 +222,9 @@ sl_input_device Input::device_add(const sl_input_device_desc* desc, uint64_t tim
     d->caps = desc->caps;
     d->backend_id = desc->backend_id;
     d->persistent_id = desc->persistent_id;
+    d->order = ++added_;
+    copy_name(d->name, desc->name);
+    copy_name(d->product, desc->product);
     const uint8_t p = choose_port(*desc);
     if (p != port_none && desc->kind == SL_INPUT_DEVICE_GAMEPAD)
         ports_[p].waiting_for = 0;
@@ -334,6 +350,32 @@ sl_result Input::device_set_port(sl_input_device device, uint32_t port, uint64_t
 uint32_t Input::device_port(sl_input_device device) const {
     const Device* d = devices_.get(device);
     return d ? d->port : SL_INPUT_PORT_NONE;
+}
+
+uint32_t Input::device_list(sl_input_device* out, uint32_t capacity) const {
+    // In the order added: each device's place is how many were added before it.
+    const uint32_t count = devices_.size();
+    devices_.for_each([&](uint32_t id, const Device& d) {
+        uint32_t place = 0;
+        devices_.for_each([&](uint32_t, const Device& other) { place += other.order < d.order ? 1 : 0; });
+        if (out && place < capacity)
+            out[place] = sl_input_device{id};
+    });
+    return count;
+}
+
+bool Input::device_info(sl_input_device device, sl_input_device_info& out) const {
+    const Device* d = devices_.get(device);
+    if (!d)
+        return false;
+    out.kind = d->kind;
+    out.caps = d->caps;
+    out.port = d->port;
+    out.backend_id = d->backend_id;
+    out.persistent_id = d->persistent_id;
+    std::memcpy(out.name, d->name, sizeof out.name);
+    std::memcpy(out.product, d->product, sizeof out.product);
+    return true;
 }
 
 uint32_t Input::port_device_count(uint32_t port) const {

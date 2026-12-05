@@ -258,7 +258,9 @@ sl_input_begin_tick
 sl_input_default_bindings
 sl_input_device_add
 sl_input_device_event
+sl_input_device_get_info
 sl_input_device_get_port
+sl_input_device_list
 sl_input_device_remove
 sl_input_gc_read
 sl_input_init

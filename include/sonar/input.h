@@ -410,7 +410,26 @@ typedef struct sl_input_device_desc {
     uint64_t backend_id;    /**< the backend's own id for the device, handed back to it in callbacks */
     uint64_t persistent_id; /**< the same for one physical device across reconnects, such as a hash of its GUID
                                  and serial; 0: none, so a reconnect is a new device */
+    const char* name;       /**< UTF-8, for the player to know it by, such as "DualSense Wireless Controller";
+                                 copied, cut to SL_INPUT_DEVICE_NAME_SIZE - 1 bytes; NULL: none */
+    const char* product;    /**< UTF-8, the same for every device of its model and different between models, such
+                                 as SDL's GUID in hex, for settings kept by model; copied and cut as name; NULL: none */
 } sl_input_device_desc;
+
+/** sl_input_device_info's name and product: their size with the terminator. */
+#define SL_INPUT_DEVICE_NAME_SIZE 64
+
+/** A device as sl_input_device_get_info gives it. */
+typedef struct sl_input_device_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_input_device_info); /**< in C: SL_SIZE(sl_input_device_info) */
+    sl_input_device_kind kind;
+    uint32_t caps;                           /**< SL_INPUT_DEVICE_* */
+    uint32_t port;                           /**< SL_INPUT_PORT_NONE: none */
+    uint64_t backend_id;                     /**< as added */
+    uint64_t persistent_id;                  /**< as added */
+    char name[SL_INPUT_DEVICE_NAME_SIZE];    /**< as added, terminated; empty for none */
+    char product[SL_INPUT_DEVICE_NAME_SIZE]; /**< as added, terminated; empty for none */
+} sl_input_device_info;
 
 /** What an sl_input_event reports; each kind of device reports its own. */
 typedef enum sl_input_event_type {
@@ -494,6 +513,13 @@ SL_API void sl_input_update(void);
 SL_API uint32_t sl_input_device_get_port(sl_input_device device);
 /** Devices assigned to `port`; 0 for a port out of range. Main thread. */
 SL_API uint32_t sl_input_port_device_count(uint32_t port);
+/** Writes up to `capacity` of the devices added and not removed, in the order they were added, and returns how many
+    there are; `out` may be NULL to count them. 0 while input is stopped. Main thread. */
+SL_API uint32_t sl_input_device_list(sl_input_device* out, uint32_t capacity);
+/** Fills `out` with what the device was added with and its port. SL_ERROR_INVALID_ARGUMENT for a stale device, a NULL
+    `out` or one whose struct_size this library cannot fill; SL_ERROR_NOT_INITIALIZED while input is stopped. Main
+    thread. */
+SL_API sl_result sl_input_device_get_info(sl_input_device device, sl_input_device_info* out);
 
 /** Writes up to `capacity` of a profile's default bindings and returns how many it has; `out` may be NULL to
     count them. 0 for SL_INPUT_PROFILE_NONE and unknown profiles. Any thread, started or not. */

@@ -135,7 +135,8 @@ sl_input_settings_bind(); /* sonar.input.rumble */
 default, so port 0 reads as connected whenever a keyboard is present). A gamepad that reconnects returns to its old port
 by its persistent ID; a new one takes the lowest port without a gamepad. A program with its own platform layer reports
 devices and events with `sl_input_device_add`, `sl_input_device_remove` and `sl_input_device_event`, and calls
-`sl_input_update` once per iteration.
+`sl_input_update` once per iteration. `sl_input_device_list` and `sl_input_device_get_info` give the devices in the
+order they came, each with its port and the name and product it was added with, for a page that shows them.
 
 ### Controllers
 

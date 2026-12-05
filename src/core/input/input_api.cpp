@@ -459,7 +459,7 @@ int sl_input_is_initialized(void) {
 sl_input_device sl_input_device_add(const sl_input_device_desc* desc, uint64_t time_ns) {
     Use input;
     sl_input_device_desc scratch;
-    if (!input || !desc || !(desc = SL_SIZED_READ(sl_input_device_desc, desc, &scratch)))
+    if (!input || !desc || !(desc = SL_SIZED_READ_GROWN(sl_input_device_desc, name, desc, &scratch)))
         return sl_input_device{0};
     return input->device_add(desc, time_ns);
 }
@@ -493,6 +493,23 @@ uint32_t sl_input_port_count(void) {
 uint32_t sl_input_port_device_count(uint32_t port) {
     Use input;
     return input ? input->port_device_count(port) : 0;
+}
+
+uint32_t sl_input_device_list(sl_input_device* out, uint32_t capacity) {
+    Use input;
+    return input ? input->device_list(out, capacity) : 0;
+}
+
+sl_result sl_input_device_get_info(sl_input_device device, sl_input_device_info* out) {
+    Use input;
+    if (!input)
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!out || !SL_SIZED_CHECK(sl_input_device_info, out))
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_input_device_info info{};
+    if (!input->device_info(device, info))
+        return SL_ERROR_INVALID_ARGUMENT;
+    return SL_SIZED_WRITE(sl_input_device_info, out, info) ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
 }
 
 uint32_t sl_input_default_bindings(sl_input_profile profile, sl_input_binding* out, uint32_t capacity) {

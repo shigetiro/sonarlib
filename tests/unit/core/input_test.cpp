@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -243,8 +244,12 @@ TEST_CASE("the library's input starts after sl_init and stops with sl_shutdown")
     s.connected = 1;
     CHECK_EQ(sl_input_read(0, SL_INPUT_VIEW_TICK, &s), SL_ERROR_NOT_INITIALIZED);
     CHECK_EQ(s.connected, uint8_t{0});
-    const sl_input_device_desc gamepad{
-        .kind = SL_INPUT_DEVICE_GAMEPAD, .caps = SL_INPUT_DEVICE_CAN_RUMBLE, .backend_id = 77, .persistent_id = 0};
+    const sl_input_device_desc gamepad{.kind = SL_INPUT_DEVICE_GAMEPAD,
+                                       .caps = SL_INPUT_DEVICE_CAN_RUMBLE,
+                                       .backend_id = 77,
+                                       .persistent_id = 0,
+                                       .name = nullptr,
+                                       .product = nullptr};
     CHECK_EQ(sl_input_device_add(&gamepad, 0).id, 0u);
     CHECK_EQ(sl_input_device_get_port(sl_input_device{1}), SL_INPUT_PORT_NONE);
     CHECK_EQ(sl_input_port_count(), 0u);
@@ -403,7 +408,12 @@ TEST_CASE("a port's stick and trigger settings, through the library's calls") {
     CHECK_EQ(trigger.click, 1.0f);
 
     // A half deflection and a half pull, then a saturation of a half and a click at a half: a full stick, and R.
-    const sl_input_device_desc gamepad{.kind = SL_INPUT_DEVICE_GAMEPAD, .caps = 0, .backend_id = 1, .persistent_id = 1};
+    const sl_input_device_desc gamepad{.kind = SL_INPUT_DEVICE_GAMEPAD,
+                                       .caps = 0,
+                                       .backend_id = 1,
+                                       .persistent_id = 1,
+                                       .name = nullptr,
+                                       .product = nullptr};
     const sl_input_device pad = sl_input_device_add(&gamepad, 0);
     REQUIRE_EQ(sl_input_device_get_port(pad), 0u);
     const sl_input_event tilt{1, SL_INPUT_EVENT_GAMEPAD_AXIS, SL_INPUT_GAMEPAD_LEFT_X, 16384};
@@ -471,8 +481,12 @@ TEST_CASE("shutdown waits for calls on other threads") {
     init.log_level = SL_LOG_WARN;
     REQUIRE_EQ(sl_init(&init), SL_OK);
     REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
-    const sl_input_device_desc keyboard{
-        .kind = SL_INPUT_DEVICE_KEYBOARD, .caps = 0, .backend_id = 1, .persistent_id = 0};
+    const sl_input_device_desc keyboard{.kind = SL_INPUT_DEVICE_KEYBOARD,
+                                        .caps = 0,
+                                        .backend_id = 1,
+                                        .persistent_id = 0,
+                                        .name = nullptr,
+                                        .product = nullptr};
     const sl_input_device kb = sl_input_device_add(&keyboard, 0);
     REQUIRE(kb.id != 0);
     std::atomic<uint64_t> reads{0};
@@ -728,8 +742,12 @@ TEST_CASE("a script refuses what it can't place") {
     sl_shutdown();
     REQUIRE_EQ(sl_init(&init), SL_OK);
     REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
-    const sl_input_device_desc pad_desc{
-        .kind = SL_INPUT_DEVICE_GAMEPAD, .caps = 0, .backend_id = 1, .persistent_id = 0};
+    const sl_input_device_desc pad_desc{.kind = SL_INPUT_DEVICE_GAMEPAD,
+                                        .caps = 0,
+                                        .backend_id = 1,
+                                        .persistent_id = 0,
+                                        .name = nullptr,
+                                        .product = nullptr};
     const sl_input_device pad = sl_input_device_add(&pad_desc, 0);
     REQUIRE(pad.id != 0);
     CHECK_EQ(load("0 0 add gamepad\n"), SL_ERROR_BUSY);
@@ -1139,6 +1157,100 @@ TEST_CASE("ports: automatic assignment, removal, reconnection and reassignment")
     CHECK_EQ(rig.in.port_set_profile(3, SL_INPUT_PROFILE_GAMECUBE, 71), SL_OK);
     rig.in.begin_tick(80);
     CHECK(rig.tick(3).connected);
+}
+
+TEST_CASE("devices list in the order added, with their names, products and ports") {
+    sl_init_desc init{};
+    init.log_level = SL_LOG_ERROR;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_input_device out[4] = {};
+    CHECK_EQ(sl_input_device_list(out, 4), 0u);
+    sl_input_device_info info{};
+    CHECK_EQ(sl_input_device_get_info(sl_input_device{1}, &info), SL_ERROR_NOT_INITIALIZED);
+    SyntheticBackend backend;
+    sl_input_desc desc{};
+    desc.backend = backend.backend();
+    REQUIRE_EQ(sl_input_init(&desc), SL_OK);
+
+    // A name longer than the room is cut at a whole character: 62 bytes of 'x', then a two-byte one.
+    const std::string long_name = std::string(62, 'x') + "\xC3\xA9" + "tail";
+    sl_input_device_desc pad{};
+    pad.kind = SL_INPUT_DEVICE_GAMEPAD;
+    pad.caps = SL_INPUT_DEVICE_CAN_RUMBLE;
+    pad.backend_id = 9;
+    pad.persistent_id = 99;
+    pad.name = "Wireless Controller";
+    pad.product = "030000004c050000e60c000000016800";
+    const sl_input_device first = sl_input_device_add(&pad, 0);
+    pad.backend_id = 10;
+    pad.persistent_id = 100;
+    pad.name = long_name.c_str();
+    pad.product = nullptr;
+    const sl_input_device second = sl_input_device_add(&pad, 0);
+    sl_input_device_desc keyboard{};
+    keyboard.kind = SL_INPUT_DEVICE_KEYBOARD;
+    keyboard.backend_id = 11;
+    const sl_input_device third = sl_input_device_add(&keyboard, 0);
+    // A caller built before the names grew the struct: its devices have none.
+    sl_input_device_desc old{};
+    old.struct_size = offsetof(sl_input_device_desc, name);
+    old.kind = SL_INPUT_DEVICE_GAMEPAD;
+    old.backend_id = 12;
+    const sl_input_device fourth = sl_input_device_add(&old, 0);
+    REQUIRE(first.id != 0);
+    REQUIRE(second.id != 0);
+    REQUIRE(third.id != 0);
+    REQUIRE(fourth.id != 0);
+
+    // Removing one and adding another keeps the order they came in, though the new one reuses a slot.
+    REQUIRE_EQ(sl_input_device_remove(second, 1), SL_OK);
+    pad.backend_id = 13;
+    pad.name = "Later";
+    const sl_input_device fifth = sl_input_device_add(&pad, 2);
+    REQUIRE(fifth.id != 0);
+    CHECK_EQ(sl_input_device_list(nullptr, 0), 4u);
+    CHECK_EQ(sl_input_device_list(out, 2), 4u);
+    CHECK_EQ(out[0].id, first.id);
+    CHECK_EQ(out[1].id, third.id);
+    CHECK_EQ(out[2].id, 0u);
+    CHECK_EQ(sl_input_device_list(out, 4), 4u);
+    CHECK_EQ(out[2].id, fourth.id);
+    CHECK_EQ(out[3].id, fifth.id);
+
+    REQUIRE_EQ(sl_input_device_get_info(first, &info), SL_OK);
+    CHECK_EQ(info.kind, SL_INPUT_DEVICE_GAMEPAD);
+    CHECK_EQ(info.caps, SL_INPUT_DEVICE_CAN_RUMBLE);
+    CHECK_EQ(info.port, 0u);
+    CHECK_EQ(info.backend_id, uint64_t{9});
+    CHECK_EQ(info.persistent_id, uint64_t{99});
+    CHECK_EQ(std::string(info.name), std::string("Wireless Controller"));
+    CHECK_EQ(std::string(info.product), std::string("030000004c050000e60c000000016800"));
+    REQUIRE_EQ(sl_input_device_get_info(third, &info), SL_OK);
+    CHECK_EQ(info.kind, SL_INPUT_DEVICE_KEYBOARD);
+    CHECK_EQ(info.port, 0u);
+    CHECK_EQ(info.name[0], '\0');
+    CHECK_EQ(info.product[0], '\0');
+    REQUIRE_EQ(sl_input_device_get_info(fourth, &info), SL_OK);
+    CHECK_EQ(info.port, 2u); // the second pad still had port 1
+    CHECK_EQ(info.name[0], '\0');
+    REQUIRE_EQ(sl_input_device_get_info(fifth, &info), SL_OK);
+    CHECK_EQ(std::string(info.name), std::string("Later"));
+    CHECK_EQ(info.product[0], '\0');
+
+    // The cut name, through a device added again with it.
+    pad.backend_id = 14;
+    pad.name = long_name.c_str();
+    const sl_input_device sixth = sl_input_device_add(&pad, 3);
+    REQUIRE_EQ(sl_input_device_get_info(sixth, &info), SL_OK);
+    CHECK_EQ(std::string(info.name), std::string(62, 'x'));
+
+    // Stale devices and short outputs.
+    CHECK_EQ(sl_input_device_get_info(second, &info), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_device_get_info(first, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    sl_input_device_info small{};
+    small.struct_size = 8;
+    CHECK_EQ(sl_input_device_get_info(first, &small), SL_ERROR_INVALID_ARGUMENT);
+    sl_shutdown();
 }
 
 TEST_CASE("rumble reaches rumbling devices, scaled by the port's strength") {

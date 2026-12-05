@@ -1365,6 +1365,8 @@ void WindowSystem::attach(Device& d, uint64_t time_ns) {
     desc.caps = d.caps;
     desc.backend_id = d.backend_id;
     desc.persistent_id = d.persistent_id;
+    desc.name = d.name;
+    desc.product = d.product;
     // What the device holds starts again from what it joins input with.
     d.held = d.told = Held{};
     d.input = sl_input_device_add(&desc, time_ns);

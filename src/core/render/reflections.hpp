@@ -99,6 +99,13 @@ class PlaneChooser {
 // plane is edge on to the view.
 bool mirror_matrix(const ReflectPlane& plane, const sl_mat44& clip_from_world, float (&out)[4][4]);
 
+// The clip-to-clip matrix for face `face` (0..5: +X, -X, +Y, -Y, +Z, -Z, matching surround.hlsli) of the live
+// environment probe centered at `camera`, with a 90-degree frustum from `near_plane` to `far_plane` and X negated so
+// its determinant is negative, matching the mirrored pipelines' reversed triangle culling. False when clip_from_world
+// cannot be inverted or the result is not finite.
+bool probe_matrix(uint32_t face, const double (&camera)[3], double near_plane, double far_plane,
+                  const sl_mat44& clip_from_world, float (&out)[4][4]);
+
 // A texture's paint's busyness (17k.2), pso-rewritten's painted detail: its first level read on a grid of at most 64
 // cells each way, each cell the mean luminance of its covered texels (alpha at least half) in a box of at most 4 x 4
 // at its middle; then the mean difference between each covered cell and the mean of its covered neighbours, the

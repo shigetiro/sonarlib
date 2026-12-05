@@ -677,10 +677,10 @@ bool differs(const float* a, const float* b, uint32_t n, float by) {
     return false;
 }
 
-// Whether b is within tolerance of a, relative to a's length.
+// Whether b is within tolerance of a, relative to a's length, with a unit floor so camera-centered objects stay held.
 bool holds(const float (&a)[3], const float (&b)[3]) {
     const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
-    const float length2 = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+    const float length2 = std::max(a[0] * a[0] + a[1] * a[1] + a[2] * a[2], 1.0f);
     return dx * dx + dy * dy + dz * dz <= sky_tolerance * sky_tolerance * length2;
 }
 
@@ -1801,7 +1801,8 @@ void Classes::classify(Frame& f, Resources& r) {
         uint8_t rough = 0;
         if (copied == 0 && cls == SL_DRAW_CLASS_WATER && flat && level) {
             gloss = 1.0f;
-        } else if (copied == 0 && cls == SL_DRAW_CLASS_WORLD && shape.ok && material && !blended && !no_depth_write) {
+        } else if (copied == 0 && (cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER) && shape.ok &&
+                   material && !blended && !no_depth_write) {
             if (env_textures(*material) || specular_channels(*material)) {
                 TextureMean means[SL_DRAW_MAX_TEXTURES];
                 const uint32_t bound = means_of(false, means);
@@ -1809,10 +1810,14 @@ void Classes::classify(Frame& f, Resources& r) {
                 rough = 1;
             } else if (const Texture* paint =
                            d.textures && d.texture_count ? r.texture(d.textures[0].texture.id, f.serial) : nullptr) {
-                if (underfoot)
+                if (cls == SL_DRAW_CLASS_CHARACTER) {
+                    if (paint->paint_detail != detail_unmeasured)
+                        stood = paint_roughness(paint->paint_detail);
+                } else if (underfoot) {
                     gloss = paint_gloss(paint->paint_detail);
-                else
+                } else {
                     stood = paint_roughness(paint->paint_detail);
+                }
                 rough = gloss > 0.0f || stood > 0.0f ? roughness_step(paint->paint_detail) : uint8_t{0};
             }
         }
@@ -1861,7 +1866,9 @@ void Classes::classify(Frame& f, Resources& r) {
         // A plane to mirror, for a reflective draw that is a flat floor, or flat and sharp, a mirror a rule file marks
         // at any angle. Any other reflective draw, a glossy wall, a ceiling, a pillar or a draw with no shape that a
         // rule file marks, reads the screen.
-        out.plane = (flags & SL_DRAW_REFLECTIVE) && flat && (underfoot || out.rough == 0) ? 1 : 0;
+        out.plane =
+            (flags & SL_DRAW_REFLECTIVE) && cls != SL_DRAW_CLASS_CHARACTER && flat && (underfoot || out.rough == 0) ? 1
+                                                                                                                    : 0;
         out.rule = rule_index == UINT32_MAX ? 0 : rule_index + 1;
 
         // The color it shows, from its textures' means (lights.hpp, shown_light): 0 without a material, or when a
@@ -1899,7 +1906,8 @@ void Classes::classify(Frame& f, Resources& r) {
                 break;
             }
             // The reflections weighed a shaped draw of the world's above.
-            const bool weighed = copied == 0 && cls == SL_DRAW_CLASS_WORLD && shape.ok;
+            const bool weighed =
+                copied == 0 && (cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER) && shape.ok;
             float metal = maker;
             if (!weighed && (env || specular_channels(*material))) {
                 TextureMean means[SL_DRAW_MAX_TEXTURES];

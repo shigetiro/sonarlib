@@ -1452,17 +1452,18 @@ TEST_CASE("the map's made normals take its paint's relief, a lit record's none")
         REQUIRE(lower(stream, &b));
         return std::array{samples(a.fragment), samples(b.fragment), loads(a.fragment), loads(b.fragment)};
     };
-    // Where its paint tilts its normal, its baked light takes the relief too, by the world's up, which the view's
-    // header in the lights buffer gives: that row read once more, its slot's word the one the added lights read.
+    // Where its paint tilts its normal, its baked light takes the relief too, by the world's up and key direction in
+    // the view's lights-buffer header: five central-difference + cavity samples, one up-row load, and two key-light
+    // header loads for key specular on every opaque relief-enabled draw (blended layers take none).
     const auto painted = map_record(5, 0);
-    CHECK_EQ(painted[0], painted[1] + 3);
-    CHECK_EQ(painted[2], painted[3] + 1);
+    CHECK_EQ(painted[0], painted[1] + 5);
+    CHECK_EQ(painted[2], painted[3] + 3);
     const auto placed = map_record(0, 0);
     CHECK_EQ(placed[0], placed[1]);
-    CHECK_EQ(placed[2], placed[3]);
+    CHECK_EQ(placed[2], placed[3] + 2);
     const auto lit_map = map_record(5, 1);
     CHECK_EQ(lit_map[0], lit_map[1]);
-    CHECK_EQ(lit_map[2], lit_map[3]);
+    CHECK_EQ(lit_map[2], lit_map[3] + 2);
     const auto layer = map_record(5, 0, false);
     CHECK_EQ(layer[0], layer[1]);
     CHECK_EQ(layer[2], layer[3]);

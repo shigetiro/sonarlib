@@ -67,9 +67,39 @@ Probe probe(float3 c0, float3 dc, float t) {
     return p;
 }
 
+// Display sRGB to linear radiance (gamma 2.2), matching material_lowering.cpp.
+float3 decode_srgb(float3 c) { return pow(max(c, 0.0), 2.2); }
+
 // What the surroundings hold at a point or in a direction, from their center.
 float4 surrounding(float3 d) {
     return surroundings.SampleLevel(surroundings_sampler, surround_place(d, surround.w), 0.0);
+}
+
+// Roughness-prefiltered linear radiance from the surroundings around lookup, staying inside the cube faces via
+// surround_place so rough walls receive smooth, alias-free reflections of bright neon strips and sky.
+float4 surrounding_filtered(float3 lookup, float roughness) {
+    const float4 center = surrounding(lookup);
+    if (!(center.a > 0.0))
+        return 0.0;
+    const float3 c_lin = decode_srgb(center.rgb);
+    if (roughness < 0.15)
+        return float4(c_lin, 1.0);
+    const float3 dir = normalize(lookup);
+    const float3 ref = abs(dir.y) < 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+    const float3 t1 = normalize(cross(ref, dir));
+    const float3 t2 = cross(dir, t1);
+    const float spread = roughness * roughness * 0.35;
+    float3 sum = c_lin * 2.0;
+    float weight = 2.0;
+    const float4 s0 = surrounding(dir + t1 * spread);
+    if (s0.a > 0.0) { sum += decode_srgb(s0.rgb); weight += 1.0; }
+    const float4 s1 = surrounding(dir - t1 * spread);
+    if (s1.a > 0.0) { sum += decode_srgb(s1.rgb); weight += 1.0; }
+    const float4 s2 = surrounding(dir + t2 * spread);
+    if (s2.a > 0.0) { sum += decode_srgb(s2.rgb); weight += 1.0; }
+    const float4 s3 = surrounding(dir - t2 * spread);
+    if (s3.a > 0.0) { sum += decode_srgb(s3.rgb); weight += 1.0; }
+    return float4(sum / weight, 1.0);
 }
 
 // The ray from origin, a place in the world less the surroundings' center, along the unit direction: the color the
@@ -116,8 +146,7 @@ float4 surrounded(float3 origin, float3 direction, float roughness, float nv, fl
             lookup = origin + direction * high;
         }
     }
-    const float4 seen = surrounding(lookup);
-    return seen.a > 0.0 ? float4(seen.rgb, 1.0) : 0.0;
+    return surrounding_filtered(lookup, roughness);
 }
 
 // The march of the ray from start, a surface at distance from the eye of the roughness given, each pixel's offset
@@ -162,7 +191,7 @@ float4 marched(float3 start, float3 ray, float distance, float roughness, float 
     const Probe landed = probe(c0, dc, high);
     if (!landed.inside)
         return 0.0;
-    const float3 seen = kept_color.SampleLevel(kept_color_sampler, landed.at, 0.0).rgb;
+    const float3 seen = decode_srgb(kept_color.SampleLevel(kept_color_sampler, landed.at, 0.0).rgb);
     // Faded where the ray nears the kept view's edges, over its outer twelfth as pso-rewritten fades it, or the end of
     // its length.
     const float2 ndc = (landed.at - screen.yw) / screen.xz;
@@ -185,7 +214,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float3 start = eye.xyz + face * (distance * 0.004);
     // A pixel's own offset into the first step, interleaved gradient noise, so the steps' bands dither away.
     const float noise = frac(52.9829189 * frac(dot(v.position.xy, float2(0.06711056, 0.00583715))));
-    const float4 screened = marched(start, ray, distance, faced.w, noise);
+    const float4 screened = trace.x > 0.0 ? marched(start, ray, distance, faced.w, noise) : 0.0;
     if (!(surround.z > 0.0) || screened.a >= 1.0)
         return screened;
     // The share left, from the surroundings: the ray in the world about their center.

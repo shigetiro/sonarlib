@@ -2968,8 +2968,10 @@ TEST_CASE("material lowering: a prelit floor's shadow by numbers") {
         int slack;
     };
     std::vector<uint8_t> unlamped; // the first scene's frame without shadows, in GX's steps with no lamp
+    // With made normals and added lights on (lamp), the directional key light adds a small specular highlight to the
+    // unshadowed floor that deep shadow removes completely (not scaled by 1 - share), up to 2 sRGB levels.
     for (const Run& run : {Run{"GX's steps", true, false, 0}, Run{"floats", false, false, 1},
-                           Run{"GX's steps, lit at each pixel beside a lamp", true, true, 0}}) {
+                           Run{"GX's steps, lit at each pixel beside a lamp", true, true, 2}}) {
         const ShadowFrames frames = draw_shadows(scenes, run.exact, run.lamp);
         REQUIRE_EQ(frames.pixels.size(), scenes.size());
         std::printf("  %s: %llu presents with shadows, %llu without a key, %llu caster batches, %llu lights added\n",
@@ -3458,8 +3460,9 @@ TEST_CASE("material lowering: water reflects the box on it, from the screen and 
     REQUIRE_EQ(r.pixels.size(), size_t{4});
     for (uint64_t hash : r.hashes)
         CHECK_EQ(hash, base.hashes[0]);
-    // The first present has nothing kept: the picture of reflections off.
-    CHECK(r.pixels[0] == off);
+    // The first present already has the live 6-face environment probe (no screen history yet).
+    uint32_t probe = 0, probe_brighter = 0;
+    CHECK(water_reflects(r.pixels[0], off, probe, probe_brighter));
     CHECK_EQ(r.stats[0].reflect_screen_presents, 0u);
     // The second reads what the first kept: the box shows in the water before it, and nowhere else changes.
     uint32_t screen = 0, screen_brighter = 0, planar = 0, planar_brighter = 0;

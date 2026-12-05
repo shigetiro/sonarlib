@@ -139,6 +139,10 @@ class EffectChain {
     // and the surroundings before it, which then stand in their place. False, logged once, when it cannot be drawn:
     // nothing kept, or their textures, shader, pipeline or pass cannot be made, the surroundings then as they were.
     bool surround(gpu::CommandBuffer* cmd, const SurroundUniforms& uniforms);
+    // Packs one rendered face (0..5) of the live 6-face environment probe into its tile of the back surroundings atlas
+    // (effects_probe_pack.frag), flipping it to live when finish_cube is true.
+    bool pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::Texture* color, gpu::Texture* depth,
+                         bool depth_sampled, float near_plane, float far_plane, bool finish_cube);
     // The surroundings the last update drew, which march() and march_rays() read; null where there are none.
     gpu::Texture* surroundings() const { return surround_[surround_at_]; }
     // Records the march (effects_reflect.frag) in cmd, outside any pass, into the top-left width x height of `into`,
@@ -280,6 +284,10 @@ class EffectChain {
     gpu::Shader* surround_shader_ = nullptr;
     gpu::GraphicsPipeline* surround_pipeline_ = nullptr;
     bool surround_failed_ = false;
+    // The live 6-face probe packer (effects_probe_pack.frag).
+    gpu::Shader* probe_pack_shader_ = nullptr;
+    gpu::GraphicsPipeline* probe_pack_pipeline_ = nullptr;
+    bool probe_pack_failed_ = false;
     bool logged_ = false, depth_logged_ = false, composite_logged_ = false;
 };
 

@@ -176,13 +176,14 @@ KeptWUniforms kept_w_uniforms(const gpu::Rect& region, uint32_t lw, uint32_t lh,
 EffectChain::~EffectChain() {
     release_textures();
     release_history();
-    for (gpu::GraphicsPipeline* p :
-         {bright_, tent_, tent_add_, kept_w_, occlusion_depth_, occlusion_, occlusion_blur_, occlusion_temporal_,
-          upsample_, composites_[0].pipeline, composites_[1].pipeline, march_, rays_, surround_pipeline_})
+    for (gpu::GraphicsPipeline* p : {bright_, tent_, tent_add_, kept_w_, occlusion_depth_, occlusion_, occlusion_blur_,
+                                     occlusion_temporal_, upsample_, composites_[0].pipeline, composites_[1].pipeline,
+                                     march_, rays_, surround_pipeline_, probe_pack_pipeline_})
         device_.release(p);
     device_.release(march_shader_);
     device_.release(rays_shader_);
     device_.release(surround_shader_);
+    device_.release(probe_pack_shader_);
     device_.release(repeat_);
     device_.release(none_);
     device_.release(linear_);
@@ -334,6 +335,49 @@ bool EffectChain::surround(gpu::CommandBuffer* cmd, const SurroundUniforms& unif
     return true;
 }
 
+bool EffectChain::pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::Texture* color, gpu::Texture* depth,
+                                  bool depth_sampled, float near_plane, float far_plane, bool finish_cube) {
+    if (!ready_ || !color || face >= 6 || probe_pack_failed_)
+        return false;
+    if (!probe_pack_pipeline_) {
+        const sl_shader_blob_set* fs = sl_shader_blob_library_find(&builtin_shaders, "effects_probe_pack.frag");
+        probe_pack_shader_ = fs ? gpu::create_shader(device_, *fs) : nullptr;
+        gpu::GraphicsPipelineDesc d{};
+        d.vertex = vertex_shader_;
+        d.fragment = probe_pack_shader_;
+        d.rasterizer.cull = gpu::CullMode::none;
+        d.color_targets[0].format = bloom_format;
+        d.color_target_count = 1;
+        d.debug_name = "effects probe pack";
+        probe_pack_pipeline_ = probe_pack_shader_ ? device_.create_pipeline(d) : nullptr;
+        probe_pack_failed_ = probe_pack_pipeline_ == nullptr;
+    }
+    const uint32_t width = 3 * surround_side, height = 2 * surround_side;
+    const uint32_t into = surround_[surround_at_] ? 1 - surround_at_ : surround_at_;
+    if (probe_pack_pipeline_ && !surround_[into])
+        surround_[into] = create_target(device_, bloom_format, width, height, "effects surroundings");
+    if (!probe_pack_pipeline_ || !surround_[into])
+        return false;
+    struct ProbePackUniforms {
+        float params[4];
+        float tile[4];
+    };
+    static_assert(sizeof(ProbePackUniforms) == 32);
+    const uint32_t ox = (face % 3u) * surround_side, oy = (face / 3u) * surround_side;
+    const ProbePackUniforms u{
+        {near_plane, far_plane, static_cast<float>(surround_most_distance), depth_sampled && depth ? 1.0f : 0.0f},
+        {static_cast<float>(ox), static_cast<float>(oy), 1.0f / static_cast<float>(surround_side), 0.0f}};
+    const gpu::TextureSamplerBinding in[2] = {{color, linear_}, {depth_sampled && depth ? depth : color, point_}};
+    const gpu::Rect rect{static_cast<int32_t>(ox), static_cast<int32_t>(oy), static_cast<int32_t>(surround_side),
+                         static_cast<int32_t>(surround_side)};
+    // Face 0 cycles the back atlas; faces 1..5 preserve the already-packed tiles.
+    if (!record(cmd, {surround_[into], rect, face != 0, probe_pack_pipeline_, in, 2, &u, sizeof u}))
+        return false;
+    if (finish_cube)
+        surround_at_ = into;
+    return true;
+}
+
 bool EffectChain::history_textures(uint32_t width, uint32_t height) {
     if (history_width_ == width && history_height_ == height)
         return !history_failed_;
@@ -359,7 +403,8 @@ bool EffectChain::history_textures(uint32_t width, uint32_t height) {
 bool EffectChain::march(gpu::CommandBuffer* cmd, gpu::Texture* into, gpu::Texture* depth, gpu::Format depth_format,
                         gpu::Texture* eye, gpu::Texture* face, uint32_t width, uint32_t height,
                         const MarchUniforms& uniforms) {
-    if (!ready_ || !history_.color || !history_.w || !into || !depth || !eye || !face || width == 0 || height == 0)
+    const bool has_history = history_.color != nullptr && history_.w != nullptr;
+    if (!ready_ || (!has_history && !surroundings()) || !into || !depth || !eye || !face || width == 0 || height == 0)
         return false;
     if (march_depth_ != depth_format) {
         device_.release(march_);
@@ -417,9 +462,12 @@ bool EffectChain::march(gpu::CommandBuffer* cmd, gpu::Texture* into, gpu::Textur
     device_.set_viewport(pass, {0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 1.0f, 1.0f});
     device_.set_scissor(pass, rect);
     // The surroundings, or the kept color in their place where there are none, which the block then leaves unread.
+    // On frame 1 before kept history exists, bind surroundings in the unread kept slots (trace.x == 0 skips them).
     gpu::Texture* const around = surroundings() ? surroundings() : history_.color;
+    gpu::Texture* const kept_c = has_history ? history_.color : around;
+    gpu::Texture* const kept_w = has_history ? history_.w : around;
     const gpu::TextureSamplerBinding textures[5] = {
-        {eye, point_}, {face, point_}, {history_.color, linear_}, {history_.w, point_}, {around, linear_}};
+        {eye, point_}, {face, point_}, {kept_c, linear_}, {kept_w, point_}, {around, linear_}};
     device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, textures, 5);
     device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &uniforms, sizeof uniforms);
     device_.draw(pass, 3, 1, 0, 0);

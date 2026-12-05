@@ -14,6 +14,7 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     effects_occlusion_composite.frag.hlsl
     effects_occlusion_depth.frag.hlsl
     effects_occlusion_temporal.frag.hlsl
+    effects_probe_pack.frag.hlsl
     effects_reflect.frag.hlsl
     effects_surround.frag.hlsl
     effects_tent.frag.hlsl

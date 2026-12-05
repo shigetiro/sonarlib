@@ -522,6 +522,57 @@ bool mirror_matrix(const ReflectPlane& plane, const sl_mat44& clip_from_world, f
     return true;
 }
 
+bool probe_matrix(uint32_t face, const double (&camera)[3], double near_plane, double far_plane,
+                  const sl_mat44& clip_from_world, float (&out)[4][4]) {
+    if (face >= 6 || !(near_plane > 0.0) || !(far_plane > near_plane) || !std::isfinite(near_plane) ||
+        !std::isfinite(far_plane))
+        return false;
+    double c[4][4], inverse[4][4];
+    for (int r = 0; r < 4; ++r)
+        for (int k = 0; k < 4; ++k)
+            c[r][k] = clip_from_world.m[r][k];
+    if (!invert4(c, inverse))
+        return false;
+    // Right-handed (forward, right, up) matching surround.hlsli's surround_direction(face, st); row 0 uses -right so
+    // det(C_face) < 0 and entry.mirrored's flipped culling draws front faces.
+    struct Basis {
+        double f[3], r[3], u[3];
+    };
+    static constexpr Basis bases[6] = {
+        {{1.0, 0.0, 0.0}, {0.0, 0.0, -1.0}, {0.0, 1.0, 0.0}},  // +X
+        {{-1.0, 0.0, 0.0}, {0.0, 0.0, 1.0}, {0.0, 1.0, 0.0}},  // -X
+        {{0.0, 1.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, -1.0}},  // +Y
+        {{0.0, -1.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, 1.0}},  // -Y
+        {{0.0, 0.0, 1.0}, {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}},   // +Z
+        {{0.0, 0.0, -1.0}, {-1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}}, // -Z
+    };
+    const Basis& b = bases[face];
+    const double z_scale = far_plane / (far_plane - near_plane);
+    const double z_bias = -near_plane * z_scale;
+    double cf[4][4] = {};
+    for (int k = 0; k < 3; ++k) {
+        cf[0][k] = -b.r[k];
+        cf[1][k] = b.u[k];
+        cf[2][k] = z_scale * b.f[k];
+        cf[3][k] = b.f[k];
+    }
+    cf[0][3] = dot3(b.r, camera);
+    cf[1][3] = -dot3(b.u, camera);
+    const double fc = dot3(b.f, camera);
+    cf[2][3] = -z_scale * fc + z_bias;
+    cf[3][3] = -fc;
+    for (int r = 0; r < 4; ++r)
+        for (int k = 0; k < 4; ++k) {
+            double sum = 0.0;
+            for (int j = 0; j < 4; ++j)
+                sum += cf[r][j] * inverse[j][k];
+            out[r][k] = static_cast<float>(sum);
+            if (!std::isfinite(out[r][k]))
+                return false;
+        }
+    return true;
+}
+
 void clip_from_world(const sl_mat44& projection, const sl_mat34& view, double (&out)[4][4]) {
     for (int r = 0; r < 4; ++r)
         for (int k = 0; k < 4; ++k) {

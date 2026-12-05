@@ -606,7 +606,8 @@ void write_empty_lights(uint32_t* out, uint32_t view_count, uint32_t light_owner
 }
 
 bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views,
-                         uint32_t view_count, bool one_cell, uint32_t light_owners, float stop) {
+                         uint32_t view_count, bool one_cell, uint32_t light_owners, float stop,
+                         const SceneKeyLight* key) {
     words_.clear();
     light_count = std::min(light_count, max_given_lights);
     // One cell where none are given: the header is there for its up.
@@ -660,6 +661,21 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
         const float length = std::sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
         for (int k = 0; k < 3; ++k)
             up[k] = length > 0.0f ? up[k] / length : 0.0f;
+        // The scene's key light in its eye space, for relief direction and specular highlights.
+        float key_dir[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        float key_color[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        if (key && key->share > 0.0f) {
+            for (int k = 0; k < 3; ++k)
+                key_dir[k] = e[k][0] * key->direction[0] + e[k][1] * key->direction[1] + e[k][2] * key->direction[2];
+            const float kl = std::sqrt(key_dir[0] * key_dir[0] + key_dir[1] * key_dir[1] + key_dir[2] * key_dir[2]);
+            if (kl > 0.0f && std::isfinite(kl)) {
+                for (int k = 0; k < 3; ++k) {
+                    key_dir[k] /= kl;
+                    key_color[k] = std::max(key->color[k], 0.0f);
+                }
+                key_dir[3] = std::clamp(key->share, 0.0f, 1.0f);
+            }
+        }
         const float scale = static_cast<float>(gz) / std::log2(far / near);
         const float bias = -std::log2(near) * scale;
         const auto slice = [&](float w) { return std::log2(std::max(w, min_w)) * scale + bias; };
@@ -779,6 +795,8 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
             h[12] = scale, h[13] = bias, h[15] = 0.0f;
             words_[size_t{at} * 4 + 14] = stop_words;
             std::memcpy(h + 16, up, sizeof up);
+            std::memcpy(h + 20, key_dir, sizeof key_dir);
+            std::memcpy(h + 24, key_color, sizeof key_color);
             uint32_t* offsets = &words_[size_t{at + light_header_rows - 1} * 4];
             offsets[0] = light_words;
             offsets[1] = cell_words;

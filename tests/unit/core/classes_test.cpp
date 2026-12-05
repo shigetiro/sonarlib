@@ -3426,3 +3426,44 @@ TEST_CASE("the draws rays see: a cut-out laid on a floor stops no rays") {
     }
     classes_want(classes_want_rays, false);
 }
+
+TEST_CASE("classes: a camera-centered skybox stays sky despite rounding noise, and smooth characters reflect") {
+    Scene scene("classes_sky_and_char");
+    classes_want(classes_want_shadows | classes_want_reflections, true);
+    const sl_mesh box = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_material backdrop = make_material(SL_BLEND_OPAQUE, no_depth_write);
+    const sl_texture smooth_tex = make_texture();
+    sl_texture_binding bind{};
+    bind.texture = smooth_tex;
+
+    // Submit ten frames where the camera moves smoothly and the skybox tracks the camera origin with tiny float
+    // jitter (1e-4 units), which previously failed holds() when rel == 0 had zero tolerance.
+    for (int f = 0; f < 10; ++f) {
+        const float cam_x = static_cast<float>(f) * 0.5f;
+        const float jitter = (f == 0) ? 0.0f : (f & 1 ? 1e-4f : -1e-4f);
+        Recorder r;
+        const sl_view w = r.view(world_view(cam_x));
+        const sl_xform sky_xf[1] = {r.place(xid(400), cam_x + jitter)};
+        sl_draw_desc sky = draw_of(box, backdrop, sky_xf, 1);
+        r.draw_at(0, w, sky);
+
+        const sl_xform char_xf[1] = {r.place(xid(401), 0.0f)};
+        sl_draw_desc ch = draw_of(box, opaque, char_xf, 1);
+        ch.cls = SL_DRAW_CLASS_CHARACTER;
+        ch.textures = &bind;
+        ch.texture_count = 1;
+        r.draw_at(1, w, ch);
+        r.submit();
+        if (f == 9) {
+            REQUIRE(r.f->classes.size() >= size_t{2});
+            CHECK_EQ(r.f->classes[0].cls, SL_DRAW_CLASS_SKY);
+            CHECK_EQ(r.f->classes[0].reason, static_cast<uint8_t>(R::follows_camera));
+            CHECK_EQ(r.f->classes[0].flags & SL_DRAW_CASTS_SHADOWS, 0u);
+            CHECK_EQ(r.f->classes[1].cls, SL_DRAW_CLASS_CHARACTER);
+            CHECK((r.f->classes[1].flags & SL_DRAW_REFLECTIVE) != 0);
+            CHECK_EQ(r.f->classes[1].plane, uint8_t{0});
+        }
+    }
+    classes_want(classes_want_shadows | classes_want_reflections, false);
+}

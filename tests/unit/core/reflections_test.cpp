@@ -955,3 +955,49 @@ TEST_CASE("water by its material") {
     // No combiner: none.
     CHECK(!water_material(Material{}, 0xFFu, 0xFFu));
 }
+
+TEST_CASE("probe matrix maps all six faces to surround_direction with flipped X") {
+    using sonar::render::probe_matrix;
+    const sl_mat44 clip = perspective(1.0f, 1.0f, 1.0f, 100.0f);
+    const double cam[3] = {5.0, -3.0, 2.0};
+    // Invalid inputs refused.
+    float out[4][4];
+    CHECK(!probe_matrix(6, cam, 1.0, 100.0, clip, out));
+    CHECK(!probe_matrix(0, cam, 0.0, 100.0, clip, out));
+    CHECK(!probe_matrix(0, cam, 100.0, 100.0, clip, out));
+
+    // For each face, a point along surround_direction(face, (s, t)) at forward distance d must project to
+    // ndc_x = -s (flipped X for mirrored culling), ndc_y = -t (top = +1), and depth z = (far*(d-near))/(d*(far-near)).
+    const auto surround_dir = [](uint32_t face, double s, double t, double (&d)[3]) {
+        switch (face) {
+        case 0: d[0] = 1.0, d[1] = -t, d[2] = -s; break;
+        case 1: d[0] = -1.0, d[1] = -t, d[2] = s; break;
+        case 2: d[0] = s, d[1] = 1.0, d[2] = t; break;
+        case 3: d[0] = s, d[1] = -1.0, d[2] = -t; break;
+        case 4: d[0] = s, d[1] = -t, d[2] = 1.0; break;
+        default: d[0] = -s, d[1] = -t, d[2] = -1.0; break;
+        }
+    };
+    const double near_p = 1.0, far_p = 100.0;
+    for (uint32_t face = 0; face < 6; ++face) {
+        REQUIRE(probe_matrix(face, cam, near_p, far_p, clip, out));
+        const double d_fwd = 10.0;
+        const double s = 0.35, t = -0.45;
+        double dir[3];
+        surround_dir(face, s, t, dir);
+        const double world[4] = {cam[0] + dir[0] * d_fwd, cam[1] + dir[1] * d_fwd, cam[2] + dir[2] * d_fwd, 1.0};
+        double main_clip[4] = {};
+        for (int r = 0; r < 4; ++r)
+            for (int k = 0; k < 4; ++k)
+                main_clip[r] += double{clip.m[r][k]} * world[k];
+        double probe_clip[4] = {};
+        for (int r = 0; r < 4; ++r)
+            for (int k = 0; k < 4; ++k)
+                probe_clip[r] += double{out[r][k]} * main_clip[k];
+        CHECK_NEAR(probe_clip[3], d_fwd, 1e-4);
+        CHECK_NEAR(probe_clip[0] / probe_clip[3], -s, 1e-4);
+        CHECK_NEAR(probe_clip[1] / probe_clip[3], -t, 1e-4);
+        const double expected_z = (far_p * (d_fwd - near_p)) / (d_fwd * (far_p - near_p));
+        CHECK_NEAR(probe_clip[2] / probe_clip[3], expected_z, 1e-4);
+    }
+}

@@ -990,8 +990,9 @@ constexpr float relief_texels = 3.0f, relief_steepest = 1.2f;
 // turn it off), of a map's prelit mesh as reliefs() has it, whose paint stands for its surface, with the added lights
 // or without. A sharp one, water's or a mirror's, stays as it was.
 bool reflect_reliefs(const Specialization& special, const ShaderVariant& variant) {
-    return variant.relief && variant.reflects == reflects_opaque && variant.reflect_rough != 0 && !variant.blended &&
-           !variant.particles && special.channel_count != 0 && !lights_channels(special);
+    return variant.relief && (variant.reflects == reflects_opaque || variant.reflects == reflects_surface) &&
+           variant.reflect_rough != 0 && !variant.blended && !variant.particles && special.channel_count != 0 &&
+           !lights_channels(special);
 }
 // pso-rewritten's share of its relief's tilt a reflection takes (SceneShading.hlsli, reflectionNormal, a quarter); the
 // tilt's move of what a mirror shows, twice it, in 20ths of the target, fading past 30 units of the eye
@@ -1136,7 +1137,7 @@ class ChannelLighting {
     // (PlacedLight::kind), which channel_color adds to the color parts of the lit channels and, where scale_unlit, of
     // a channel that lights nothing; and their specular light, which add_specular adds to the fragment's color. At
     // SL_SHADOWS_RAYS (rays), each light's light by whether it is seen there (light_seen).
-    void add_lights(Value view, bool scale_unlit, const F3& normal, bool rays);
+    void add_lights(Value view, bool scale_unlit, const F3& normal, bool rays, bool key_specular);
     // color, the fragment's color parts, 0 to 255 or in floats 0 to 1, with the added lights' specular light on top in
     // linear light, as pso-rewritten's lights give it, the console's own lights giving none: a fixed light's by
     // baked_visibility where channel 0 lights nothing, as the lamp's light is in its colors already. The color as it
@@ -1154,6 +1155,12 @@ class ChannelLighting {
         ambient_ = ambient;
         shadowed_ = true;
     }
+    // The key light's shadow visibility on a prelit draw (FragmentLowering::read_prelit), for the key specular.
+    void key_visibility(Value visibility) {
+        key_visibility_ = visibility;
+        has_key_visibility_ = true;
+    }
+    Value key_row() const { return key_row_; }
     // The map's paint's relief in its baked light (FragmentLowering::relieve), 0.4 to 1.6: from here on it scales the
     // colors of the channels that light nothing, which are their maker's baked light, under the added lights' light.
     void relieve(Value relief) {
@@ -1197,15 +1204,20 @@ class ChannelLighting {
     // and the console's positional ones, which GX gave the lit channels alone. An unlit channel's color takes the
     // map's relief (relieve()) first.
     Value added_color(Value color, Value material, uint32_t k, bool unlit, Value seen, bool painted = false) {
-        if (unlit && relieved_) {
-            color = g_.mul(color, relief_);
-        }
         const Value lit_light = g_.add(moving_[k], fixed_[k]);
         const Value light = unlit     ? g_.add(g_.add(moving_[k], console_[k]), g_.mul(fixed_[k], seen))
                             : painted ? lit_light
                                       : g_.mul(decode(material), lit_light);
-        // Where no light reaches, the color as it is, to the bit.
-        return g_.sel(g_.gt(light, g_.cf(0.0f)), encode(g_.add(decode(color), light)), color);
+        // Apply relief and added lights in linear light; where neither changes the color, keep it to the bit.
+        const Value zero = g_.cf(0.0f);
+        const Value has_light = g_.gt(light, zero);
+        if (unlit && relieved_) {
+            const Value base = g_.mul(decode(color), relief_);
+            const Value lit = encode(g_.add(base, light));
+            const Value changed = g_.lor(has_light, g_.ne(relief_, g_.cf(1.0f)));
+            return g_.sel(changed, lit, color);
+        }
+        return g_.sel(has_light, encode(g_.add(decode(color), light)), color);
     }
     // How far a fixed light reaches a point whose channel lights nothing, by its colors' luminance in linear light
     // (material01, 0 to 1): wholly where that is 0.3 or more, less below it, not where its maker baked them black,
@@ -1247,13 +1259,15 @@ class ChannelLighting {
     // The added lights' light at the point, linear, by their kinds: the lights that move, the fixed ones (a map's
     // lamps, whose light its maker may have baked) and the console's positional ones (lights.hpp, PlacedLight::kind).
     F3 moving_{}, fixed_{}, console_{};
-    // Their specular light there: the fixed lights' and the moving ones', the console's giving none, as GX lights
-    // with them already; and how much of the fixed lights' channel 0 takes, where it lights nothing (baked_seen).
-    F3 specular_fixed_{}, specular_moving_{};
+    // Their specular light there: the fixed lights', the moving ones' and the scene key light's, the console's giving
+    // none, as GX lights with them already; and how much of the fixed lights' channel 0 takes, where it lights nothing
+    // (baked_seen).
+    F3 specular_fixed_{}, specular_moving_{}, specular_key_{};
     Value specular_seen_{};
     bool has_specular_seen_ = false;
-    Value visibility_{}, stand_in_{}, ambient_{}, relief_{};
-    bool added_on_ = false, scale_unlit_ = false, shadowed_ = false, relieved_ = false;
+    Value visibility_{}, stand_in_{}, ambient_{}, relief_{}, key_visibility_{}, key_row_{};
+    bool added_on_ = false, scale_unlit_ = false, shadowed_ = false, relieved_ = false, has_key_visibility_ = false,
+         has_key_specular_ = false;
     F3 past_{};
     bool has_past_ = false;
     // start_rays': the rays' start in the world, with 0 for their least length; the rows that take an eye-space point
@@ -1262,7 +1276,7 @@ class ChannelLighting {
     std::array<Value, 3> ray_world_{};
 };
 
-void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal, bool rays) {
+void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal, bool rays, bool key_specular) {
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
     const Value h4 = g_.mul(g_.load(1, view), g_.cu(4));
     const auto row = [this](Value at) { return g_.cast(g_.load(1, at, 4), f32); };
@@ -1277,7 +1291,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const F3& e = eye_position;
     const Value w = g_.max(dot_point(row(g_.add(h4, g_.cu(8))), e), g_.cf(1e-6f));
     const Value slices = row(g_.add(h4, g_.cu(12)));
-    const Value words = g_.load(1, g_.add(h4, g_.cu(20)), 4);
+    const Value words = g_.load(1, g_.add(h4, g_.cu((light_header_rows - 1) * 4)), 4);
     const Value dims = g_.extract(words, 3);
     const Value nx = g_.band(dims, g_.cu(255)), ny = g_.band(g_.shr(dims, g_.cu(8)), g_.cu(255));
     const Value nz = g_.shr(dims, g_.cu(16));
@@ -1304,6 +1318,11 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const Value own = g_.ne(g_.band(g_.shr(channel_words_[0], g_.cu(16)), g_.cu(255)), g_.cu(0));
     const Value roughness = g_.sel(own, part(channel_words_[0], 16), g_.cf(specular_roughness));
     const Value a = g_.mul(roughness, roughness), a2 = g_.mul(a, a);
+    const Value rest = g_.sub(one, a2);
+    const Value nv = g_.max(dot3(normal, to_eye), g_.cf(1e-4f));
+    const auto unit = [&](Value v) { return g_.clamp(v, zero, one); };
+    const auto smith = [&](Value x) { return g_.sqrt(g_.add(g_.mul(g_.mul(x, x), rest), a2)); };
+    const Value smith_nv = smith(nv);
     const F3 f0{g_.sel(own, part(channel_words_[0], 24), g_.cf(polished_f0)),
                 g_.sel(own, part(channel_words_[1], 16), g_.cf(polished_f0)),
                 g_.sel(own, part(channel_words_[1], 24), g_.cf(polished_f0))};
@@ -1366,8 +1385,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
         h[c] = g_.add(to_eye[c], l[c]);
     }
     normalize_nonzero(h);
-    const auto unit = [&](Value v) { return g_.clamp(v, zero, one); };
-    const Value nl = unit(dot3(normal, l)), nv = g_.max(dot3(normal, to_eye), g_.cf(1e-4f));
+    const Value nl = unit(dot3(normal, l));
     const Value nh = unit(dot3(normal, h)), vh = unit(dot3(to_eye, h));
     const Value angle = g_.mul(g_.mul(g_.cf(specular_source * 0.5f), reach), g_.min(inverse, g_.cf(1e3f)));
     const Value sphere = g_.min(g_.add(a, angle), one);
@@ -1375,10 +1393,8 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const Value lobe = g_.add(g_.mul(g_.mul(nh, nh), g_.sub(sphere2, one)), one);
     // pi D: the distribution times pi.
     const Value distribution = g_.div(sphere2, g_.mul(lobe, lobe));
-    const Value rest = g_.sub(one, a2);
-    const auto smith = [&](Value x) { return g_.sqrt(g_.add(g_.mul(g_.mul(x, x), rest), a2)); };
     const Value visibility =
-        g_.div(g_.cf(0.5f), g_.max(g_.add(g_.mul(nl, smith(nv)), g_.mul(nv, smith(nl))), g_.cf(1e-5f)));
+        g_.div(g_.cf(0.5f), g_.max(g_.add(g_.mul(nl, smith_nv), g_.mul(nv, smith(nl))), g_.cf(1e-5f)));
     const Value grazing = g_.sub(one, vh), grazing2 = g_.mul(grazing, grazing);
     const Value schlick = g_.mul(g_.mul(grazing2, grazing2), grazing);
     F3 fresnel{};
@@ -1398,6 +1414,42 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
         specular_fixed_[c] = g_.extract(specular_fixed_sum, c);
         specular_moving_[c] = g_.extract(specular_moving_sum, c);
     }
+    // Key light GGX specular highlight (SceneLightLoop.hlsli, keySpecular): belongs to surface detail (made_normals),
+    // fading out on rough paint (0.5 to 0.9) so smooth metal, panels, floors and characters catch the directional
+    // light without veiling rough earth or grass.
+    if (key_specular) {
+        const Value key_row = row(g_.add(h4, g_.cu(20)));
+        key_row_ = key_row;
+        const Value key_col = row(g_.add(h4, g_.cu(24)));
+        const Value key_share = g_.extract(key_row, 3);
+        const Value key_t = g_.clamp(g_.mul(g_.sub(roughness, g_.cf(0.5f)), g_.cf(1.0f / 0.4f)), zero, one);
+        const Value key_smooth = g_.mul(g_.mul(key_t, key_t), g_.sub(g_.cf(3.0f), g_.mul(key_t, g_.cf(2.0f))));
+        const Value key_gloss = g_.sub(one, key_smooth);
+        const F3 kl{g_.extract(key_row, 0), g_.extract(key_row, 1), g_.extract(key_row, 2)};
+        F3 kh{};
+        for (uint32_t c = 0; c < 3; ++c) {
+            kh[c] = g_.add(to_eye[c], kl[c]);
+        }
+        normalize_nonzero(kh);
+        const Value knl = unit(dot3(normal, kl));
+        const Value knh = unit(dot3(normal, kh)), kvh = unit(dot3(to_eye, kh));
+        const Value ksphere = g_.min(g_.add(a, g_.cf(0.005f)), one);
+        const Value ksphere2 = g_.mul(ksphere, ksphere);
+        const Value klobe = g_.add(g_.mul(g_.mul(knh, knh), g_.sub(ksphere2, one)), one);
+        const Value kdist = g_.div(ksphere2, g_.mul(klobe, klobe));
+        const Value kvis =
+            g_.div(g_.cf(0.5f), g_.max(g_.add(g_.mul(knl, smith_nv), g_.mul(nv, smith(knl))), g_.cf(1e-5f)));
+        const Value kgrazing = g_.sub(one, kvh), kgrazing2 = g_.mul(kgrazing, kgrazing);
+        const Value kschlick = g_.mul(g_.mul(kgrazing2, kgrazing2), kgrazing);
+        const Value kactive = g_.land(g_.gt(key_share, zero), g_.gt(knl, zero));
+        const Value kweight =
+            g_.sel(kactive, g_.mul(g_.mul(g_.mul(kdist, kvis), knl), g_.mul(key_gloss, key_share)), zero);
+        for (uint32_t c = 0; c < 3; ++c) {
+            const Value kf = g_.add(f0[c], g_.mul(g_.sub(one, f0[c]), kschlick));
+            specular_key_[c] = g_.mul(g_.mul(g_.extract(key_col, c), kf), kweight);
+        }
+        has_key_specular_ = true;
+    }
     added_on_ = true;
     scale_unlit_ = scale_unlit;
 }
@@ -1406,12 +1458,28 @@ Value ChannelLighting::add_specular(Value color, bool floats) {
     if (!added_on_) {
         return color;
     }
+    bool lit_color = false;
+    for (uint32_t j = 0; j < std::min(special_.channel_count, 2u); ++j) {
+        lit_color = lit_color || (special_.channels[j] & 1) != 0;
+    }
     const Value levels = g_.cf(255.0f);
     std::array<Value, 3> parts{};
     for (uint32_t k = 0; k < 3; ++k) {
         const Value part = g_.extract(color, k);
         const Value fixed = has_specular_seen_ ? g_.mul(specular_fixed_[k], specular_seen_) : specular_fixed_[k];
-        const Value light = g_.add(specular_moving_[k], fixed);
+        Value light = g_.add(specular_moving_[k], fixed);
+        if (has_key_specular_) {
+            Value key = specular_key_[k];
+            if (has_key_visibility_) {
+                key = g_.mul(key, key_visibility_);
+            } else if (shadowed_ && lit_color) {
+                key = g_.mul(key, visibility_);
+            }
+            if (has_specular_seen_) {
+                key = g_.mul(key, specular_seen_);
+            }
+            light = g_.add(light, key);
+        }
         const Value unit = floats ? part : g_.div(g_.to(part, f32), levels);
         const Value total = encode(g_.add(decode(unit), light));
         const Value shown =
@@ -2095,7 +2163,7 @@ class FragmentLowering {
     // height's change across the pixel (Mikkelsen 2010, "Bump Mapping Unparametrized Surfaces on the GPU"), its
     // slope read a texel along each axis at the paint's own level, at most relief_steepest; normal and eye, the
     // point's eye position, both in eye space. normal where it has none, else found is set.
-    F3 relief(const F3& normal, const F3& eye, bool& found);
+    F3 relief(const F3& normal, const F3& eye, bool& found, Value* cavity = nullptr);
     // The relief's share of the map's baked light (ChannelLighting::relieve), pso-rewritten's surfaceRelief
     // (SurfaceDetail.hlsli): the baked light split into the key light's part and the sky's, each changed by the tilt
     // of the relief's normal, detailed, from its smooth one toward its light, to first order (reliefRatio), so that
@@ -2194,7 +2262,7 @@ class FragmentLowering {
     Value prelit_{};
     bool has_prelit_ = false;
     // read_prelit's key row and how far its key light is seen, for relieve; and whether relief tilted the normal.
-    Value prelit_key_{}, prelit_seen_{};
+    Value prelit_key_{}, prelit_seen_{}, relief_cavity_{};
     bool relieved_ = false;
     // The lights' normal without and with the relief, while relieved_.
     F3 relief_smooth_{}, relief_detailed_{};
@@ -2315,6 +2383,9 @@ void FragmentLowering::read_prelit(const F3& eye) {
     has_prelit_ = true;
     prelit_key_ = key;
     prelit_seen_ = visibility;
+    if (lighting_) {
+        lighting_->key_visibility(visibility);
+    }
 }
 
 Value FragmentLowering::facing_visibility(Value visibility) {
@@ -2399,7 +2470,7 @@ F3 FragmentLowering::eye_from_clip(uint32_t first) {
     return eye;
 }
 
-F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found) {
+F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* cavity) {
     uint32_t map = 8, coord = 0;
     const uint32_t count = std::min(constant(special_stage_count), uint32_t{SL_COMBINER_MAX_STAGES});
     const uint32_t generators = std::min(special_.texgen_count, uint32_t{SL_COMBINER_MAX_TEXGENS});
@@ -2418,25 +2489,49 @@ F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found) {
         return normal;
     }
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
-    // The paint's height, its luminance, here and a texel on along each axis, at the level its own reads take.
+    // Symmetric central-difference gradient in linear luminance, stepped to the mip footprint and scaled to the
+    // logical texture's texel size (so HD packs keep true bevel scale without collapsing or amplifying sharpen noise),
+    // with cavity derived from the same four neighbours.
     const Value dims = g_.to(texture_dims(map), f32);
     const Value width = g_.extract(dims, 0), rows = g_.extract(dims, 1);
-    const Value at = g_.mul(coords(coord), g_.div(g_.to(coord_dims(coord, map), f32), dims));
+    const Value logical = g_.to(coord_dims(coord, map), f32);
+    const Value logical_w = g_.extract(logical, 0), logical_h = g_.extract(logical, 1);
+    const Value at = g_.mul(coords(coord), g_.div(logical, dims));
     const Value bias = fword(8 + map);
+    const Value du = g_.ddx(at), dv = g_.ddy(at);
+    const Value du_x = g_.extract(du, 0), du_y = g_.extract(du, 1);
+    const Value dv_x = g_.extract(dv, 0), dv_y = g_.extract(dv, 1);
+    const Value foot_u = g_.mul(g_.cf(0.5f), g_.add(g_.abs(du_x), g_.abs(dv_x)));
+    const Value foot_v = g_.mul(g_.cf(0.5f), g_.add(g_.abs(du_y), g_.abs(dv_y)));
+    const Value eff_w = g_.min(width, g_.mul(logical_w, g_.cf(2.0f)));
+    const Value eff_h = g_.min(rows, g_.mul(logical_h, g_.cf(2.0f)));
+    const Value step_u = g_.clamp(g_.max(g_.div(one, eff_w), foot_u), g_.div(one, width), g_.cf(0.125f));
+    const Value step_v = g_.clamp(g_.max(g_.div(one, eff_h), foot_v), g_.div(one, rows), g_.cf(0.125f));
     const auto height = [&](Value uv) {
         const Value t = texel(map, g_.sample_bias(map, uv, bias));
-        return g_.add(g_.add(g_.mul(g_.extract(t, 0), g_.cf(0.2126f)), g_.mul(g_.extract(t, 1), g_.cf(0.7152f))),
-                      g_.mul(g_.extract(t, 2), g_.cf(0.0722f)));
+        const Value r = g_.extract(t, 0), gr = g_.extract(t, 1), b = g_.extract(t, 2);
+        const Value r2 = g_.mul(r, r), g2 = g_.mul(gr, gr), b2 = g_.mul(b, b);
+        const Value rg = g_.add(g_.mul(r2, g_.cf(0.2126f)), g_.mul(g2, g_.cf(0.7152f)));
+        return g_.add(rg, g_.mul(b2, g_.cf(0.0722f)));
     };
-    const Value here = height(at);
-    const Value along_u = g_.sub(height(g_.add(at, g_.construct({g_.div(one, width), zero}))), here);
-    const Value along_v = g_.sub(height(g_.add(at, g_.construct({zero, g_.div(one, rows)}))), here);
-    // The pixel's step in texels and in eye space, and the height's change across it on each axis.
-    const Value du = g_.ddx(at), dv = g_.ddy(at);
-    const Value ux = g_.mul(g_.extract(du, 0), width), vx = g_.mul(g_.extract(du, 1), rows);
-    const Value uy = g_.mul(g_.extract(dv, 0), width), vy = g_.mul(g_.extract(dv, 1), rows);
-    const Value height_x = g_.add(g_.mul(along_u, ux), g_.mul(along_v, vx));
-    const Value height_y = g_.add(g_.mul(along_u, uy), g_.mul(along_v, vy));
+    const Value h_r = height(g_.add(at, g_.construct({step_u, zero})));
+    const Value h_l = height(g_.sub(at, g_.construct({step_u, zero})));
+    const Value h_d = height(g_.add(at, g_.construct({zero, step_v})));
+    const Value h_u = height(g_.sub(at, g_.construct({zero, step_v})));
+    if (cavity) {
+        const Value here = height(at);
+        const Value avg4 = g_.mul(g_.cf(0.25f), g_.add(g_.add(h_r, h_l), g_.add(h_d, h_u)));
+        const Value cav_num = g_.mul(g_.cf(0.35f), g_.sub(here, avg4));
+        const Value cav_den = g_.max(avg4, g_.cf(0.08f));
+        *cavity = g_.clamp(g_.add(one, g_.div(cav_num, cav_den)), g_.cf(0.8f), g_.cf(1.2f));
+    }
+    // Slope per logical texel along u and v, then height change per screen pixel.
+    const Value slope_u = g_.div(g_.sub(h_r, h_l), g_.mul(g_.mul(g_.cf(2.0f), step_u), logical_w));
+    const Value slope_v = g_.div(g_.sub(h_d, h_u), g_.mul(g_.mul(g_.cf(2.0f), step_v), logical_h));
+    const Value ux = g_.mul(du_x, logical_w), vx = g_.mul(du_y, logical_h);
+    const Value uy = g_.mul(dv_x, logical_w), vy = g_.mul(dv_y, logical_h);
+    const Value height_x = g_.add(g_.mul(slope_u, ux), g_.mul(slope_v, vx));
+    const Value height_y = g_.add(g_.mul(slope_u, uy), g_.mul(slope_v, vy));
     F3 dpdx{}, dpdy{};
     for (uint32_t k = 0; k < 3; ++k) {
         dpdx[k] = g_.ddx(e[k]);
@@ -2523,11 +2618,12 @@ void FragmentLowering::read_row() {
     F3 smooth{}, detailed{};
     if (added) {
         smooth = lit_by_face(variant_) ? face_normal(g_, lighting_->eye_position) : lighting_->eye_normal;
-        detailed = reliefs(special_, variant_) ? relief(smooth, lighting_->eye_position, relieved_) : smooth;
+        detailed =
+            reliefs(special_, variant_) ? relief(smooth, lighting_->eye_position, relieved_, &relief_cavity_) : smooth;
         relief_smooth_ = smooth;
         relief_detailed_ = detailed;
         lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_),
-                              detailed, ray_receiver(variant_));
+                              detailed, ray_receiver(variant_), variant_.relief);
     }
     if (prelit) {
         // Lit per pixel by the added lights alone: the key light is none of its channels'.
@@ -2574,20 +2670,19 @@ void FragmentLowering::relieve(const F3& smooth, const F3& detailed, Value view)
     for (uint32_t k = 0; k < 3; ++k) {
         up[k] = g_.extract(row, k);
     }
-    if (!has_prelit_) {
-        // No key light: the sky's, from straight up.
-        lighting_->relieve(ratio(up, 0.5f));
-        return;
-    }
+    const Value key_row = has_prelit_ ? prelit_key_ : lighting_->key_row();
+    const Value key_seen = has_prelit_ ? prelit_seen_ : one;
     F3 toward{};
     for (uint32_t k = 0; k < 3; ++k) {
-        toward[k] = g_.extract(prelit_key_, k);
+        toward[k] = g_.extract(key_row, k);
     }
+    const Value raw_share = g_.extract(key_row, 3);
+    const Value has_key = g_.gt(raw_share, zero);
     const Value cosine = dot3(smooth, toward);
     const Value flat = g_.clamp(cosine, zero, one);
-    const Value faces = g_.gt(flat, g_.cf(0.05f));
+    const Value faces = g_.land(has_key, g_.gt(flat, g_.cf(0.05f)));
     const Value key_ratio = g_.sel(faces, ratio(toward, 0.05f), one);
-    // The sky's: up, leaned a third toward the key light's side, its direction square to up.
+    // The sky's: up, leaned a third toward the key light's side (or straight up where there is no key light).
     const Value rise = dot3(toward, up);
     F3 side{};
     for (uint32_t k = 0; k < 3; ++k) {
@@ -2597,7 +2692,7 @@ void FragmentLowering::relieve(const F3& smooth, const F3& detailed, Value view)
     const Value side_squared = dot3(side, side);
     const Value side_least = g_.max(side_squared, g_.cf(1e-6f));
     const Value side_inverse = g_.rsqrt(side_least);
-    const Value lean = g_.mul(side_inverse, g_.cf(0.33f));
+    const Value lean = g_.sel(has_key, g_.mul(side_inverse, g_.cf(0.33f)), zero);
     F3 sky{};
     for (uint32_t k = 0; k < 3; ++k) {
         const Value leaned = g_.mul(side[k], lean);
@@ -2609,9 +2704,9 @@ void FragmentLowering::relieve(const F3& smooth, const F3& detailed, Value view)
     for (Value& c : sky) {
         c = g_.mul(c, sky_inverse);
     }
-    const Value sky_ratio = ratio(sky, 0.5f);
+    const Value sky_ratio = g_.mul(ratio(sky, 0.5f), relief_cavity_);
     // Weighed by the key light's part, its share seen and faced, and the sky's, the rest.
-    const Value share = g_.mul(g_.extract(prelit_key_, 3), prelit_seen_);
+    const Value share = g_.mul(raw_share, key_seen);
     const Value key = g_.mul(share, flat);
     const Value ambient = g_.sub(one, share);
     const Value keyed = g_.mul(key, key_ratio);
@@ -3159,6 +3254,31 @@ void FragmentLowering::run() {
 void FragmentLowering::read_reflection() {
     reflect_eye_ = eye_from_clip(reflect_eye_row);
     reflect_face_ = face_normal(g_, reflect_eye_);
+    // Characters and curved objects lit by the game carry smooth vertex normals: use them for reflections so curved
+    // armor and panels reflect smoothly instead of faceting per triangle, falling back to the face normal if zero.
+    if ((variant_.vertex_inputs & 0x400) != 0 && lights_channels(special_)) {
+        F3 smooth{};
+        if (lighting_) {
+            smooth = lighting_->eye_normal;
+        } else {
+            const Value n = g_.varying(14, of(f32, 3), Interpolation::smooth);
+            for (uint32_t k = 0; k < 3; ++k) {
+                smooth[k] = g_.extract(n, k);
+            }
+        }
+        Value len2 = g_.mul(smooth[0], smooth[0]);
+        Value toward = g_.mul(smooth[0], reflect_eye_[0]);
+        for (uint32_t k = 1; k < 3; ++k) {
+            len2 = g_.add(len2, g_.mul(smooth[k], smooth[k]));
+            toward = g_.add(toward, g_.mul(smooth[k], reflect_eye_[k]));
+        }
+        const Value ok = g_.gt(len2, g_.cf(1e-20f));
+        const Value scale = g_.mul(g_.rsqrt(g_.max(len2, g_.cf(1e-20f))),
+                                   g_.sel(g_.gt(toward, g_.cf(0.0f)), g_.cf(-1.0f), g_.cf(1.0f)));
+        for (uint32_t k = 0; k < 3; ++k) {
+            reflect_face_[k] = g_.sel(ok, g_.mul(smooth[k], scale), reflect_face_[k]);
+        }
+    }
     if (!reflect_reliefs(special_, variant_)) {
         return;
     }
@@ -3331,30 +3451,33 @@ Value FragmentLowering::reflected(Value color) {
         relief_move[1] = g_.neg(g_.mul(along, move));
     }
     const Value frag = g_.frag_coord();
-    std::array<Value, 2> place{};
+    std::array<Value, 2> base_place{};
+    std::array<Value, 2> mirror_place{};
     for (uint32_t k = 0; k < 2; ++k) {
         const Value per_pixel = g_.extract(mirror, k);
-        place[k] = g_.mul(g_.extract(frag, k), per_pixel);
+        base_place[k] = g_.mul(g_.extract(frag, k), per_pixel);
+        mirror_place[k] = base_place[k];
         if (has_ripple_ || reflect_relieved_) {
             Value moved = has_ripple_ ? g_.mul(g_.extract(ripple_, k), per_pixel) : relief_move[k];
             if (has_ripple_ && reflect_relieved_) {
                 moved = g_.add(moved, relief_move[k]);
             }
-            place[k] = g_.add(place[k], g_.clamp(moved, g_.cf(-1.0f / 64.0f), g_.cf(1.0f / 64.0f)));
+            mirror_place[k] = g_.add(mirror_place[k], g_.clamp(moved, g_.cf(-1.0f / 64.0f), g_.cf(1.0f / 64.0f)));
         }
     }
-    const Value at = g_.construct({place[0], place[1]});
+    const Value base_at = g_.construct({base_place[0], base_place[1]});
+    const Value mirror_at =
+        has_ripple_ || reflect_relieved_ ? g_.construct({mirror_place[0], mirror_place[1]}) : base_at;
     const Value blur = rough ? g_.min(roughness, g_.cf(reflect_roughness[reflect_rough_steps - 1])) : zero;
     const Value blur2 = rough ? g_.mul(blur, blur) : zero;
     const Value mirror_level = rough ? g_.mul(blur2, g_.extract(row(reflect_trace_row), 3)) : zero;
-    const Value mirrored = g_.sample_level(reflect_texture_slot, at, mirror_level);
+    const Value mirrored = g_.sample_level(reflect_texture_slot, mirror_at, mirror_level);
 
-    // Off the plane, what the reflected ray met in the scene the previous present kept, as the march drew it at half
-    // the target's size (effects_reflect.frag): its color times its share, then the share, read where the mirror is,
-    // so its edges blend as the mirror's do, and blurred as the mirror is by its own levels: the share weighs the
-    // colors it averages. Where the march drew nothing for this view, a share of 0.
+    // Off the plane, what the reflected ray met in the scene (effects_reflect.frag / effects_reflect_rays.frag): its
+    // linear radiance times its share, then the share, read at the unshifted fragment coordinate so adjacent surfaces'
+    // reflections never smear across walls or doorways; blurred by its own levels in linear radiance.
     const Value march_level = rough ? g_.mul(blur2, g_.extract(row(reflect_trace_row), 1)) : zero;
-    const Value marched = g_.sample_level(march_result_slot, at, march_level);
+    const Value marched = g_.sample_level(march_result_slot, base_at, march_level);
     const Value seen_share = g_.extract(marched, 3);
     const Value screen_share = g_.mul(g_.extract(row(reflect_trace_row), 0), seen_share);
     const Value unshare = g_.div(one, g_.max(seen_share, g_.cf(1e-6f)));
@@ -3364,27 +3487,38 @@ Value FragmentLowering::reflected(Value color) {
     const Value mirror_part = g_.div(on, g_.max(cover, g_.cf(1e-6f)));
     const Value march_part = g_.sub(one, mirror_part);
     const Value share = g_.clamp(g_.mul(g_.mul(fresnel, g_.extract(mirror, 2)), cover), zero, one);
+    // Blend in linear radiance (gamma 2.2) so bright neon strips and sky reflections keep their punch on dark metal
+    // and polished surfaces instead of washing out to muddy grey. mirrored is sRGB; marched is already linear.
+    const auto to_linear = [&](Value x) { return g_.exp2(g_.mul(g_.log2(g_.max(x, g_.cf(1e-6f))), g_.cf(2.2f))); };
+    const auto to_srgb = [&](Value y) {
+        return g_.exp2(g_.mul(g_.log2(g_.max(y, g_.cf(1e-12f))), g_.cf(1.0f / 2.2f)));
+    };
     std::array<Value, 3> m{};
     for (uint32_t k = 0; k < 3; ++k) {
-        m[k] = g_.add(g_.mul(mirror_part, g_.extract(mirrored, k)),
-                      g_.mul(march_part, g_.mul(g_.extract(marched, k), unshare)));
+        const Value mirror_lin = to_linear(g_.extract(mirrored, k));
+        const Value march_lin = g_.mul(g_.extract(marched, k), unshare);
+        m[k] = g_.add(g_.mul(mirror_part, mirror_lin), g_.mul(march_part, march_lin));
     }
     const Value keep = g_.sub(one, share);
     std::array<Value, 4> out{};
     if (variant_.reflects == reflects_blended) {
         // What the layer lets through dimmed by the share the reflection takes: alpha 1 - (1 - a)(1 - F), and its color
-        // what the blend over it gives back c a (1 - F) + m F.
+        // what the blend over it gives back c a (1 - F) + m F, in linear radiance.
         const Value a = g_.extract(color, 3);
         const Value alpha = g_.sub(one, g_.mul(g_.sub(one, a), keep));
         const Value inverse = g_.div(one, g_.max(alpha, g_.cf(1e-6f)));
         const Value kept_share = g_.mul(a, keep);
         for (uint32_t k = 0; k < 3; ++k) {
-            out[k] = g_.mul(g_.add(g_.mul(g_.extract(color, k), kept_share), g_.mul(m[k], share)), inverse);
+            const Value c_lin = to_linear(g_.extract(color, k));
+            const Value blended = g_.mul(g_.add(g_.mul(c_lin, kept_share), g_.mul(m[k], share)), inverse);
+            out[k] = g_.min(to_srgb(blended), one);
         }
         out[3] = alpha;
     } else {
         for (uint32_t k = 0; k < 3; ++k) {
-            out[k] = g_.add(g_.mul(g_.extract(color, k), keep), g_.mul(m[k], share));
+            const Value c_lin = to_linear(g_.extract(color, k));
+            const Value blended = g_.add(g_.mul(c_lin, keep), g_.mul(m[k], share));
+            out[k] = g_.min(to_srgb(blended), one);
         }
         out[3] = g_.extract(color, 3);
     }
@@ -3402,13 +3536,27 @@ void FragmentLowering::surface() {
     // Wholly on the plane as reflected() takes it, where the mirror alone is read and nothing is marched.
     const Value on = g_.ge(on_plane(plane), g_.cf(1.0f));
     g_.color_out(g_.construct({eye[0], eye[1], eye[2], g_.sel(on, g_.cf(0.0f), g_.cf(1.0f))}), 0);
-    // Its roughness, the draw's from its block (reflect_shine_word), 0 for a sharp one.
+    // Its roughness, the draw's from its block (reflect_shine_word), 0 for a sharp one, widened by its relief's
+    // pixel variance as reflected() widens it; and its reflection normal, tilted by its relief where it has one.
     Value roughness = g_.cf(0.0f);
     if (variant_.reflect_rough != 0) {
         const Value high = g_.shr(word(reflect_shine_word), g_.cu(16));
         roughness = g_.mul(g_.to(high, f32), g_.cf(1.0f / 65535.0f));
+        if (reflect_relieved_) {
+            const Value squared = g_.mul(roughness, roughness);
+            const Value alpha2 = g_.mul(squared, squared);
+            const Value widened = g_.add(alpha2, reflect_widening_);
+            const Value alpha = g_.sqrt(widened);
+            roughness = g_.min(g_.sqrt(alpha), g_.cf(1.0f));
+        }
     }
-    g_.color_out(g_.construct({reflect_face_[0], reflect_face_[1], reflect_face_[2], roughness}), 1);
+    F3 normal = reflect_face_;
+    if (reflect_relieved_) {
+        for (uint32_t k = 0; k < 3; ++k) {
+            normal[k] = g_.add(reflect_face_[k], reflect_tilt_[k]);
+        }
+    }
+    g_.color_out(g_.construct({normal[0], normal[1], normal[2], roughness}), 1);
 }
 
 void FragmentLowering::finish(Value color, Value z) {
@@ -4278,6 +4426,7 @@ void MeshVertex::run() {
         // A prelit receiver's fragment program makes its eye position from these (ShadowUniforms::eye).
         if (prelit_receiver(special_, variant_) || variant_.reflects != reflects_none) {
             out(13, clip_xyw);
+            out(14, eye_normal_unnormalized);
         }
         fragment_row_ = g_.extract(table, 1);
         out(row_location, std::span<const Value>(&fragment_row_, 1));
@@ -4729,8 +4878,8 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         (variant.motion || variant.depth_color || variant.cover != cover_none || variant.coverage != 0)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    // The relief's: made normals'.
-    if (variant.relief && !variant.made_normals) {
+    // The relief's: made normals', or the surface pass writing relief-tilted normals for reflections.
+    if (variant.relief && !variant.made_normals && variant.reflects != reflects_surface) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     Graph fragment(Stage::fragment);

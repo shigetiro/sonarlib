@@ -153,7 +153,7 @@ void main() {
         if (surround.z > 0.0) {
             const vec4 held = textureLod(surroundings, surround_place(direction, surround.w), 0.0);
             if (held.a > 0.0) {
-                result = vec4(held.rgb, 1.0);
+                result = vec4(decode(held.rgb), 1.0);
                 return;
             }
         }
@@ -161,7 +161,7 @@ void main() {
         vec3 c = vec3(dot(march_x.xyz, ray), dot(march_y.xyz, ray), dot(march_w.xyz, ray));
         const float w = max(abs(c.z), 1e-6);
         const vec2 at = clamp(vec2(c.x / w * screen.x + screen.y, c.y / w * screen.z + screen.w), limit.xy, limit.zw);
-        result = vec4(textureLod(kept_color, at, 0.0).rgb, 1.0);
+        result = vec4(decode(textureLod(kept_color, at, 0.0).rgb), 1.0);
         return;
     }
 
@@ -273,5 +273,5 @@ void main() {
         }
     }
     const vec3 constant = unpackUnorm4x8(records[record + 11u]).rgb;
-    result = vec4(texture_color.rgb * rasterized * constant, 1.0);
+    result = vec4(decode(texture_color.rgb * rasterized * constant), 1.0);
 }

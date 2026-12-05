@@ -122,7 +122,9 @@ bool same_lens(const sl_view_desc& a, const sl_view_desc& b);
 //     the word of its view's ray stops; then 0;
 //   - 4: the world's up, +Y as shadows.hpp has it, a unit direction in the view's eye space, then 0: what the map's
 //     relief tilts toward in its baked light (material_lowering.cpp, FragmentLowering::relieve);
-//   - 5: the words of its first light, cell and index, and X | Y << 8 | Z << 16;
+//   - 5: the key light's unit direction toward the light in the view's eye space, then its share (0 where none);
+//   - 6: the key light's linear RGB color, then 0;
+//   - 7: the words of its first light, cell and index, and X | Y << 8 | Z << 16;
 // - each light, 2 rows of floats: its eye-space position and reach, then its color and its kind (PlacedLight::kind),
 //   once for each view, its tags' headers naming tag 0's; then the view's ray stops, a float for each light: the
 //   least a receiver's ray toward it stops short of it, in the view's eye space, its size (PlacedLight::size) or
@@ -133,12 +135,19 @@ bool same_lens(const sl_view_desc& a, const sl_view_desc& b);
 // - the indices, a byte each, four to a word, the first in its lowest bits.
 // A view that bins none, as a 2D one, has the empty header, at every tag: one cell with none, and no up. A view that
 // bins lights has its own header while none are given, of one cell, so that its draws still read its up.
-constexpr uint32_t light_header_rows = 6;
+constexpr uint32_t light_header_rows = 8;
 constexpr uint32_t light_cell_first_bits = 23;
 // The least a receiver's ray toward an added light stops short of it at SL_SHADOWS_RAYS, where the light's own size is
 // less, in meters by sl_render_desc.world_meter (none without it): about the half of a lamp's glass or an actor's body,
 // where the light sits inside what carries it, which would otherwise block its every ray.
 constexpr float ray_light_stop_meters = 0.5f;
+
+// The scene's key light for relief direction and specular highlights when added lights are drawn (0 share: none).
+struct SceneKeyLight {
+    float direction[3] = {}; // unit vector toward the key light in world space
+    float color[3] = {};     // linear RGB radiance
+    float share = 0.0f;      // share of the scene's baked light the key carries, 0 to 1
+};
 
 // The words of a buffer whose views all have the empty header, at each of light_owners tags and tag 0, and writes them
 // to out, which holds that many.
@@ -151,9 +160,10 @@ class LightsWriter {
     // lights takes each light at its place in the eye space of the light's own view where that view is of its lens
     // (same_lens), else at its place in the world by its own camera. one_cell: each view's grid is one cell (the GPU
     // sink's test hook). stop: the least a receiver's ray toward any light stops short of it, a length in the world
-    // (ray_light_stop_meters), where its size is less. False, with no words, when out of memory.
+    // (ray_light_stop_meters), where its size is less. key: the frame's key light for relief and specular highlights,
+    // or null for none. False, with no words, when out of memory.
     bool write(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views, uint32_t view_count,
-               bool one_cell, uint32_t light_owners = 0, float stop = 0.0f);
+               bool one_cell, uint32_t light_owners = 0, float stop = 0.0f, const SceneKeyLight* key = nullptr);
     const Vector<uint32_t>& words() const { return words_; }
 
   private:

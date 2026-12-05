@@ -8,23 +8,24 @@
 //
 // Below the render scale, or at a followed window's box, the target's top-left holds the frame in a drawn region that
 // is not the render scale's size: each pixel read, in the render scale's pixels, is mapped into that region, its color
-// sampled linearly with the position kept to the region's outer pixel centers, its depth at the drawn pixel it falls
-// in.
+// sampled linearly with the position kept to the source rectangle's outer pixel centers, its depth at the drawn pixel
+// it falls in.
 #include "fullscreen.hlsli"
 
 cbuffer Copy : register(b0, space3) {
-    int2 origin;     // the source's top-left pixel in the target
-    uint format;     // sl_copy_format
-    uint flags;      // sl_copy_desc.flags
-    int row_min;     // the filter's rows clamp to these
+    int2 origin;      // the source's top-left pixel in the target
+    uint format;      // sl_copy_format
+    uint flags;       // sl_copy_desc.flags
+    int row_min;      // the filter's rows clamp to these
     int row_max;
-    int column_max;  // the render scale's last column
-    float gamma_rcp; // 1 / gamma
-    uint3 filter;    // the rows above, at and below, in 64ths
-    uint lowered;    // nonzero: the drawn region is not the render scale's size, and color_sampler is linear
-    float2 texel;    // 1 / the target's width and height
-    float2 ratio;    // lowered: the drawn region's pixels a pixel of the render scale, across and down
-    float2 drawn;    // lowered: the drawn region's width and height in pixels
+    int column_max;   // the render scale's last column
+    float gamma_rcp;  // 1 / gamma
+    uint3 filter;     // the rows above, at and below, in 64ths
+    uint lowered;     // nonzero: the drawn region is not the render scale's size, and color_sampler is linear
+    float2 texel;     // 1 / the target's width and height
+    float2 ratio;     // lowered: the drawn region's pixels a pixel of the render scale, across and down
+    float2 clamp_min; // lowered: the source rectangle's first covered pixel center in the drawn region
+    float2 clamp_max; // lowered: the source rectangle's last covered pixel center in the drawn region
 };
 
 Texture2D<float4> color_texture : register(t0, space2);
@@ -40,14 +41,14 @@ static const uint copy_no_alpha = 0x8u;
 uint4 color_at(int x, int y) {
     float2 at = float2(x, y) + 0.5;
     if (lowered != 0u)
-        at = clamp(at * ratio, 0.5, drawn - 0.5);
+        at = clamp(at * ratio, clamp_min, clamp_max);
     return uint4(round(color_texture.SampleLevel(color_sampler, at * texel, 0.0) * 255.0));
 }
 
 uint4 depth_at(int x, int y) {
     float2 at = float2(x, y) + 0.5;
     if (lowered != 0u)
-        at = min(floor(at * ratio), drawn - 1.0) + 0.5;
+        at = clamp(floor(at * ratio) + 0.5, clamp_min, clamp_max);
     const float d = saturate(depth_texture.SampleLevel(depth_sampler, at * texel, 0.0).r);
     const uint z = uint(min(round(d * 16777215.0), 16777215.0));
     return uint4((z >> 16) & 255u, (z >> 8) & 255u, z & 255u, 255u);

@@ -971,6 +971,20 @@ bool prelit_receives(const Specialization& special, const ShaderVariant& variant
     return adds_lights(variant) && !variant.particles && special.channel_count != 0 && !lights_channels(special);
 }
 
+// Whether a variant's made normals take its paint's relief for the added lights (FragmentLowering::relief): a prelit
+// receiver's, the map's, drawn opaque (ShaderVariant::relief), whose vertices blend nothing. pso-rewritten's own rule
+// (SceneShading.hlsli, paintRelief): the map's geometry has no normals of its maker's and its paint stands for its
+// surface, while a character's or an object's, lit by the game, carries its shape in its normals and paints eyes and
+// folds, which are not height; and a blended layer's paint is a glow's or a picture's, not a surface's.
+bool reliefs(const Specialization& special, const ShaderVariant& variant) {
+    return variant.made_normals && variant.relief && !variant.blended && prelit_receives(special, variant);
+}
+
+// The relief's height, in its paint's texels, from its darkest paint to its brightest: pso-rewritten's
+// (SurfaceDetail.hlsli, surfaceDetailTexels), so it scales with each texture's own texel as a normal map made from it
+// would. And the most a normal tilts by it, as the tangent of 50 degrees, so it never faces away.
+constexpr float relief_texels = 3.0f, relief_steepest = 1.2f;
+
 // Whether a variant adding the lights has no normal at its points, made or its mesh's: the added lights light its
 // face's (face_normal).
 bool lit_by_face(const ShaderVariant& variant) {
@@ -1075,9 +1089,9 @@ bool prelit_receiver(const Specialization& special, const ShaderVariant& variant
            ((special.constants[special_fog] >> 13) & 3) == SL_COMBINER_WRITE_VALUE;
 }
 
-// The added lights' specular light (ChannelLighting::add_lights): a roughness for surfaces of any kind, mid-way
-// between pso-rewritten's painted ones (0.3 to 0.65) and its stone and wood (0.7 to 0.95); and the size of a light's
-// source sphere across, a share of its reach.
+// The added lights' specular light (ChannelLighting::add_lights): a roughness for a draw with no highlight of its own
+// (DrawClass::shine), mid-way between pso-rewritten's painted surfaces (0.3 to 0.65) and its stone and wood (0.7 to
+// 0.95); and the size of a light's source sphere across, a share of its reach.
 constexpr float specular_roughness = 0.6f, specular_source = 0.03f;
 
 // GX's lighting of a channel (mesh.hlsli), which the vertex program does at each vertex and, in a variant lit per
@@ -1157,6 +1171,12 @@ class ChannelLighting {
         prelit_open_ = prelit_open;
         occluded_ = true;
     }
+    // The map's paint's relief in its baked light (FragmentLowering::relieve), 0.4 to 1.6: from here on it scales the
+    // colors of the channels that light nothing, which are their maker's baked light, under the added lights' light.
+    void relieve(Value relief) {
+        relief_ = relief;
+        relieved_ = true;
+    }
     // How far the added lights took channel 0's color past its clamp at 255 (1 in floats): the sum over the clamped
     // color, 1 or more, in each color part; none where they add to no channel 0.
     const F3* past_clamp() const { return has_past_ ? &past_ : nullptr; }
@@ -1196,8 +1216,12 @@ class ChannelLighting {
     // the vertex's paint and shade, which pso-rewritten's surfaces leave out of what they reflect, and the lights add
     // in full. A channel that lights nothing (unlit) has its maker's baked light for colors, which the texture then
     // colors: the lights add to it as they are, the lights that move in full, the fixed ones by seen (baked_seen),
-    // and the console's positional ones, which GX gave the lit channels alone.
+    // and the console's positional ones, which GX gave the lit channels alone. An unlit channel's color takes the
+    // map's relief (relieve()) first.
     Value added_color(Value color, Value material, uint32_t k, bool unlit, Value seen, bool painted = false) {
+        if (unlit && relieved_) {
+            color = g_.mul(color, relief_);
+        }
         const Value lit_light = g_.add(moving_[k], fixed_[k]);
         const Value light = unlit     ? g_.add(g_.add(moving_[k], console_[k]), g_.mul(fixed_[k], seen))
                             : painted ? lit_light
@@ -1250,8 +1274,9 @@ class ChannelLighting {
     F3 specular_fixed_{}, specular_moving_{};
     Value specular_seen_{};
     bool has_specular_seen_ = false;
-    Value visibility_{}, stand_in_{}, ambient_{}, open_{}, prelit_open_{};
+    Value visibility_{}, stand_in_{}, ambient_{}, open_{}, prelit_open_{}, relief_{};
     bool added_on_ = false, scale_unlit_ = false, shadowed_ = false, occluded_ = false, record_shares_ = false;
+    bool relieved_ = false;
     std::array<Value, 2> shares_{};
     F3 past_{};
     bool has_past_ = false;
@@ -1276,7 +1301,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const F3& e = eye_position;
     const Value w = g_.max(dot_point(row(g_.add(h4, g_.cu(8))), e), g_.cf(1e-6f));
     const Value slices = row(g_.add(h4, g_.cu(12)));
-    const Value words = g_.load(1, g_.add(h4, g_.cu(16)), 4);
+    const Value words = g_.load(1, g_.add(h4, g_.cu(20)), 4);
     const Value dims = g_.extract(words, 3);
     const Value nx = g_.band(dims, g_.cu(255)), ny = g_.band(g_.shr(dims, g_.cu(8)), g_.cu(255));
     const Value nz = g_.shr(dims, g_.cu(16));
@@ -1295,6 +1320,17 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     // The way to the eye, at the origin, for the specular light.
     F3 to_eye{g_.neg(e[0]), g_.neg(e[1]), g_.neg(e[2])};
     normalize_nonzero(to_eye);
+    // The draw's highlight (DrawClass::shine), in the high halves of the first two channels' words: its roughness and
+    // its Fresnel reflectance in 255ths; where it has none, a surface of no metal at specular_roughness.
+    const auto part = [&](Value word, uint32_t shift) {
+        return g_.mul(g_.to(g_.band(g_.shr(word, g_.cu(shift)), g_.cu(255)), f32), g_.cf(1.0f / 255.0f));
+    };
+    const Value own = g_.ne(g_.band(g_.shr(channel_words_[0], g_.cu(16)), g_.cu(255)), g_.cu(0));
+    const Value roughness = g_.sel(own, part(channel_words_[0], 16), g_.cf(specular_roughness));
+    const Value a = g_.mul(roughness, roughness), a2 = g_.mul(a, a);
+    const F3 f0{g_.sel(own, part(channel_words_[0], 24), g_.cf(polished_f0)),
+                g_.sel(own, part(channel_words_[1], 16), g_.cf(polished_f0)),
+                g_.sel(own, part(channel_words_[1], 24), g_.cf(polished_f0))};
     if (rays) {
         start_rays(normal, h4);
     }
@@ -1344,7 +1380,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
 
     // Its specular light, pso-rewritten's (SceneLightLoop.hlsli, specularLight): GGX with Smith's height-correlated
     // visibility and Schlick's Fresnel, a sphere light widening the lobe by its angle (Karis 2013), times pi and n·l:
-    // a surface of no metal (f0 0.04) at specular_roughness, the light's source sphere specular_source of its reach
+    // at the draw's roughness and Fresnel reflectance (above), the light's source sphere specular_source of its reach
     // across, as pso-rewritten's particles' (1.5 of 50) and lamps' (3 of 110) nearly are. The console's own give
     // none: GX lights with them already, by its own highlights where the game asks for them.
     const Value inverse = g_.rsqrt(g_.max(d2, g_.cf(1e-12f)));
@@ -1357,20 +1393,25 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const auto unit = [&](Value v) { return g_.clamp(v, zero, one); };
     const Value nl = unit(dot3(normal, l)), nv = g_.max(dot3(normal, to_eye), g_.cf(1e-4f));
     const Value nh = unit(dot3(normal, h)), vh = unit(dot3(to_eye, h));
-    const float a = specular_roughness * specular_roughness, a2 = a * a;
     const Value angle = g_.mul(g_.mul(g_.cf(specular_source * 0.5f), reach), g_.min(inverse, g_.cf(1e3f)));
-    const Value sphere = g_.min(g_.add(g_.cf(a), angle), one);
+    const Value sphere = g_.min(g_.add(a, angle), one);
     const Value sphere2 = g_.mul(sphere, sphere);
     const Value lobe = g_.add(g_.mul(g_.mul(nh, nh), g_.sub(sphere2, one)), one);
     // pi D: the distribution times pi.
     const Value distribution = g_.div(sphere2, g_.mul(lobe, lobe));
-    const auto smith = [&](Value x) { return g_.sqrt(g_.add(g_.mul(g_.mul(x, x), g_.cf(1.0f - a2)), g_.cf(a2))); };
+    const Value rest = g_.sub(one, a2);
+    const auto smith = [&](Value x) { return g_.sqrt(g_.add(g_.mul(g_.mul(x, x), rest), a2)); };
     const Value visibility =
         g_.div(g_.cf(0.5f), g_.max(g_.add(g_.mul(nl, smith(nv)), g_.mul(nv, smith(nl))), g_.cf(1e-5f)));
     const Value grazing = g_.sub(one, vh), grazing2 = g_.mul(grazing, grazing);
-    const Value fresnel = g_.add(g_.cf(0.04f), g_.mul(g_.cf(0.96f), g_.mul(g_.mul(grazing2, grazing2), grazing)));
-    const Value specular = g_.mul(g_.mul(g_.mul(distribution, visibility), fresnel), nl);
-    const Value shone = g_.mul(rgb, g_.mul(lit, g_.sel(near, specular, zero)));
+    const Value schlick = g_.mul(g_.mul(grazing2, grazing2), grazing);
+    F3 fresnel{};
+    for (uint32_t c = 0; c < 3; ++c) {
+        fresnel[c] = g_.add(f0[c], g_.mul(g_.sub(one, f0[c]), schlick));
+    }
+    const Value specular = g_.mul(g_.mul(distribution, visibility), nl);
+    const Value shone = g_.mul(g_.mul(rgb, g_.construct({fresnel[0], fresnel[1], fresnel[2]})),
+                               g_.mul(lit, g_.sel(near, specular, zero)));
     g_.loop_next(specular_fixed_sum, g_.add(specular_fixed_sum, g_.mul(shone, fixed)));
     g_.loop_next(specular_moving_sum, g_.add(specular_moving_sum, g_.mul(shone, moving)));
     g_.loop_end();
@@ -2107,6 +2148,20 @@ class FragmentLowering {
     // The draw's row of fragment blocks, and in a variant lit per pixel its light block's row. A receiver's shadow is
     // read here, ahead of every discard, so that its derivatives and its maps' taps are defined.
     void read_row();
+    // normal, a unit normal in eye space at lighting_'s eye position, tilted by the relief of the draw's paint
+    // (reliefs()), as pso-rewritten's surfaceDetailNormal: its first stage read at a matrix's coordinates from the
+    // mesh's own is its paint, whose luminance stands relief_texels of its texels high; the normal tilts by the
+    // height's change across the pixel (Mikkelsen 2010, "Bump Mapping Unparametrized Surfaces on the GPU"), its
+    // slope read a texel along each axis at the paint's own level, at most relief_steepest. normal where it has none,
+    // else relieved_ is set.
+    F3 relief(const F3& normal);
+    // The relief's share of the map's baked light (ChannelLighting::relieve), pso-rewritten's surfaceRelief
+    // (SurfaceDetail.hlsli): the baked light split into the key light's part and the sky's, each changed by the tilt
+    // of the relief's normal, detailed, from its smooth one toward its light, to first order (reliefRatio), so that
+    // over a texture it averages out. The sky's is from the world's up, which view's header gives (lights.hpp),
+    // leaned a third toward the key light's side; the key light's from a prelit receiver's key (read_prelit), its share
+    // of the baked light times how far it is seen and how far the smooth normal faces it. 1 where the header has no up.
+    void relieve(const F3& smooth, const F3& detailed, Value view);
     // A prelit receiver's share of its color at a point in eye space (prelit_receiver()): 1, less the block's prelit
     // share where the key light is hidden from the point and its surface faces the light. The surface's unit normal
     // is the one its eye position's derivatives give, turned toward the viewer, since a prelit mesh need have none;
@@ -2212,6 +2267,9 @@ class FragmentLowering {
     std::optional<ChannelLighting> lighting_;
     Value prelit_{};
     bool has_prelit_ = false;
+    // read_prelit's key row and how far its key light is seen, for relieve; and whether relief tilted the normal.
+    Value prelit_key_{}, prelit_seen_{};
+    bool relieved_ = false;
     bool reads_color0_ = false;
     // Whether the alpha test and the cutoff give shares in place of discards (ShaderVariant::coverage).
     bool cutouts_ = false;
@@ -2327,6 +2385,8 @@ void FragmentLowering::read_prelit(const F3& eye) {
     const Value shadowed = g_.sub(one, visibility);
     prelit_ = g_.sub(one, g_.mul(taken, shadowed));
     has_prelit_ = true;
+    prelit_key_ = key;
+    prelit_seen_ = visibility;
 }
 
 Value FragmentLowering::facing_visibility(Value visibility) {
@@ -2414,6 +2474,94 @@ F3 FragmentLowering::eye_from_clip(uint32_t first) {
     return eye;
 }
 
+F3 FragmentLowering::relief(const F3& normal) {
+    uint32_t map = 8, coord = 0;
+    const uint32_t count = std::min(constant(special_stage_count), uint32_t{SL_COMBINER_MAX_STAGES});
+    const uint32_t generators = std::min(special_.texgen_count, uint32_t{SL_COMBINER_MAX_TEXGENS});
+    for (uint32_t i = 0; i < count && map == 8; ++i) {
+        const uint32_t misc = constant(special_stages + 4 * i + 2);
+        const uint32_t m = misc & 255, c = (misc >> 8) & 7;
+        const uint32_t gen = c < generators ? special_.texgens[c] : 0;
+        const bool direct = (gen & 3) == static_cast<uint32_t>(SL_TEXGEN_MATRIX) &&
+                            ((gen >> 2) & 15) >= static_cast<uint32_t>(SL_TEXGEN_FROM_TEXCOORD0);
+        if (m < 8 && c < generators && direct) {
+            map = m;
+            coord = c;
+        }
+    }
+    if (map == 8) {
+        return normal;
+    }
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    // The paint's height, its luminance, here and a texel on along each axis, at the level its own reads take.
+    const Value dims = g_.to(texture_dims(map), f32);
+    const Value width = g_.extract(dims, 0), rows = g_.extract(dims, 1);
+    const Value at = g_.mul(coords(coord), g_.div(g_.to(coord_dims(coord, map), f32), dims));
+    const Value bias = fword(8 + map);
+    const auto height = [&](Value uv) {
+        const Value t = texel(map, g_.sample_bias(map, uv, bias));
+        return g_.add(g_.add(g_.mul(g_.extract(t, 0), g_.cf(0.2126f)), g_.mul(g_.extract(t, 1), g_.cf(0.7152f))),
+                      g_.mul(g_.extract(t, 2), g_.cf(0.0722f)));
+    };
+    const Value here = height(at);
+    const Value along_u = g_.sub(height(g_.add(at, g_.construct({g_.div(one, width), zero}))), here);
+    const Value along_v = g_.sub(height(g_.add(at, g_.construct({zero, g_.div(one, rows)}))), here);
+    // The pixel's step in texels and in eye space, and the height's change across it on each axis.
+    const Value du = g_.ddx(at), dv = g_.ddy(at);
+    const Value ux = g_.mul(g_.extract(du, 0), width), vx = g_.mul(g_.extract(du, 1), rows);
+    const Value uy = g_.mul(g_.extract(dv, 0), width), vy = g_.mul(g_.extract(dv, 1), rows);
+    const Value height_x = g_.add(g_.mul(along_u, ux), g_.mul(along_v, vx));
+    const Value height_y = g_.add(g_.mul(along_u, uy), g_.mul(along_v, vy));
+    const F3& e = lighting_->eye_position;
+    F3 dpdx{}, dpdy{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        dpdx[k] = g_.ddx(e[k]);
+        dpdy[k] = g_.ddy(e[k]);
+    }
+    const auto cross = [&](const F3& a, const F3& b) {
+        F3 c{};
+        for (uint32_t k = 0; k < 3; ++k) {
+            const uint32_t p = (k + 1) % 3, q = (k + 2) % 3;
+            c[k] = g_.sub(g_.mul(a[p], b[q]), g_.mul(a[q], b[p]));
+        }
+        return c;
+    };
+    const F3 r1 = cross(dpdy, normal), r2 = cross(normal, dpdx);
+    Value det = g_.mul(dpdx[0], r1[0]);
+    for (uint32_t k = 1; k < 3; ++k) {
+        det = g_.add(det, g_.mul(dpdx[k], r1[k]));
+    }
+    // A texel's size in eye space, the pixel's area there over its area in texels; the relief relief_texels of them.
+    const Value area = g_.abs(det);
+    const Value texels = g_.abs(g_.sub(g_.mul(ux, vy), g_.mul(vx, uy)));
+    const Value texel_size = g_.sqrt(g_.div(area, g_.max(texels, g_.cf(1e-12f))));
+    const Value depth = g_.mul(g_.mul(g_.cf(relief_texels), texel_size), g_.sel(g_.lt(det, zero), g_.cf(-1.0f), one));
+    F3 gradient{};
+    Value steep = zero;
+    for (uint32_t k = 0; k < 3; ++k) {
+        gradient[k] = g_.mul(depth, g_.add(g_.mul(height_x, r1[k]), g_.mul(height_y, r2[k])));
+        steep = g_.add(steep, g_.mul(gradient[k], gradient[k]));
+    }
+    const Value most = g_.mul(g_.cf(relief_steepest), area);
+    const Value bound = g_.min(one, g_.div(most, g_.max(g_.sqrt(steep), g_.cf(1e-20f))));
+    F3 bumped{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        bumped[k] = g_.sub(g_.mul(area, normal[k]), g_.mul(gradient[k], bound));
+    }
+    Value length = g_.mul(bumped[0], bumped[0]);
+    for (uint32_t k = 1; k < 3; ++k) {
+        length = g_.add(length, g_.mul(bumped[k], bumped[k]));
+    }
+    const Value flat = g_.le(length, g_.cf(1e-20f));
+    const Value scale = g_.rsqrt(g_.max(length, g_.cf(1e-20f)));
+    F3 tilted{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        tilted[k] = g_.sel(flat, normal[k], g_.mul(bumped[k], scale));
+    }
+    relieved_ = true;
+    return tilted;
+}
+
 void FragmentLowering::read_row() {
     if (variant_.mirrored) {
         // In the mirror, the main view's pixel: the half-size target's doubled; and its depth, the draw's own clip's,
@@ -2477,11 +2625,14 @@ void FragmentLowering::read_row() {
             contact_shares_ = true;
         }
     }
+    // The normal the added lights light: its own, or its face's where it has none (lit_by_face), the map's with its
+    // paint's relief (reliefs()), which its baked light then takes too (relieve); GX's lights keep its own.
+    F3 smooth{}, detailed{};
     if (added) {
-        // Its normal, or its face's where it has none (lit_by_face); GX's lights keep its own.
-        const F3 normal = lit_by_face(variant_) ? face_normal(g_, lighting_->eye_position) : lighting_->eye_normal;
-        lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_), normal,
-                              ray_receiver(variant_));
+        smooth = lit_by_face(variant_) ? face_normal(g_, lighting_->eye_position) : lighting_->eye_normal;
+        detailed = reliefs(special_, variant_) ? relief(smooth) : smooth;
+        lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_),
+                              detailed, ray_receiver(variant_));
     }
     if (prelit) {
         // Lit per pixel by the added lights alone: the key light is none of its channels'.
@@ -2495,6 +2646,89 @@ void FragmentLowering::read_row() {
         const Value seen = facing_visibility(visibility);
         lighting_->shadow(seen, stand_in(seen), ambient);
     }
+    if (relieved_) {
+        relieve(smooth, detailed, g_.extract(rows, 2));
+    }
+}
+
+void FragmentLowering::relieve(const F3& smooth, const F3& detailed, Value view) {
+    // One builder call a statement where two would be arguments of a third, as in read_prelit.
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const auto dot3 = [this](const F3& a, const F3& b) {
+        Value sum = g_.mul(a[0], b[0]);
+        for (uint32_t k = 1; k < 3; ++k) {
+            const Value term = g_.mul(a[k], b[k]);
+            sum = g_.add(sum, term);
+        }
+        return sum;
+    };
+    // reliefRatio: 1 plus the tilt's change in the cosine to toward over the smooth normal's cosine, at least floor.
+    const auto ratio = [&](const F3& toward, float floor) {
+        const Value flat = dot3(smooth, toward);
+        const Value tilted = dot3(detailed, toward);
+        const Value change = g_.sub(tilted, flat);
+        const Value least = g_.max(flat, g_.cf(floor));
+        const Value share = g_.div(change, least);
+        const Value scaled = g_.add(one, share);
+        return g_.clamp(scaled, g_.cf(0.4f), g_.cf(1.6f));
+    };
+    const Value h4 = g_.mul(g_.load(1, view), g_.cu(4));
+    const Value at = g_.add(h4, g_.cu(16));
+    const Value row = g_.cast(g_.load(1, at, 4), f32);
+    F3 up{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        up[k] = g_.extract(row, k);
+    }
+    if (!has_prelit_) {
+        // No key light: the sky's, from straight up.
+        lighting_->relieve(ratio(up, 0.5f));
+        return;
+    }
+    F3 toward{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        toward[k] = g_.extract(prelit_key_, k);
+    }
+    const Value cosine = dot3(smooth, toward);
+    const Value flat = g_.clamp(cosine, zero, one);
+    const Value faces = g_.gt(flat, g_.cf(0.05f));
+    const Value key_ratio = g_.sel(faces, ratio(toward, 0.05f), one);
+    // The sky's: up, leaned a third toward the key light's side, its direction square to up.
+    const Value rise = dot3(toward, up);
+    F3 side{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value along = g_.mul(up[k], rise);
+        side[k] = g_.sub(toward[k], along);
+    }
+    const Value side_squared = dot3(side, side);
+    const Value side_least = g_.max(side_squared, g_.cf(1e-6f));
+    const Value side_inverse = g_.rsqrt(side_least);
+    const Value lean = g_.mul(side_inverse, g_.cf(0.33f));
+    F3 sky{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value leaned = g_.mul(side[k], lean);
+        sky[k] = g_.add(up[k], leaned);
+    }
+    const Value sky_squared = dot3(sky, sky);
+    const Value sky_least = g_.max(sky_squared, g_.cf(1e-12f));
+    const Value sky_inverse = g_.rsqrt(sky_least);
+    for (Value& c : sky) {
+        c = g_.mul(c, sky_inverse);
+    }
+    const Value sky_ratio = ratio(sky, 0.5f);
+    // Weighed by the key light's part, its share seen and faced, and the sky's, the rest.
+    const Value share = g_.mul(g_.extract(prelit_key_, 3), prelit_seen_);
+    const Value key = g_.mul(share, flat);
+    const Value ambient = g_.sub(one, share);
+    const Value keyed = g_.mul(key, key_ratio);
+    const Value skied = g_.mul(ambient, sky_ratio);
+    const Value total = g_.add(keyed, skied);
+    const Value weight = g_.add(key, ambient);
+    const Value least = g_.max(weight, g_.cf(1e-3f));
+    const Value mixed = g_.div(total, least);
+    // None where the view's header has no up.
+    const Value up_squared = dot3(up, up);
+    const Value has_up = g_.gt(up_squared, g_.cf(0.5f));
+    lighting_->relieve(g_.sel(has_up, mixed, one));
 }
 
 Value FragmentLowering::contacted(Value c, uint32_t j) {
@@ -4634,6 +4868,10 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     if (variant.reflects == reflects_surface && (variant.motion || variant.depth_color || variant.coverage != 0)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
+    // The relief's: made normals'.
+    if (variant.relief && !variant.made_normals) {
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
     // The baked occlusion's: a rigid mesh's of triangles, drawn as it is, in the main view or the mirror.
     if (variant.occlusion &&
         (variant.skinned || variant.particles || variant.points || variant.blended || variant.caster)) {
@@ -4769,11 +5007,12 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
                                                                  : 1u)
                                       : 0u,
                       unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
-    // The fields after the eleven, as many as the last one not 0 needs: the lighting and the made normals; the
-    // caster, 2 for a blocker, and the shadows; smooth_text; edges; the coverage; the mirror and reflects;
-    // reflect_rough.
+    // The fields after the eleven, as many as the last one not 0 needs: the lighting and the made normals, 2 with
+    // their relief; the caster, 2 for a blocker, and the shadows; smooth_text; edges; the coverage; the mirror and
+    // reflects; reflect_rough.
     const unsigned caster = variant.blocker ? 2u : unsigned{variant.caster};
-    const unsigned extra[10] = {variant.lighting,    variant.made_normals, caster,           variant.shadows,
+    const unsigned made_normals_written = variant.made_normals ? (variant.relief ? 2u : 1u) : 0u;
+    const unsigned extra[10] = {variant.lighting,    made_normals_written, caster,           variant.shadows,
                                 variant.smooth_text, variant.edges,        variant.coverage, variant.mirrored,
                                 variant.reflects,    variant.reflect_rough};
     const uint32_t extras = variant.reflect_rough != 0                                      ? 10
@@ -4823,10 +5062,10 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         field = static_cast<uint32_t>(value);
         text = end;
     }
-    // The lighting and the made normals, when either is not 0; then the caster, 2 for a blocker, and the shadows, when
-    // either is not 0; then smooth_text, when it is 1, after all four; then edges, when it is 1, after all five; then
-    // the coverage, when it is not 0, after all six; then the mirror and reflects, when either is not 0, after all
-    // seven; then reflect_rough, when it is not 0, after all nine.
+    // The lighting and the made normals, 2 with their relief, when either is not 0; then the caster, 2 for a blocker,
+    // and the shadows, when either is not 0; then smooth_text, when it is 1, after all four; then edges, when it is 1,
+    // after all five; then the coverage, when it is not 0, after all six; then the mirror and reflects, when either is
+    // not 0, after all seven; then reflect_rough, when it is not 0, after all nine.
     uint32_t extra[10] = {lighting_vertices, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     uint32_t extras = 0;
     while (extras < 10 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
@@ -4838,7 +5077,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         extra[extras++] = static_cast<uint32_t>(value);
         text = end;
     }
-    if (extras == 1 || extras == 3 || extra[0] > lighting_vertices_added || extra[1] > 1 || extra[2] > 2 ||
+    if (extras == 1 || extras == 3 || extra[0] > lighting_vertices_added || extra[1] > 2 || extra[2] > 2 ||
         extra[3] > shadow_rays || (extras == 2 && extra[0] == lighting_vertices && extra[1] == 0) ||
         (extras == 4 && extra[2] == 0 && extra[3] == 0) || (extras == 5 && extra[4] != 1) ||
         (extras == 6 && (extra[4] > 1 || extra[5] != 1)) ||
@@ -4882,6 +5121,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->floats = fields[10] != 0;
     variant->lighting = static_cast<uint8_t>(extra[0]);
     variant->made_normals = extra[1] != 0;
+    variant->relief = extra[1] == 2;
     variant->caster = extra[2] != 0;
     variant->blocker = extra[2] == 2;
     variant->shadows = static_cast<uint8_t>(extra[3]);

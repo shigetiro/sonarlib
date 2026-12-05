@@ -5599,6 +5599,8 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
                  : pixel_lit                                 ? lighting_pixels
                                                              : lighting_vertices;
     v.made_normals = key.normal_format == made_normal;
+    // An opaque draw's, a cutout's too, takes its paint's relief by them; a blended layer's keeps them smooth.
+    v.relief = v.made_normals && key.blend == SL_BLEND_OPAQUE;
     v.motion = motion_vectors_ && main;
     v.depth_color = depth_colors_ && main;
     v.particles = key.primitive == SL_PRIMITIVE_PARTICLES;
@@ -10763,6 +10765,14 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
             }
             for (uint32_t c = 0; c < SL_COMBINER_LIGHTING_CHANNELS; ++c)
                 light.channels[c] = lighting->channels[c] & (0xFFu | present << 8);
+            // While the lights are added, the highlight of the batch's first draw (DrawClass::shine), whose draws
+            // share its textures: its roughness and Fresnel red at bits 16 and 24 of channel 0's word, its green and
+            // blue at channel 1's (ChannelLighting::add_lights).
+            if ((lighting_ & SL_LIGHTING_ADDED) && batch[0] < current.classes.size()) {
+                const uint8_t* shine = current.classes[batch[0]].shine;
+                light.channels[0] |= uint32_t{shine[0]} << 16 | uint32_t{shine[1]} << 24;
+                light.channels[1] |= uint32_t{shine[2]} << 16 | uint32_t{shine[3]} << 24;
+            }
         }
         // The light block of the batch's draws, or of blended draw j, whose registers may differ from its batch's:
         // on the GPU its colors are a job's. open: a character's openness (OcclusionSlot::characters), which its

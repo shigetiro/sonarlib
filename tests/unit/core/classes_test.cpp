@@ -21,10 +21,13 @@
 #include "sl_test.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -1526,6 +1529,7 @@ TEST_CASE("what gives light") {
         const sl_xform custom_xf[1] = {r.place(xid(82), 3.0f)};
         sl_draw_desc custom = textured(draw_of(cube, add_custom, custom_xf, 1), white);
         custom.cls = SL_DRAW_CLASS_EFFECT;
+        custom.color = {1.0f, 100.0f / 255.0f, 0.0f, 1.0f}; // orange: an effect's glow near grey gives none (below)
         r.draw_at(d_custom, w, custom);
         // A rule's +gives_light, scaled by 2 from 4 along x: its center (5, 1, 1), its reach 40, a static draw's of the
         // world's.
@@ -1570,7 +1574,7 @@ TEST_CASE("what gives light") {
         const float glow_fixed[3] = {fixed_part(195), fixed_part(98), fixed_part(17)};
         const float glow_reach = fixed_reach(20.0f, glow_fixed[0]);
         const WantLight want[] = {
-            {d_custom, {3.5f, 0.5f, 0.5f}, 4.0f, {1.0f, 1.0f, 1.0f}},
+            {d_custom, {3.5f, 0.5f, 0.5f}, 4.0f, {1.0f, tinted_part(100), 0.0f}},
             {d_add, {2.5f, 0.5f, 0.5f}, 4.0f, {linear_part(195), linear_part(98), linear_part(17)}},
             {d_bad, {0.5f, 0.5f, 0.5f}, glow_reach, {glow_fixed[0], glow_fixed[1], glow_fixed[2]}},
             {d_kit, {1.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}},
@@ -1604,6 +1608,8 @@ TEST_CASE("what gives light") {
     {
         Recorder r;
         const sl_view w = r.view(world_view(0.0f));
+        // A cut, so the last frame's lights go at once rather than fading out among these (fade_lights).
+        REQUIRE_EQ(sl_view_snap(r.f, w), SL_OK);
         const sl_texture_binding white[1] = {binding(t_white)};
         for (uint32_t i = 0; i < many; ++i) {
             const sl_xform xf[1] = {r.place(xid(90, i), static_cast<float>(i + 1))};
@@ -1818,6 +1824,129 @@ TEST_CASE("a frame mesh's glows apart, each by its own colors") {
     CHECK_LIGHTS(r.f, want);
 }
 
+TEST_CASE("an effect's glow near grey gives no light") {
+    // Spray, mist and rain show the light around them: an effect's light is weighed by how colored its glow shows, 1
+    // less its least channel over its greatest, none to 0.1 and all from 0.25, smoothly between. White, and a grey of
+    // a little blue, give none; a pale red a part; orange all.
+    Scene scene("classes_pale_glows");
+    classes_want(classes_want_goldens | classes_want_lights, true);
+    const sl_mesh cube = make_mesh(cube_desc());
+    const sl_material add = make_material(SL_BLEND_ADD, no_depth_write);
+    enum : uint32_t { d_white, d_pale, d_part, d_orange, d_count };
+    const sl_vec4 colors[d_count] = {{1.0f, 1.0f, 1.0f, 1.0f},
+                                     {230.0f / 255.0f, 240.0f / 255.0f, 1.0f, 1.0f},
+                                     {1.0f, 209.0f / 255.0f, 209.0f / 255.0f, 1.0f},
+                                     {1.0f, 100.0f / 255.0f, 0.0f, 1.0f}};
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    for (uint32_t i = 0; i < d_count; ++i) {
+        const sl_xform xf[1] = {r.place(xid(125, i), static_cast<float>(i + 1))};
+        sl_draw_desc d = draw_of(cube, add, xf, 1);
+        d.cls = SL_DRAW_CLASS_EFFECT;
+        d.color = colors[i];
+        r.draw_at(i, w, d);
+    }
+    r.submit();
+    const float t = (1.0f - 209.0f / 255.0f - 0.1f) / 0.15f, part = t * t * (3.0f - 2.0f * t);
+    const WantLight want[] = {
+        {d_orange, {4.5f, 0.5f, 0.5f}, 4.0f, {1.0f, tinted_part(100), 0.0f}},
+        {d_part, {3.5f, 0.5f, 0.5f}, 4.0f, {part, part * tinted_part(209), part * tinted_part(209)}},
+    };
+    CHECK_LIGHTS(r.f, want);
+}
+
+TEST_CASE("a light comes and goes by steps") {
+    // The game's culling or its draw distance adds and drops what gives light: a draw's light new to its view comes in
+    // from a sixth of its light, a sixth more a frame, and one gone stays at its last place, an eighth less a frame,
+    // the last frame's light of its view and kind nearest it within half its reach being the same light. All of a
+    // view's come at once on its first frame, after a cut and when lights are turned on. An effect's light comes and
+    // goes with its effect, and a kit's light of the scene is the frame's as given.
+    Scene scene("classes_light_fades");
+    classes_want(classes_want_goldens | classes_want_lights, true);
+    const sl_mesh cube = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+    const sl_material add = make_material(SL_BLEND_ADD, no_depth_write);
+    // Static draws of the world's that give light, at x for each of `at` that is 0 or more (a map's fixture, at 0.6 of
+    // white, reaching 20), the orange effect's at 80 and the kit's light of the scene at 60, reaching 4, if wanted.
+    const auto frame = [&](std::initializer_list<float> at, bool effect, bool scene_light) {
+        auto r = std::make_unique<Recorder>();
+        const sl_view w = r->view(world_view(0.0f));
+        uint32_t n = 0;
+        for (const float x : at) {
+            if (x < 0.0f)
+                continue;
+            const sl_xform xf[1] = {r->place(xid(127, static_cast<uint32_t>(x)), x)};
+            sl_draw_desc d = draw_of(cube, opaque, xf, 1);
+            d.flags = SL_DRAW_GIVES_LIGHT;
+            r->draw_at(n++, w, d);
+        }
+        if (effect) {
+            const sl_xform xf[1] = {r->place(xid(126), 80.0f)};
+            sl_draw_desc d = draw_of(cube, add, xf, 1);
+            d.cls = SL_DRAW_CLASS_EFFECT;
+            d.color = {1.0f, 100.0f / 255.0f, 0.0f, 1.0f};
+            r->draw_at(n++, w, d);
+        }
+        if (scene_light) {
+            sl_scene_light_desc light{};
+            light.struct_size = sizeof light;
+            light.position = {60.0f, 0.0f, 0.0f};
+            light.radius = 4.0f;
+            light.color = {1.0f, 0.5f, 0.25f};
+            REQUIRE_EQ(sl_frame_scene_light(r->f, w, &light), SL_OK);
+        }
+        r->submit();
+        return r;
+    };
+    const uint32_t none = UINT32_MAX;
+    const float in = 0.6f / 6.0f, out = 0.6f * (1.0f - 1.0f / 8.0f);
+    {
+        // The view's first frame: at once.
+        const auto r = frame({1.0f}, false, false);
+        const WantLight want[] = {{0, {1.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}}};
+        CHECK_LIGHTS(r->f, want);
+    }
+    {
+        // The first again; a second, new, from a sixth; the kit's and the effect's at once.
+        const auto r = frame({1.0f, 40.0f}, true, true);
+        const WantLight want[] = {{0, {1.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}},
+                                  {1, {40.5f, 0.5f, 0.5f}, 20.0f, {in, in, in}},
+                                  {none, {60.0f, 0.0f, 0.0f}, 4.0f, {1.0f, 0.5f, 0.25f}},
+                                  {2, {80.5f, 0.5f, 0.5f}, 4.0f, {1.0f, tinted_part(100), 0.0f}}};
+        CHECK_LIGHTS(r->f, want);
+    }
+    {
+        // The first gone, an eighth less at its last place; the second a sixth more; the kit's and the effect's gone.
+        const auto r = frame({-1.0f, 40.0f}, false, false);
+        const WantLight want[] = {{none, {1.5f, 0.5f, 0.5f}, 20.0f, {out, out, out}},
+                                  {0, {40.5f, 0.5f, 0.5f}, 20.0f, {2.0f * in, 2.0f * in, 2.0f * in}}};
+        CHECK_LIGHTS(r->f, want);
+    }
+    {
+        // Lights turned off for a frame and on again: all at once, the new one too, as a run started with them.
+        classes_want(classes_want_lights, false);
+        (void)frame({40.0f}, false, false);
+        classes_want(classes_want_lights, true);
+        const auto r = frame({20.0f, 40.0f}, false, false);
+        const WantLight want[] = {{0, {20.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}},
+                                  {1, {40.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}}};
+        CHECK_LIGHTS(r->f, want);
+    }
+    {
+        // A cut: the gone light is dropped and the second is whole at once.
+        auto r = std::make_unique<Recorder>();
+        const sl_view w = r->view(world_view(0.0f));
+        REQUIRE_EQ(sl_view_snap(r->f, w), SL_OK);
+        const sl_xform xf[1] = {r->place(xid(127, 40), 40.0f)};
+        sl_draw_desc d = draw_of(cube, opaque, xf, 1);
+        d.flags = SL_DRAW_GIVES_LIGHT;
+        r->draw_at(0, w, d);
+        r->submit();
+        const WantLight want[] = {{0, {40.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}}};
+        CHECK_LIGHTS(r->f, want);
+    }
+}
+
 TEST_CASE("the lights of views of one lens") {
     // A game may draw its world in a view by the scene's camera and its effects in another of the same target,
     // projection and viewport whose camera does not move, their vertices in eye space. A light is its draw's view's:
@@ -1841,10 +1970,12 @@ TEST_CASE("the lights of views of one lens") {
         const sl_xform glow_xf[1] = {r.place(xid(130), 150.0f)};
         sl_draw_desc glow = draw_of(cube, add, glow_xf, 1);
         glow.cls = SL_DRAW_CLASS_EFFECT;
+        glow.color = {1.0f, 0.5f, 0.0f, 1.0f};
         r.draw_at(0, w, glow);
         const sl_xform spark_xf[1] = {r.place(xid(131), 0.0f, 0.0f, -5.0f)};
         sl_draw_desc spark = draw_of(cube, add, spark_xf, 1);
         spark.cls = SL_DRAW_CLASS_EFFECT;
+        spark.color = glow.color;
         r.draw_at(1, e, spark);
         r.submit();
         REQUIRE_EQ(r.f->given_lights.size(), size_t{2});
@@ -2040,6 +2171,45 @@ TEST_CASE("each owner tag's header bins the lights of all draws and its owner's"
     sonar::render::write_empty_lights(empty.data(), 2, 2);
     for (uint32_t slot = 1; slot < 6; ++slot)
         CHECK_EQ(empty[slot], empty[0]);
+}
+
+TEST_CASE("each view's header names the world's up in its eye space, with no lights too") {
+    // Row 4 of a view's header is +Y in its eye space at unit length, then 0, which the map's relief reads in its
+    // baked light; a view that bins lights has its header while none are given, of one cell with none. A 2D view has
+    // the empty header, of no up.
+    using sonar::render::light_cell_first_bits;
+    using sonar::render::light_header_rows;
+    using sonar::render::LightsWriter;
+    using sonar::render::PlacedLight;
+    sl_view_desc turned = world_view(0.0f);
+    // A camera rolled a quarter turn about its forward axis, at twice the world's scale: up is the eye's +x.
+    turned.camera.view = Mat34(0.0f, 2.0f, 0.0f, 0.0f, -2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f);
+    const sl_view_desc views[3] = {world_view(5.0f), turned, world_view(0.0f, SL_VIEW_2D)};
+    const auto up = [](const sonar::Vector<uint32_t>& words, uint32_t slot) {
+        float row[4] = {};
+        std::memcpy(row, &words[size_t{words[slot] + 4} * 4], sizeof row);
+        return std::array<float, 4>{row[0], row[1], row[2], row[3]};
+    };
+    PlacedLight light{{0.0f, 0.0f, -10.0f}, 2.0f, {1.0f, 0.0f, 0.0f}, 0.0f, 0, 1.0f, 0};
+    for (uint32_t given = 0; given < 2; ++given) {
+        LightsWriter writer;
+        REQUIRE(writer.write(&light, given, views, 3, false));
+        const sonar::Vector<uint32_t>& words = writer.words();
+        CHECK(words[0] != words[2]);
+        CHECK(words[1] != words[2]);
+        CHECK((up(words, 0) == std::array<float, 4>{0.0f, 1.0f, 0.0f, 0.0f}));
+        CHECK((up(words, 1) == std::array<float, 4>{1.0f, 0.0f, 0.0f, 0.0f}));
+        CHECK((up(words, 2) == std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f}));
+        // Its cells: the grid's with a light, one with none without.
+        const uint32_t* offsets = &words[size_t{words[0] + light_header_rows - 1} * 4];
+        const uint32_t dims = offsets[3];
+        if (given == 0) {
+            CHECK_EQ(dims, 1u | 1u << 8 | 1u << 16);
+            CHECK_EQ(words[offsets[1]] >> light_cell_first_bits, 0u);
+        } else {
+            CHECK(dims != (1u | 1u << 8 | 1u << 16));
+        }
+    }
 }
 
 TEST_CASE("lights near each other are one") {
@@ -2804,6 +2974,53 @@ TEST_CASE("what reflects: level water, and a glossy surface at any angle") {
     CHECK_EQ(r.f->reflectors[2].draw, uint32_t{d_early});
     for (const auto& reflector : r.f->reflectors)
         CHECK_EQ(reflector.f0, sonar::render::polished_f0);
+}
+
+TEST_CASE("the added lights' highlight on a surface, from its own data") {
+    // While lights are wanted, an opaque draw of the world that writes depth takes the highlight its data gives: as
+    // rough as its paint is busy, of no metal, f0 0.04; one all environment map a metal's, at the glossiest
+    // reflection's roughness and f0 the color it shows. A blended draw takes none.
+    Scene scene("classes_shine");
+    classes_want(classes_want_goldens | classes_want_lights, true);
+    const sl_mesh upright = make_mesh(square_desc(upright_square_vertices));
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE), alpha = make_material(SL_BLEND_ALPHA);
+    const sl_material shiny = env_material();
+    const sl_texture t_smooth = make_paint(8, false), t_busy = make_paint(8, true);
+    const sl_texture_binding smooth_tex[1] = {binding(t_smooth)}, busy_tex[1] = {binding(t_busy)};
+
+    enum : uint32_t { d_smooth, d_busy, d_shiny, d_blended, d_count };
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    const auto place = [&](uint32_t index, sl_material material, const sl_texture_binding* tex, float x) {
+        const sl_xform xf[1] = {r.place(xid(300 + index), x)};
+        sl_draw_desc d = draw_of(upright, material, xf, 1);
+        d.textures = tex;
+        d.texture_count = 1;
+        r.draw_at(index, w, d);
+    };
+    place(d_smooth, opaque, smooth_tex, 10.0f);
+    place(d_busy, opaque, busy_tex, 20.0f);
+    place(d_shiny, shiny, busy_tex, 30.0f);
+    place(d_blended, alpha, smooth_tex, 40.0f);
+    r.submit();
+
+    REQUIRE(r.f->classes.size() >= d_count);
+    const auto byte = [](float v) { return static_cast<uint8_t>(std::lround(v * 255.0f)); };
+    const uint8_t* smooth = r.f->classes[d_smooth].shine;
+    const uint8_t* busy = r.f->classes[d_busy].shine;
+    const uint8_t* metal = r.f->classes[d_shiny].shine;
+    CHECK_EQ(smooth[0], byte(0.45f));
+    CHECK(busy[0] > smooth[0]);
+    for (int k = 1; k < 4; ++k) {
+        CHECK_EQ(smooth[k], byte(sonar::render::polished_f0));
+        CHECK_EQ(busy[k], byte(sonar::render::polished_f0));
+    }
+    CHECK_EQ(metal[0], byte(sonar::render::reflect_roughness[1]));
+    CHECK(metal[1] > byte(sonar::render::polished_f0));
+    CHECK_EQ(metal[2], metal[1]);
+    CHECK_EQ(metal[3], metal[1]);
+    for (int k = 0; k < 4; ++k)
+        CHECK_EQ(r.f->classes[d_blended].shine[k], uint8_t{0});
 }
 
 namespace {

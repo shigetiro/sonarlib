@@ -475,10 +475,22 @@ Per-pixel lighting, made normals, added lights and shadows need native shaders. 
 the brightest far light above the camera's level, in place of the game's blob shadows.
 
 What gives light is what the game says gives light: a draw whose material adds its color and lights no channel, such
-as a lamp's halo; a point light a kit records with `sl_frame_scene_light` from the game's data, such as a map's lamp
-(`SL_SCENE_LIGHT_FIXED`) or a charge that lights only its owner (`SL_SCENE_LIGHT_OWNER_ONLY`); and the console's
-positional lights a draw binds. Set `sl_render_desc.world_meter` to the game's units per meter: the default reaches
-are in meters, and a scene light with a radius of 0 needs it.
+as a lamp's halo (an effect's only as far as its glow is colored, so a fire or a spell lights its surroundings and a
+splash, mist or rain does not); a point light a kit records with `sl_frame_scene_light` from the game's data, such as
+a map's lamp (`SL_SCENE_LIGHT_FIXED`) or a charge that lights only its owner (`SL_SCENE_LIGHT_OWNER_ONLY`); and the
+console's positional lights a draw binds. Set `sl_render_desc.world_meter` to the game's units per meter: the
+default reaches are in meters, and a scene light with a radius of 0 needs it.
+
+A draw's added light fades in over six frames when it appears and out over eight when it goes, so a lamp the game
+stops recording far away doesn't pop. Turning added lights on shows them all at once, as a game started with them on
+does. An effect's light comes and goes with its effect, so a shot leaves no trail, and
+a scene light is the frame's as the game gives it. A light's highlight is as sharp as
+the surface's texture is smooth, and a surface the game gives an environment map or a specular channel shines as a
+metal does, in its own color. With made normals the world's opaque surfaces, cutouts too, take the relief of their
+textures, three texels deep from darkest to brightest; characters, which the game lights by their own normals, keep
+them smooth, and so do blended layers such as glows and screens. The light baked into the world takes that relief
+too: its bumps catch the sky from above and, with shadows on, the key light from its side, and over a texture they
+average to the baked light as it was.
 
 A character always casts a shadow, and so does a part of the world the game lights or moves. A prelit part of the
 world, which its maker already shaded, doesn't cast map shadows unless a rule file adds `+casts_shadows`, or once the

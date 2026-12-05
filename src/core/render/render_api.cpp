@@ -190,6 +190,7 @@ void render_mark_video_settings() {
             (void)sl_settings_set_available(setting, (features & f.feature) != 0, f.note);
     mark_rays_choice("sonar.video.shadows", "medium shadow maps are drawn", features, missing);
     mark_rays_choice("sonar.video.reflections", "the screen is reflected", features, missing);
+    mark_rays_choice("sonar.video.preset", "medium shadow maps and screen reflections are drawn", features, missing);
 }
 
 void render_shutdown() {

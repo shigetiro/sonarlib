@@ -982,16 +982,23 @@ void Overlay::open_popup(const char* row) {
     popup_focus_ = at < count ? at : 0;
     write_popup();
 
-    // Under its select, or over it when it would leave the window; as wide as the select at least.
+    // Under its select, or over it when it would leave the window; clamped inside the viewport and at least as wide
+    // as the select.
     const Rml::Vector2f offset = anchor->GetAbsoluteOffset(Rml::BoxArea::Border);
     const Rml::Vector2f size = anchor->GetBox().GetSize(Rml::BoxArea::Border);
     const float dp = dp_ > 0 ? dp_ : 1.0f;
-    const float height = (static_cast<float>(count) * 33.0f + 12.0f) * dp;
-    float top = offset.y + size.y + 4.0f * dp;
-    if (top + height > static_cast<float>(height_px_) && offset.y - height - 4.0f * dp >= 0)
-        top = offset.y - height - 4.0f * dp;
+    const float pad = 4.0f * dp;
+    const float height = std::min(static_cast<float>(count) * 33.0f + 12.0f, 320.0f) * dp;
+    float top = offset.y + size.y + pad;
+    if (top + height > static_cast<float>(height_px_) - pad && offset.y - height - pad >= pad)
+        top = offset.y - height - pad;
+    const float max_top = std::max(pad, static_cast<float>(height_px_) - height - pad);
+    top = std::clamp(top, pad, max_top);
+    const float popup_w = std::max(size.x, 200.0f * dp);
+    const float max_left = std::max(pad, static_cast<float>(width_px_) - popup_w - pad);
+    const float left = std::clamp(offset.x, pad, max_left);
     char px[32];
-    std::snprintf(px, sizeof px, "%.1fpx", static_cast<double>(offset.x));
+    std::snprintf(px, sizeof px, "%.1fpx", static_cast<double>(left));
     popup_element_->SetProperty("left", px);
     std::snprintf(px, sizeof px, "%.1fpx", static_cast<double>(top));
     popup_element_->SetProperty("top", px);

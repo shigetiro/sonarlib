@@ -169,24 +169,27 @@ Only the picture changes. It works through the port's culling hooks, which read 
 
 ## The preset
 
-`sonar.video.preset` sets the picture's settings together. `original` is the console's look: every enhancement off.
-The other levels set quality and leave the effects alone.
+`sonar.video.preset` sets the picture's quality and effects together. `original` is the console's look: every
+enhancement off. The other levels tier resolution scaling, texture filtering, anti-aliasing, dynamic lighting, shadows,
+reflections and post effects while leaving user preferences for UI scale, smooth cutouts, texture packs and draw
+distance intact.
 
 | Level | Its settings |
 |---|---|
 | `original` | Render scale 1, bilinear scaling, LOD bias 0, UI scale 100, draw distance `game`, sharpness at its default, and every other setting it sets off. These values are fixed, whatever a port's defaults. |
 | `standard` | Every shared setting at its registered default. |
-| `performance` | `standard` with dynamic resolution on. |
-| `enhanced` | `standard` with 4x multisampling, mipmaps on and 8x anisotropy. |
-| `ultra` | `standard` with supersampling 2, mipmaps on and 16x anisotropy. |
+| `performance` | `standard` with dynamic resolution on, mipmaps on and 4x anisotropy. |
+| `enhanced` | `standard` with 4x multisampling, mipmaps on, 8x anisotropy, smooth text, per-pixel lighting, made normals, added lights, medium shadows, screen reflections, faint bloom and ambient occlusion. |
+| `ultra` | `standard` with 4x multisampling, SMAA, mipmaps on, 16x anisotropy, smooth text, per-pixel lighting, made normals, added lights, high shadows, screen reflections, subtle bloom and ambient occlusion. |
+| `rays` | `ultra` with ray-traced shadows and ray-traced reflections (labeled `Ray traced`; marked unavailable without ray queries). |
 | `custom` | Any other mix; choosing it changes nothing. |
 
 Every level sets the shared settings: `render_scale`, `dynamic_resolution`, `supersampling`, `msaa`, `antialiasing`,
-`upscale`, `sharpen`, `sharpness`, `mipmaps`, `anisotropy`, `lod_bias`, `widescreen` and `interpolation`. Only
-`original` also sets `ui_scale`, `smooth_text`, `texture_packs`, the seven effects and `draw_distance`, so effects
-turned on one by one survive the other levels. No level sets timing, the window, `exact_materials`,
-`specialized_shaders`, or the settings that only act while another is on (`smooth_cutouts`, `present_delay`,
-`smooth_motion`). A port's own enhancement setting can follow `original` by watching the preset.
+`upscale`, `sharpen`, `sharpness`, `mipmaps`, `anisotropy`, `lod_bias`, `widescreen`, `interpolation`, `smooth_text`,
+`bloom`, `ambient_occlusion`, `pixel_lighting`, `made_normals`, `added_lights`, `shadows` and `reflections`. Only
+`original` also sets `ui_scale`, `smooth_cutouts`, `texture_packs` and `draw_distance`, so custom HUD size, packs and
+draw distance survive the other levels. No level sets timing, the window, `exact_materials`, `specialized_shaders`, or
+`present_delay` / `smooth_motion`. A port's own enhancement setting can follow `original` by watching the preset.
 
 The preset applies at once (`SL_SETTING_APPLY_NOW`) and is never saved (`SL_SETTING_TRANSIENT`): it shows the first
 level whose values its settings all hold, or `custom`. Given on the command line, a level overrides its settings for

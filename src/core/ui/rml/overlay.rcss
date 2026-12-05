@@ -170,7 +170,7 @@ scrollbarhorizontal { height: 0; }
 .row .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tag {
     font-family: "JetBrains Mono"; font-weight: 600; font-size: 10dp; letter-spacing: 0.4dp;
-    padding: 2dp 6dp; border-radius: 5dp;
+    padding: 2dp 6dp; border-radius: 5dp; flex: 0 0 auto; white-space: nowrap;
     background-color: var(--warn-soft); color: var(--warn);
 }
 .tag.locked { background-color: var(--raise-2); color: var(--fg-2); margin-left: 6dp; }
@@ -178,8 +178,8 @@ scrollbarhorizontal { height: 0; }
    row takes the focus, its control is dimmed. */
 .row.locked .ctl { opacity: 0.45; }
 .row.locked .name { color: var(--fg-2); }
-.pending { font-family: "JetBrains Mono"; font-size: 12dp; color: var(--warn); white-space: nowrap; }
-.note { color: var(--fg-3); }
+.pending { font-family: "JetBrains Mono"; font-size: 12dp; color: var(--warn); white-space: nowrap; flex: 0 0 auto; }
+.note { color: var(--fg-3); white-space: nowrap; flex: 0 0 auto; }
 .text { color: var(--fg-2); padding: 11dp 16dp; }
 .row .ctl { display: flex; flex-direction: row; align-items: center; flex: 0 0 auto; }
 

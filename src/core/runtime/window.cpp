@@ -273,15 +273,18 @@ static_assert(std::size(draw_distance_labels) == draw_distance_count &&
 constexpr const char* times = "\u00d7";
 
 // sonar.video.preset's levels, read by name (window.h). custom, the last, is chosen by nothing and changes nothing.
-constexpr const char* preset_names[] = {"original", "standard", "performance", "enhanced", "ultra", "custom"};
+constexpr const char* preset_names[] = {"original", "standard", "performance", "enhanced", "ultra", "rays", "custom"};
+constexpr const char* preset_labels[] = {"Original", "Standard",   "Performance", "Enhanced",
+                                         "Ultra",    "Ray traced", "Custom"};
 constexpr uint32_t preset_count = std::size(preset_names);
+static_assert(std::size(preset_labels) == preset_count);
 constexpr uint32_t preset_original = 0;
 constexpr uint32_t preset_standard = 1;
 constexpr uint32_t preset_custom = preset_count - 1;
 // The settings a level sets, and only these. Every level sets the first preset_shared_count: the picture's quality,
-// and the shape and the frames' blending that original takes back to the console's. Original alone sets the rest
-// too, back to the console's: whatever else the library adds to how the game looks. The other levels leave those as
-// they are.
+// filtering, lighting, shadows, reflections, post effects, and the shape and frame blending that original takes back
+// to the console's. Original alone also resets UI scale, smooth cutouts, texture packs and draw distance back to the
+// console's, leaving user preferences for packs, HUD size and draw distance intact across the other levels.
 constexpr const char* preset_members[] = {
     video_key::render_scale,
     video_key::dynamic_resolution,
@@ -296,10 +299,7 @@ constexpr const char* preset_members[] = {
     video_key::lod_bias,
     video_key::widescreen,
     video_key::interpolation,
-    // original's alone
-    video_key::ui_scale,
     video_key::smooth_text,
-    video_key::texture_packs,
     video_key::bloom,
     video_key::ambient_occlusion,
     video_key::pixel_lighting,
@@ -307,9 +307,13 @@ constexpr const char* preset_members[] = {
     video_key::added_lights,
     video_key::shadows,
     video_key::reflections,
+    // original's alone
+    video_key::ui_scale,
+    video_key::smooth_cutouts,
+    video_key::texture_packs,
     video_key::draw_distance,
 };
-constexpr uint32_t preset_shared_count = 13;
+constexpr uint32_t preset_shared_count = 21;
 constexpr uint32_t preset_member_count = std::size(preset_members);
 static_assert(preset_member_count <= 32); // WindowSystem::preset_overrode_'s bits
 // Whether a level sets its member m.
@@ -335,9 +339,7 @@ constexpr PresetChange preset_original_changes[] = {
     {video_key::lod_bias, 0, nullptr},
     {video_key::widescreen, 0, nullptr},
     {video_key::interpolation, 0, nullptr},
-    {video_key::ui_scale, game_ui_scale, nullptr},
     {video_key::smooth_text, 0, nullptr},
-    {video_key::texture_packs, 0, nullptr},
     {video_key::bloom, 0, "off"},
     {video_key::ambient_occlusion, 0, nullptr},
     {video_key::pixel_lighting, 0, nullptr},
@@ -345,22 +347,68 @@ constexpr PresetChange preset_original_changes[] = {
     {video_key::added_lights, 0, nullptr},
     {video_key::shadows, 0, "off"},
     {video_key::reflections, 0, "off"},
+    {video_key::ui_scale, game_ui_scale, nullptr},
+    {video_key::smooth_cutouts, 0, nullptr},
+    {video_key::texture_packs, 0, nullptr},
     {video_key::draw_distance, 0, "game"},
 };
-constexpr PresetChange preset_performance_changes[] = {{video_key::dynamic_resolution, 1, nullptr}};
+constexpr PresetChange preset_performance_changes[] = {
+    {video_key::dynamic_resolution, 1, nullptr},
+    {video_key::mipmaps, 1, nullptr},
+    {video_key::anisotropy, 0, "4x"},
+};
 constexpr PresetChange preset_enhanced_changes[] = {
-    {video_key::msaa, 0, "4x"}, {video_key::mipmaps, 1, nullptr}, {video_key::anisotropy, 0, "8x"}};
+    {video_key::msaa, 0, "4x"},
+    {video_key::mipmaps, 1, nullptr},
+    {video_key::anisotropy, 0, "8x"},
+    {video_key::smooth_text, 1, nullptr},
+    {video_key::bloom, 0, "faint"},
+    {video_key::ambient_occlusion, 1, nullptr},
+    {video_key::pixel_lighting, 1, nullptr},
+    {video_key::made_normals, 1, nullptr},
+    {video_key::added_lights, 1, nullptr},
+    {video_key::shadows, 0, "medium"},
+    {video_key::reflections, 0, "screen"},
+};
 constexpr PresetChange preset_ultra_changes[] = {
-    {video_key::supersampling, 2, nullptr}, {video_key::mipmaps, 1, nullptr}, {video_key::anisotropy, 0, "16x"}};
+    {video_key::msaa, 0, "4x"},
+    {video_key::antialiasing, 0, "smaa"},
+    {video_key::mipmaps, 1, nullptr},
+    {video_key::anisotropy, 0, "16x"},
+    {video_key::smooth_text, 1, nullptr},
+    {video_key::bloom, 0, "subtle"},
+    {video_key::ambient_occlusion, 1, nullptr},
+    {video_key::pixel_lighting, 1, nullptr},
+    {video_key::made_normals, 1, nullptr},
+    {video_key::added_lights, 1, nullptr},
+    {video_key::shadows, 0, "high"},
+    {video_key::reflections, 0, "screen"},
+};
+constexpr PresetChange preset_rays_changes[] = {
+    {video_key::msaa, 0, "4x"},
+    {video_key::antialiasing, 0, "smaa"},
+    {video_key::mipmaps, 1, nullptr},
+    {video_key::anisotropy, 0, "16x"},
+    {video_key::smooth_text, 1, nullptr},
+    {video_key::bloom, 0, "subtle"},
+    {video_key::ambient_occlusion, 1, nullptr},
+    {video_key::pixel_lighting, 1, nullptr},
+    {video_key::made_normals, 1, nullptr},
+    {video_key::added_lights, 1, nullptr},
+    {video_key::shadows, 0, "rays"},
+    {video_key::reflections, 0, "rays"},
+};
 // Each level but custom: its settings at their registered defaults but for these. Standard is every default: the
 // library's own picture, with nothing added.
 constexpr std::span<const PresetChange> preset_levels[] = {
     preset_original_changes, {}, preset_performance_changes, preset_enhanced_changes, preset_ultra_changes,
+    preset_rays_changes,
 };
 static_assert(std::size(preset_levels) == preset_custom);
-// Original draws at the console's resolution; standard is the defaults; performance only turns dynamic resolution
-// on, which only lowers the resolution.
-constexpr sl_setting_cost preset_costs[] = {cost_saves, cost_free, cost_saves, cost_heavy, cost_heavy, cost_unknown};
+// Original draws at the console's resolution; standard is the defaults; performance lowers resolution while the GPU
+// misses its frame target; enhanced, ultra and rays layer progressively richer lighting, shadows and reflections.
+constexpr sl_setting_cost preset_costs[] = {cost_saves, cost_free,  cost_saves,  cost_moderate,
+                                            cost_heavy, cost_heavy, cost_unknown};
 static_assert(std::size(preset_costs) == preset_count);
 
 // The fullscreen keys, and the modifier keys' first and last, as HID usages: left Ctrl, Shift, Alt and GUI, then
@@ -696,8 +744,9 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
     if (!sl_settings_find(video_key::made_normals).id) {
         const sl_result result =
             register_bool(video_key::made_normals, "Made normals",
-                          "Gives shapes the game made without a surface direction one made from their triangles, "
-                          "for per-pixel lighting to light them by",
+                          "Creates surface normals and texture-derived surface relief for shapes the game made "
+                          "without them, letting per-pixel lighting, added lights, specular highlights and reflections "
+                          "catch prelit walls and floors",
                           false, {.cost = cost_free});
         if (result != SL_OK)
             return result;
@@ -724,10 +773,10 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
     if (!sl_settings_find(video_key::reflections).id) {
         const sl_result result = register_choice(
             video_key::reflections, "Reflections", reflections_names, reflections_count, 0,
-            "Water and glossy floors and walls reflect the scene, each as strongly as its own material gives; planar "
-            "draws the scene again, mirrored about the largest flat one in view, for more GPU; screen reflects what "
-            "the screen shows, for less. Rays trace each reflection through the scene, showing what the screen does "
-            "not, on a build and GPU with ray queries; without them, the screen is reflected and the choice says why",
+            "Water and glossy floors, walls and characters reflect the scene as strongly as their materials give; "
+            "planar mirrors the largest flat floor or water plane, for more GPU; screen reflects what the screen and "
+            "a live 360-degree probe show, for less. Rays trace each reflection through the scene geometry and "
+            "surroundings on a build and GPU with ray queries; without them, screen reflections are drawn instead",
             {.cost = cost_heavy, .costs = reflections_costs});
         if (result != SL_OK)
             return result;
@@ -751,11 +800,14 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
     desc.apply = SL_SETTING_APPLY_NOW;
     desc.flags = SL_SETTING_TRANSIENT;
     desc.label = "Preset";
-    desc.help = "Sets the picture's settings together: original as the console shows the game, at its resolution "
-                "and shape with nothing added; standard the library's own picture at the window's size; performance "
-                "lowering the resolution while the GPU cannot keep up; enhanced and ultra drawing more for a stronger "
-                "GPU; custom is any other mix. Only original turns the effects off; the others leave them as they are";
+    desc.help = "Sets the picture's quality and effects together: original as the console shows the game, at its "
+                "resolution and shape with nothing added; standard the clean widescreen picture at the window's size; "
+                "performance adding dynamic resolution and texture filtering; enhanced adding 4x MSAA, dynamic "
+                "lighting, medium shadows, screen reflections, bloom and ambient occlusion; ultra stepping up to SMAA, "
+                "16x anisotropy and high shadows; ray traced enabling ray-traced shadows and reflections; custom is "
+                "any other mix. Texture packs, UI scale and draw distance stay as set except on original";
     desc.choices = preset_names;
+    desc.choice_labels = preset_labels;
     desc.choice_count = preset_count;
     // Standard: every setting at its default, which a reset of the preset, as a settings page's, gives back.
     desc.default_int = preset_standard;

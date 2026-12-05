@@ -109,19 +109,29 @@ bool binding_valid(const ProfileDesc& profile, const sl_input_binding& binding) 
 
 void reset_toggles(const PortSettings& port, sl_input_device_kind kind, const DeviceRaw& raw,
                    ToggleState& toggles) noexcept {
+    reset_toggles(port.bindings, port.binding_count, kind, raw, toggles);
+}
+
+void reset_toggles(const sl_input_binding* bindings, uint32_t count, sl_input_device_kind kind, const DeviceRaw& raw,
+                   ToggleState& toggles) noexcept {
     toggles = ToggleState{};
-    for (uint32_t b = 0; b < port.binding_count; ++b)
-        if (sources_held(kind, raw, port.bindings[b]))
+    for (uint32_t b = 0; b < count; ++b)
+        if (sources_held(kind, raw, bindings[b]))
             toggles.active |= uint64_t{1} << b;
 }
 
 void evaluate(const PortSettings& port, sl_input_device_kind kind, const DeviceRaw& raw, ToggleState& toggles,
               Contribution& out) noexcept {
+    evaluate(port, port.bindings, port.binding_count, kind, raw, toggles, out);
+}
+
+void evaluate(const PortSettings& port, const sl_input_binding* bindings, uint32_t count, sl_input_device_kind kind,
+              const DeviceRaw& raw, ToggleState& toggles, Contribution& out) noexcept {
     out = Contribution{};
     double dir_x[SL_INPUT_MAX_STICKS] = {};
     double dir_y[SL_INPUT_MAX_STICKS] = {};
-    for (uint32_t b = 0; b < port.binding_count; ++b) {
-        const sl_input_binding& binding = port.bindings[b];
+    for (uint32_t b = 0; b < count; ++b) {
+        const sl_input_binding& binding = bindings[b];
         const ControlClass cls = control_class(binding.control);
         const uint32_t n = binding.control & 0xffu;
 

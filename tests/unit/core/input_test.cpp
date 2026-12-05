@@ -549,6 +549,314 @@ TEST_CASE("a port's stick and trigger settings, through the library's calls") {
     sl_shutdown();
 }
 
+TEST_CASE("bindings as text: the defaults come back as they were, and words a profile can't use are refused") {
+    const sl_input_profile gc = SL_INPUT_PROFILE_GAMECUBE;
+    sl_input_binding defaults[SL_INPUT_MAX_BINDINGS];
+    const uint32_t default_count = sl_input_default_bindings(gc, defaults, SL_INPUT_MAX_BINDINGS);
+    REQUIRE(default_count > 0);
+    char text[SL_INPUT_BINDINGS_TEXT_SIZE];
+    size_t length = 0;
+    REQUIRE_EQ(sl_input_bindings_to_text(gc, defaults, default_count, text, sizeof text, &length), SL_OK);
+    const std::string written(text);
+    CHECK_EQ(written.size(), length);
+    CHECK_EQ(written.rfind("a=pad:south b=pad:west x=pad:east y=pad:north start=pad:start z=pad:right-shoulder", 0),
+             size_t{0});
+    for (const char* word :
+         {" stick=axis:left-x+axis:left-y ", " substick=axis:right-x+axis:right-y ", " trigger-l=axis:left-trigger ",
+          " stick-up=key:w ", " substick-left=key:j ", " a=key:space ", " start=key:kp-enter ", " trigger-r=key:3"})
+        CHECK_AT(written.find(word) != std::string::npos, word);
+    sl_input_binding back[SL_INPUT_MAX_BINDINGS];
+    uint32_t count = 0;
+    size_t error_at = 99;
+    REQUIRE_EQ(sl_input_bindings_from_text(gc, text, length, back, SL_INPUT_MAX_BINDINGS, &count, &error_at), SL_OK);
+    CHECK_EQ(error_at, size_t{0});
+    REQUIRE_EQ(count, default_count);
+    CHECK_EQ(std::memcmp(back, defaults, count * sizeof back[0]), 0);
+
+    // Combinations, toggles, an axis turned around, mice, and codes by number, written back by name where they
+    // have one. Tabs and line ends part words too.
+    const char custom[] = "  a=key:j+key:k,toggle\tsubstick=axis:-right-y+axis:right-x\nb=mouse:1 x=pad:6 y=key:300 "
+                          "trigger-r=axis:5 z=axis:-left-y ";
+    REQUIRE_EQ(sl_input_bindings_from_text(gc, custom, sizeof custom - 1, back, SL_INPUT_MAX_BINDINGS, &count, nullptr),
+               SL_OK);
+    REQUIRE_EQ(count, 7u);
+    CHECK_EQ(back[0].control, SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_A));
+    CHECK_EQ(back[0].flags, SL_INPUT_BINDING_TOGGLE);
+    CHECK_EQ(back[0].sources[0].kind, SL_INPUT_SOURCE_KEY);
+    CHECK_EQ(back[0].sources[0].code, SL_INPUT_KEY_J);
+    CHECK_EQ(back[0].sources[1].code, SL_INPUT_KEY_K);
+    CHECK_EQ(back[0].sources[2].kind, SL_INPUT_SOURCE_NONE);
+    CHECK_EQ(back[1].control, SL_INPUT_CONTROL_STICK(SL_INPUT_GC_STICK_C));
+    CHECK_EQ(back[1].sources[0].direction, -1);
+    CHECK_EQ(back[1].sources[0].code, SL_INPUT_GAMEPAD_RIGHT_Y);
+    CHECK_EQ(back[1].sources[1].direction, 0);
+    CHECK_EQ(back[2].sources[0].kind, SL_INPUT_SOURCE_MOUSE_BUTTON);
+    CHECK_EQ(back[2].sources[0].code, 1u);
+    CHECK_EQ(back[3].sources[0].code, SL_INPUT_GAMEPAD_START);
+    CHECK_EQ(back[4].sources[0].code, 300u);
+    CHECK_EQ(back[5].control, SL_INPUT_CONTROL_TRIGGER(SL_INPUT_GC_TRIGGER_R));
+    REQUIRE_EQ(sl_input_bindings_to_text(gc, back, count, text, sizeof text, &length), SL_OK);
+    CHECK_EQ(std::string(text), std::string("a=key:j+key:k,toggle substick=axis:-right-y+axis:right-x b=mouse:1 "
+                                            "x=pad:start y=key:300 trigger-r=axis:right-trigger z=axis:-left-y"));
+
+    // Refused, with the place of the word.
+    struct Bad {
+        const char* text;
+        size_t at;
+    };
+    for (const Bad bad : {Bad{"a=pad:south  a", 13}, Bad{"q=pad:south", 0}, Bad{"a=pad:nope", 0},
+                          Bad{"a=key:space stick=pad:south", 12}, Bad{"stick=axis:left-x+axis:left-y,toggle", 0},
+                          Bad{"a=", 0}, Bad{"a=pad:south+", 0}, Bad{"a=key:999", 0}, Bad{"a=pad:40", 0},
+                          Bad{"a=key:a+key:b+key:c+key:d+key:e", 0}, Bad{"a=mouse:left", 0}, Bad{"a=axis:-", 0}}) {
+        count = 9;
+        error_at = 99;
+        CHECK_AT(sl_input_bindings_from_text(gc, bad.text, std::strlen(bad.text), back, SL_INPUT_MAX_BINDINGS, &count,
+                                             &error_at) == SL_ERROR_INVALID_ARGUMENT,
+                 bad.text);
+        CHECK_AT(error_at == bad.at, bad.text);
+        CHECK_AT(count == 0, bad.text);
+    }
+    CHECK_EQ(sl_input_bindings_from_text(gc, "a=pad:south b=pad:west", 22, back, 1, &count, &error_at),
+             SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(error_at, size_t{12});
+    CHECK_EQ(sl_input_bindings_from_text(SL_INPUT_PROFILE_NONE, "a=pad:south", 11, back, 1, &count, nullptr),
+             SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_bindings_from_text(gc, nullptr, 3, back, 1, &count, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_bindings_from_text(gc, "a=pad:south", 11, back, 1, nullptr, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    REQUIRE_EQ(sl_input_bindings_from_text(gc, nullptr, 0, nullptr, 0, &count, nullptr), SL_OK);
+    CHECK_EQ(count, 0u);
+    // Text that does not fit: its length all the same.
+    CHECK_EQ(sl_input_bindings_to_text(gc, defaults, 1, text, 4, &length), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(length, std::strlen("a=pad:south"));
+    CHECK_EQ(std::string(text), std::string("a=p"));
+    CHECK_EQ(sl_input_bindings_to_text(gc, defaults, 1, nullptr, 0, &length), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(length, std::strlen("a=pad:south"));
+    REQUIRE_EQ(sl_input_bindings_to_text(gc, nullptr, 0, text, 1, &length), SL_OK);
+    CHECK_EQ(length, size_t{0});
+    CHECK_EQ(sl_input_bindings_to_text(gc, nullptr, 1, text, sizeof text, &length), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_bindings_to_text(SL_INPUT_PROFILE_NONE, defaults, 1, text, sizeof text, &length),
+             SL_ERROR_INVALID_ARGUMENT);
+}
+
+namespace {
+
+// The GameCube bindings a text holds.
+std::vector<sl_input_binding> gc_text(const char* text) {
+    std::vector<sl_input_binding> out(SL_INPUT_MAX_BINDINGS);
+    uint32_t count = 0;
+    REQUIRE_EQ(sl_input_bindings_from_text(SL_INPUT_PROFILE_GAMECUBE, text, std::strlen(text), out.data(),
+                                           SL_INPUT_MAX_BINDINGS, &count, nullptr),
+               SL_OK);
+    out.resize(count);
+    return out;
+}
+
+std::string setting_text(const char* key) {
+    const sl_setting setting = sl_settings_find(key);
+    if (!setting.id)
+        return "(none)";
+    char text[SL_INPUT_BINDINGS_TEXT_SIZE];
+    size_t length = 0;
+    if (sl_settings_get_string(setting, text, sizeof text, &length) != SL_OK)
+        return "(error)";
+    return std::string(text, length);
+}
+
+// Port 0's buttons as of a tick begun at `deadline`.
+uint16_t gc_buttons_at(uint64_t deadline, uint32_t port = 0) {
+    sl_input_update();
+    input_begin_tick(deadline);
+    sl_input_gc_pad pad{};
+    CHECK_EQ(sl_input_gc_read(port, SL_INPUT_VIEW_TICK, &pad), SL_OK);
+    return pad.buttons;
+}
+
+void press(sl_input_device device, uint64_t time, sl_input_event_type type, uint16_t code, bool down) {
+    const sl_input_event e{time, static_cast<uint16_t>(type), code, down ? 1 : 0};
+    REQUIRE_EQ(sl_input_device_event(device, &e), SL_OK);
+}
+
+} // namespace
+
+TEST_CASE("a device's own bindings: kept for its product and name, and back after a restart") {
+    sl_init_desc init{};
+    init.log_level = SL_LOG_ERROR;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    CHECK_EQ(sl_input_device_set_bindings(sl_input_device{1}, SL_INPUT_PROFILE_NONE, nullptr, 0, 0),
+             SL_ERROR_NOT_INITIALIZED);
+    sl_input_profile profile = SL_INPUT_PROFILE_GAMECUBE;
+    CHECK_EQ(sl_input_device_get_bindings(sl_input_device{1}, &profile, nullptr, 0), 0u);
+    CHECK_EQ(profile, SL_INPUT_PROFILE_NONE);
+    sl_input_desc desc{};
+    desc.port_count = 2;
+    REQUIRE_EQ(sl_input_init(&desc), SL_OK);
+    REQUIRE_EQ(sl_input_set_seating(SL_INPUT_SEATING_PLUG, 0), SL_OK);
+
+    sl_input_device_desc pad_desc{};
+    pad_desc.kind = SL_INPUT_DEVICE_GAMEPAD;
+    pad_desc.backend_id = 1;
+    pad_desc.persistent_id = 1;
+    pad_desc.name = "Wireless Controller";
+    pad_desc.product = "030000004c050000e60c000000016800";
+    sl_input_device_desc other_desc = pad_desc;
+    other_desc.backend_id = 2;
+    other_desc.persistent_id = 2;
+    other_desc.name = "Pro Controller";
+    other_desc.product = "";
+    const sl_input_device pad = sl_input_device_add(&pad_desc, 0);
+    const sl_input_device other = sl_input_device_add(&other_desc, 0);
+    REQUIRE_EQ(sl_input_device_get_port(pad), 0u);
+    REQUIRE_EQ(sl_input_device_get_port(other), 1u);
+
+    // Not bound yet: the pad's own bindings drive its port, and the settings know nothing of them.
+    const std::vector<sl_input_binding> swapped = gc_text("a=pad:east x=pad:south start=pad:start");
+    REQUIRE_EQ(sl_input_device_set_bindings(pad, SL_INPUT_PROFILE_GAMECUBE, swapped.data(),
+                                            static_cast<uint32_t>(swapped.size()), 1),
+               SL_OK);
+    sl_input_binding got[SL_INPUT_MAX_BINDINGS];
+    CHECK_EQ(sl_input_device_get_bindings(pad, &profile, got, SL_INPUT_MAX_BINDINGS), 3u);
+    CHECK_EQ(profile, SL_INPUT_PROFILE_GAMECUBE);
+    CHECK_EQ(std::memcmp(got, swapped.data(), 3 * sizeof got[0]), 0);
+    CHECK_EQ(sl_input_device_get_bindings(other, &profile, got, SL_INPUT_MAX_BINDINGS), 0u);
+    CHECK_EQ(profile, SL_INPUT_PROFILE_NONE);
+    press(pad, 2, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_EAST, true);
+    press(other, 2, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_SOUTH, true);
+    CHECK_EQ(gc_buttons_at(3), SL_INPUT_GC_BUTTON_A);
+    CHECK_EQ(gc_buttons_at(3, 1), SL_INPUT_GC_BUTTON_A); // the port's own
+    press(pad, 4, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_EAST, false);
+    press(other, 4, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_SOUTH, false);
+    press(pad, 5, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_SOUTH, true);
+    CHECK_EQ(gc_buttons_at(6), SL_INPUT_GC_BUTTON_X);
+    // They go with the device to another port.
+    REQUIRE_EQ(sl_input_port_swap(0, 1, 7), SL_OK);
+    CHECK_EQ(gc_buttons_at(8, 1), SL_INPUT_GC_BUTTON_X);
+    REQUIRE_EQ(sl_input_port_swap(0, 1, 9), SL_OK);
+    press(pad, 10, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_SOUTH, false);
+    CHECK(setting_text("sonar.input.layout.gamecube.030000004c050000e60c000000016800") == "(none)");
+
+    // Refused, and kept.
+    sl_input_binding stick_from_button = swapped[0];
+    stick_from_button.control = SL_INPUT_CONTROL_STICK(SL_INPUT_GC_STICK_MAIN);
+    CHECK_EQ(sl_input_device_set_bindings(pad, SL_INPUT_PROFILE_GAMECUBE, &stick_from_button, 1, 11),
+             SL_ERROR_INVALID_ARGUMENT);
+    const int unknown = 9;
+    sl_input_profile bad;
+    std::memcpy(&bad, &unknown, sizeof bad);
+    CHECK_EQ(sl_input_device_set_bindings(pad, bad, swapped.data(), 1, 11), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_device_set_bindings(pad, SL_INPUT_PROFILE_GAMECUBE, nullptr, 1, 11), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_device_set_bindings(sl_input_device{0}, SL_INPUT_PROFILE_NONE, nullptr, 0, 11),
+             SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_device_get_bindings(pad, nullptr, nullptr, 0), 3u);
+
+    // Bound, a change is written under the device's product, or its name when it has none.
+    REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
+    REQUIRE_EQ(sl_input_set_seating(SL_INPUT_SEATING_PLUG, 0), SL_OK);
+    const std::vector<sl_input_binding> lefty = gc_text("a=pad:east b=pad:south z=pad:left-shoulder,toggle");
+    REQUIRE_EQ(sl_input_device_set_bindings(pad, SL_INPUT_PROFILE_GAMECUBE, lefty.data(),
+                                            static_cast<uint32_t>(lefty.size()), 12),
+               SL_OK);
+    const char* pad_key = "sonar.input.layout.gamecube.030000004c050000e60c000000016800";
+    CHECK_EQ(setting_text(pad_key), std::string("a=pad:east b=pad:south z=pad:left-shoulder,toggle"));
+    REQUIRE_EQ(sl_input_device_set_bindings(other, SL_INPUT_PROFILE_GAMECUBE, swapped.data(), 1, 13), SL_OK);
+    CHECK_EQ(setting_text("sonar.input.layout.gamecube.Pro-Controller"), std::string("a=pad:east"));
+    // Back to the port's: the setting is forgotten.
+    REQUIRE_EQ(sl_input_device_set_bindings(other, SL_INPUT_PROFILE_NONE, nullptr, 0, 14), SL_OK);
+    CHECK_EQ(setting_text("sonar.input.layout.gamecube.Pro-Controller"), std::string(""));
+    CHECK_EQ(sl_input_device_get_bindings(other, &profile, nullptr, 0), 0u);
+    CHECK_EQ(profile, SL_INPUT_PROFILE_NONE);
+
+    // A value from elsewhere, as the file or the command line gives one, reaches the device at the next update; one
+    // that does not parse leaves it as it was.
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find(pad_key), "a=pad:north"), SL_OK);
+    CHECK_EQ(sl_input_device_get_bindings(pad, nullptr, nullptr, 0), 3u);
+    sl_input_update();
+    REQUIRE_EQ(sl_input_device_get_bindings(pad, &profile, got, SL_INPUT_MAX_BINDINGS), 1u);
+    CHECK_EQ(got[0].sources[0].code, SL_INPUT_GAMEPAD_NORTH);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find(pad_key), "a=pad:nope"), SL_OK);
+    sl_input_update();
+    CHECK_EQ(sl_input_device_get_bindings(pad, nullptr, nullptr, 0), 1u);
+    REQUIRE_EQ(sl_input_device_set_bindings(pad, SL_INPUT_PROFILE_GAMECUBE, lefty.data(),
+                                            static_cast<uint32_t>(lefty.size()), 15),
+               SL_OK);
+    sl_input_update(); // its own write, read back: no change, so a held toggle stays as it is
+    CHECK_EQ(sl_input_device_get_bindings(pad, nullptr, nullptr, 0), 3u);
+
+    // The file keeps the layout; a restart and the same model of controller, on another port, has it again.
+    char saved[4096];
+    size_t saved_length = 0;
+    REQUIRE_EQ(sl_settings_save_text(saved, sizeof saved, &saved_length), SL_OK);
+    CHECK(std::string(saved).find("030000004c050000e60c000000016800") != std::string::npos);
+    sl_shutdown();
+
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    REQUIRE_EQ(sl_settings_load_text(saved, saved_length, nullptr), SL_OK);
+    REQUIRE_EQ(sl_input_init(&desc), SL_OK);
+    REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
+    REQUIRE_EQ(sl_input_set_seating(SL_INPUT_SEATING_PLUG, 0), SL_OK);
+    other_desc.product = "03000000aaaa";
+    const sl_input_device first = sl_input_device_add(&other_desc, 100);
+    pad_desc.backend_id = 7;
+    pad_desc.persistent_id = 7;
+    const sl_input_device again = sl_input_device_add(&pad_desc, 100);
+    REQUIRE_EQ(sl_input_device_get_port(again), 1u);
+    REQUIRE_EQ(sl_input_device_get_bindings(again, &profile, got, SL_INPUT_MAX_BINDINGS), 3u);
+    CHECK_EQ(profile, SL_INPUT_PROFILE_GAMECUBE);
+    CHECK_EQ(std::memcmp(got, lefty.data(), 3 * sizeof got[0]), 0);
+    CHECK_EQ(sl_input_device_get_bindings(first, &profile, nullptr, 0), 0u);
+    press(again, 101, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_SOUTH, true);
+    press(first, 101, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_SOUTH, true);
+    CHECK_EQ(gc_buttons_at(102, 1), SL_INPUT_GC_BUTTON_B);
+    CHECK_EQ(gc_buttons_at(102, 0), SL_INPUT_GC_BUTTON_A);
+
+    // A device script's devices take no layout, so the script plays as it says whatever the file holds.
+    sl_input_shutdown();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
+    const sl_input_device_desc plain_desc{};
+    REQUIRE_EQ(sl_input_set_seating(SL_INPUT_SEATING_PLUG, 0), SL_OK);
+    sl_input_device_desc nameless = plain_desc;
+    nameless.kind = SL_INPUT_DEVICE_GAMEPAD;
+    nameless.backend_id = 3;
+    const sl_input_device named_by_kind = sl_input_device_add(&nameless, 200);
+    const std::vector<sl_input_binding> east = gc_text("a=pad:east");
+    REQUIRE_EQ(sl_input_device_set_bindings(named_by_kind, SL_INPUT_PROFILE_GAMECUBE, east.data(), 1, 201), SL_OK);
+    CHECK_EQ(setting_text("sonar.input.layout.gamecube.gamepad"), std::string("a=pad:east"));
+    sl_input_shutdown();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
+    const char script[] = "0 0 add gamepad\n";
+    const sl_input_script_desc script_desc{script, sizeof script - 1, {}};
+    REQUIRE_EQ(sl_input_script_load(&script_desc, nullptr), SL_OK);
+    sl_input_device scripted{};
+    REQUIRE_EQ(sl_input_device_list(&scripted, 1), 1u);
+    CHECK_EQ(sl_input_device_get_bindings(scripted, nullptr, nullptr, 0), 0u);
+    sl_input_update();
+    CHECK_EQ(sl_input_device_get_bindings(scripted, nullptr, nullptr, 0), 0u);
+    sl_shutdown();
+}
+
+TEST_CASE("by press with a device's own bindings: its own bound press makes player 1") {
+    sl_init_desc init{};
+    init.log_level = SL_LOG_ERROR;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    REQUIRE_EQ(sl_input_set_seating(SL_INPUT_SEATING_PRESS, 0), SL_OK);
+    sl_input_device_desc pad_desc{};
+    pad_desc.kind = SL_INPUT_DEVICE_GAMEPAD;
+    pad_desc.backend_id = 1;
+    pad_desc.persistent_id = 1;
+    const sl_input_device pad = sl_input_device_add(&pad_desc, 0);
+    REQUIRE_EQ(sl_input_device_get_port(pad), SL_INPUT_PORT_NONE);
+    const std::vector<sl_input_binding> east = gc_text("a=pad:east");
+    REQUIRE_EQ(sl_input_device_set_bindings(pad, SL_INPUT_PROFILE_GAMECUBE, east.data(), 1, 1), SL_OK);
+    press(pad, 2, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_SOUTH, true); // the port's A, not the pad's
+    CHECK_EQ(sl_input_device_get_port(pad), SL_INPUT_PORT_NONE);
+    press(pad, 3, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_EAST, true);
+    CHECK_EQ(sl_input_device_get_port(pad), 0u);
+    CHECK_EQ(gc_buttons_at(4), SL_INPUT_GC_BUTTON_A);
+    sl_shutdown();
+}
+
 TEST_CASE("shutdown waits for calls on other threads") {
     sl_init_desc init{};
     init.log_level = SL_LOG_WARN;

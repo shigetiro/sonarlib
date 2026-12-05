@@ -255,13 +255,17 @@ sl_import_write_entry
 sl_init_versioned
 sl_input_begin_retrace
 sl_input_begin_tick
+sl_input_bindings_from_text
+sl_input_bindings_to_text
 sl_input_default_bindings
 sl_input_device_add
 sl_input_device_event
+sl_input_device_get_bindings
 sl_input_device_get_info
 sl_input_device_get_port
 sl_input_device_list
 sl_input_device_remove
+sl_input_device_set_bindings
 sl_input_device_set_port
 sl_input_gc_read
 sl_input_get_seating

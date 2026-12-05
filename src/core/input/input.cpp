@@ -152,10 +152,22 @@ void Input::refresh(uint8_t p, uint64_t time) {
     send(p, time);
 }
 
+const sl_input_binding* Input::bindings_of(const Device& d, uint8_t p, uint32_t& count) const {
+    const MainPort& port = ports_[p];
+    if (d.own_profile != SL_INPUT_PROFILE_NONE && d.own_profile == port.profile) {
+        count = d.own_count;
+        return d.own;
+    }
+    count = port.settings.binding_count;
+    return port.settings.bindings;
+}
+
 void Input::evaluate_device(Device& d) {
     if (d.port == port_none)
         return;
-    evaluate(ports_[d.port].settings, d.kind, d.raw, d.toggles, d.contribution);
+    uint32_t count = 0;
+    const sl_input_binding* bindings = bindings_of(d, d.port, count);
+    evaluate(ports_[d.port].settings, bindings, count, d.kind, d.raw, d.toggles, d.contribution);
 }
 
 // Re-evaluates every device on the port, after its settings changed.
@@ -163,8 +175,11 @@ void Input::reevaluate_port(uint8_t p, bool reset) {
     devices_.for_each([&](uint32_t, Device& d) {
         if (d.port != p)
             return;
-        if (reset)
-            reset_toggles(ports_[p].settings, d.kind, d.raw, d.toggles);
+        if (reset) {
+            uint32_t count = 0;
+            const sl_input_binding* bindings = bindings_of(d, p, count);
+            reset_toggles(bindings, count, d.kind, d.raw, d.toggles);
+        }
         evaluate_device(d);
     });
 }
@@ -177,7 +192,9 @@ void Input::attach(Device& d, uint8_t p) {
     ++port.devices;
     if (d.kind == SL_INPUT_DEVICE_GAMEPAD)
         ++port.gamepads;
-    reset_toggles(port.settings, d.kind, d.raw, d.toggles);
+    uint32_t count = 0;
+    const sl_input_binding* bindings = bindings_of(d, p, count);
+    reset_toggles(bindings, count, d.kind, d.raw, d.toggles);
     evaluate_device(d);
 }
 
@@ -243,11 +260,12 @@ bool Input::nobody_seated() const {
     return true;
 }
 
-// One of port p's bindings reads the source.
-bool Input::reads(uint8_t p, uint8_t kind, uint16_t code) const {
-    const PortSettings& settings = ports_[p].settings;
-    for (uint32_t b = 0; b < settings.binding_count; ++b)
-        for (const sl_input_source& source : settings.bindings[b].sources)
+// One of the bindings the device would use on port p reads the source.
+bool Input::reads(const Device& d, uint8_t p, uint8_t kind, uint16_t code) const {
+    uint32_t count = 0;
+    const sl_input_binding* bindings = bindings_of(d, p, count);
+    for (uint32_t b = 0; b < count; ++b)
+        for (const sl_input_source& source : bindings[b].sources)
             if (source.kind == kind && source.code == code)
                 return true;
     return false;
@@ -364,7 +382,7 @@ sl_result Input::device_event(sl_input_device device, const sl_input_event* even
     }
     send_pending();
     if (source != SL_INPUT_SOURCE_NONE && d->port == port_none && seating_ == SL_INPUT_SEATING_PRESS &&
-        (claims || (nobody_seated() && reads(0, source, event->code))))
+        (claims || (nobody_seated() && reads(*d, 0, source, event->code))))
         claim(*d);
     if (d->port != port_none) {
         evaluate_device(*d);
@@ -551,6 +569,42 @@ sl_result Input::port_set_bindings(uint32_t port, const sl_input_binding* bindin
     reevaluate_port(index, true);
     refresh(index, time_ns);
     return SL_OK;
+}
+
+sl_result Input::device_set_bindings(sl_input_device device, sl_input_profile profile, const sl_input_binding* bindings,
+                                     uint32_t count, uint64_t time_ns) {
+    Device* d = devices_.get(device);
+    const ProfileDesc* desc = find_profile(static_cast<uint32_t>(profile));
+    if (!d || (!desc && profile != SL_INPUT_PROFILE_NONE) || count > SL_INPUT_MAX_BINDINGS || (count > 0 && !bindings))
+        return SL_ERROR_INVALID_ARGUMENT;
+    for (uint32_t i = 0; desc && i < count; ++i)
+        if (!binding_valid(*desc, bindings[i]))
+            return SL_ERROR_INVALID_ARGUMENT;
+    send_pending();
+    d->own_profile = static_cast<uint8_t>(profile);
+    d->own_count = desc ? count : 0;
+    for (uint32_t i = 0; i < d->own_count; ++i)
+        d->own[i] = bindings[i];
+    if (d->port != port_none) {
+        uint32_t used = 0;
+        const sl_input_binding* list = bindings_of(*d, d->port, used);
+        reset_toggles(list, used, d->kind, d->raw, d->toggles);
+        evaluate_device(*d);
+        refresh(d->port, time_ns);
+    }
+    return SL_OK;
+}
+
+uint32_t Input::device_bindings(sl_input_device device, sl_input_profile* profile, sl_input_binding* out,
+                                uint32_t capacity) const {
+    const Device* d = devices_.get(device);
+    if (profile)
+        *profile = d ? static_cast<sl_input_profile>(d->own_profile) : SL_INPUT_PROFILE_NONE;
+    if (!d)
+        return 0;
+    for (uint32_t i = 0; out && i < capacity && i < d->own_count; ++i)
+        out[i] = d->own[i];
+    return d->own_count;
 }
 
 uint32_t Input::port_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity) const {

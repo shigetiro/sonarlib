@@ -95,6 +95,12 @@ class Input {
     sl_result port_set_profile(uint32_t port, sl_input_profile profile, uint64_t time_ns);
     sl_result port_set_bindings(uint32_t port, const sl_input_binding* bindings, uint32_t count, uint64_t time_ns);
     uint32_t port_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity) const;
+    // sl_input_device_set_bindings and sl_input_device_get_bindings: a device's own bindings, which it uses on a
+    // port of their profile in place of the port's.
+    sl_result device_set_bindings(sl_input_device device, sl_input_profile profile, const sl_input_binding* bindings,
+                                  uint32_t count, uint64_t time_ns);
+    uint32_t device_bindings(sl_input_device device, sl_input_profile* profile, sl_input_binding* out,
+                             uint32_t capacity) const;
     sl_result port_set_stick(uint32_t port, uint32_t stick, const StickSettings* settings, uint64_t time_ns);
     sl_result port_stick(uint32_t port, uint32_t stick, StickSettings* out) const;
     sl_result port_set_trigger(uint32_t port, uint32_t trigger, const TriggerSettings* settings, uint64_t time_ns);
@@ -179,6 +185,10 @@ class Input {
         DeviceRaw raw;
         ToggleState toggles;
         Contribution contribution;
+        // Its own bindings, used on a port whose profile is own_profile; SL_INPUT_PROFILE_NONE: the port's.
+        uint8_t own_profile = SL_INPUT_PROFILE_NONE;
+        uint32_t own_count = 0;
+        sl_input_binding own[SL_INPUT_MAX_BINDINGS] = {};
         // The motor as the backend was last told.
         float rumble_intensity = 0.0f;
         bool rumble_hard = false;
@@ -202,6 +212,8 @@ class Input {
     void send(uint8_t p, uint64_t time);
     void send_pending();
     void refresh(uint8_t p, uint64_t time);
+    // The bindings a device uses on port p: its own when their profile is the port's, else the port's.
+    const sl_input_binding* bindings_of(const Device& d, uint8_t p, uint32_t& count) const;
     void evaluate_device(Device& d);
     void reevaluate_port(uint8_t p, bool reset);
     void attach(Device& d, uint8_t p);
@@ -212,7 +224,7 @@ class Input {
     uint8_t keyboard_seat() const;
     uint8_t free_seat() const;
     bool nobody_seated() const;
-    bool reads(uint8_t p, uint8_t kind, uint16_t code) const;
+    bool reads(const Device& d, uint8_t p, uint8_t kind, uint16_t code) const;
     void claim(Device& d);
     MainPort* port_at(uint32_t p) { return p < port_count_ ? &ports_[p] : nullptr; }
     const MainPort* port_at(uint32_t p) const { return p < port_count_ ? &ports_[p] : nullptr; }

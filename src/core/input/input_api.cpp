@@ -8,6 +8,7 @@
 #include "dump/image.hpp"
 #include "fs/file_system.hpp"
 #include "input/input.hpp"
+#include "input/layout.hpp"
 #include "input/profile.hpp"
 #include "input/script.hpp"
 #include "input/synthetic_backend.hpp"
@@ -33,6 +34,8 @@ namespace sonar {
 namespace {
 
 using input::Input;
+
+constexpr const char* log_module = "input";
 
 struct State {
     std::mutex lifetime; // init and shutdown, one at a time
@@ -96,6 +99,123 @@ void apply_seats(sl_setting seats, bool now) {
         input->update();
 }
 
+// A device's own layout (sl_input_device_set_bindings) as the settings keep it, once sl_input_settings_bind ran:
+// sonar.input.layout.<profile>.<device>, a hidden string of binding text (layout.hpp). The device is named by its
+// product, as SDL's GUID names a model of controller, else by its name, else by its kind, each character a key cannot
+// hold written as '-'. Its setting is registered as the device is added, which adopts a value the file holds; a change
+// from the file or the command line reaches the devices at the next sl_input_update, as a watch may run on any thread.
+// A device script's devices take none and write none, so a script plays the same whatever the file holds.
+constexpr const char* layout_prefix = "sonar.input.layout.";
+std::atomic<bool> layouts_changed{false};
+
+bool layouts_on(const Input& input) { return !input.script_loaded() && sl_settings_find(seats_key).id != 0; }
+
+// The device's layout key for a profile; false when the device is gone.
+bool layout_key(Input& input, sl_input_device device, const input::ProfileDesc& profile,
+                char (&key)[SL_SETTINGS_KEY_SIZE]) {
+    sl_input_device_info info{};
+    info.struct_size = sizeof info;
+    if (!input.device_info(device, info))
+        return false;
+    const char* id = info.product[0] ? info.product : info.name;
+    if (!id[0])
+        id = info.kind == SL_INPUT_DEVICE_GAMEPAD    ? "gamepad"
+             : info.kind == SL_INPUT_DEVICE_KEYBOARD ? "keyboard"
+                                                     : "mouse";
+    size_t n = 0;
+    // A segment's character, lowercase for the profile's name.
+    auto put = [&](char c, bool lower) {
+        const bool ok =
+            (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (lower && c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+        if (n + 1 < sizeof key)
+            key[n++] = ok ? c : '-';
+    };
+    for (const char* c = layout_prefix; *c && n + 1 < sizeof key; ++c)
+        key[n++] = *c;
+    for (const char* c = profile.name; *c; ++c)
+        put(*c, true);
+    if (n + 1 < sizeof key)
+        key[n++] = '.';
+    for (const char* c = id; *c; ++c)
+        put(*c, false);
+    key[n] = '\0';
+    return true;
+}
+
+// The layout's setting, registered on first use.
+sl_setting layout_setting(const char* key) {
+    sl_setting setting = sl_settings_find(key);
+    if (setting.id)
+        return setting;
+    sl_setting_desc desc{};
+    desc.key = key;
+    desc.type = SL_SETTING_STRING;
+    desc.apply = SL_SETTING_APPLY_NOW;
+    desc.flags = SL_SETTING_HIDDEN;
+    desc.label = "Controller layout";
+    if (sl_settings_register(&desc, &setting) != SL_OK)
+        return sl_setting{0};
+    return setting;
+}
+
+// Gives a device the layout its setting holds for each profile, unless it has it: none when the setting is empty.
+void load_layout(Input& input, sl_input_device device, bool register_keys, uint64_t time_ns) {
+    static char text[SL_INPUT_BINDINGS_TEXT_SIZE]; // main thread only
+    for (uint32_t id = SL_INPUT_PROFILE_GAMECUBE; const input::ProfileDesc* profile = input::find_profile(id); ++id) {
+        char key[SL_SETTINGS_KEY_SIZE];
+        if (!layout_key(input, device, *profile, key))
+            return;
+        const sl_setting setting = register_keys ? layout_setting(key) : sl_settings_find(key);
+        size_t length = 0;
+        if (!setting.id || sl_settings_get_string(setting, text, sizeof text, &length) != SL_OK)
+            continue;
+        sl_input_binding bindings[SL_INPUT_MAX_BINDINGS];
+        uint32_t count = 0;
+        size_t error_at = 0;
+        sl_input_profile own = SL_INPUT_PROFILE_NONE;
+        sl_input_binding current[SL_INPUT_MAX_BINDINGS];
+        const uint32_t current_count = input.device_bindings(device, &own, current, SL_INPUT_MAX_BINDINGS);
+        if (length == 0) {
+            if (own == profile->id)
+                (void)input.device_set_bindings(device, SL_INPUT_PROFILE_NONE, nullptr, 0, time_ns);
+            continue;
+        }
+        if (const char* why =
+                input::parse_bindings(*profile, {text, length}, bindings, SL_INPUT_MAX_BINDINGS, count, error_at)) {
+            SL_WARN(log_module, "%s: %s at byte %zu; the device keeps its bindings", key, why, error_at);
+            continue;
+        }
+        if (own == profile->id && current_count == count &&
+            std::memcmp(current, bindings, count * sizeof bindings[0]) == 0)
+            continue;
+        (void)input.device_set_bindings(device, profile->id, bindings, count, time_ns);
+        return;
+    }
+}
+
+// Writes a device's own layout to its setting, or forgets it for SL_INPUT_PROFILE_NONE.
+void save_layout(Input& input, sl_input_device device, sl_input_profile profile) {
+    static char text[SL_INPUT_BINDINGS_TEXT_SIZE]; // main thread only
+    const input::ProfileDesc* desc = input::find_profile(static_cast<uint32_t>(profile));
+    char key[SL_SETTINGS_KEY_SIZE];
+    if (!desc || !layout_key(input, device, *desc, key))
+        return;
+    const sl_setting setting = layout_setting(key);
+    if (!setting.id)
+        return;
+    sl_input_profile own = SL_INPUT_PROFILE_NONE;
+    sl_input_binding bindings[SL_INPUT_MAX_BINDINGS];
+    const uint32_t count = input.device_bindings(device, &own, bindings, SL_INPUT_MAX_BINDINGS);
+    if (own != profile) {
+        (void)sl_settings_reset(setting);
+        return;
+    }
+    (void)input::format_bindings(*desc, bindings, count, text, sizeof text);
+    (void)sl_settings_set_string(setting, text);
+}
+
 void rumble_watch(void*, sl_setting setting) {
     const sl_setting rumble = sl_settings_find(rumble_key);
     if (rumble.id != 0 && rumble.id == setting.id)
@@ -103,9 +223,12 @@ void rumble_watch(void*, sl_setting setting) {
     const sl_setting seats = sl_settings_find(seats_key);
     if (seats.id != 0 && seats.id == setting.id)
         apply_seats(seats, false);
+    sl_setting_info info{};
+    info.struct_size = sizeof info;
+    if (sl_settings_get_info(setting, &info) == SL_OK && info.key &&
+        std::strncmp(info.key, layout_prefix, std::strlen(layout_prefix)) == 0)
+        layouts_changed.store(true, std::memory_order_release);
 }
-
-constexpr const char* log_module = "input";
 
 // ---- Recording: the start block and the settings ----------------------------------------------------------------
 
@@ -483,7 +606,10 @@ sl_input_device sl_input_device_add(const sl_input_device_desc* desc, uint64_t t
     sl_input_device_desc scratch;
     if (!input || !desc || !(desc = SL_SIZED_READ_GROWN(sl_input_device_desc, name, desc, &scratch)))
         return sl_input_device{0};
-    return input->device_add(desc, time_ns);
+    const sl_input_device device = input->device_add(desc, time_ns);
+    if (device.id && layouts_on(*input))
+        load_layout(*input, device, true, time_ns);
+    return device;
 }
 
 sl_result sl_input_device_remove(sl_input_device device, uint64_t time_ns) {
@@ -498,8 +624,15 @@ sl_result sl_input_device_event(sl_input_device device, const sl_input_event* ev
 
 void sl_input_update(void) {
     Use input;
-    if (input)
-        input->update();
+    if (!input)
+        return;
+    if (layouts_changed.exchange(false, std::memory_order_acq_rel) && layouts_on(*input)) {
+        sl_input_device devices[64];
+        const uint32_t count = input->device_list(devices, static_cast<uint32_t>(std::size(devices)));
+        for (uint32_t i = 0; i < count && i < std::size(devices); ++i)
+            load_layout(*input, devices[i], false, 0);
+    }
+    input->update();
 }
 
 uint32_t sl_input_device_get_port(sl_input_device device) {
@@ -578,6 +711,64 @@ sl_result sl_input_port_set_bindings(uint32_t port, const sl_input_binding* bind
 uint32_t sl_input_port_get_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity) {
     Use input;
     return input ? input->port_bindings(port, out, capacity) : 0;
+}
+
+sl_result sl_input_device_set_bindings(sl_input_device device, sl_input_profile profile,
+                                       const sl_input_binding* bindings, uint32_t count, uint64_t time_ns) {
+    Use input;
+    if (!input)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_input_profile before = SL_INPUT_PROFILE_NONE;
+    (void)input->device_bindings(device, &before, nullptr, 0);
+    const sl_result result = input->device_set_bindings(device, profile, bindings, count, time_ns);
+    if (result == SL_OK && layouts_on(*input)) {
+        if (before != SL_INPUT_PROFILE_NONE && before != profile)
+            save_layout(*input, device, before);
+        if (profile != SL_INPUT_PROFILE_NONE)
+            save_layout(*input, device, profile);
+    }
+    return result;
+}
+
+uint32_t sl_input_device_get_bindings(sl_input_device device, sl_input_profile* profile, sl_input_binding* out,
+                                      uint32_t capacity) {
+    Use input;
+    if (!input) {
+        if (profile)
+            *profile = SL_INPUT_PROFILE_NONE;
+        return 0;
+    }
+    return input->device_bindings(device, profile, out, capacity);
+}
+
+sl_result sl_input_bindings_to_text(sl_input_profile profile, const sl_input_binding* bindings, uint32_t count,
+                                    char* buffer, size_t capacity, size_t* length) {
+    const input::ProfileDesc* desc = input::find_profile(static_cast<uint32_t>(profile));
+    if (!desc || (count > 0 && !bindings) || (capacity > 0 && !buffer))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const size_t size = input::format_bindings(*desc, bindings, count, buffer, capacity);
+    if (length)
+        *length = size;
+    return size < capacity ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
+}
+
+sl_result sl_input_bindings_from_text(sl_input_profile profile, const char* text, size_t size, sl_input_binding* out,
+                                      uint32_t capacity, uint32_t* count, size_t* error_at) {
+    const input::ProfileDesc* desc = input::find_profile(static_cast<uint32_t>(profile));
+    if (error_at)
+        *error_at = 0;
+    if (count)
+        *count = 0;
+    if (!desc || !count || (size > 0 && !text) || (capacity > 0 && !out))
+        return SL_ERROR_INVALID_ARGUMENT;
+    size_t at = 0;
+    if (input::parse_bindings(*desc, {text ? text : "", size}, out, capacity, *count, at)) {
+        if (error_at)
+            *error_at = at;
+        *count = 0;
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    return SL_OK;
 }
 
 sl_result sl_input_port_set_stick(uint32_t port, uint32_t stick, const sl_input_stick_settings* settings,

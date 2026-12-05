@@ -30,6 +30,7 @@ add_library(sonar_core STATIC
     input/bindings.cpp
     input/input.cpp
     input/input_api.cpp
+    input/layout.cpp
     input/names.cpp
     input/profile.cpp
     input/replay.cpp

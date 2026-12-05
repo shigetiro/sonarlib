@@ -568,6 +568,44 @@ SL_API sl_result sl_input_port_set_bindings(uint32_t port, const sl_input_bindin
     for a port out of range. Main thread. */
 SL_API uint32_t sl_input_port_get_bindings(uint32_t port, sl_input_binding* out, uint32_t capacity);
 
+/** Gives a device bindings of its own for a profile, as a controller or a keyboard laid out its own way: on a port of
+    that profile it uses them in place of the port's, with the port's stick and trigger settings. Profile
+    SL_INPUT_PROFILE_NONE returns it to its port's bindings, and `bindings` and `count` are then not read. Effective at
+    time_ns; its toggles start released. Once sl_input_settings_bind ran, the settings file keeps them for each model
+    of device and gives them back as one is added (sl_input_settings_bind). SL_ERROR_INVALID_ARGUMENT, the bindings
+    before kept, for a stale device, an unknown profile, or bindings sl_input_port_set_bindings refuses for that
+    profile; SL_ERROR_NOT_INITIALIZED while input is stopped. Main thread. */
+SL_API sl_result sl_input_device_set_bindings(sl_input_device device, sl_input_profile profile,
+                                              const sl_input_binding* bindings, uint32_t count, uint64_t time_ns);
+/** Writes up to `capacity` of the device's own bindings and returns how many it has, and their profile to *profile
+    when profile is not NULL: SL_INPUT_PROFILE_NONE and 0 while it uses its port's, for a stale device and while input
+    is stopped. `out` may be NULL to count them. Main thread. */
+SL_API uint32_t sl_input_device_get_bindings(sl_input_device device, sl_input_profile* profile, sl_input_binding* out,
+                                             uint32_t capacity);
+
+/** Bindings as text, which a player can read, copy out and paste back, and which the settings file keeps: one binding
+    a word, words apart by spaces, `<control>=<source>[+<source>...][,toggle]`. A control is the profile's button name
+    (the GameCube's: a b x y z l r start up down left right), a stick's (stick, substick), a stick direction's
+    (stick-up, substick-left) or a trigger's (trigger-l, trigger-r). A source is `pad:<button>`, `axis:<axis>` or
+    `axis:-<axis>` for an axis turned the other way, `key:<key>` or `mouse:<n>`, the button, axis and key by the names
+    device scripts use (south, left-x, space; docs/file-formats.md) or by number. A stick takes its X from the first
+    source and its Y from the second. The GameCube's defaults begin "a=pad:south b=pad:west x=pad:east". */
+#define SL_INPUT_BINDINGS_TEXT_SIZE 8192 /**< room for the text of SL_INPUT_MAX_BINDINGS bindings, with the NUL */
+/** Writes `count` bindings of a profile as text, NUL-terminated, into `buffer`, which may be NULL when capacity is 0;
+    the text's length without the NUL goes to *length when length is not NULL, also when the buffer is too small. A
+    binding the profile cannot use is left out. SL_ERROR_INVALID_ARGUMENT for an unknown profile, NULL bindings with a
+    nonzero count, a NULL buffer with a nonzero capacity or a buffer too small. Any thread, started or not. */
+SL_API sl_result sl_input_bindings_to_text(sl_input_profile profile, const sl_input_binding* bindings, uint32_t count,
+                                           char* buffer, size_t capacity, size_t* length);
+/** Reads bindings of a profile from `size` bytes of text, which need not end in a NUL, into `out`, at most `capacity`
+    of them, and their number to *count. SL_ERROR_INVALID_ARGUMENT, with the byte offset of the word refused in
+    *error_at when error_at is not NULL, for an unknown profile, a NULL count, NULL text with a nonzero size, a NULL
+    out with a nonzero capacity, more bindings than capacity, or a word that is not a binding the profile can use.
+    Any thread, started or not. */
+SL_API sl_result sl_input_bindings_from_text(sl_input_profile profile, const char* text, size_t size,
+                                             sl_input_binding* out, uint32_t capacity, uint32_t* count,
+                                             size_t* error_at);
+
 /** A stick's settings, in device space: deflections from 0 at rest to 1 at full. A port starts with its profile's;
     the GameCube's are a deadzone of 0.08, a saturation of 0.95, a round gate and a centered origin. */
 typedef struct sl_input_stick_settings {
@@ -610,12 +648,16 @@ SL_API sl_result sl_input_port_get_trigger(uint32_t port, uint32_t trigger, sl_i
     port out of range. Any thread. */
 SL_API float sl_input_port_get_rumble_strength(uint32_t port);
 
-/** Registers the rumble strength and the seating as library settings (settings.h), so the settings file keeps them
-    and the overlay shows them, on the first call; sets every port's strength to the first over 100 now and at each
-    change, and the seating to the second now and at the next sl_input_update after each change:
+/** Registers the rumble strength, the seating and the devices' layouts as library settings (settings.h), so the
+    settings file keeps them and the overlay shows the first two, on the first call; sets every port's strength to the
+    first over 100 now and at each change, and the seating to the second now and at the next sl_input_update after
+    each change:
       sonar.input.rumble  int 0 to 100, default 100, applied at once
       sonar.input.seats   press (default) or plug, the seating (sl_input_seating); left alone while a device
                           script is loaded, as the script has its own
+      sonar.input.layout.*  hidden strings, `sonar.input.layout.<profile>.<device>` a device's own bindings as
+                          text (sl_input_device_set_bindings), registered as a device is added and read again at
+                          the next sl_input_update after a change; none while a device script is loaded
     A value the settings file or the command line holds is adopted at registration. A restarted input starts every
     port at full strength and seats by plug, so bind again after each sl_input_init; the settings stay registered
     until sl_shutdown. A call after one that failed finishes what it left, and the watch is never installed twice.

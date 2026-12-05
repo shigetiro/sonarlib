@@ -71,6 +71,9 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   port. Until someone plays, any bound button or key is player 1's, so one player needs no join; the keypad's Enter is
   Start as Return is. `sl_input_port_swap` and `sl_input_device_set_port` move players; a device script says
   `seats press` for it.
+- A device's own bindings (`sl_input_device_set_bindings`), kept for its model of controller, or its name, in
+  `sonar.input.layout.<profile>.<device>` and back after a restart; bindings as a line of text to copy out and paste in
+  (`sl_input_bindings_to_text`, `sl_input_bindings_from_text`).
 - The overlay's Players page: each player's devices and every device's player, with Swap, Join and Leave.
 - `sl_port.py symbols`, which fails when an object, library or program a port links defines or uses a symbol a
   pattern finds, such as GX's in a port whose every GX call is a seam.

@@ -220,8 +220,26 @@ const uint64_t now = sl_runtime_is_running() ? sl_runtime_time_ns() : sl_time_no
 sl_input_port_set_bindings(0, bindings, count, now);
 ```
 
-The library doesn't save bindings, and the overlay has no page for them: a port that lets the player rebind keeps the
-bindings itself.
+A device can also have bindings of its own, which it keeps on whichever port it takes, while the port's serve every
+other device: `sl_input_device_set_bindings` sets them for a profile, and `SL_INPUT_PROFILE_NONE` gives the device the
+port's again. Once `sl_input_settings_bind` ran, they are kept in `sonar.input.layout.<profile>.<device>`, a hidden
+setting the device is named in by its product (SDL's GUID, one for each model of controller), else its name, else its
+kind, so the same model of controller has them again after a restart and on any port. Each is a line of text, which
+`sl_input_bindings_to_text` writes and `sl_input_bindings_from_text` reads, so a player can copy one out or paste one
+in:
+
+```text
+a=pad:east b=pad:south start=pad:start stick=axis:left-x+axis:-left-y z=key:j+key:k,toggle
+```
+
+A word is a control, `=`, and one source or several joined by `+`, then `,toggle` for a button that toggles. The
+GameCube's controls are `a`, `b`, `x`, `y`, `z`, `l`, `r`, `start`, `up`, `down`, `left` and `right`, the sticks `stick`
+and `substick` (X from the first source, Y from the second) with their directions `stick-up` to `substick-right`, and
+the triggers `trigger-l` and `trigger-r`. A source is `pad:` a gamepad button, `axis:` a gamepad axis with `-` to turn
+it over, `key:` a key, each by the names device scripts use ([File formats](file-formats.md#device-scripts)) or by
+number, or `mouse:` a mouse button's number. A value the file or the command line changes reaches the devices at the
+next `sl_input_update`; one that does not read is logged and leaves the device as it was. Port bindings are not saved: a
+port that lets the player change them keeps them itself.
 
 The GameCube profile shapes sticks as a real controller reports them: a radial deadzone and saturation, a round or
 octagonal gate, about 101 counts at full for the main stick and 92 for the C stick (Dolphin's averages of genuine

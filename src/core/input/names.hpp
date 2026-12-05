@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Names of device inputs, as device scripts write them: input.h's gamepad button, gamepad axis and key names after
-// their prefix, lowercase with hyphens (SL_INPUT_GAMEPAD_DPAD_UP is dpad-up, SL_INPUT_KEY_RETURN return). Any thread:
-// constant tables.
+// Names of device inputs, as device scripts and binding text (layout.hpp) write them: input.h's gamepad button,
+// gamepad axis and key names after their prefix, lowercase with hyphens (SL_INPUT_GAMEPAD_DPAD_UP is dpad-up,
+// SL_INPUT_KEY_RETURN return). Any thread: constant tables.
 #pragma once
 
 #include <cstdint>

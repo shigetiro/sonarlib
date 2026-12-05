@@ -166,7 +166,7 @@ std::vector<Lowered> floats_corpus() {
 std::vector<Lowered> cover_corpus() {
     std::vector<Lowered> out = corpus();
     for (size_t k = 0; k < out.size(); ++k) {
-        out[k].variant.cover = static_cast<uint8_t>(cover_alpha + k % cover_full);
+        out[k].variant.cover = static_cast<uint8_t>(cover_alpha + k % cover_cutout);
         out[k].variant.motion = (k & 1) != 0;
         out[k].variant.depth_color = (k & 2) != 0;
     }
@@ -2113,9 +2113,11 @@ TEST_CASE("a record and variant's text reads back as them") {
     // A twelfth field is the cover, which is never cover_none there; a thirteenth is refused.
     CHECK(!parse_native((std::string(text) + " 1 1").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 6").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 7").c_str(), &special, &variant));
     REQUIRE(parse_native((std::string(text) + " 3").c_str(), &special, &variant));
     CHECK_EQ(variant.cover, cover_color);
+    REQUIRE(parse_native((std::string(text) + " 6").c_str(), &special, &variant));
+    CHECK_EQ(variant.cover, cover_cutout);
     REQUIRE(parse_native(text, &special, &variant));
     CHECK_EQ(variant.cover, cover_none);
     // Blended 2 is the blended colors' variant, refused with particles, joints or points.
@@ -2155,7 +2157,7 @@ TEST_CASE("a record and variant's text reads back as them") {
     CHECK_EQ(variant.lighting, lighting_vertices_added);
     CHECK(!parse_native((std::string(text) + " 0 4 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 1 2").c_str(), &special, &variant));
-    CHECK(!parse_native((std::string(text) + " 6 1 0").c_str(), &special, &variant));
+    CHECK(!parse_native((std::string(text) + " 7 1 0").c_str(), &special, &variant));
     CHECK(!parse_native((std::string(text) + " 0 1 0 1").c_str(), &special, &variant));
     // Five fields add the caster and the shadows, one of the two not 0; a seventeenth is refused.
     REQUIRE(parse_native((std::string(text) + " 0 0 0 1 0").c_str(), &special, &variant));

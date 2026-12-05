@@ -3108,10 +3108,10 @@ void FragmentLowering::finish(Value color, Value z) {
     if (variant_.depth_color) {
         g_.color_out(z, variant_.motion ? 2 : 1);
     }
-    // The cover's mark: 1 - z, then the share of what is behind that the blend hides.
+    // The cover's mark: 1 - z, then the share of what is behind that the blend hides, none for a cutout.
     if (variant_.cover != cover_none) {
         const Value one = g_.cf(1.0f);
-        Value hidden = one;
+        Value hidden = variant_.cover == cover_cutout ? g_.cf(0.0f) : one;
         if (variant_.cover == cover_alpha || variant_.cover == cover_inv_alpha) {
             hidden = g_.extract(color, 3);
         } else if (variant_.cover == cover_color || variant_.cover == cover_inv_color) {
@@ -4578,7 +4578,7 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         text = end;
     }
     const uint32_t cover = extra[0];
-    if (extras == 2 || extras == 4 || cover > cover_full || extra[1] > lighting_vertices_added || extra[2] > 1 ||
+    if (extras == 2 || extras == 4 || cover > cover_cutout || extra[1] > lighting_vertices_added || extra[2] > 1 ||
         extra[3] > 2 || extra[4] > shadow_rays || (extras == 1 && cover == cover_none) ||
         (extras == 3 && extra[1] == lighting_vertices && extra[2] == 0) ||
         (extras == 5 && extra[3] == 0 && extra[4] == 0) || (extras == 6 && extra[5] != 1) ||

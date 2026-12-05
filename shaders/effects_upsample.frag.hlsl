@@ -11,7 +11,8 @@
 //
 // The cover, with mode 1: where a see-through layer lies in front of the pixel by more than a tenth of the darkening's
 // reach, the share of the pixel it hides is kept from the darkening, faded in up to three tenths. A decal on the
-// surface keeps all of it, and a pixel with no darkening does not read the cover.
+// surface keeps all of it, and a pixel with no darkening does not read the cover. A pixel whose own surface is an
+// opaque cutout's, marked with no share within 1/100 of its w, is not darkened.
 #include "effects.hlsli"
 
 Texture2D<float4> depth_texture : register(t0, space2);
@@ -44,6 +45,8 @@ float4 main(FullscreenVertex v) : SV_Target0 {
         const float2 cover = cover_texture.Load(int3(int2(v.position.xy), 0)).rg;
         if (cover.x > 0.0) {
             const float layer = min(w_of(1.0 - cover.x) * w_unit, 65000.0);
+            if (cover.y <= 0.0 && abs(layer - w) <= 0.01 * w)
+                return float4(1.0, 1.0, 1.0, 1.0);
             const float reach = 1.457 * radius * w / abs(focal.y); // the estimator's effect radius at w
             ao = lerp(ao, 1.0, saturate(cover.y) * smoothstep(0.1 * reach, 0.3 * reach, w - layer));
         }

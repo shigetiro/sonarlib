@@ -1635,11 +1635,19 @@ constexpr gpu::Format cover_format = gpu::Format::rg16_float;
 
 // What a main-target draw marks in the cover. A see-through draw, blended without writing depth, marks 1 - z and the
 // share of what is behind it that it hides, from its blend's destination factor, each kept at its largest
-// (cover_target); every other draw, and one that subtracts or whose source factor reads the destination, marks
-// nothing.
-Cover cover_kind(const PipelineKey& key) {
-    if (key.target != 0 || key.blend == SL_BLEND_OPAQUE || !(key.depth & SL_MATERIAL_NO_DEPTH_WRITE) ||
-        (key.writes & SL_MATERIAL_NO_COLOR_WRITE))
+// (cover_target). An opaque cutout that writes depth and color, of a specialization whose alpha test or cutoff is a
+// threshold (smooths_cutouts()), marks 1 - z and no share (cover_cutout): the occlusion leaves its pixels undarkened,
+// as leaves and fences finer than its texels would flicker, while they still darken what lies near them. Every other
+// draw, and a see-through one that subtracts or whose source factor reads the destination, marks nothing.
+Cover cover_kind(const PipelineKey& key, const Specialization* special) {
+    if (key.target != 0 || (key.writes & SL_MATERIAL_NO_COLOR_WRITE))
+        return cover_none;
+    if (key.blend == SL_BLEND_OPAQUE)
+        return special && !(key.depth & SL_MATERIAL_NO_DEPTH_WRITE) &&
+                       (key.combiner & ~combiner_variant_bits) != combiner_early_depth && smooths_cutouts(*special)
+                   ? cover_cutout
+                   : cover_none;
+    if (!(key.depth & SL_MATERIAL_NO_DEPTH_WRITE))
         return cover_none;
     const sl_blend_equation e = custom_equation(key.blend, key.equation);
     if (e.color_op != SL_BLEND_OP_ADD)
@@ -5548,7 +5556,7 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.made_normals = key.normal_format == made_normal;
     v.motion = motion_vectors_ && main;
     v.depth_color = depth_colors_ && main;
-    v.cover = covers_ && main ? cover_kind(key) : cover_none;
+    v.cover = covers_ && main ? cover_kind(key, &special) : cover_none;
     v.particles = key.primitive == SL_PRIMITIVE_PARTICLES;
     v.skinned = skinned_key(key);
     v.weighted = key.weights == 1;
@@ -7210,7 +7218,9 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
         d.color_targets[d.color_target_count++] = depth_color_target(d.depth_stencil.depth_write);
     // Only native shaders mark the cover: a general pipeline's draws mark nothing until their own are made.
     if (covers_ && main)
-        d.color_targets[d.color_target_count++] = cover_target(native ? cover_kind(key) : cover_none);
+        d.color_targets[d.color_target_count++] = cover_target(
+            native ? cover_kind(key, key.specialization ? &specializations_[key.specialization - 1u] : nullptr)
+                   : cover_none);
     d.depth_format = caster ? gpu::Format::d16_unorm : layer ? gpu::Format::invalid : depth_format_;
     d.samples = main ? samples_ : 1;
     d.debug_name = key.target == blocker_target ? "blocker"
@@ -10051,7 +10061,8 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
     pass = begin_main_pass(cmd, false, m.keep);
     if (!pass)
         return nullptr;
-    const EffectChain::Attachments attachments{color_format_, motion_ ? motion_format : gpu::Format::invalid,
+    const EffectChain::Attachments attachments{color_format_,
+                                               motion_ ? motion_format : gpu::Format::invalid,
                                                depth_color_ms_ ? depth_color_format : gpu::Format::invalid,
                                                cover_ ? cover_format : gpu::Format::invalid,
                                                depth_format_,

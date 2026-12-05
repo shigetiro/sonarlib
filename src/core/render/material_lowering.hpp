@@ -63,8 +63,17 @@ struct Specialization {
 static_assert(std::has_unique_object_representations_v<Specialization>);
 
 // What a see-through draw marks in the main target's cover as the share of what is behind it that it hides
-// (ShaderVariant::cover): none, its alpha, 1 - its alpha, its color's mean, 1 - that, or all of it.
-enum Cover : uint8_t { cover_none, cover_alpha, cover_inv_alpha, cover_color, cover_inv_color, cover_full };
+// (ShaderVariant::cover): none, its alpha, 1 - its alpha, its color's mean, 1 - that, or all of it; or, for an opaque
+// cutout, none of it, which marks only its depth.
+enum Cover : uint8_t {
+    cover_none,
+    cover_alpha,
+    cover_inv_alpha,
+    cover_color,
+    cover_inv_color,
+    cover_full,
+    cover_cutout
+};
 
 // The pipeline key's bits a module depends on.
 struct ShaderVariant {

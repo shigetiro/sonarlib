@@ -452,7 +452,8 @@ the floor under it is occluded. Draws classed as HUD in the scene's views are mo
 
 Bloom takes only what is over a threshold, so lamps and sparks glow and a light wall stays as it was. Ambient
 occlusion is drawn at half size and blends over several presents when the scene view keeps its id, so it doesn't
-shimmer as the camera moves.
+shimmer as the camera moves. Leaves, fences and other cutouts darken what is near them but aren't darkened
+themselves, as they are often finer than its half-size texels.
 
 `sl_render_set_effects_tuning` tunes bloom's threshold and strengths, the occlusion's radius and strength and the
 reflections' strength for a game, from the next present; a field of 0 keeps its default.

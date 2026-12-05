@@ -9,7 +9,8 @@
 // out to the radius, squared toward the texel. Each side's horizon is the highest angle of what lies within reach,
 // weighted down over the last 61.5% of the radius; the two bound the arc the texel sees, integrated against the cosine
 // about the normal projected into the slice. The normal is from the texel's neighbors on each axis whose w is nearer
-// its own, of those on its surface, within a twentieth of its w; where an axis has none, the texel faces the eye.
+// its own, of those on its surface: within a twentieth of its w, or, on ground seen at a slant, through which 1/w runs
+// evenly, as it does across a plane; where an axis has none, the texel faces the eye.
 // Unlike XeGTAO, each horizon is first lowered by an angle bias of 30 degrees, scaled so a right-angle corner keeps all
 // its darkening: the creases of low-poly ground, where faces meet at shallow angles, are not drawn as lines. And the
 // slices turn evenly about the texel's own ray where XeGTAO turns them evenly across the screen, so open ground off the
@@ -70,7 +71,11 @@ float2 pixel_of(int2 q) { return clamp(origin + (float2(q) + 0.5) * ratio, float
 
 // The difference along one axis from the texel to the neighbor whose w is nearer its own, of those within a twentieth
 // of it; 0 with neither. A neighbor across a step in depth is another surface: taken, it tilts the normal toward the
-// step, and a texel of sky between two leaves, or at a leaf's edge, is darkened as if it lay in a crease.
+// step, and a texel of sky between two leaves, or at a leaf's edge, is darkened as if it lay in a crease. Where w
+// changes by more than a twentieth from texel to texel, as on ground seen at a slant, neither neighbor is within it,
+// and the texel faced the eye, so the ground beyond it rose above it and darkened it: there the difference is across
+// both neighbors where 1/w runs evenly through them and the texel, as across a plane, or else to a neighbor through
+// which 1/w runs evenly on to the next texel on its side, as at the ground's edge against the sky.
 float3 side(int2 q, int2 axis, float3 c, float w) {
     const int2 a = clamp(q + axis, int2(0, 0), half_high);
     const int2 b = clamp(q - axis, int2(0, 0), half_high);
@@ -82,6 +87,22 @@ float3 side(int2 q, int2 axis, float3 c, float w) {
         return view_position(pixel_of(a), wa) - c;
     if (use_b)
         return c - view_position(pixel_of(b), wb);
+    const bool has_a = wa > 0.0 && any(a != q);
+    const bool has_b = wb > 0.0 && any(b != q);
+    if (has_a && has_b && abs(w / wa + w / wb - 2.0) <= 0.05)
+        return 0.5 * (view_position(pixel_of(a), wa) - view_position(pixel_of(b), wb));
+    if (has_a) {
+        const int2 a2 = clamp(q + 2 * axis, int2(0, 0), half_high);
+        const float wa2 = w_at(a2);
+        if (wa2 > 0.0 && any(a2 != a) && abs(w / wa2 - 2.0 * w / wa + 1.0) <= 0.05)
+            return view_position(pixel_of(a), wa) - c;
+    }
+    if (has_b) {
+        const int2 b2 = clamp(q - 2 * axis, int2(0, 0), half_high);
+        const float wb2 = w_at(b2);
+        if (wb2 > 0.0 && any(b2 != b) && abs(w / wb2 - 2.0 * w / wb + 1.0) <= 0.05)
+            return c - view_position(pixel_of(b), wb);
+    }
     return float3(0.0, 0.0, 0.0);
 }
 

@@ -20,6 +20,7 @@
 #include <sonar/os.h>
 #include <sonar/settings.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -81,6 +82,7 @@ struct State {
     std::mutex lock;     // everything below
     bool running = false;
     bool stopping = false;
+    std::atomic<bool> live{false}; // SL_NET_INIT_LIVE: sockets and lookups in deterministic mode too
     HandlePool<Socket>* sockets = nullptr;
     HandlePool<Lookup>* lookups = nullptr;
     Vector<uint32_t> queued;   // lookups for the resolver, oldest first
@@ -104,7 +106,7 @@ State& state() {
 
 thread_local bool in_call_back = false;
 
-bool deterministic() { return sl_os_is_deterministic() != 0; }
+bool deterministic() { return sl_os_is_deterministic() != 0 && !state().live.load(std::memory_order_relaxed); }
 
 bool is_any(const sl_net_addr& addr) {
     for (uint8_t byte : addr.bytes)
@@ -318,6 +320,7 @@ void release(State& st) {
     st.fds.reset();
     st.watched.reset();
     st.calls.reset();
+    st.live.store(false, std::memory_order_relaxed);
     if (st.scratch) {
         sl_mem_free(st.scratch, datagram_max, 16);
         st.scratch = nullptr;
@@ -393,7 +396,7 @@ sl_result sl_net_init(const sl_net_desc* desc) {
         return SL_ERROR_INVALID_ARGUMENT;
     const uint32_t max_sockets = d->max_sockets ? d->max_sockets : default_sockets;
     const uint32_t max_lookups = d->max_lookups ? d->max_lookups : default_lookups;
-    if (max_sockets > most_sockets || max_lookups > most_lookups)
+    if (max_sockets > most_sockets || max_lookups > most_lookups || (d->flags & ~SL_NET_INIT_LIVE) != 0)
         return SL_ERROR_INVALID_ARGUMENT;
     State& st = state();
     std::lock_guard life(st.lifetime);
@@ -402,8 +405,9 @@ sl_result sl_net_init(const sl_net_desc* desc) {
         if (st.running)
             return SL_ERROR_ALREADY_INITIALIZED;
     }
-    if (deterministic())
+    if (sl_os_is_deterministic() != 0 && (d->flags & SL_NET_INIT_LIVE) == 0)
         return SL_ERROR_UNSUPPORTED;
+    st.live.store((d->flags & SL_NET_INIT_LIVE) != 0, std::memory_order_relaxed);
     if (!host_start())
         return SL_ERROR_UNSUPPORTED;
     if (!waker_open(st.waker)) {

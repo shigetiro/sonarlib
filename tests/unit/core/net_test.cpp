@@ -723,4 +723,27 @@ TEST_CASE("deterministic mode makes no socket and looks up no name") {
     sl_os_stop();
 }
 
+TEST_CASE("a network started live works in deterministic mode until it stops") {
+    Library library(false);
+    sl_os_desc os{};
+    os.deterministic = 1;
+    REQUIRE_EQ(sl_os_start(&os), SL_OK);
+    sl_net_desc desc{};
+    desc.flags = 0x2u;
+    CHECK_EQ(sl_net_init(&desc), SL_ERROR_INVALID_ARGUMENT);
+    desc.flags = SL_NET_INIT_LIVE;
+    REQUIRE_EQ(sl_net_init(&desc), SL_OK);
+    const sl_net_socket listener = listen_on("127.0.0.1");
+    const sl_net_socket client = connect_to(addr("127.0.0.1", status(listener).local.port));
+    const sl_net_socket server = accept_one(listener);
+    CHECK(server.id != 0);
+    CHECK(wait_for([&] { return status(client).state == SL_NET_STATE_CONNECTED; }));
+    sl_net_close(server, 0);
+    sl_net_close(client, 0);
+    sl_net_close(listener, 0);
+    sl_net_shutdown();
+    CHECK_EQ(sl_net_init(nullptr), SL_ERROR_UNSUPPORTED);
+    sl_os_stop();
+}
+
 TEST_CASE("the network header compiles and works as C") { CHECK_EQ(sl_test_net_c(), 0); }

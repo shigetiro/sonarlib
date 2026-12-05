@@ -86,6 +86,8 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   pattern finds, such as GX's in a port whose every GX call is a seam.
 - Backdrops in the Ninja kit's screen draws (`SL_NINJA_SCREEN_BACKDROP` and its kinds): a menu's or loading screen's
   art at the frame's height, filling a wider display by repeating, mirroring or holding its edges.
+- `SL_NET_INIT_LIVE` (`sl_net_desc.flags`): sockets and lookups in a deterministic run, for a test that drives one
+  against a server on the host.
 
 ### Changed
 

@@ -458,11 +458,21 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
            uv_fits(key.uv_format, key.uv_offset) && extras;
 }
 
+constexpr uint32_t fnv_step(uint32_t h, unsigned char byte) { return (h ^ byte) * 16777619u; }
+
+// FNV-1a, eight bytes a step: a byte a step, the loop's own count and branch cost as much as the hash, which a frame's
+// claims take for each of its draws' keys.
 uint32_t hash_bytes(const void* data, size_t size) {
     const auto* bytes = static_cast<const unsigned char*>(data);
-    uint32_t h = 2166136261u; // FNV-1a
-    for (size_t i = 0; i < size; ++i)
-        h = (h ^ bytes[i]) * 16777619u;
+    uint32_t h = 2166136261u;
+    size_t i = 0;
+    for (; i + 8 <= size; i += 8) {
+        const unsigned char* b = bytes + i;
+        h = fnv_step(fnv_step(fnv_step(fnv_step(h, b[0]), b[1]), b[2]), b[3]);
+        h = fnv_step(fnv_step(fnv_step(fnv_step(h, b[4]), b[5]), b[6]), b[7]);
+    }
+    for (; i < size; ++i)
+        h = fnv_step(h, bytes[i]);
     return h;
 }
 

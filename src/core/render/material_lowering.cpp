@@ -1137,7 +1137,7 @@ class ChannelLighting {
     // (PlacedLight::kind), which channel_color adds to the color parts of the lit channels and, where scale_unlit, of
     // a channel that lights nothing; and their specular light, which add_specular adds to the fragment's color. At
     // SL_SHADOWS_RAYS (rays), each light's light by whether it is seen there (light_seen).
-    void add_lights(Value view, bool scale_unlit, const F3& normal, bool rays, bool key_specular);
+    void add_lights(Value view, bool scale_unlit, const F3& normal, const F3& ray_normal, bool rays, bool key_specular);
     // color, the fragment's color parts, 0 to 255 or in floats 0 to 1, with the added lights' specular light on top in
     // linear light, as pso-rewritten's lights give it, the console's own lights giving none: a fixed light's by
     // baked_visibility where channel 0 lights nothing, as the lamp's light is in its colors already. The color as it
@@ -1278,7 +1278,8 @@ class ChannelLighting {
     std::array<Value, 3> ray_world_{};
 };
 
-void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal, bool rays, bool key_specular) {
+void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal, const F3& ray_normal, bool rays,
+                                 bool key_specular) {
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
     const Value h4 = g_.mul(g_.load(1, view), g_.cu(4));
     const auto row = [this](Value at) { return g_.cast(g_.load(1, at, 4), f32); };
@@ -1331,7 +1332,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     shine_f0_ = f0;
     has_shine_f0_ = true;
     if (rays) {
-        start_rays(normal, h4);
+        start_rays(ray_normal, h4);
     }
 
     // Each of its lights: within its reach r, w^2 / (1 + 8 (d/r)^2) where w = 1 - (d/r)^4, near the inverse square
@@ -1864,7 +1865,37 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag) {
         const Value up_to = g.min(g.mul(nearest, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), reach);
         d[3] = g.sel(met, g.sel(g.lt(nearest, zero), reach, up_to), zero);
         candidate = g.ray_candidates(ray_scene_slot, from, g.construct(d), g.sel(met, casts, none));
-        return g.sel(g.ray_candidates_end(candidate, cutout_candidate_passes(g, candidate)), one, zero);
+        const Value cast_t = g.ray_nearest_end(candidate, cutout_candidate_passes(g, candidate));
+        const Value hit_cast = g.land(met, g.ge(cast_t, zero));
+        // Characters always cast even indoors under a prelit ceiling; world casters only where no prelit wall or
+        // ceiling blocks the key light from reaching them (matching raster shadow maps' prelit depth pass).
+        const Value char_lim = g.min(g.mul(cast_t, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), reach);
+        d[3] = g.sel(hit_cast, char_lim, zero);
+        candidate =
+            g.ray_candidates(ray_scene_slot, from, g.construct(d), g.sel(hit_cast, g.cu(SL_RAY_MASK_CHARACTER), none));
+        const Value is_char = g.ray_candidates_end(candidate, cutout_candidate_passes(g, candidate));
+        const Value check_sun = g.land(hit_cast, g.lnot(is_char));
+        const Value step =
+            g.add(cast_t, g.max(g.mul(cast_t, g.cf(static_cast<float>(ray_blocker_margin * 4.0))), g.extract(lift, 1)));
+        const Value rem = g.max(g.sub(reach, step), zero);
+        const Value trace_sun = g.land(check_sun, g.gt(rem, zero));
+        std::array<Value, 4> sun_origin{}, sun_dir{};
+        for (uint32_t c = 0; c < 3; ++c) {
+            sun_origin[c] = g.add(g.extract(from, c), g.mul(d[c], reach));
+            sun_dir[c] = g.neg(d[c]);
+        }
+        sun_origin[3] = zero;
+        sun_dir[3] = g.sel(trace_sun, rem, zero);
+        const Value from_sun = g.construct(sun_origin);
+        candidate = g.ray_candidates(ray_scene_slot, from_sun, g.construct(sun_dir), g.sel(trace_sun, occludes, none));
+        const Value sun_occ = g.ray_nearest_end(candidate, cutout_candidate_passes(g, candidate));
+        const Value has_sun_occ = g.land(trace_sun, g.ge(sun_occ, zero));
+        const Value sun_lim = g.min(g.mul(sun_occ, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), rem);
+        sun_dir[3] = g.sel(has_sun_occ, sun_lim, zero);
+        candidate = g.ray_candidates(ray_scene_slot, from_sun, g.construct(sun_dir), g.sel(has_sun_occ, casts, none));
+        const Value sun_is_caster = g.ray_candidates_end(candidate, cutout_candidate_passes(g, candidate));
+        const Value sun_blocked = g.land(has_sun_occ, g.lnot(sun_is_caster));
+        return g.sel(g.land(hit_cast, g.lnot(sun_blocked)), one, zero);
     };
     const Value first = g.loop_begin(g.cu(4));
     const Value hits = g.loop_carry(zero);
@@ -2035,8 +2066,18 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         for (uint32_t k = 1; k < 3; ++k) {
             slope = g.add(slope, g.mul(g.extract(depth_row, k), g.extract(depth_row, k)));
         }
-        const Value margin = g.mul(
-            g.mul(g.cf(static_cast<float>(blocker_margin * blocker_scale)), pick(texels, cascade)), g.sqrt(slope));
+        // Widen the blocker margin on walls and slopes grazing the key light so a surface does not self-block against
+        // its own half-resolution blocker texels across the filter corners when a high caster passes overhead.
+        const Value key_row = row(g.cu(shadow_key_row));
+        Value cos_nl = g.mul(normal[0], g.extract(key_row, 0));
+        for (uint32_t k = 1; k < 3; ++k) {
+            cos_nl = g.add(cos_nl, g.mul(normal[k], g.extract(key_row, k)));
+        }
+        const Value slope_scale = g.div(one, g.clamp(cos_nl, g.cf(0.2f), one));
+        const Value margin =
+            g.mul(g.mul(g.mul(g.cf(static_cast<float>(blocker_margin * blocker_scale)), pick(texels, cascade)),
+                        g.sqrt(slope)),
+                  slope_scale);
         const Value depth = g.sub(here.depth, margin);
         Value open = g.sample_compare(blocker_texture_slot, g.construct({here.u, here.v, here.layer}), depth);
         for (uint32_t k = 0; k < 4; ++k) {
@@ -2626,7 +2667,7 @@ void FragmentLowering::read_row() {
         relief_smooth_ = smooth;
         relief_detailed_ = detailed;
         lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_),
-                              detailed, ray_receiver(variant_), variant_.relief);
+                              detailed, smooth, ray_receiver(variant_), variant_.relief);
     }
     if (prelit) {
         // Lit per pixel by the added lights alone: the key light is none of its channels'.
@@ -3593,9 +3634,20 @@ void FragmentLowering::finish(Value color, Value z) {
         if (variant_.blocker) {
             const Value frag = g_.frag_coord();
             const Value row = g_.cast(g_.uniform_load(0, g_.cu(0)), f32);
+            const Value mode = g_.extract(row, 3);
             const Value at = g_.construct({g_.mul(g_.extract(frag, 0), g_.extract(row, 1)),
                                            g_.mul(g_.extract(frag, 1), g_.extract(row, 2)), g_.extract(row, 0)});
-            g_.discard_if(g_.gt(g_.sample_compare(shadow_texture_slot, at, g_.extract(frag, 2)), g_.cf(0.999f)));
+            const Value frag_z = g_.extract(frag, 2);
+            const Value zero = g_.cf(0.0f);
+            // mode < 0: prelit pre-pass (keep all fragments); mode == 0: blocker pass (discard where z <= caster);
+            // mode > 0: sunlit world caster (discard where prelit blocker < z - mode).
+            const Value ref = g_.sel(g_.gt(mode, zero), g_.sub(frag_z, mode), frag_z);
+            const Value cmp = g_.sample_compare(shadow_texture_slot, at, ref);
+            const Value drop_blocker = g_.gt(cmp, g_.cf(0.999f));
+            const Value drop_sunlit = g_.lt(cmp, g_.cf(0.001f));
+            const Value drop =
+                g_.sel(g_.lt(mode, zero), g_.cb(false), g_.sel(g_.gt(mode, zero), drop_sunlit, drop_blocker));
+            g_.discard_if(drop);
         }
         return;
     }

@@ -48,7 +48,9 @@ constexpr double min_key_rise = 0.2;
 
 // The key light: a light at least the reach from the camera, its color's luminance (0.2126, 0.7152, 0.0722) above 0,
 // that rises at least min_key_rise from it, is a candidate, and the brightest candidate is the key, the first of
-// equals. The key stays while it is a candidate, by its transform's identity, until another is 1.25 times brighter.
+// equals. The key stays while it is a candidate, by its transform's identity or its direction when another object
+// takes the same light, until another is 1.25 times brighter, and keeps a small hysteresis on rise so a light near
+// min_key_rise does not flip between directional and sky shadows.
 class KeyLight {
   public:
     // The key's index among the frame's lights, or UINT32_MAX when none is a candidate.
@@ -60,11 +62,14 @@ class KeyLight {
     // Forgets the key, so the next choice takes the brightest.
     void reset() {
         identity_ = 0;
+        has_dir_ = false;
         level_ = UINT32_MAX;
     }
 
   private:
     uint64_t identity_ = 0;
+    double dir_[3] = {};
+    bool has_dir_ = false;
     uint32_t level_ = UINT32_MAX;
 };
 
@@ -182,6 +187,17 @@ struct RadiusBlend {
     double start = 0.0; // the frames' clock then
 };
 double blend_radius(RadiusBlend& blend, double radius, double now, bool cut);
+
+// A prelit receiver's shadow share blended smoothly over first_radius_blend ticks as lit draws enter and leave the
+// view, snapping immediately on the first frame or at a camera cut.
+struct ShadeBlend {
+    double from = 0.0;
+    double to = 0.0;
+    double start = 0.0;
+    bool active = false;
+    bool valid = false;
+};
+float blend_shade(ShadeBlend& blend, float target, double now, bool cut);
 
 // The inverse of a 4x4 by Gauss-Jordan elimination with partial pivoting; false when it is singular.
 bool invert4(const double (&a)[4][4], double (&out)[4][4]);

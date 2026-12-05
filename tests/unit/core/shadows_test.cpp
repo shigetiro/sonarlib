@@ -721,3 +721,34 @@ TEST_CASE("the ray shadows' block") {
     CHECK_EQ(block.info[0], 0.0f);
     CHECK_EQ(block.info[2], 0.0f);
 }
+
+TEST_CASE("shadows: key light direction hysteresis and shade blending stay stable") {
+    const KeyReach reach{{0.0, 2.0, 0.0}, 1000.0, 100000.0};
+    // When another object claims the same directional light (changing transform identity), direction matching keeps
+    // hysteresis intact so a slightly brighter competing light does not flip the shadows.
+    {
+        KeyLight key;
+        const KeyCandidate first[1] = {light(5, 0.0f, 2e6f, 0.0f, 100.0f)};
+        CHECK_EQ(key.choose(first, 1, reach), 0u);
+        const KeyCandidate reowned[2] = {light(6, 2e6f, 2e6f, 0.0f, 120.0f), light(99, 0.0f, 2e6f, 0.0f, 100.0f)};
+        CHECK_EQ(key.choose(reowned, 2, reach), 1u);
+        // Once held, a light dipping slightly below min_key_rise (above 0.75 * min_key_rise) stays held rather than
+        // snapping to sky fallback.
+        const double slight_dip = 0.17 / std::sqrt(1.0 - 0.17 * 0.17);
+        const KeyCandidate high[1] = {light(10, 1e6f, static_cast<float>(2.0 + 1e6 * 0.25), 0.0f, 100.0f)};
+        key.reset();
+        CHECK_EQ(key.choose(high, 1, reach), 0u);
+        const KeyCandidate dipped[1] = {light(10, 1e6f, static_cast<float>(2.0 + 1e6 * slight_dip), 0.0f, 100.0f)};
+        CHECK_EQ(key.choose(dipped, 1, reach), 0u);
+    }
+    // Shade blending eases prelit darkness across frames and snaps on a camera cut.
+    {
+        sonar::render::ShadeBlend blend;
+        CHECK_NEAR(sonar::render::blend_shade(blend, 0.4f, 1.0, false), 0.4f, 1e-6);
+        CHECK_NEAR(sonar::render::blend_shade(blend, 0.8f, 1.0, false), 0.4f, 1e-6);
+        const float mid = sonar::render::blend_shade(blend, 0.8f, 5.0, false);
+        CHECK(mid > 0.55f && mid < 0.65f);
+        CHECK_NEAR(sonar::render::blend_shade(blend, 0.8f, 10.0, false), 0.8f, 1e-6);
+        CHECK_NEAR(sonar::render::blend_shade(blend, 0.2f, 11.0, true), 0.2f, 1e-6);
+    }
+}

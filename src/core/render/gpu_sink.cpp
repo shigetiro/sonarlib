@@ -2375,14 +2375,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                    ? reflect_mode(reflects_blended, rough)
                    : uint32_t{reflects_none};
     }
-    // A caster's key: its pass's general key drawn opaquely into the maps, and the draw's own pipeline unlit by pixels,
-    // as its alpha test reads the channels the vertices light, and its textures read as the game reads them.
+    // A caster's key: its pass's general key drawn opaquely into the maps, both faces (matching ray shadows and
+    // preventing hollow shadows on open or single-sided geometry), and the draw's own pipeline unlit by pixels, as its
+    // alpha test reads the channels the vertices light, and its textures read as the game reads them.
     static PipelineKey caster_key(PipelineKey key, uint32_t own) {
         key.target = shadow_target;
         key.blend = SL_BLEND_OPAQUE;
         key.equation = {};
         key.writes = 0;
         key.depth = 0;
+        key.cull = SL_CULL_NONE;
         return specialized_key(key, own & ~(own_pixel_lighting | own_made_normals | own_added_lights | own_shadows |
                                             own_smooth_text | own_edges | own_coverage));
     }
@@ -3876,8 +3878,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t chosen = UINT32_MAX; // its key, as a light's id - 1; UINT32_MAX: none
         bool sky = false;             // no key, but a far light too level to be one: the sky stands in
         ShadowShade shade;            // the frame's shares, and the present's filter radius
+        ShadeBlend shade_blend;       // the prelit share blended smoothly as lit draws enter and leave view
         FirstSplit first;             // the last present's first cascade's fit (first_split)
         RadiusBlend radius;           // the radius its filter and offsets read, blended (blend_radius)
+        bool maps_ready = false;      // maps cleared at least once since creation
+        bool blocker_ready = false;   // blocker cleared at least once since creation
         uint32_t fitted = UINT32_MAX; // the present's fitted view; UINT32_MAX: none
         CascadeFit fit;
         ShadowUniforms uniforms; // the fitted view's receivers'
@@ -6143,6 +6148,8 @@ void GpuSink::use_shadows(uint32_t level) {
     device_->release(shadow_.blocker);
     shadow_.maps = nullptr;
     shadow_.blocker = nullptr;
+    shadow_.maps_ready = false;
+    shadow_.blocker_ready = false;
     shadow_.size = 0;
     shadow_.cascades = 0;
     if (shadow_cascades(level)) {
@@ -6754,6 +6761,8 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         const bool cut = presented && frame.view_history && !frame.view_history[fv];
         const double radius = blend_radius(shadow_.radius, first.radius, now, cut);
         shadow_.shade.penumbra = shadow_penumbra(radius, sky, shadow_.size);
+        ShadowShade shown_shade = shadow_.shade;
+        shown_shade.prelit = blend_shade(shadow_.shade_blend, shadow_.shade.prelit, now, cut);
         fitted = length > 0.0 && std::isfinite(length);
         if (shadow_level_ == shadow_rays) {
             // Rays toward the key, spread as wide as it seems, lifted off each receiver by a share of the nearest
@@ -6761,10 +6770,14 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
             fitted = fitted && rays_traced();
             if (fitted)
                 ray_receiver_uniforms(view.camera.view, projection, toward, sky ? ray_spread_sky : ray_spread_key,
-                                      radius * ray_lift_radius, reach.far, shadow_.shade, shadow_.rays);
-        } else
+                                      radius * ray_lift_radius, reach.far, shown_shade, shadow_.rays);
+        } else {
             fitted = fitted && fit_cascades(view.camera.view, projection, toward, shadow_.cascades, shadow_.size,
                                             device_->caps().depth_clamp, first.split, shadow_.fit);
+            if (fitted)
+                receiver_uniforms(shadow_.fit, frame.views[fv].camera.view, projection, shadow_.size, shown_shade,
+                                  shadow_.uniforms);
+        }
     }
     if (!fitted || !keyed) {
         if (presented)
@@ -6772,9 +6785,6 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         if (!fitted)
             return;
     }
-    if (shadow_level_ != shadow_rays)
-        receiver_uniforms(shadow_.fit, frame.views[fv].camera.view, projection, shadow_.size, shadow_.shade,
-                          shadow_.uniforms);
     shadow_.fitted = fv;
     if (presented && keyed)
         shadow_presents_.fetch_add(1, std::memory_order_relaxed);
@@ -6892,6 +6902,188 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         }
         return drawn;
     };
+    // Pre-pass (Pass 0): where both world casters and prelit blockers exist under a directional key light, render
+    // prelit world occluders into shadow_.blocker first (mode < 0, keeping all fragments) so Pass 1 can discard world
+    // casters hidden from the key light behind solid prelit walls or ceilings, while characters still cast indoors.
+    bool has_world_casters = false, has_blockers = false;
+    for (uint32_t w = 0; w < views && (!has_world_casters || !has_blockers); ++w) {
+        const sl_view_desc& view = frame.views[w];
+        const ViewRecords& records = r.views[w];
+        if (view.target != SL_TARGET_MAIN || !drawable(view) || !lights_view(view) || !records.written ||
+            records.first == records.end)
+            continue;
+        for (uint32_t k = records.first; k < records.end; ++k) {
+            const RecordCall& call = r.calls[k];
+            const PreparedBatch& entry = prepared.batches[call.batch];
+            const uint32_t run = std::max(call.run, 1u);
+            if (call.pass == 0) {
+                if (entry.casts && !entry.sky_casts && entry.caster)
+                    has_world_casters = true;
+                if (entry.blocks && entry.blocker)
+                    has_blockers = true;
+            }
+            k += run - 1;
+        }
+    }
+    const bool prelit_prepass = !sky && shadow_.blocker != nullptr && has_world_casters && has_blockers;
+    if (prelit_prepass && !shadow_.maps_ready) {
+        for (uint32_t c = 0; c < shadow_.cascades; ++c) {
+            gpu::RenderPassDesc clr{};
+            clr.depth = {shadow_.maps,
+                         gpu::LoadOp::clear,
+                         gpu::StoreOp::store,
+                         gpu::LoadOp::dont_care,
+                         gpu::StoreOp::dont_care,
+                         1.0f,
+                         0,
+                         false,
+                         c};
+            if (gpu::RenderPass* pass = device_->begin_render_pass(cmd, clr))
+                device_->end_render_pass(pass);
+        }
+        shadow_.maps_ready = true;
+    }
+    if (!prelit_prepass && has_world_casters && shadow_.blocker && !shadow_.blocker_ready) {
+        for (uint32_t c = 0; c < shadow_.cascades; ++c) {
+            gpu::RenderPassDesc clr{};
+            clr.depth = {shadow_.blocker,
+                         gpu::LoadOp::clear,
+                         gpu::StoreOp::store,
+                         gpu::LoadOp::dont_care,
+                         gpu::StoreOp::dont_care,
+                         1.0f,
+                         0,
+                         false,
+                         c};
+            if (gpu::RenderPass* pass = device_->begin_render_pass(cmd, clr))
+                device_->end_render_pass(pass);
+        }
+        shadow_.blocker_ready = true;
+    }
+    bool prepass_drawn = false;
+    if (prelit_prepass) {
+        prepass_drawn = true;
+        for (uint32_t c = 0; c < shadow_.fit.count; ++c) {
+            gpu::RenderPassDesc desc{};
+            desc.depth = {shadow_.blocker,
+                          gpu::LoadOp::clear,
+                          gpu::StoreOp::store,
+                          gpu::LoadOp::dont_care,
+                          gpu::StoreOp::dont_care,
+                          1.0f,
+                          0,
+                          false,
+                          c};
+            gpu::RenderPass* pass = device_->begin_render_pass(cmd, desc);
+            if (!pass) {
+                prepass_drawn = false;
+                break;
+            }
+            const float blocker_side = static_cast<float>(std::max(shadow_.size / blocker_scale, 1u));
+            device_->set_viewport(pass, {0.0f, 0.0f, blocker_side, blocker_side, 0.0f, 1.0f});
+            const BlockerRow row{static_cast<float>(c), {1.0f / blocker_side, 1.0f / blocker_side}, -1.0f};
+            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &row, sizeof row);
+            ++uniform_pushes;
+            gpu::GraphicsPipeline* bound = nullptr;
+            gpu::BufferBinding bound_vertices[3] = {};
+            uint32_t bound_vertex_count = 0;
+            gpu::BufferBinding bound_indices = {};
+            gpu::IndexSize bound_index_size = gpu::IndexSize::u16;
+            uint32_t bound_set = UINT32_MAX;
+            bool storage = false;
+            gpu::Buffer* bound_weights = nullptr;
+            for (uint32_t w = 0; w < views; ++w) {
+                const sl_view_desc& view = frame.views[w];
+                const ViewRecords& records = r.views[w];
+                if (view.target != SL_TARGET_MAIN || !drawable(view) || !lights_view(view) || !records.written ||
+                    records.first == records.end)
+                    continue;
+                float matrix[4][4];
+                if (!caster_matrix(shadow_.fit.cascades[c], world_clip(view, map), matrix))
+                    continue;
+                device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, matrix, sizeof matrix);
+                ++uniform_pushes;
+                for (uint32_t k = records.first; k < records.end; ++k) {
+                    const RecordCall& call = r.calls[k];
+                    const PreparedBatch& entry = prepared.batches[call.batch];
+                    const uint32_t run = std::max(call.run, 1u);
+                    if (call.pass != 0 || !entry.blocks || !entry.blocker) {
+                        k += run - 1;
+                        continue;
+                    }
+                    const MeshMirror& mesh = *entry.mesh;
+                    if (!reaches(k, run, c, mesh)) {
+                        k += run - 1;
+                        continue;
+                    }
+                    if (entry.blocker != bound) {
+                        device_->bind_pipeline(pass, entry.blocker);
+                        bound = entry.blocker;
+                        ++pipeline_binds;
+                    }
+                    if (!storage) {
+                        gpu::Buffer* const buffers[3] = {r.data, r.skins, refs.data};
+                        device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers, skins ? 3 : 1);
+                        device_->bind_storage_buffers(pass, gpu::ShaderStage::fragment, 0, &r.data, 1);
+                        storage_binds += 2;
+                        storage = true;
+                    }
+                    if (mesh.weights && mesh.weights != bound_weights && skins) {
+                        device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 3, &mesh.weights, 1);
+                        bound_weights = mesh.weights;
+                        ++storage_binds;
+                    }
+                    gpu::BufferBinding bindings[3] = {{mesh.vertices, mesh.vertex_offset}, table, table};
+                    uint32_t vertex_count = 2;
+                    if (mesh.layout.vertex_blend) {
+                        bindings[1] = previous_vertices(mesh);
+                        vertex_count = 3;
+                    }
+                    bool differs = vertex_count != bound_vertex_count;
+                    for (uint32_t i = 0; !differs && i < vertex_count; ++i)
+                        differs = !same(bindings[i], bound_vertices[i]);
+                    if (differs) {
+                        device_->bind_vertex_buffers(pass, 0, bindings, vertex_count);
+                        ++buffer_binds;
+                        std::memcpy(bound_vertices, bindings, sizeof bindings);
+                        bound_vertex_count = vertex_count;
+                    }
+                    const gpu::BufferBinding indices{mesh.indices, mesh.index_offset};
+                    if (mesh.indices && (!same(indices, bound_indices) || mesh.index_size != bound_index_size)) {
+                        device_->bind_index_buffer(pass, indices, mesh.index_size);
+                        ++buffer_binds;
+                        bound_indices = indices;
+                        bound_index_size = mesh.index_size;
+                    }
+                    const uint32_t set_index = entry.has_samplers ? entry.samplers : UINT32_MAX - 1;
+                    if (set_index != bound_set) {
+                        gpu::TextureSamplerBinding textures[SL_DRAW_MAX_TEXTURES + 1];
+                        uint32_t t = 0;
+                        if (entry.has_samplers) {
+                            const SamplerSet& set = prepared.sampler_sets[entry.samplers];
+                            for (; t < set.count; ++t)
+                                textures[t] = {set.textures[t]
+                                                   ? device_texture(*set.textures[t], (set.replaced >> t & 1u) != 0,
+                                                                    (set.levels >> t & 1u) != 0)
+                                                   : white_,
+                                               set.samplers[t]};
+                        }
+                        for (; t < SL_DRAW_MAX_TEXTURES; ++t)
+                            textures[t] = {white_, white_sampler_};
+                        textures[SL_DRAW_MAX_TEXTURES] = {shadow_.maps, shadow_.sampler};
+                        device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, textures, SL_DRAW_MAX_TEXTURES + 1);
+                        ++texture_binds;
+                        bound_set = set_index;
+                    }
+                    (void)draw_run(pass, k, run, c, mesh);
+                    k += run - 1;
+                }
+            }
+            device_->end_render_pass(pass);
+        }
+        if (prepass_drawn)
+            shadow_.blocker_ready = true;
+    }
     for (uint32_t c = 0; c < shadow_.fit.count; ++c) {
         gpu::RenderPassDesc desc{};
         desc.depth = {shadow_.maps,
@@ -6909,12 +7101,20 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
             return;
         }
         device_->set_viewport(pass, {0.0f, 0.0f, side, side, 0.0f, 1.0f});
+        const Cascade& cas = shadow_.fit.cascades[c];
+        const double depth_range = std::max(cas.depth[1] - cas.depth[0], 1e-6);
+        const float world_margin =
+            prepass_drawn ? static_cast<float>(blocker_margin * blocker_scale * cas.texel / depth_range) : -1.0f;
+        const BlockerRow caster_row{static_cast<float>(c), {1.0f / side, 1.0f / side}, world_margin};
+        device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &caster_row, sizeof caster_row);
+        ++uniform_pushes;
         gpu::GraphicsPipeline* bound = nullptr;
         gpu::BufferBinding bound_vertices[3] = {};
         uint32_t bound_vertex_count = 0;
         gpu::BufferBinding bound_indices = {};
         gpu::IndexSize bound_index_size = gpu::IndexSize::u16;
         uint32_t bound_set = UINT32_MAX;
+        bool bound_world_tex = false;
         bool storage = false;
         gpu::Buffer* bound_weights = nullptr;
         for (uint32_t w = 0; w < views; ++w) {
@@ -6986,8 +7186,31 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                     bound_indices = indices;
                     bound_index_size = mesh.index_size;
                 }
-                // Its textures, which its alpha test may read.
-                if (entry.has_samplers && entry.samplers != bound_set) {
+                // Its textures, which its alpha test may read; world casters also read shadow_.blocker at slot 8.
+                const bool world_caster = !entry.sky_casts;
+                const uint32_t set_index = entry.has_samplers ? entry.samplers : UINT32_MAX - 1;
+                if (world_caster) {
+                    if (set_index != bound_set || !bound_world_tex) {
+                        gpu::TextureSamplerBinding textures[SL_DRAW_MAX_TEXTURES + 1];
+                        uint32_t t = 0;
+                        if (entry.has_samplers) {
+                            const SamplerSet& set = prepared.sampler_sets[entry.samplers];
+                            for (; t < set.count; ++t)
+                                textures[t] = {set.textures[t]
+                                                   ? device_texture(*set.textures[t], (set.replaced >> t & 1u) != 0,
+                                                                    (set.levels >> t & 1u) != 0)
+                                                   : white_,
+                                               set.samplers[t]};
+                        }
+                        for (; t < SL_DRAW_MAX_TEXTURES; ++t)
+                            textures[t] = {white_, white_sampler_};
+                        textures[SL_DRAW_MAX_TEXTURES] = {shadow_.blocker ? shadow_.blocker : white_, shadow_.sampler};
+                        device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, textures, SL_DRAW_MAX_TEXTURES + 1);
+                        ++texture_binds;
+                        bound_set = set_index;
+                        bound_world_tex = true;
+                    }
+                } else if (entry.has_samplers && (entry.samplers != bound_set || bound_world_tex)) {
                     const SamplerSet& set = prepared.sampler_sets[entry.samplers];
                     gpu::TextureSamplerBinding textures[SL_DRAW_MAX_TEXTURES];
                     for (uint32_t t = 0; t < set.count; ++t)
@@ -6998,6 +7221,7 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                     device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, textures, set.count);
                     ++texture_binds;
                     bound_set = entry.samplers;
+                    bound_world_tex = false;
                 }
                 casters += draw_run(pass, k, run, c, mesh);
                 k += run - 1;
@@ -7005,11 +7229,13 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         }
         device_->end_render_pass(pass);
     }
+    shadow_.maps_ready = true;
     // The blocker map (shadows.hpp, blocker_scale): a pass a cascade, in which each view of the world's prelit
     // occluders is drawn once more by the cascade's matrix into its layer, both faces, at a blocker_scale-th of its
     // side, each fragment kept only beyond the nearest caster, which the cascade's map holds. Receivers read their
     // cascade's layer where it was drawn.
     uint64_t blockers = 0;
+    bool blocker_cleared = shadow_.blocker != nullptr && shadow_.fit.count > 0;
     for (uint32_t c = 0; shadow_.blocker && c < shadow_.fit.count; ++c) {
         gpu::RenderPassDesc desc{};
         desc.depth = {shadow_.blocker,
@@ -7130,9 +7356,12 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
             device_->end_render_pass(pass);
         } else {
             blockers = 0; // unread rather than read a layer no pass drew
+            blocker_cleared = false;
             break;
         }
     }
+    if (blocker_cleared)
+        shadow_.blocker_ready = true;
     // Receivers read the blocker map only where its occluders were drawn.
     shadow_.uniforms.info[3] = blockers != 0 ? 1.0f : 0.0f;
     shadow_casters_.fetch_add(casters, std::memory_order_relaxed);
@@ -8498,7 +8727,8 @@ void GpuSink::classified(const Frame& frame) {
             claim_specialized(specialized_key(passes[p].key, own));
         }
         if (caster && own && pass_count == 1) {
-            const PipelineKey key = caster_key(passes[0].key, own);
+            const bool character = frame.classes[i].cls == SL_DRAW_CLASS_CHARACTER;
+            const PipelineKey key = character ? caster_key(passes[0].key, own) : blocker_key(passes[0].key, own);
             if (!(key == last_caster)) {
                 last_caster = key;
                 claim_specialized(key);
@@ -9218,13 +9448,14 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         batch->hud = hud_view && frame.classes[order[head]].cls == SL_DRAW_CLASS_HUD;
         batch->unseen = unseen;
         if (shadowed && own && pass_count == 1 && casts(frame, order[head], mesh, material)) {
-            const PipelineKey key = caster_key(passes[0].key, own);
+            const bool character = frame.classes[order[head]].cls == SL_DRAW_CLASS_CHARACTER;
+            const PipelineKey key = character ? caster_key(passes[0].key, own) : blocker_key(passes[0].key, own);
             if (!(key == last_caster_key)) {
                 last_caster_key = key;
                 last_caster = find_pipeline(key);
             }
             batch->casts = true;
-            batch->sky_casts = frame.classes[order[head]].cls == SL_DRAW_CLASS_CHARACTER;
+            batch->sky_casts = character;
             batch->caster = last_caster;
         } else if (shadowed && own && pass_count == 1 && blocks(frame, order[head], mesh, material)) {
             const PipelineKey key = blocker_key(passes[0].key, own);
@@ -10625,6 +10856,12 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         // The scene's ray structures, the skinned draws' by the transforms just written.
         if (rays_ && presented && rays_placed_) {
             rays_done(false); // a held build never submitted
+            // Under the sky stand-in, only characters cast key shadows, matching raster shadow maps.
+            if (shadow_.sky) {
+                for (RayDraw& rd : rays_->draws())
+                    if (rd.draw < current.classes.size() && current.classes[rd.draw].cls != SL_DRAW_CLASS_CHARACTER)
+                        rd.mask = static_cast<uint8_t>(rd.mask & ~SL_RAY_MASK_CASTS_SHADOWS);
+            }
             // Each draw's hit record, for reflections by rays, once the small copies this command buffer records are
             // there (record_hit_copies): the first present after a live choice shades its hits as a start's does.
             if (reflections_ == SL_REFLECTIONS_RAYS) {

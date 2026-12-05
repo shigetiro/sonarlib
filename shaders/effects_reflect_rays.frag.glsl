@@ -72,8 +72,8 @@ const uint none = 0xFFFFFFFFu;
 const uint record_words = 16u, vertex_words = 6u;
 // HitRecord.flags (hit_records.hpp).
 const uint hit_rasterized = 1u, hit_lit = 2u, hit_vertex_material = 4u, hit_vertex_ambient = 8u, hit_channel = 64u;
-// The scene's classes a reflected ray meets: SL_RAY_MASK_WORLD | SL_RAY_MASK_CHARACTER.
-const uint reflect_mask = 0x3u;
+// The scene's classes a reflected ray meets: SL_RAY_MASK_WORLD | SL_RAY_MASK_CHARACTER | SL_RAY_MASK_CUTOUT.
+const uint reflect_mask = 0xBu;
 
 // A coordinate by a wrap (sl_wrap), as the draws sample it: repeated by the sampler, clamped short of the edge's
 // filter, or mirrored.
@@ -139,14 +139,52 @@ void main() {
     const vec4 faced = texelFetch(face_texture, texel, 0);
     const vec3 face = faced.xyz;
     const vec3 view_dir = eye.xyz / distance;
-    const vec3 ray = view_dir - 2.0 * dot(view_dir, face) * face;
-    const vec4 start = vec4(eye.xyz + face * (distance * 0.004), 1.0);
+    // Clamp the view angle against relief-tilted normals so steep bumps at grazing angles never bounce rays into the
+    // surface itself.
+    const float ndv = min(dot(view_dir, face), -0.05);
+    const vec3 ray = normalize(view_dir - 2.0 * ndv * face);
+    const vec4 start = vec4(eye.xyz + face * max(distance * 0.004, 0.02), 1.0);
     const vec3 origin = vec3(dot(world_x, start), dot(world_y, start), dot(world_z, start));
     const vec3 direction = normalize(vec3(dot(world_x.xyz, ray), dot(world_y.xyz, ray), dot(world_z.xyz, ray)));
+    const float t_min = max(distance * 0.001, 0.005);
 
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, reflect_mask, origin, 0.0, direction, cone.y);
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, reflect_mask, origin, t_min, direction, cone.y);
     while (rayQueryProceedEXT(q)) {
+        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
+            const uint crecord = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, false)) * record_words;
+            const uint cattr = records[crecord], cind = records[crecord + 1u], cfirst = records[crecord + 2u];
+            const uint clayer = records[crecord + 4u], csamp = records[crecord + 15u];
+            if (cattr == none || clayer == none) {
+                rayQueryConfirmIntersectionEXT(q);
+                continue;
+            }
+            const uint ctri = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false));
+            const vec2 cbary = rayQueryGetIntersectionBarycentricsEXT(q, false);
+            const float cw[3] = float[3](1.0 - cbary.x - cbary.y, cbary.x, cbary.y);
+            const vec3 crow_s = vec3(uintBitsToFloat(records[crecord + 5u]), uintBitsToFloat(records[crecord + 6u]),
+                                     uintBitsToFloat(records[crecord + 7u]));
+            const vec3 crow_t = vec3(uintBitsToFloat(records[crecord + 8u]), uintBitsToFloat(records[crecord + 9u]),
+                                     uintBitsToFloat(records[crecord + 10u]));
+            vec2 cuv = vec2(0.0);
+            for (uint k = 0u; k < 3u; ++k) {
+                const uint ce = cfirst + ctri * 3u + k;
+                const uint cv = cind != none ? words[cind + ce] : ce;
+                const uint ca = cattr + cv * vertex_words;
+                const vec3 cst = vec3(uintBitsToFloat(words[ca + 3u]), uintBitsToFloat(words[ca + 4u]), 1.0);
+                cuv += cw[k] * vec2(dot(crow_s, cst), dot(crow_t, cst));
+            }
+            const vec2 cwrapped =
+                vec2(wrapped(cuv.x, csamp & 3u, cone.z), wrapped(cuv.y, (csamp >> 2) & 3u, cone.z));
+            vec4 ctex = textureLod(copies, vec3(cwrapped, float(clayer)), 0.0);
+            const uint cswizzle = (csamp >> 4) & 3u;
+            if (cswizzle == 1u)
+                ctex = ctex.rrrr;
+            else if (cswizzle == 2u)
+                ctex = ctex.rrrg;
+            if (ctex.a >= 0.5)
+                rayQueryConfirmIntersectionEXT(q);
+        }
     }
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
         // What the surroundings saw that way: roughness-prefiltered linear radiance in world space.

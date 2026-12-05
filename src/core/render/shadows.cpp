@@ -207,14 +207,33 @@ double shadow_throw(const KeyCandidate& key, const KeyReach& reach, bool sky, do
 }
 
 uint32_t KeyLight::choose(const KeyCandidate* lights, uint32_t count, const KeyReach& reach) {
-    uint32_t best = UINT32_MAX, kept = UINT32_MAX;
-    double best_lum = 0.0, kept_lum = 0.0, level_lum = 0.0;
+    uint32_t best = UINT32_MAX, kept = UINT32_MAX, dir_kept = UINT32_MAX;
+    double best_lum = 0.0, kept_lum = 0.0, dir_lum = 0.0, level_lum = 0.0;
+    double dir_best_dist = 0.05;
+    const V3 cam{reach.camera[0], reach.camera[1], reach.camera[2]};
     level_ = UINT32_MAX;
     for (uint32_t i = 0; i < count; ++i) {
         if (!far_light(lights[i], reach))
             continue;
         const double lum = color_luminance(lights[i].color);
+        const V3 delta = position(lights[i]) - cam;
+        const double len = length(delta);
+        const V3 unit = len > 0.0 ? delta * (1.0 / len) : V3{};
+        const bool same_id = identity_ != 0 && lights[i].identity == identity_;
+        const double dir_dist = has_dir_ ? length(unit - V3{dir_[0], dir_[1], dir_[2]}) : 1.0;
+        const bool same_dir = has_dir_ && dir_dist <= dir_best_dist;
+        // A light already held as the key stays down to 0.75 * min_key_rise so a light near the threshold does not
+        // flicker between directional and sky shadows.
+        const bool kept_rises = unit.y >= min_key_rise * 0.75;
         if (!rises(lights[i], reach)) {
+            if (same_id && kept == UINT32_MAX && kept_rises) {
+                kept = i;
+                kept_lum = lum;
+            } else if (same_dir && kept_rises) {
+                dir_kept = i;
+                dir_lum = lum;
+                dir_best_dist = dir_dist;
+            }
             if (lum > level_lum) {
                 level_ = i;
                 level_lum = lum;
@@ -225,13 +244,32 @@ uint32_t KeyLight::choose(const KeyCandidate* lights, uint32_t count, const KeyR
             best = i;
             best_lum = lum;
         }
-        if (identity_ && lights[i].identity == identity_ && kept == UINT32_MAX) {
+        if (same_id && kept == UINT32_MAX) {
             kept = i;
             kept_lum = lum;
+        } else if (same_dir) {
+            dir_kept = i;
+            dir_lum = lum;
+            dir_best_dist = dir_dist;
         }
     }
-    const uint32_t key = kept != UINT32_MAX && !(best_lum > 1.25 * kept_lum) ? kept : best;
-    identity_ = key == UINT32_MAX ? 0 : lights[key].identity;
+    const uint32_t held = kept != UINT32_MAX ? kept : dir_kept;
+    const double held_lum = kept != UINT32_MAX ? kept_lum : dir_lum;
+    const uint32_t key = held != UINT32_MAX && !(best_lum > 1.25 * held_lum) ? held : best;
+    if (key == UINT32_MAX) {
+        identity_ = 0;
+        has_dir_ = false;
+    } else {
+        identity_ = lights[key].identity;
+        const V3 delta = position(lights[key]) - cam;
+        const double len = length(delta);
+        has_dir_ = len > 0.0 && std::isfinite(len);
+        if (has_dir_) {
+            dir_[0] = delta.x / len;
+            dir_[1] = delta.y / len;
+            dir_[2] = delta.z / len;
+        }
+    }
     return key;
 }
 
@@ -463,6 +501,27 @@ double blend_radius(RadiusBlend& blend, double radius, double now, bool cut) {
     if (now - blend.start >= first_radius_blend)
         blend.from = 0.0;
     return r;
+}
+
+float blend_shade(ShadeBlend& blend, float target, double now, bool cut) {
+    const double t_val = std::clamp(static_cast<double>(target), 0.0, 1.0);
+    const auto shown = [&] {
+        if (!blend.active)
+            return blend.to;
+        const double t = std::clamp((now - blend.start) / first_radius_blend, 0.0, 1.0);
+        const double eased = t * t * (3.0 - 2.0 * t);
+        return blend.from + (blend.to - blend.from) * eased;
+    };
+    if (cut || !blend.valid || !std::isfinite(t_val) || !(now >= blend.start)) {
+        blend = ShadeBlend{0.0, t_val, now, false, true};
+        return static_cast<float>(t_val);
+    }
+    if (std::fabs(t_val - blend.to) > 1e-4)
+        blend = ShadeBlend{shown(), t_val, now, true, true};
+    const double v = shown();
+    if (now - blend.start >= first_radius_blend)
+        blend.active = false;
+    return static_cast<float>(v);
 }
 
 bool caster_matrix(const Cascade& cascade, const sl_mat44& clip_from_world, float (&out)[4][4]) {

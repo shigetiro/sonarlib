@@ -9,13 +9,14 @@
    the overlay over the game's letterboxed frame, at the window's own resolution; a window presenting through its
    software surface shows no overlay. While the overlay is hidden a frame builds nothing and allocates nothing.
 
-   Pages. The overlay shows one page at a time, chosen from the rail at its left. sonarlib adds eight: "Picture",
-   "Display", "Audio and input" and "Console" (sonarlib's settings in its own layout of sections and order, each
-   page left off the rail while none of its settings is registered), "Other" (every other visible sonar.*
-   setting, by its key's second part), "Saves" (the save store the port names), "Statistics" (presented frames,
-   renderer counters, snaps, heaps) and "Classes" (the scene's draws by class). Ports add their own: a declarative
-   page lists setting keys, with section headers and lines of text, and gets a control per setting by its type.
-   Settings marked SL_SETTING_HIDDEN are never shown, and a setting the system cannot carry (settings.h,
+   Pages. The overlay shows one page at a time, chosen from the rail at its left. sonarlib adds nine: "Picture",
+   "Display", "Audio and input" and "Console" (sonarlib's settings in its own layout of sections and order, each page
+   left off the rail while none of its settings is registered), "Players" (input's ports as the game's players, with
+   their devices: a device joins or leaves, and players swap; on the rail while input runs), "Other" (every other
+   visible sonar.* setting, by its key's second part), "Saves" (the save store the port names), "Statistics"
+   (presented frames, renderer counters, snaps, heaps) and "Classes" (the scene's draws by class). Ports add their
+   own: a declarative page lists setting keys, with section headers and lines of text, and gets a control per setting
+   by its type. Settings marked SL_SETTING_HIDDEN are never shown, and a setting the system cannot carry (settings.h,
    sl_settings_set_available) shows as a locked one does, with its note. Settings that change the simulation
    (SL_SETTING_APPLY_TICK) are marked, and a pending change shows its target value until it applies. Every change
    goes through the settings API, so it applies when the setting's apply mode says, and applies as it is made: Undo
@@ -46,7 +47,7 @@
 
 SL_EXTERN_C_BEGIN
 
-/** Most pages at once, sonarlib's eight included. */
+/** Most pages at once, sonarlib's nine included. */
 #define SL_UI_MAX_PAGES 32
 /** Most items a declarative page lists. */
 #define SL_UI_MAX_PAGE_ITEMS 256

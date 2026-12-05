@@ -560,12 +560,12 @@ TEST_CASE("the overlay reports its lifecycle errors") {
         bad_item.items = nullptr;
         CHECK_EQ(sl_ui_add_page(&bad_item, nullptr), SL_ERROR_INVALID_ARGUMENT);
 
-        // Page slots: sonarlib's eight and the port's.
+        // Page slots: sonarlib's nine and the port's.
         sl_ui_page added{0};
-        for (int i = 8; i < SL_UI_MAX_PAGES; ++i)
+        for (int i = 9; i < SL_UI_MAX_PAGES; ++i)
             REQUIRE_EQ(sl_ui_add_page(&page, &added), SL_OK);
         CHECK_EQ(sl_ui_add_page(&page, nullptr), SL_ERROR_BUSY);
-        CHECK_EQ(sl_ui_find_page("Page").id + SL_UI_MAX_PAGES - 9, added.id);
+        CHECK_EQ(sl_ui_find_page("Page").id + SL_UI_MAX_PAGES - 10, added.id);
         CHECK_EQ(sl_ui_remove_page(added), SL_OK);
         CHECK_EQ(sl_ui_remove_page(added), SL_ERROR_INVALID_ARGUMENT);
         CHECK_EQ(sl_ui_add_page(&page, nullptr), SL_OK);
@@ -1223,6 +1223,75 @@ TEST_CASE("the save manager lists and removes saves in a memory store") {
     library.frame();
     CHECK(!Library::has("sv-r0"));
     CHECK(Library::has("sv-none"));
+}
+
+TEST_CASE("the Players page shows each player's devices, swaps players and moves a device in and out") {
+    Library library;
+    const sl_ui_page players = sl_ui_find_page("Players");
+    REQUIRE(players.id != 0);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    CHECK(!Library::has(nav(players).c_str())); // off the rail while input is stopped
+
+    sl_input_desc desc{};
+    desc.port_count = 4;
+    REQUIRE_EQ(sl_input_init(&desc), SL_OK);
+    const auto add = [](sl_input_device_kind kind, uint64_t id, const char* name) {
+        sl_input_device_desc device{};
+        device.kind = kind;
+        device.backend_id = id;
+        device.persistent_id = id;
+        device.name = name;
+        return sl_input_device_add(&device, 0);
+    };
+    const sl_input_device one = add(SL_INPUT_DEVICE_GAMEPAD, 1, "Pad One");
+    const sl_input_device two = add(SL_INPUT_DEVICE_GAMEPAD, 2, "Pad Two");
+    const sl_input_device keys = add(SL_INPUT_DEVICE_KEYBOARD, 3, nullptr);
+    REQUIRE_EQ(sl_input_device_get_port(one), 0u);
+    REQUIRE_EQ(sl_input_device_get_port(two), 1u);
+    REQUIRE_EQ(sl_input_device_get_port(keys), 0u);
+    REQUIRE_EQ(sl_ui_select_page(players), SL_OK);
+    library.frame(2);
+    REQUIRE(Library::has(nav(players).c_str()));
+    CHECK(Library::text("pl-how").find("plugged in") != std::string::npos);
+    CHECK(Library::text("pl-p0").find("Pad One, Keyboard") != std::string::npos); // a nameless device by its kind
+    CHECK(Library::text("pl-p1").find("Pad Two") != std::string::npos);
+    CHECK(Library::text("pl-p2").find("None") != std::string::npos);
+    CHECK(Library::has("pl-swap2"));
+    CHECK(!Library::has("pl-swap3")); // the last player has none after it
+    CHECK(Library::text("pl-d1").find("Pad Two") != std::string::npos);
+    CHECK(Library::text("pl-d1").find("Leave") != std::string::npos);
+
+    // Players 1 and 2 swap: their devices change places.
+    library.click("pl-swap0");
+    CHECK_EQ(sl_input_device_get_port(one), 1u);
+    CHECK_EQ(sl_input_device_get_port(two), 0u);
+    CHECK_EQ(sl_input_device_get_port(keys), 1u);
+    library.frame();
+    CHECK(Library::text("pl-p0").find("Pad Two") != std::string::npos);
+    CHECK(Library::text("pl-p1").find("Pad One, Keyboard") != std::string::npos);
+
+    // A device leaves its player, and joins the first player with no device.
+    library.click("pl-d0");
+    CHECK_EQ(sl_input_device_get_port(one), SL_INPUT_PORT_NONE);
+    library.frame();
+    CHECK(Library::text("pl-d0").find("Join") != std::string::npos);
+    CHECK(Library::text("pl-p1").find("Pad One") == std::string::npos);
+    library.click("pl-d0");
+    CHECK_EQ(sl_input_device_get_port(one), 2u);
+    library.click("pl-d2");
+    CHECK_EQ(sl_input_device_get_port(keys), SL_INPUT_PORT_NONE);
+    library.click("pl-d2");
+    CHECK_EQ(sl_input_device_get_port(keys), 1u);
+
+    // By press, the page says how to join; with input stopped it leaves the rail.
+    REQUIRE_EQ(sl_input_set_seating(SL_INPUT_SEATING_PRESS, 0), SL_OK);
+    library.frame();
+    CHECK(Library::text("pl-how").find("Start") != std::string::npos);
+    sl_input_shutdown();
+    library.frame(2);
+    CHECK(!Library::has(nav(players).c_str()));
+    CHECK(!Library::has("pl-how"));
 }
 
 TEST_CASE("the Saves page shows its saves as cards with their pictures, released as it closes") {
@@ -2877,7 +2946,7 @@ TEST_CASE("a markup page is refused when it is not one") {
     desc.write = &PortPage::write;
     desc.user = &port;
     sl_ui_page page{0};
-    for (int i = 8; i < SL_UI_MAX_PAGES; ++i)
+    for (int i = 9; i < SL_UI_MAX_PAGES; ++i)
         REQUIRE_EQ(sl_ui_add_markup_page(&desc, &page), SL_OK);
     CHECK_EQ(sl_ui_add_markup_page(&desc, nullptr), SL_ERROR_BUSY);
     CHECK_EQ(sl_ui_remove_page(page), SL_OK);

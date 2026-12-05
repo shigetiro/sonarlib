@@ -64,6 +64,7 @@ constexpr LayoutPage pages[] = {
 
 } // namespace
 
+const PageLook look_players{"&#xE0DF;", "Who plays which player, and with what."};           // gamepad-2
 const PageLook look_other{"&#xE29A;", "Every other setting sonarlib has."};                  // sliders-horizontal
 const PageLook look_port{"&#xE529;", "'s own settings."};                                    // layers
 const PageLook look_saves{"&#xE14D;", "The saves in the store: export, import and remove."}; // save

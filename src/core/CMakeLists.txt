@@ -145,6 +145,7 @@ if(SONAR_WITH_UI)
         ui/markup.cpp
         ui/markup_page.cpp
         ui/overlay.cpp
+        ui/players_page.cpp
         ui/rml_render.cpp
         ui/rml_system.cpp
         ui/saves_page.cpp

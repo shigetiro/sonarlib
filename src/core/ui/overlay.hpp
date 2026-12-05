@@ -104,9 +104,9 @@ class Overlay {
     bool element_property(const char* id, const char* name, char* out, size_t size);
 
   private:
-    // The rail's groups' order: the Game group (layout, other), the port's (items and markup in the order added,
-    // then saves), Developer (stats, classes).
-    enum class Kind : uint8_t { layout, other, items, markup, saves, stats, classes };
+    // The rail's groups' order: the Game group (layout, players, other), the port's (items and markup in the order
+    // added, then saves), Developer (stats, classes).
+    enum class Kind : uint8_t { layout, players, other, items, markup, saves, stats, classes };
     enum class Nav : uint8_t { up, down, left, right, accept, back, prev_page, next_page, undo };
     enum class Device : uint8_t { keyboard, gamepad };
 
@@ -275,6 +275,7 @@ class Overlay {
 
     StatsPage stats_page_;
     ClassesPage classes_page_;
+    PlayersPage players_page_;
     SavesPage saves_page_;
     bool saves_shown_ = false; // the Saves page showed in the frame built
     bool flush_ = false;       // textures released while hidden, destroyed at the next frame

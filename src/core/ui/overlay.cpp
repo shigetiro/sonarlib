@@ -171,15 +171,16 @@ bool valid_length(const char* value) {
 int group_of(int kind) {
     switch (kind) {
     case 0:
-    case 1: return 0; // layout, other
-    case 2:
+    case 1:
+    case 2: return 0; // layout, players, other
     case 3:
-    case 4: return 1; // items, markup, saves
+    case 4:
+    case 5: return 1; // items, markup, saves
     default: return 2;
     }
 }
 // A kind's place in the rail: items and markup share theirs, in the order added.
-int rank_of(int kind) { return kind <= 2 ? kind : kind - 1; }
+int rank_of(int kind) { return kind <= 3 ? kind : kind - 1; }
 
 void open_section(Markup& m, const char* id, const char* title) {
     m.open("div", id, "section");
@@ -372,6 +373,8 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
         if (result == SL_OK)
             page->layout = i;
     }
+    if (result == SL_OK)
+        result = add(Kind::players, "Players", &page);
     if (result == SL_OK)
         result = add(Kind::other, "Other", &page);
     if (result == SL_OK)
@@ -778,6 +781,8 @@ bool Overlay::page_act(const char* what, const char* value) {
         return false;
     if (page->kind == Kind::classes)
         return classes_page_.act(what, value, *classes_, system_);
+    if (page->kind == Kind::players)
+        return players_page_.act(what, value);
     if (page->kind == Kind::stats && std::strcmp(what, "hud") == 0) {
         changing(hud_, [&] { (void)sl_settings_set_bool(hud_, sl_settings_get_bool(hud_) ? 0 : 1); });
         return true;
@@ -1311,6 +1316,7 @@ void Overlay::for_each_setting(Page& page, Fn&& fn) {
             if (shown(setting))
                 fn(setting);
         break;
+    case Kind::players:
     case Kind::saves:
     case Kind::stats:
     case Kind::classes: break;
@@ -1322,6 +1328,8 @@ bool Overlay::page_shown(Page& page) {
         return false;
     if (page.kind == Kind::other)
         return !other_.empty();
+    if (page.kind == Kind::players)
+        return sl_input_is_initialized() != 0;
     if (page.kind != Kind::layout)
         return true;
     bool any = false;
@@ -1433,6 +1441,7 @@ bool Overlay::write_body(Page& page, bool opened) {
             close_section(body_);
         break;
     }
+    case Kind::players: players_page_.write(body_); break;
     case Kind::items: write_items(page); break;
     case Kind::markup: write_markup(page); break;
     case Kind::saves:
@@ -1563,6 +1572,7 @@ bool Overlay::write_rail() {
                                                                        : "Port");
         }
         const char* glyph = page.kind == Kind::layout                               ? layout_pages()[page.layout].icon
+                            : page.kind == Kind::players                            ? look_players.icon
                             : page.kind == Kind::other                              ? look_other.icon
                             : page.kind == Kind::items || page.kind == Kind::markup ? look_port.icon
                             : page.kind == Kind::saves                              ? look_saves.icon
@@ -1591,6 +1601,7 @@ bool Overlay::write_sheet(Page& page) {
     } else
         switch (page.kind) {
         case Kind::layout: ok = scratch_.append(layout_pages()[page.layout].lede) && ok; break;
+        case Kind::players: ok = scratch_.append(look_players.lede) && ok; break;
         case Kind::other: ok = scratch_.append(look_other.lede) && ok; break;
         case Kind::items: {
             const char* app = runtime_app_name();

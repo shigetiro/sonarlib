@@ -31,6 +31,7 @@
 #include <sonar/base/vector.hpp>
 #include <sonar/dev/render.h>
 #include <sonar/fs.h>
+#include <sonar/input.h>
 #include <sonar/save.h>
 #include <sonar/settings.h>
 #include <sonar/ui.h>
@@ -48,6 +49,8 @@ namespace sonar::ui {
 constexpr uint32_t max_saves = 128;
 // Heaps the statistics page lists.
 constexpr uint32_t max_heaps = 64;
+// Devices the players page lists; more are left out, and the page says so.
+constexpr uint32_t max_players_devices = 32;
 
 class RmlSystem;
 
@@ -379,6 +382,25 @@ class SavesPage {
     char status_[SL_FS_PATH_SIZE + 128] = {};
     char notice_[notice_size] = {};
     bool notice_warn_ = false;
+};
+
+// The players: each of input's ports with its devices, and Swap between neighbouring ports; then each device with
+// its player, Leave for one with a port and Join for one without, which takes the lowest port with no device. A
+// keyboard or mouse that joins brings the others without a port, as a press of Enter does. The devices are read each
+// frame the page shows.
+class PlayersPage {
+  public:
+    void write(Markup& markup);
+    // An action of the page's; false when it is not one.
+    bool act(const char* act, const char* value);
+
+  private:
+    void read();
+
+    sl_input_device devices_[max_players_devices];
+    sl_input_device_info infos_[max_players_devices];
+    uint32_t device_count_ = 0; // listed
+    uint32_t total_ = 0;        // input's, listed or not
 };
 
 } // namespace sonar::ui

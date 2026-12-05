@@ -180,9 +180,11 @@ releases, which always reach the game.
 
 ### sonarlib's pages
 
-sonarlib adds eight pages to the rail: Picture, Display, Audio and input, Console, Other (every other visible `sonar.`
-setting), Saves, Statistics and Classes (the frame's draws by class). The first four stay off the rail while none of
-their settings is registered. Every change goes through the settings API, so it takes effect by the setting's apply
+sonarlib adds nine pages to the rail: Picture, Display, Audio and input, Console, Players, Other (every other visible
+`sonar.` setting), Saves, Statistics and Classes (the frame's draws by class). The first four stay off the rail while
+none of their settings is registered. Players shows input's ports as the game's players, each with its devices, and
+every device with its player: Join and Leave move a device, and Swap trades two players' devices (see
+[Windows and input](windows-and-input.md)). It is on the rail while input runs. Every change goes through the settings API, so it takes effect by the setting's apply
 mode. Undo sets back every setting changed since the overlay opened.
 
 ### Port pages

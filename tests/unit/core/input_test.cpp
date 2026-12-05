@@ -695,6 +695,10 @@ TEST_CASE("a script refuses what it can't place") {
         {"0 set =1", 1, "set takes key=value"},
         {"0 set a key=1", 1, "set takes key=value"},
         {"0 set sonar.no.such.key=1", 1, "not a registered setting"},
+        {"0 size 400", 1, "size takes a width and a height, each 1 to 16384"},
+        {"0 size 0 300", 1, "size takes a width and a height, each 1 to 16384"},
+        {"0 size 400 16385", 1, "size takes a width and a height, each 1 to 16384"},
+        {"0 size 400 300 now", 1, "size takes a width and a height, each 1 to 16384"},
         {"18446744073709551615 0 add gamepad", 1, "the retrace is past what the clock reaches"},
     };
     for (const Refusal& r : refusals) {

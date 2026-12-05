@@ -369,7 +369,10 @@ void input_boundary_before() {
     for (size_t i = begin; i < end; ++i) {
         const Input::SetStep& step = input->script_step(i);
         if (step.key.empty()) {
-            input->script_close();
+            if (step.width)
+                input->script_size(step.width, step.height);
+            else
+                input->script_close();
             continue;
         }
         if (const sl_result result = sl_settings_set_text(sl_settings_find(step.key.c_str()), step.value.c_str());
@@ -381,6 +384,11 @@ void input_boundary_before() {
 bool input_take_script_close() {
     Use input;
     return input && input->take_script_close();
+}
+
+bool input_take_script_size(uint32_t& width, uint32_t& height) {
+    Use input;
+    return input && input->take_script_size(width, height);
 }
 
 void input_boundary_after() {
@@ -829,6 +837,14 @@ sl_result sl_input_script_load(const sl_input_script_desc* desc, sl_input_script
             Input::SetStep close;
             close.time_ns = time;
             ok = sets.push_back(std::move(close));
+            break;
+        }
+        case input::ScriptStep::size: {
+            Input::SetStep size;
+            size.time_ns = time;
+            size.width = step.width;
+            size.height = step.height;
+            ok = sets.push_back(std::move(size));
             break;
         }
         case input::ScriptStep::add: ok = backend->add(time, step.device, step.device_kind); break;

@@ -81,6 +81,7 @@ struct WindowState {
     bool minimized;
     int32_t x, y; // the top-left corner in desktop coordinates; 0, 0 where the platform does not tell
     bool maximized;
+    bool placed; // x, y are the platform's report: false where it does not tell, as on Wayland
 };
 
 // Opens and shows a window; 0 on failure, logged.

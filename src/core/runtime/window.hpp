@@ -101,6 +101,39 @@ void window_frame_submitted(uint64_t serial);
 void window_frame_resolved(uint64_t serial);
 void window_tick_without_frame();
 
+// SL_WINDOW_REMEMBER (window.h): where a window was left, as its hidden settings hold it.
+struct RememberedPlace {
+    uint32_t width = 0, height = 0; // screen coordinates; 0 for none
+    int32_t x = 0, y = 0;
+    bool placed = false; // x, y are the platform's report
+    bool maximized = false;
+    const char* display = ""; // its display's name; "" for none
+};
+// A display now connected, as remembered_place reads it: its id, its name and its bounds in desktop coordinates.
+struct DisplayArea {
+    uint32_t id = 0;
+    const char* name = "";
+    int32_t x = 0, y = 0;
+    uint32_t width = 0, height = 0;
+};
+// Where a window opens: its display, its size in screen coordinates, its corner when positioned, and maximized.
+struct WindowPlace {
+    uint32_t display = 0;
+    uint32_t width = 0, height = 0;
+    bool positioned = false;
+    int32_t x = 0, y = 0;
+    bool maximized = false;
+};
+// Where a remembering window opens, from what was remembered, the displays now connected and the place its desc asked
+// for, which nothing remembered leaves as it is. The display: the one the middle of the remembered place is on, else
+// the one of the remembered name, else the asked one. The size: the remembered one when it fits that display, else the
+// asked one, made smaller, to nine tenths of the display and keeping its shape, when it does not fit either. The
+// corner: the remembered one when the place's middle is on a display, moved as little as keeps the window whole on it;
+// else the asked one on the asked display, else none, so centered. Maximized as remembered. *why, when why is not null:
+// why what was remembered was not taken whole, static text, or null. Pure, for the tests.
+WindowPlace remembered_place(const RememberedPlace& saved, const DisplayArea* displays, uint32_t display_count,
+                             const WindowPlace& asked, const char** why);
+
 class WindowSystem {
   public:
     WindowSystem() = default;
@@ -121,7 +154,8 @@ class WindowSystem {
     sl_result set_size(sl_window window, uint32_t width, uint32_t height);
     sl_result set_position(sl_window window, int32_t x, int32_t y);
     sl_result set_icon(sl_window window, uint32_t width, uint32_t height, const void* pixels, size_t stride);
-    sl_result info(sl_window window, sl_window_info* out);
+    // *placed, when placed is not null: whether x and y are the platform's report (platform::WindowState).
+    sl_result info(sl_window window, sl_window_info* out, bool* placed = nullptr);
     bool quit_requested() const { return quit_; }
 
     sl_result pump();
@@ -370,6 +404,15 @@ class WindowSystem {
     void ease_delay(Window& w, sl_window window, uint64_t present_ns);
     // Hides the pointer over the fullscreen bound window while the route wants nothing; shows it otherwise.
     void update_pointer();
+    // SL_WINDOW_REMEMBER: registers the sonar.window settings, those not registered yet, and moves `place` to where
+    // the window opens by them and `mode` to the one sonar.video.mode chose. False, leaving both as they were, when
+    // the settings cannot be registered: the window is then not remembered.
+    bool remembered(WindowPlace& place, sl_window_mode& mode);
+    // Records the remembering window's place, as its frame_begin read it, in each sonar.window setting it changed.
+    void remember_place(const sl_window_info& now, bool placed);
+    // A device script's requests (sonar/dev/input_script.h), made at their tick boundaries, for the pump: its close,
+    // the platform's quit, and its size, for the bound window.
+    void take_script_requests();
 
     bool initialized_ = false;
     bool quit_ = false;
@@ -380,7 +423,17 @@ class WindowSystem {
     bool fullscreen_keys_ = true;       // no SL_WINDOW_INIT_NO_FULLSCREEN_KEYS
     sl_window_input_fn hook_ = nullptr; // sl_window_set_input_hook's
     void* hook_user_ = nullptr;
-    sl_window bound_ = {0};                                 // settings_bind's window
+    sl_window bound_ = {0};    // settings_bind's window
+    sl_window remember_ = {0}; // the last window created with SL_WINDOW_REMEMBER
+    // What the sonar.window settings hold, as create read them and remember_place last set them, and the display
+    // remember_place last named, 0 before it named one.
+    struct Remembered {
+        uint32_t width = 0, height = 0;
+        int32_t x = 0, y = 0;
+        bool placed = false, maximized = false;
+        char name[64] = {}; // .display
+        uint32_t display = 0;
+    } remembered_ = {};
     sl_window_mode last_fullscreen_ = SL_WINDOW_BORDERLESS; // the last the platform took for the bound window
     bool pointer_hidden_ = false;
 

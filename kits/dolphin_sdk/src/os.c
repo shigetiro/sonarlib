@@ -14,6 +14,7 @@
 #include "internal.h"
 
 #include <sonar/log.h>
+#include <sonar/settings.h>
 
 #include <stdarg.h>
 #include <stdint.h>
@@ -569,6 +570,7 @@ void OSResetSystem(int reset, uint32_t code, int force_menu) {
     if (force_menu && reset != SL_DOLPHIN_OS_RESET_SHUTDOWN) {
         SL_INFO("os", "OSResetSystem(%d, 0x%08x) forces the console's menu, which a host lacks: the program ends",
                 reset, (unsigned)code);
+        (void)sl_settings_autosave_flush(); /* a setting the player changed and that still settles */
         sl_log_flush();
         fflush(NULL);
         _Exit(0);

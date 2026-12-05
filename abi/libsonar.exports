@@ -617,6 +617,9 @@ sl_schema_walk_gaps_free
 sl_schema_walk_result_string
 sl_settings_add_watch
 sl_settings_at
+sl_settings_autosave
+sl_settings_autosave_flush
+sl_settings_autosave_stop
 sl_settings_count
 sl_settings_find
 sl_settings_get_bool

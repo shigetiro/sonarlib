@@ -206,6 +206,13 @@ class Settings {
 // Applies the pending changes of `mode` and runs the watches: TICK at each tick boundary on the game thread, FRAME
 // at the start of each presented frame on the main thread.
 void settings_apply(sl_setting_apply mode);
+// Stops sl_settings_autosave's thread, which first writes what changed, and returns that write's outcome; SL_OK when
+// none runs. sl_shutdown calls it before the file system stops. Main thread.
+sl_result settings_autosave_stop();
+// Has sl_settings_autosave's thread write at once a change still settling and waits for it; returns that write's
+// outcome, SL_OK when nothing waits or none runs. sl_os_reset calls it before the program is launched again or ends.
+// Any thread.
+sl_result settings_autosave_flush();
 // Forgets every setting and watch; sl_shutdown calls it while the allocator is still the game's.
 void settings_shutdown();
 // The settings in effect as describe() writes them, rewritten after every change, for crash reports. Reads one

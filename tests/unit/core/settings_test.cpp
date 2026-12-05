@@ -6,12 +6,15 @@
 #include "fs_test_util.hpp"
 #include "sl_test.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace {
 
@@ -95,6 +98,9 @@ TEST_CASE("settings need the library") {
     CHECK_EQ(sl_settings_register(&desc, &setting), SL_ERROR_NOT_INITIALIZED);
     CHECK_EQ(sl_settings_find("sonar.x").id, 0u);
     CHECK_EQ(sl_settings_get_bool(setting), 0);
+    CHECK_EQ(sl_settings_autosave(nullptr, 0), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_settings_autosave_stop(), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_settings_autosave_flush(), SL_ERROR_NOT_INITIALIZED);
 }
 
 TEST_CASE("registration validates keys, namespaces and descriptors") {
@@ -584,6 +590,154 @@ TEST_CASE("settings load from and save to the settings file") {
     REQUIRE_EQ(sl_fs_write_atomic("user:empty.toml", "", 0), SL_OK);
     REQUIRE_EQ(sl_settings_load_file("user:empty.toml", nullptr), SL_OK);
     CHECK_EQ(sl_settings_get_int(volume), int64_t{100});
+    sl_fs_shutdown();
+}
+
+namespace {
+
+// The settings file's host path under a started file system's config directory.
+std::string settings_file() {
+    char dir[SL_FS_PATH_SIZE];
+    REQUIRE_EQ(sl_fs_user_dir(SL_USER_DIR_CONFIG, dir, sizeof dir, nullptr), SL_OK);
+    return (std::filesystem::path(dir) / "settings.toml").string();
+}
+
+// The stored values' document, as a save writes it.
+std::string document() {
+    char text[512];
+    return std::string(saved(text, sizeof text));
+}
+
+// Waits up to ten seconds for the host file to hold `text`, as a loaded machine may be slow to run the autosave.
+bool file_becomes(const std::string& path, std::string_view text) {
+    for (int i = 0; i < 2000; ++i) {
+        if (sonar::test::read_host_file(path) == text)
+            return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+}
+
+} // namespace
+
+TEST_CASE("the autosave writes a change once it holds, and only a change") {
+    sonar::test::TempDir tmp("settings_autosave");
+    Library library;
+    const std::string root = tmp.str();
+    sl_fs_desc fs{};
+    fs.user_root = root.c_str();
+    fs.io_threads = 1;
+    REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
+    const sl_setting volume = add_int("sonar.audio.volume", 100, 0, 100);
+    REQUIRE_EQ(sl_settings_set_int(volume, 40), SL_OK);
+    const std::string file = settings_file();
+
+    // A change that holds is written with no stop.
+    REQUIRE_EQ(sl_settings_autosave(nullptr, 0), SL_OK);
+    CHECK_EQ(sl_settings_autosave(nullptr, 0), SL_ERROR_ALREADY_INITIALIZED);
+    REQUIRE_EQ(sl_settings_set_int(volume, 60), SL_OK);
+    CHECK(file_becomes(file, document()));
+    CHECK_EQ(sl_settings_autosave_stop(), SL_OK);
+    CHECK_EQ(sl_settings_autosave_stop(), SL_OK);
+
+    // The file as the player left it, which a run that changes nothing, or changes a setting and back, never
+    // rewrites, even at its stop.
+    static const char player[] = "# the player's\n[sonar.audio]\nvolume = 60\n";
+    const uint64_t hour = uint64_t{3600} * 1000000000u;
+    REQUIRE_EQ(sl_fs_write_atomic(SL_SETTINGS_DEFAULT_PATH, player, sizeof player - 1), SL_OK);
+    REQUIRE_EQ(sl_settings_autosave(nullptr, hour), SL_OK);
+    CHECK_EQ(sl_settings_autosave_stop(), SL_OK);
+    CHECK_EQ(sonar::test::read_host_file(file), std::string(player));
+    REQUIRE_EQ(sl_settings_autosave(nullptr, hour), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(volume, 50), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(volume, 60), SL_OK);
+    CHECK_EQ(sl_settings_autosave_stop(), SL_OK);
+    CHECK_EQ(sonar::test::read_host_file(file), std::string(player));
+
+    // A change waits for its settle, however long; the stop writes it at once.
+    REQUIRE_EQ(sl_settings_autosave(nullptr, hour), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(volume, 70), SL_OK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK_EQ(sonar::test::read_host_file(file), std::string(player));
+    CHECK_EQ(sl_settings_autosave_stop(), SL_OK);
+    CHECK_EQ(sonar::test::read_host_file(file), document());
+
+    // So does sl_shutdown, before the file system stops.
+    REQUIRE_EQ(sl_settings_autosave(nullptr, hour), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(volume, 80), SL_OK);
+    const std::string last = document();
+    sl_shutdown();
+    CHECK_EQ(sonar::test::read_host_file(file), last);
+}
+
+TEST_CASE("a flush writes a settling change at once, on any thread, and the autosave goes on") {
+    sonar::test::TempDir tmp("settings_autosave_flush");
+    Library library;
+    const std::string root = tmp.str();
+    sl_fs_desc fs{};
+    fs.user_root = root.c_str();
+    fs.io_threads = 1;
+    REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
+    const sl_setting volume = add_int("sonar.audio.volume", 100, 0, 100);
+    const std::string file = settings_file();
+    const uint64_t hour = uint64_t{3600} * 1000000000u;
+    CHECK_EQ(sl_settings_autosave_flush(), SL_OK); // none runs
+
+    // Nothing changed, so nothing is written.
+    REQUIRE_EQ(sl_settings_autosave(nullptr, hour), SL_OK);
+    CHECK_EQ(sl_settings_autosave_flush(), SL_OK);
+    CHECK(!sonar::test::host_exists(file));
+
+    // A change that would hold an hour first is written at a flush, which another thread asks for, as a game's reset
+    // does, and the autosave goes on.
+    REQUIRE_EQ(sl_settings_set_int(volume, 30), SL_OK);
+    sl_result flushed = SL_ERROR_IO;
+    std::thread game([&] { flushed = sl_settings_autosave_flush(); });
+    game.join();
+    CHECK_EQ(flushed, SL_OK);
+    CHECK_EQ(sonar::test::read_host_file(file), document());
+    REQUIRE_EQ(sl_settings_set_int(volume, 20), SL_OK);
+    CHECK_EQ(sl_settings_autosave_flush(), SL_OK);
+    CHECK_EQ(sonar::test::read_host_file(file), document());
+
+    // Flushes on another thread while the values change and the autosave stops: each returns, and the file holds the
+    // last value.
+    std::atomic<bool> done{false};
+    std::thread flusher([&] {
+        while (!done.load())
+            (void)sl_settings_autosave_flush();
+    });
+    for (int i = 0; i < 200; ++i)
+        CHECK_EQ(sl_settings_set_int(volume, i % 100), SL_OK);
+    CHECK_EQ(sl_settings_autosave_stop(), SL_OK);
+    done = true;
+    flusher.join();
+    CHECK_EQ(sonar::test::read_host_file(file), document());
+    CHECK_EQ(sl_settings_autosave_flush(), SL_OK); // none runs
+    sl_fs_shutdown();
+}
+
+TEST_CASE("an autosave that cannot write says so at its stop") {
+    sonar::test::TempDir tmp("settings_autosave_fails");
+    Library library;
+    const std::string root = tmp.str();
+    sl_fs_desc fs{};
+    fs.user_root = root.c_str();
+    fs.io_threads = 1;
+    REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
+    const sl_setting volume = add_int("sonar.audio.volume", 100, 0, 100);
+
+    // No mount has the name, so every write fails, is logged, and is made again at the next change and at the stop.
+    REQUIRE_EQ(sl_settings_autosave("nowhere:settings.toml", 0), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(volume, 40), SL_OK);
+    CHECK_EQ(sl_settings_autosave_stop(), SL_ERROR_NOT_FOUND);
+    CHECK_EQ(sl_settings_autosave_stop(), SL_OK);
+
+    // And at a flush.
+    REQUIRE_EQ(sl_settings_autosave("nowhere:settings.toml", uint64_t{3600} * 1000000000u), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(volume, 50), SL_OK);
+    CHECK_EQ(sl_settings_autosave_flush(), SL_ERROR_NOT_FOUND);
+    CHECK_EQ(sl_settings_autosave_stop(), SL_ERROR_NOT_FOUND);
     sl_fs_shutdown();
 }
 

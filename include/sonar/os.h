@@ -583,8 +583,9 @@ typedef struct sl_os_reset_desc {
     status 0 once the reset is logged and before any handler runs: one a device script drives
     (sonar/dev/input_script.h), one a replay drives (sl_input_replay_is_active), and a headless one, its runtime on
     virtual time that no host clock paces (sl_runtime_desc.deterministic without paced). Launched again with the same
-    arguments, such a run would play the same input from its first tick and come to the same reset, without end. Game
-    thread. */
+    arguments, such a run would play the same input from its first tick and come to the same reset, without end.
+    Either way a setting changed and still settling under sl_settings_autosave is written first, and so is the log
+    file's every line. Game thread. */
 SL_API sl_result sl_os_reset(const sl_os_reset_desc* desc);
 
 /** Performs a reset. `state` is the serialized code and region for sl_os_reset_state_parse in the new process,

@@ -561,6 +561,38 @@ TEST_CASE("window: a script's close is a quit") {
     sl_shutdown();
 }
 
+TEST_CASE("window: a script's size resizes the bound window") {
+    start();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    sl_window_desc wd{};
+    wd.width = 320;
+    const sl_window window = sl_window_create(&wd);
+    REQUIRE(window.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    const char script[] = "0 0 add gamepad\n2 size 400 300\n3 size 360 270\n";
+    const sl_input_script_desc desc{script, sizeof script - 1, {}};
+    REQUIRE_EQ(sl_input_script_load(&desc, nullptr), SL_OK);
+    sl_runtime_desc rd{};
+    rd.deterministic = 1;
+    rd.tick_rate = {60000, 1001};
+    REQUIRE_EQ(sl_runtime_start(&rd), SL_OK);
+    // Each is made at its tick's boundary, and the first pump after it asks the platform, as a player's drag does:
+    // SDL's dummy driver takes it at once.
+    sl_tick_info tick{};
+    for (uint64_t index = 1; index <= 4; ++index) {
+        REQUIRE_EQ(sl_tick_wait(&tick), SL_OK);
+        REQUIRE_EQ(tick.index, index);
+        CHECK_EQ(sl_window_pump(), SL_OK);
+        sl_window_info info{};
+        REQUIRE_EQ(sl_window_get_info(window, &info), SL_OK);
+        CHECK_EQ(info.width, index < 2 ? 320u : index < 3 ? 400u : 360u);
+        CHECK_EQ(info.height, index < 2 ? 240u : index < 3 ? 300u : 270u);
+    }
+    CHECK_EQ(sl_window_quit_requested(), 0);
+    sl_runtime_stop();
+    sl_shutdown();
+}
+
 // Key presses waiting in SDL's queue, which a pump that drains empties.
 int queued_keys() { return SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP); }
 
@@ -4024,5 +4056,209 @@ TEST_CASE("window: a window's size") {
     info = window_info(small);
     CHECK_EQ(info.width, 200u);
     CHECK_EQ(info.height, 100u);
+    sl_shutdown();
+}
+
+// What remembered_place chose, and why, as one line to compare: x and y only where it places the corner.
+std::string place_text(const sonar::WindowPlace& p, const char* why) {
+    char text[160];
+    std::snprintf(text, sizeof text, "display %u, %u x %u, at %s%d, %d, maximized %d: %s", p.display, p.width, p.height,
+                  p.positioned ? "" : "(centered) ", p.positioned ? p.x : 0, p.positioned ? p.y : 0,
+                  p.maximized ? 1 : 0, why ? why : "as remembered or asked");
+    return text;
+}
+
+TEST_CASE("window: where a remembering window opens") {
+    using sonar::DisplayArea;
+    using sonar::RememberedPlace;
+    using sonar::WindowPlace;
+    const DisplayArea displays[] = {{1, "Primary", 0, 0, 1920, 1080}, {2, "Side", 1920, -100, 1280, 1024}};
+    const WindowPlace asked{1, 1280, 960, false, 0, 0, false};
+    const auto place = [&](int line, const RememberedPlace& saved, const char* reason, const WindowPlace& want,
+                           const WindowPlace& from = WindowPlace{1, 1280, 960, false, 0, 0, false},
+                           const DisplayArea* list = nullptr, uint32_t count = 0) {
+        const char* why = "unset";
+        const WindowPlace got = sonar::remembered_place(saved, list ? list : displays, list ? count : 2, from, &why);
+        const std::string got_text = place_text(got, why), want_text = place_text(want, reason);
+        (void)::sonar::test::check_eq(got_text.c_str(), want_text.c_str(), "remembered_place", "wanted", __FILE__,
+                                      line);
+    };
+    // Nothing remembered: as asked, a corner it asked for too.
+    place(__LINE__, RememberedPlace{}, nullptr, asked);
+    place(__LINE__, RememberedPlace{}, nullptr, WindowPlace{1, 1280, 960, true, 50, 60, false},
+          WindowPlace{1, 1280, 960, true, 50, 60, false});
+    // Whole on the side display: there, at its size and corner, maximized as it was left.
+    place(__LINE__, RememberedPlace{1000, 700, 2000, 100, true, true, "Side"}, nullptr,
+          WindowPlace{2, 1000, 700, true, 2000, 100, true});
+    // The corner is the display's whatever the name says, as with two displays of one model.
+    place(__LINE__, RememberedPlace{1000, 700, 2000, 100, true, false, "Primary"}, nullptr,
+          WindowPlace{2, 1000, 700, true, 2000, 100, false});
+    // Near the edges: moved as little as keeps the window whole on its display; partly off one, its middle on it,
+    // the same; across two, whole on the one its middle is on.
+    place(__LINE__, RememberedPlace{1000, 700, 2500, 500, true, false, "Side"}, nullptr,
+          WindowPlace{2, 1000, 700, true, 2200, 224, false});
+    place(__LINE__, RememberedPlace{1000, 700, -300, -50, true, false, "Primary"}, nullptr,
+          WindowPlace{1, 1000, 700, true, 0, 0, false});
+    place(__LINE__, RememberedPlace{1000, 700, 1500, 300, true, false, "Primary"}, nullptr,
+          WindowPlace{2, 1000, 700, true, 1920, 224, false});
+    // Off every display: centered on the remembered display, at its size; with that display gone, on the asked one.
+    place(__LINE__, RememberedPlace{1000, 700, 9000, 9000, true, false, "Side"}, "its place is off every display",
+          WindowPlace{2, 1000, 700, false, 0, 0, false});
+    place(__LINE__, RememberedPlace{1000, 700, -5000, 0, true, false, "Gone"}, "its place is off every display",
+          WindowPlace{1, 1000, 700, false, 0, 0, false});
+    // No place, as on Wayland: centered on the remembered display.
+    place(__LINE__, RememberedPlace{1000, 700, 0, 0, false, true, "Side"}, nullptr,
+          WindowPlace{2, 1000, 700, false, 0, 0, true});
+    // A display not connected: the asked one, at the remembered size, the asked corner kept.
+    place(__LINE__, RememberedPlace{1000, 700, 0, 0, false, false, "Gone"}, "its display is not connected",
+          WindowPlace{1, 1000, 700, true, 50, 60, false}, WindowPlace{1, 1280, 960, true, 50, 60, false});
+    // Another display than asked: centered there, the asked corner being the asked display's.
+    place(__LINE__, RememberedPlace{0, 0, 0, 0, false, false, "Side"}, nullptr,
+          WindowPlace{2, 1280, 960, false, 0, 0, false}, WindowPlace{1, 1280, 960, true, 50, 60, false});
+    // Bigger than its display: the asked size, at the remembered corner.
+    place(__LINE__, RememberedPlace{1600, 1200, 1920, 0, true, false, "Side"}, "its size is bigger than its display",
+          WindowPlace{2, 1280, 960, true, 1920, -36, false});
+    // And the asked size too: nine tenths of the display, its shape kept.
+    const DisplayArea small[] = {{3, "Small", 0, 0, 800, 600}};
+    place(__LINE__, RememberedPlace{1600, 1200, 0, 0, false, false, "Small"}, "its size is bigger than its display",
+          WindowPlace{3, 720, 540, false, 0, 0, false}, WindowPlace{3, 1280, 960, false, 0, 0, false}, small, 1);
+    // No displays known: the remembered size, on the asked display.
+    place(__LINE__, RememberedPlace{1000, 700, 0, 0, false, false, ""}, nullptr,
+          WindowPlace{1, 1000, 700, false, 0, 0, false}, asked, small, 0);
+}
+
+TEST_CASE("window: a remembering window opens where it was left") {
+    start();
+    sl_display display{};
+    REQUIRE(sl_display_list(&display, 1) >= 1);
+    sl_display_info d{};
+    REQUIRE_EQ(sl_display_get_info(display, &d), SL_OK);
+    REQUIRE(d.width >= 500);
+    REQUIRE(d.height >= 400);
+    const auto save = [] {
+        char text[2048];
+        size_t length = 0;
+        REQUIRE_EQ(sl_settings_save_text(text, sizeof text, &length), SL_OK);
+        return std::string(text, length);
+    };
+    sl_window_desc desc{};
+    desc.width = 320;
+    desc.flags = SL_WINDOW_REMEMBER;
+    sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    // Nothing remembered: as asked, and the settings hidden from the overlay. Its first frame records it.
+    CHECK_EQ(window_info(window).width, 320u);
+    sl_setting_info setting{};
+    REQUIRE_EQ(sl_settings_get_info(sl_settings_find("sonar.window.width"), &setting), SL_OK);
+    CHECK_EQ(setting.flags, SL_SETTING_HIDDEN);
+    present_frame(window);
+    CHECK_EQ(sl_settings_get_int(sl_settings_find("sonar.window.width")), int64_t{320});
+    CHECK_EQ(sl_settings_get_int(sl_settings_find("sonar.window.height")), int64_t{240});
+    CHECK_EQ(sl_settings_get_bool(sl_settings_find("sonar.window.placed")), 1);
+    char name[64] = {};
+    REQUIRE_EQ(sl_settings_get_string(sl_settings_find("sonar.window.display"), name, sizeof name, nullptr), SL_OK);
+    CHECK_EQ(std::string{name}, std::string{d.name});
+    // The player moves and resizes it; the next frame records that.
+    REQUIRE_EQ(sl_window_set_size(window, 400, 300), SL_OK);
+    REQUIRE_EQ(sl_window_set_position(window, d.x + 30, d.y + 20), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    present_frame(window);
+    const std::string saved = save();
+    CHECK(saved.find("[sonar.window]") != std::string::npos);
+    CHECK(saved.find("width = 400") != std::string::npos);
+    CHECK(saved.find("height = 300") != std::string::npos);
+    CHECK(saved.find("x = " + std::to_string(d.x + 30)) != std::string::npos);
+    CHECK(saved.find("y = " + std::to_string(d.y + 20)) != std::string::npos);
+    sl_shutdown();
+
+    // The next run, the file loaded before the create: there again, and its frames store nothing new but the
+    // display's name, which on SDL's dummy driver is its id, new at each start.
+    start();
+    REQUIRE_EQ(sl_display_list(&display, 1), 1u);
+    sl_display_info again{};
+    REQUIRE_EQ(sl_display_get_info(display, &again), SL_OK);
+    std::string kept = saved;
+    const std::string named = std::string{"display = \""} + d.name + "\"";
+    REQUIRE(kept.find(named) != std::string::npos);
+    kept.replace(kept.find(named), named.size(), std::string{"display = \""} + again.name + "\"");
+    REQUIRE_EQ(sl_settings_load_text(saved.data(), saved.size(), nullptr), SL_OK);
+    window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    sl_window_info info = window_info(window);
+    CHECK_EQ(info.width, 400u);
+    CHECK_EQ(info.height, 300u);
+    CHECK_EQ(info.x, d.x + 30);
+    CHECK_EQ(info.y, d.y + 20);
+    present_frame(window);
+    present_frame(window);
+    CHECK_EQ(save().c_str(), kept.c_str());
+    // A window without the flag neither opens there nor records; nor does a virtual window with it.
+    sl_window_desc plain{};
+    plain.width = 320;
+    const sl_window other = sl_window_create(&plain);
+    REQUIRE(other.id != 0);
+    CHECK_EQ(window_info(other).width, 320u);
+    REQUIRE_EQ(sl_window_set_size(other, 500, 400), SL_OK);
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    present_frame(other);
+    sl_window_desc virtual_desc{};
+    virtual_desc.width = 64;
+    virtual_desc.flags = SL_WINDOW_VIRTUAL | SL_WINDOW_REMEMBER;
+    const sl_window shown = sl_window_create(&virtual_desc);
+    REQUIRE(shown.id != 0);
+    CHECK_EQ(window_info(shown).width, 64u);
+    present_frame(shown);
+    CHECK_EQ(save().c_str(), kept.c_str());
+    sl_shutdown();
+
+    // A place off every display: centered on the display at the remembered size. A size bigger than the display:
+    // the asked size. A command-line override: taken for the run.
+    const std::string off = "[sonar.window]\nwidth = 400\nheight = 300\nx = 16000000\ny = -16000000\nplaced = true\n";
+    start();
+    REQUIRE_EQ(sl_settings_load_text(off.data(), off.size(), nullptr), SL_OK);
+    window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    info = window_info(window);
+    CHECK_EQ(info.width, 400u);
+    CHECK_EQ(info.height, 300u);
+    CHECK(info.x >= d.x);
+    CHECK(info.x + 400 <= d.x + static_cast<int32_t>(d.width));
+    CHECK(info.y >= d.y);
+    CHECK(info.y + 300 <= d.y + static_cast<int32_t>(d.height));
+    sl_shutdown();
+    const std::string big = "[sonar.window]\nwidth = " + std::to_string(d.width + 1) + "\nheight = 300\n";
+    start();
+    REQUIRE_EQ(sl_settings_load_text(big.data(), big.size(), nullptr), SL_OK);
+    window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    CHECK_EQ(window_info(window).width, 320u);
+    CHECK_EQ(window_info(window).height, 240u);
+    sl_shutdown();
+    start();
+    REQUIRE_EQ(sl_settings_load_text(saved.data(), saved.size(), nullptr), SL_OK);
+    REQUIRE_EQ(sl_settings_override("sonar.window.width=480"), SL_OK);
+    window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    CHECK_EQ(window_info(window).width, 480u);
+    CHECK_EQ(window_info(window).height, 300u);
+    sl_shutdown();
+}
+
+TEST_CASE("window: a remembering window opens in the chosen mode") {
+    // sonar.video.mode chooses it before the window shows, where a window without the flag opens as its descriptor
+    // asks until a bound window's frames apply the setting.
+    start();
+    const char text[] = "sonar.video.mode = \"borderless\"\n";
+    REQUIRE_EQ(sl_settings_load_text(text, sizeof text - 1, nullptr), SL_OK);
+    sl_window_desc desc{};
+    desc.width = 320;
+    sl_window window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_WINDOWED);
+    sl_window_destroy(window);
+    desc.flags = SL_WINDOW_REMEMBER;
+    window = sl_window_create(&desc);
+    REQUIRE(window.id != 0);
+    CHECK_EQ(window_info(window).mode, SL_WINDOW_BORDERLESS);
     sl_shutdown();
 }

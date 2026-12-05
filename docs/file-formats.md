@@ -309,8 +309,8 @@ refuses a script with the first line it cannot take and why.
 ## Device scripts
 
 A device script drives input at the level of host devices: gamepads and keyboards plugged in and worked through the
-port's bindings, settings changed and the window closed, each at a retrace of a deterministic run. The format is
-stable; `sl_input_script_load` in `sonar/dev/input_script.h`, which loads it, is outside the version promise
+port's bindings, settings changed and the window resized or closed, each at a retrace of a deterministic run. The
+format is stable; `sl_input_script_load` in `sonar/dev/input_script.h`, which loads it, is outside the version promise
 ([Device scripts](testing.md#device-scripts)).
 
 | Step | Meaning |
@@ -322,6 +322,7 @@ stable; `sl_input_script_load` in `sonar/dev/input_script.h`, which loads it, is
 | `RETRACE DEVICE release CONTROL` | releases it |
 | `RETRACE DEVICE axis AXIS VALUE` | moves an axis to a value |
 | `RETRACE set KEY=VALUE` | changes a setting, its value read as `sl_settings_set_text` reads text |
+| `RETRACE size WIDTH HEIGHT` | resizes the window bound to the video settings as a player's drag does, 1 to 16384 a side |
 | `RETRACE close` | closes the window as a player's close does |
 
 A device is 0 to 15, and must be added before its other steps. A control is a gamepad button's or key's name from

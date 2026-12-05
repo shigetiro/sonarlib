@@ -7,6 +7,7 @@
 //   <retrace> <device> press|release <control>
 //   <retrace> <device> axis <axis> <value>
 //   <retrace> set <key>=<value>
+//   <retrace> size <width> <height>
 //   <retrace> close
 //
 // A device is 0 to 15, the script's own number. A control is input.h's gamepad button or key name after its
@@ -16,7 +17,8 @@
 //
 // Parsing checks each line on its own and against the devices the lines before added: a press on a device not
 // added, or an add of one already there, is refused. A set step's key and value are checked by the caller, which
-// knows the settings registered. A close step closes the window as a player's close does (input.h).
+// knows the settings registered. A close step closes the window as a player's close does, and a size step, 1 to
+// 16384 on each side, resizes it as a player's drag does (sonar/dev/input_script.h).
 #pragma once
 
 #include <sonar/base/vector.hpp>
@@ -31,7 +33,7 @@ namespace sonar::input {
 inline constexpr uint32_t script_devices = 16;
 
 struct ScriptStep {
-    enum Kind : uint8_t { add, remove, event, set, close } kind = event;
+    enum Kind : uint8_t { add, remove, event, set, close, size } kind = event;
     uint64_t retrace = 0;
     uint32_t line = 0;
     uint32_t device = 0;
@@ -41,6 +43,7 @@ struct ScriptStep {
     int32_t value = 0;
     std::string_view key; // set: views of the script's text
     std::string_view text;
+    uint32_t width = 0, height = 0; // size
 };
 
 struct ScriptError {

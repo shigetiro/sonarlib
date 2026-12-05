@@ -4,6 +4,7 @@
 // in host byte order, since the same build reads it back.
 #include "os/cpu.hpp"
 #include "runtime/runtime.hpp"
+#include "runtime/settings.hpp"
 
 #include <sonar/alloc.h>
 #include <sonar/base/config.h>
@@ -196,6 +197,10 @@ sl_result sl_os_reset(const sl_os_reset_desc* desc) {
     if (desc->region_size)
         std::memcpy(state + header_size, desc->region, desc->region_size);
     SL_INFO("os", "reset with code %u and %zu bytes kept", desc->code, desc->region_size);
+    // The program ends or is launched again without sl_shutdown: a setting the player changed and that still settles
+    // is written first, and the log file gets every line so far, this one among them.
+    (void)settings_autosave_flush();
+    sl_log_flush();
     if (const char* reason = reset_end_reason()) {
         SL_INFO("os", "the reset ends the program: %s", reason);
         sl_mem_free(state, size, 16);

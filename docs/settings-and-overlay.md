@@ -87,7 +87,8 @@ boundary after the replay ends ([Recording and replay](windows-and-input.md#reco
 ## The settings file
 
 The settings file is TOML. The library never reads or writes it on its own, and the overlay does not save it: the port
-loads it at startup and saves it when it chooses, such as when the overlay closes or the program ends.
+loads it at startup and saves it when it chooses, such as when the program ends, or asks the library to save it as the
+values change (below).
 
 ```c
 sl_settings_error error;
@@ -105,6 +106,16 @@ sl_settings_save_file(NULL);
 replaces every stored value with the file's, and they take effect at once whatever their apply modes, since loading is
 for startup. A file that is not valid TOML changes nothing, and `sl_settings_error` gives the line and the reason.
 Saving replaces the file atomically.
+
+A port that saves only at its end loses the player's changes to a crash or a kill. `sl_settings_autosave` saves them
+as they are made instead, on a thread of the library's own, so no frame waits for the disk: once a change has held the
+settle time the port gives with no other, the document is built as `sl_settings_save_file` builds it and
+written as it writes it, atomically, and only when it differs from the file's. A slider's drag or a window's resize is
+one write when it stops, a change undone before it settles is none, and a run that changes nothing leaves the player's
+file as it is. `sl_settings_autosave_stop` writes what is still settling and ends the thread; `sl_shutdown` does the
+same before the file system stops. A program that ends without `sl_shutdown` calls `sl_settings_autosave_flush` first,
+from any thread, which writes what is still settling and waits for it; a reset (`sl_os_reset`) does so itself before it
+launches the program again or ends it.
 
 Only values the player set are written, each table once with its keys in order, so a new default in a later release
 reaches every player who never changed that setting:

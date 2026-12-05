@@ -150,6 +150,22 @@ constexpr const char* draw_distance = "sonar.video.draw_distance";
 constexpr const char* preset = "sonar.video.preset";
 } // namespace video_key
 
+// Where a remembering window was left (SL_WINDOW_REMEMBER): hidden settings, saved with the rest, which create
+// registers and each of its frame_begins records.
+namespace window_key {
+constexpr const char* width = "sonar.window.width";
+constexpr const char* height = "sonar.window.height";
+constexpr const char* x = "sonar.window.x";
+constexpr const char* y = "sonar.window.y";
+constexpr const char* placed = "sonar.window.placed";
+constexpr const char* maximized = "sonar.window.maximized";
+constexpr const char* display = "sonar.window.display";
+} // namespace window_key
+// The largest remembered side, in screen coordinates: past any display's.
+constexpr int64_t max_remembered_side = 65536;
+// The most displays a remembering window looks among.
+constexpr uint32_t max_remembered_displays = 16;
+
 // Choices are the enums' values in order.
 constexpr const char* mode_names[] = {"windowed", "borderless", "exclusive"};
 constexpr const char* pacing_names[] = {"vsync", "mailbox", "immediate", "limiter"};
@@ -896,7 +912,94 @@ void clear_display() {
     set_draw_distance(1.0f);
 }
 
+// Registers a sonar.window setting unless it is registered: hidden, and applied at once, as the window records it.
+sl_result register_remembered(const char* key, sl_setting_type type, int64_t default_int = 0, int64_t min_int = 0,
+                              int64_t max_int = 0) {
+    if (sl_settings_find(key).id)
+        return SL_OK;
+    sl_setting_desc desc{};
+    desc.key = key;
+    desc.type = type;
+    desc.flags = SL_SETTING_HIDDEN;
+    desc.default_int = default_int;
+    desc.min_int = min_int;
+    desc.max_int = max_int;
+    sl_setting setting;
+    return sl_settings_register(&desc, &setting);
+}
+
+bool contains(const DisplayArea& d, int64_t x, int64_t y) {
+    return x >= d.x && x < int64_t{d.x} + d.width && y >= d.y && y < int64_t{d.y} + d.height;
+}
+
+// The edge at `edge`, moved as little as keeps a side of `side` whole on a display's side from `start` of `length`.
+int32_t keep_on(int32_t edge, int32_t start, uint32_t length, uint32_t side) {
+    const int64_t last = int64_t{start} + length - std::min(side, length);
+    return static_cast<int32_t>(std::clamp<int64_t>(edge, start, last));
+}
+
 } // namespace
+
+WindowPlace remembered_place(const RememberedPlace& saved, const DisplayArea* displays, uint32_t display_count,
+                             const WindowPlace& asked, const char** why) {
+    const char* reason = nullptr;
+    WindowPlace place = asked;
+    place.maximized = saved.maximized;
+    const auto find = [&](auto&& match) -> const DisplayArea* {
+        for (uint32_t i = 0; i < display_count; ++i)
+            if (match(displays[i]))
+                return &displays[i];
+        return nullptr;
+    };
+    // The display: the one the middle of the remembered place is on, so a window dragged partly off its display's
+    // edge still counts, else the remembered name's, else the asked one.
+    const DisplayArea* at = nullptr;
+    if (saved.placed) {
+        const int64_t middle_x = int64_t{saved.x} + saved.width / 2, middle_y = int64_t{saved.y} + saved.height / 2;
+        at = find([&](const DisplayArea& d) { return contains(d, middle_x, middle_y); });
+        if (!at)
+            reason = "its place is off every display";
+    }
+    const DisplayArea* target = at;
+    if (!target && saved.display && saved.display[0]) {
+        target = find([&](const DisplayArea& d) { return d.name && std::strcmp(d.name, saved.display) == 0; });
+        if (!target && !reason)
+            reason = "its display is not connected";
+    }
+    if (target && target->id != asked.display) {
+        place.display = target->id;
+        place.positioned = false; // the asked corner is the asked display's
+    }
+    if (!target)
+        target = find([&](const DisplayArea& d) { return d.id == asked.display; });
+    // The size: the remembered one when it fits; else the asked one, made smaller, keeping its shape, when it does
+    // not fit either.
+    const auto fits = [&](uint32_t width, uint32_t height) {
+        return !target || (width <= target->width && height <= target->height);
+    };
+    if (saved.width && saved.height && fits(saved.width, saved.height)) {
+        place.width = saved.width;
+        place.height = saved.height;
+    } else if (saved.width && saved.height) {
+        if (!reason)
+            reason = "its size is bigger than its display";
+        if (!fits(place.width, place.height) && place.width && place.height) {
+            const double scale = 0.9 * std::min(static_cast<double>(target->width) / place.width,
+                                                static_cast<double>(target->height) / place.height);
+            place.width = std::max<uint32_t>(static_cast<uint32_t>(place.width * scale), 1);
+            place.height = std::max<uint32_t>(static_cast<uint32_t>(place.height * scale), 1);
+        }
+    }
+    // The corner: the remembered one, kept whole on its display.
+    if (at) {
+        place.positioned = true;
+        place.x = keep_on(saved.x, at->x, at->width, place.width);
+        place.y = keep_on(saved.y, at->y, at->height, place.height);
+    }
+    if (why)
+        *why = reason;
+    return place;
+}
 
 float window_draw_distance() { return g_draw_distance.load(std::memory_order_acquire); }
 
@@ -1029,6 +1132,8 @@ void WindowSystem::shutdown() {
         platform::show_pointer(true);
     pointer_hidden_ = false;
     bound_ = sl_window{0};
+    remember_ = sl_window{0};
+    remembered_ = Remembered{};
     following_ = false;
     clear_display();
     preset_overrode_ = 0;
@@ -1085,7 +1190,7 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
     if (!valid_mode(desc.mode) || !valid_pacing(desc.pacing) || !valid_limit(desc.frame_limit) ||
         !valid_limit(desc.refresh_rate) ||
         (desc.flags & ~(SL_WINDOW_NO_HIGH_DPI | SL_WINDOW_FIXED_SIZE | SL_WINDOW_VIRTUAL | SL_WINDOW_AT_POSITION |
-                        SL_WINDOW_MAXIMIZED)) != 0 ||
+                        SL_WINDOW_MAXIMIZED | SL_WINDOW_REMEMBER)) != 0 ||
         ((desc.flags & SL_WINDOW_AT_POSITION) && (!valid_coordinate(desc.x) || !valid_coordinate(desc.y)))) {
         SL_ERROR(log_module, "invalid window descriptor");
         return {0};
@@ -1107,21 +1212,32 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
         return {0};
     }
     uint32_t platform_id = 0;
+    bool remembers = false;
     if (!is_virtual) {
+        WindowPlace place{display_id,
+                          width,
+                          height,
+                          (desc.flags & SL_WINDOW_AT_POSITION) != 0,
+                          desc.x,
+                          desc.y,
+                          (desc.flags & SL_WINDOW_MAXIMIZED) != 0};
+        sl_window_mode mode = desc.mode;
+        if (desc.flags & SL_WINDOW_REMEMBER)
+            remembers = remembered(place, mode);
         platform::WindowDesc pd{};
         pd.title = desc.title ? desc.title : "sonarlib";
-        pd.width = width;
-        pd.height = height;
-        pd.min_width = std::min(width, min_width);
-        pd.min_height = std::min(height, min_height);
-        pd.mode = to_platform(desc.mode);
-        pd.display = display_id;
+        pd.width = place.width;
+        pd.height = place.height;
+        pd.min_width = std::min({width, place.width, min_width});
+        pd.min_height = std::min({height, place.height, min_height});
+        pd.mode = to_platform(mode);
+        pd.display = place.display;
         pd.high_dpi = (desc.flags & SL_WINDOW_NO_HIGH_DPI) == 0;
         pd.resizable = (desc.flags & SL_WINDOW_FIXED_SIZE) == 0;
-        pd.positioned = (desc.flags & SL_WINDOW_AT_POSITION) != 0;
-        pd.maximized = (desc.flags & SL_WINDOW_MAXIMIZED) != 0;
-        pd.x = desc.x;
-        pd.y = desc.y;
+        pd.positioned = place.positioned;
+        pd.maximized = place.maximized;
+        pd.x = place.x;
+        pd.y = place.y;
         platform_id = platform::create_window(pd);
         if (!platform_id)
             return {0};
@@ -1152,6 +1268,8 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
         w->swapchain.set_image(image_, overlay_);
     w->pacing = desc.pacing;
     w->frame_limit = desc.frame_limit;
+    if (remembers)
+        remember_ = sl_window{id};
     refresh_display(*w, true);
     // A window opened while the route wants the keyboard takes text from the start.
     if (!is_virtual && (wants_ & SL_UI_WANTS_KEYBOARD))
@@ -1165,6 +1283,8 @@ void WindowSystem::destroy(sl_window window) {
         if (!w->is_virtual)
             platform::destroy_window(w->id);
         windows_.destroy(window);
+        if (remember_.id == window.id)
+            remember_ = sl_window{0};
         if (bound_.id == window.id) {
             bound_ = sl_window{0};
             following_ = false;
@@ -1229,12 +1349,108 @@ sl_result WindowSystem::set_icon(sl_window window, uint32_t width, uint32_t heig
     return platform::set_window_icon(w->id, width, height, pixels, stride);
 }
 
+bool WindowSystem::remembered(WindowPlace& place, sl_window_mode& mode) {
+    if (register_remembered(window_key::width, SL_SETTING_INT, 0, 0, max_remembered_side) != SL_OK ||
+        register_remembered(window_key::height, SL_SETTING_INT, 0, 0, max_remembered_side) != SL_OK ||
+        register_remembered(window_key::x, SL_SETTING_INT, 0, -max_coordinate, max_coordinate) != SL_OK ||
+        register_remembered(window_key::y, SL_SETTING_INT, 0, -max_coordinate, max_coordinate) != SL_OK ||
+        register_remembered(window_key::placed, SL_SETTING_BOOL) != SL_OK ||
+        register_remembered(window_key::maximized, SL_SETTING_BOOL, place.maximized ? 1 : 0) != SL_OK ||
+        register_remembered(window_key::display, SL_SETTING_STRING) != SL_OK) {
+        SL_WARN(log_module, "the sonar.window settings cannot be registered: the window opens as asked, and is not "
+                            "remembered");
+        return false;
+    }
+    Remembered r{};
+    r.width = static_cast<uint32_t>(sl_settings_get_int(sl_settings_find(window_key::width)));
+    r.height = static_cast<uint32_t>(sl_settings_get_int(sl_settings_find(window_key::height)));
+    r.x = static_cast<int32_t>(sl_settings_get_int(sl_settings_find(window_key::x)));
+    r.y = static_cast<int32_t>(sl_settings_get_int(sl_settings_find(window_key::y)));
+    r.placed = sl_settings_get_bool(sl_settings_find(window_key::placed)) != 0;
+    r.maximized = sl_settings_get_bool(sl_settings_find(window_key::maximized)) != 0;
+    if (sl_settings_get_string(sl_settings_find(window_key::display), r.name, sizeof r.name, nullptr) != SL_OK)
+        r.name[0] = '\0'; // no display's name is that long: none connected has it
+    remembered_ = r;
+    // The displays now connected, the primary first.
+    uint32_t ids[max_remembered_displays];
+    platform::DisplayInfo infos[max_remembered_displays];
+    DisplayArea areas[max_remembered_displays];
+    uint32_t count = 0;
+    const uint32_t connected = std::min(platform::displays(ids, max_remembered_displays), max_remembered_displays);
+    for (uint32_t i = 0; i < connected; ++i)
+        if (platform::display_info(ids[i], &infos[i]))
+            areas[count++] =
+                DisplayArea{ids[i], infos[i].name, infos[i].x, infos[i].y, infos[i].width, infos[i].height};
+    const RememberedPlace saved{r.width, r.height, r.x, r.y, r.placed, r.maximized, r.name};
+    const char* why = nullptr;
+    place = remembered_place(saved, areas, count, place, &why);
+    // The mode the player chose, so the window opens in it rather than switching after it opened.
+    for (uint32_t m = 0; m < mode_count; ++m)
+        if (settings_chosen(video_key::mode, mode_names[m])) {
+            mode = static_cast<sl_window_mode>(m);
+            break;
+        }
+    const char* on = "";
+    for (uint32_t i = 0; i < count; ++i)
+        if (areas[i].id == place.display)
+            on = areas[i].name;
+    if (!r.width && !r.placed && !r.name[0])
+        SL_INFO(log_module, "a remembering window opens as asked, %u x %u on %s: nothing is remembered yet",
+                place.width, place.height, on);
+    else if (why)
+        SL_INFO(log_module, "a remembering window opens at %u x %u on %s, not as remembered: %s", place.width,
+                place.height, on, why);
+    else
+        SL_INFO(log_module, "a remembering window opens as remembered, %u x %u%s on %s", place.width, place.height,
+                place.maximized ? " maximized" : "", on);
+    return true;
+}
+
+void WindowSystem::remember_place(const sl_window_info& now, bool placed) {
+    // Its windowed size and place, and whether maximized; neither while fullscreen or minimized, nor its size and
+    // place while maximized: unmaximized, it goes back to them.
+    if (now.minimized)
+        return;
+    Remembered& r = remembered_;
+    if (now.mode == SL_WINDOW_WINDOWED) {
+        if (!now.maximized && now.width && now.height && (now.width != r.width || now.height != r.height)) {
+            r.width = now.width;
+            r.height = now.height;
+            (void)sl_settings_set_int(sl_settings_find(window_key::width), r.width);
+            (void)sl_settings_set_int(sl_settings_find(window_key::height), r.height);
+        }
+        if (!now.maximized && placed && (!r.placed || now.x != r.x || now.y != r.y) && valid_coordinate(now.x) &&
+            valid_coordinate(now.y)) {
+            r.x = now.x;
+            r.y = now.y;
+            r.placed = true;
+            (void)sl_settings_set_int(sl_settings_find(window_key::x), r.x);
+            (void)sl_settings_set_int(sl_settings_find(window_key::y), r.y);
+            (void)sl_settings_set_bool(sl_settings_find(window_key::placed), 1);
+        }
+        if ((now.maximized != 0) != r.maximized) {
+            r.maximized = now.maximized != 0;
+            (void)sl_settings_set_bool(sl_settings_find(window_key::maximized), r.maximized ? 1 : 0);
+        }
+    }
+    // Its display, in any mode, by name: ids last only while the platform runs. Looked up when it changes.
+    if (now.display.id && now.display.id != r.display) {
+        r.display = now.display.id;
+        platform::DisplayInfo d;
+        if (platform::display_info(now.display.id, &d) && std::strcmp(d.name, r.name) != 0) {
+            std::memcpy(r.name, d.name, sizeof r.name);
+            r.name[sizeof r.name - 1] = '\0';
+            (void)sl_settings_set_string(sl_settings_find(window_key::display), r.name);
+        }
+    }
+}
+
 void WindowSystem::fullscreen_taken(sl_window_mode mode) {
     if (mode == SL_WINDOW_BORDERLESS || mode == SL_WINDOW_EXCLUSIVE)
         last_fullscreen_ = mode;
 }
 
-sl_result WindowSystem::info(sl_window window, sl_window_info* out) {
+sl_result WindowSystem::info(sl_window window, sl_window_info* out, bool* placed) {
     const Window* w = windows_.get(window);
     if (!w || !out || !SL_SIZED_CHECK(sl_window_info, out))
         return SL_ERROR_INVALID_ARGUMENT;
@@ -1268,6 +1484,8 @@ sl_result WindowSystem::info(sl_window window, sl_window_info* out) {
     value.y = state.y;
     value.maximized = state.maximized ? 1 : 0;
     SL_SIZED_WRITE(sl_window_info, out, value);
+    if (placed)
+        *placed = state.placed;
     return SL_OK;
 }
 
@@ -1483,8 +1701,7 @@ sl_result WindowSystem::pump() {
     const uint64_t generation = input_generation();
     if (!pump_rule_.drains(runtime_frame_time(sl_time_now_ns()), runtime_next_partition_deadline(),
                            generation != input_generation_ || overlay_visible())) {
-        if (input_take_script_close())
-            quit_ = true;
+        take_script_requests();
         sl_input_update();
         return SL_OK;
     }
@@ -1584,12 +1801,19 @@ sl_result WindowSystem::pump() {
         if (count < poll_batch)
             break;
     }
-    // A device script's close step, made at its tick boundary, is the platform's quit (input.h).
-    if (input_take_script_close())
-        quit_ = true;
+    take_script_requests();
     update_pointer();
     sl_input_update();
     return SL_OK;
+}
+
+void WindowSystem::take_script_requests() {
+    // A close step is the platform's quit (input.h); a size step a player's drag of the bound window's edge.
+    if (input_take_script_close())
+        quit_ = true;
+    uint32_t width = 0, height = 0;
+    if (input_take_script_size(width, height) && windows_.get(bound_))
+        (void)set_size(bound_, width, height);
 }
 
 void WindowSystem::rumble(sl_input_device device, uint64_t backend_id, float intensity) {
@@ -1920,13 +2144,18 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         return 0;
     // Settings that rebuild what frames use change between frames, all together.
     settings_apply(SL_SETTING_APPLY_FRAME);
+    // The bound window's state and the remembering window's, read once.
+    sl_window_info now{};
+    bool placed = false;
+    const bool read = (window.id == bound_.id || window.id == remember_.id) && info(window, &now, &placed) == SL_OK;
+    if (read && window.id == remember_.id)
+        remember_place(now, placed);
     if (window.id == bound_.id) {
         // What the GPU sink's main target follows from its next present. A window with no size, as when minimized,
         // keeps the last it had.
-        sl_window_info now{};
         if (!following_)
             followed_ = Followed{};
-        if (info(window, &now) == SL_OK && now.pixel_width && now.pixel_height) {
+        if (read && now.pixel_width && now.pixel_height) {
             followed_.width = now.pixel_width;
             followed_.height = now.pixel_height;
         }

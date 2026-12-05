@@ -517,6 +517,13 @@ blob a game lays under a monster: a dark effect on the ground (blended, flat and
 an owner (`sl_owner_begin_keyed`) that also draws a character. A dark mark on the ground under an owner of its own, with
 no character, is kept.
 
+A shadow map is drawn in cascades, each a box in the light's space around a stretch of the view. A caster, or a
+blocker of the sky's map, is drawn into a cascade only where it can throw a shadow into that cascade's box: the box
+its draw's vertices keep to while it moves between ticks, swept toward the light, must overlap the cascade's, by a
+texel's margin and the GPU's rounding. A draw kept out would write no texel there, so the maps, and what is shown, are
+as they would be without the cull, seen draws and unseen alike. A draw whose box the library cannot know, such as a
+line, a point, a particle, a morph or a draw with a depth offset, goes into every cascade.
+
 At `rays` each pixel traces toward the key light and toward each added light that reaches it, so a lamp's light stays
 on its side of a wall. Ray queries are sonarlib's own patch on SDL_GPU, built with `SONAR_SDL3_RAYS`. Without
 `SL_RENDER_FEATURE_RAYS`, `medium` shadow maps are drawn instead.

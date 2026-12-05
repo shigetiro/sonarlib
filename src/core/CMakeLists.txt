@@ -56,6 +56,7 @@ add_library(sonar_core STATIC
     os/time.cpp
     render/buffer_ranges.cpp
     render/capture.cpp
+    render/caster_cull.cpp
     render/classes.cpp
     render/dds.cpp
     render/hit_records.cpp

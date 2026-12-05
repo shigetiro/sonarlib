@@ -4,6 +4,7 @@
 #include "fs/path.hpp"
 #include "gpu/device.hpp"
 #include "render/buffer_ranges.hpp"
+#include "render/caster_cull.hpp"
 #include "render/classes.hpp"
 #include "render/dynamic_resolution.hpp"
 #include "render/gpu_clock.hpp"
@@ -3037,6 +3038,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // jobs that write what the alpha changes. False when out of memory.
     bool write_view(Records& r, const sl_resolved_frame& frame, const Frame& current, uint32_t v, const Mapping& map,
                     uint8_t target, const PreparedDraws& prepared, uint32_t first, ViewRecords& out);
+    // A record's box in the world for the shadow pass's cull: where its vertices stay at any alpha the records show,
+    // by the frame's transforms on the CPU's path (gpu false), or on the GPU's by the pair's motion (sweeper_), placed
+    // by its first transform, or by its joints' with joints or terms; not bounded where that is not known.
+    CullBox record_box(const MeshBounds& bounds, const sl_resolved_frame& frame, const sl_draw_desc& draw, bool skinned,
+                       bool gpu);
     // Adds the table after the rows written, growing the buffers when it does not fit, unmaps the transfer buffer
     // and copies both to the records buffer in a copy pass of cmd. False, logged once, when it cannot: the views are
     // not drawn.
@@ -3542,7 +3548,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool depth_copy_logged_ = false;     // main thread
     bool rescale_failed_logged_ = false; // main thread
     Vector<MeshMirror> meshes_;          // by handle index
-    Vector<SharedPool> pools_;           // game thread: the retained meshes' shared buffers
+    // Each retained mesh's bounds, by handle index, which the shadow pass's cull reads (caster_cull.hpp): set with its
+    // mirror at mesh_created, and read as the mirror is.
+    Vector<MeshBounds> mesh_bounds_;
+    Vector<SharedPool> pools_; // game thread: the retained meshes' shared buffers
     // The sink's presents submitted, and the number of the last the GPU finished, which frees the ranges of meshes
     // destroyed before it. Written on the main thread, read on the game thread.
     std::atomic<uint64_t> presents_{0};
@@ -3691,6 +3700,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         bool keyed = false; // data holds the template of key, and image its operations
         Mapping map;        // the views' mapping, which the jobs' fog ranges take
         bool logged = false;
+        // With bounded, each entry's box in the world for the shadow pass's cull (caster_cull.hpp), by entry: where
+        // the draw's vertices stay at any alpha of the pair, or not bounded. Not bounded: no boxes, nothing culled.
+        Vector<CullBox> bounds;
+        bool bounded = false;
     };
     Records records_;
     Records layer_records_; // the 2D layer's, in each window: main thread
@@ -3728,6 +3741,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         bool logged = false;
     };
     Blending blending_;
+    // The pair's transforms' motion between its ticks, for the records' boxes (caster_cull.hpp): taken as the pair's
+    // inputs are packed. Main thread.
+    Sweeper sweeper_;
+    // The present's casters' cascades, a bit a cascade, by record entry (draw_shadows). Main thread.
+    Vector<uint8_t> shadow_reach_;
     // Bumped when what a template holds changes under the same frames: the pipelines remade, or the shaders switched.
     uint64_t pair_generation_ = 0;
     // A window drew the 2D layer since the last present: BlendHook::presented reads its records then.
@@ -4141,8 +4159,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         std::bit_ceil(desc.max_specializations ? desc.max_specializations : gpu_default_specializations);
     if (!pipelines_.allocate(pipeline_slots_) || !samplers_.allocate(sampler_slots_))
         return SL_ERROR_OUT_OF_MEMORY;
-    if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials) || !textures_.resize(max_textures) ||
-        !scaled_copies_.resize(max_textures) || !stand_ins_.resize(max_textures) ||
+    if (!meshes_.resize(max_meshes) || !mesh_bounds_.resize(max_meshes) || !materials_.resize(max_materials) ||
+        !textures_.resize(max_textures) || !scaled_copies_.resize(max_textures) || !stand_ins_.resize(max_textures) ||
         !retired_.reserve(2 * size_t{max_textures}) || !levels_queue_.reserve(max_textures) ||
         !destroyed_copies_.reserve(max_textures) || !claimed_.reserve(pipeline_slots_) ||
         !remade_.reserve(pipeline_slots_) || !special_claimed_.reserve(pipeline_slots_) ||
@@ -4384,6 +4402,7 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
     MeshMirror& m = meshes_[handle_index(id)];
     m = {};
     m.id = id;
+    mesh_bounds_[handle_index(id)] = {};
     MeshMirror made = m;
     if (const char* problem = mirror_layout(mesh, made)) {
         SL_WARN("render", "mesh \"%s\" %s: it is not drawn", mesh.name, problem);
@@ -4490,6 +4509,10 @@ void GpuSink::mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, 
             made.morph_targets = 0;
         }
     }
+    // Its bounds for the shadow pass's cull, which may be none.
+    MeshBounds bounds;
+    (void)mesh_bounds(mesh, vertices, term_starts, terms, bounds);
+    mesh_bounds_[handle_index(id)] = std::move(bounds);
     m = made;
 }
 
@@ -4497,6 +4520,7 @@ void GpuSink::mesh_destroyed(uint32_t id) {
     MeshMirror& m = meshes_[handle_index(id)];
     const MeshMirror gone = m;
     m = {};
+    mesh_bounds_[handle_index(id)] = {};
     drop_staged(id, false);
     if (rays_fed_)
         rays_fed_->mesh_destroyed(id);
@@ -6734,6 +6758,105 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
     const float side = static_cast<float>(shadow_.size);
     uint64_t casters = 0, unmade = 0, draw_calls = 0, pipeline_binds = 0, buffer_binds = 0, texture_binds = 0,
              storage_binds = 0, uniform_pushes = 0;
+    // The cull (caster_cull.hpp): the cascades each entry's box can draw into, a bit a cascade, by its view's
+    // matrices, for the casters and the blockers. A cascade's pass draws only the entries that can reach its map, so
+    // what it leaves out would have left every texel as it was. Without the boxes, every entry in every cascade.
+    const uint32_t cull_side = shadow_.blocker ? std::max(shadow_.size / blocker_scale, 1u) : shadow_.size;
+    const bool culled = r.bounded && r.bounds.size() == r.entries.size() && shadow_reach_.resize(r.entries.size());
+    for (uint32_t w = 0; culled && w < views; ++w) {
+        const sl_view_desc& view = frame.views[w];
+        const ViewRecords& records = r.views[w];
+        if (view.target != SL_TARGET_MAIN || !drawable(view) || !lights_view(view) || !records.written ||
+            records.first == records.end)
+            continue;
+        const Mat44 clip = world_clip(view, map);
+        CascadeCull cull[max_cascades];
+        uint32_t whole = 0; // the cascades with no cull, which every entry reaches
+        for (uint32_t c = 0; c < shadow_.fit.count; ++c) {
+            float matrix[4][4];
+            if (!caster_matrix(shadow_.fit.cascades[c], clip, matrix) ||
+                !cascade_cull(clip, matrix, device_->caps().depth_clamp, cull_side, cull[c]))
+                whole |= 1u << c;
+        }
+        for (uint32_t k = records.first; k < records.end; ++k) {
+            const RecordCall& head = r.calls[k];
+            const PreparedBatch& entry = prepared.batches[head.batch];
+            const uint32_t run = std::max(head.run, 1u);
+            const bool casting = entry.casts && (!sky || entry.sky_casts);
+            if (head.pass == 0 && entry.mesh->layout.primitive != SL_PRIMITIVE_PARTICLES &&
+                ((casting && entry.caster) || (entry.blocks && entry.blocker)))
+                for (uint32_t m = k; m < k + run; ++m)
+                    for (uint32_t e = r.calls[m].first, end = e + r.calls[m].instances; e < end; ++e) {
+                        uint32_t bits = whole;
+                        for (uint32_t c = 0; c < shadow_.fit.count; ++c)
+                            if (!(bits >> c & 1u) && cascade_reaches(cull[c], r.bounds[e]))
+                                bits |= 1u << c;
+                        shadow_reach_[e] = static_cast<uint8_t>(bits);
+                    }
+            k += run - 1;
+        }
+    }
+    // The instances [lo, hi) of a call that reach cascade c: its first and last that do, and all between them. False
+    // when none does.
+    const auto kept = [&](const RecordCall& call, uint32_t c, bool boxed, uint32_t& lo, uint32_t& hi) {
+        lo = 0;
+        hi = call.instances;
+        if (boxed) {
+            while (lo < hi && !(shadow_reach_[call.first + lo] >> c & 1u))
+                ++lo;
+            while (hi > lo && !(shadow_reach_[call.first + hi - 1] >> c & 1u))
+                --hi;
+        }
+        return lo < hi;
+    };
+    // Whether a run of calls from k draws into cascade c.
+    const auto reaches = [&](uint32_t k, uint32_t run, uint32_t c, const MeshMirror& mesh) {
+        if (!culled || mesh.layout.primitive == SL_PRIMITIVE_PARTICLES)
+            return true;
+        uint32_t lo, hi;
+        for (uint32_t m = k; m < k + run; ++m)
+            if (kept(r.calls[m], c, true, lo, hi))
+                return true;
+        return false;
+    };
+    // Draws a run of calls from k into cascade c by write_view()'s records: the whole run by its commands, or with
+    // the cull its calls that reach c, a stretch of them by their commands and one alone by its instances that do.
+    // Returns the calls drawn, and counts the draw calls.
+    const auto draw_run = [&](gpu::RenderPass* pass, uint32_t k, uint32_t run, uint32_t c, const MeshMirror& mesh) {
+        const bool boxed = culled && mesh.layout.primitive != SL_PRIMITIVE_PARTICLES;
+        const uint32_t stride = mesh.indices ? sizeof(gpu::IndexedIndirectDraw) : sizeof(gpu::IndirectDraw);
+        uint32_t drawn = 0;
+        for (uint32_t m = 0; m < run;) {
+            uint32_t lo, hi;
+            if (!kept(r.calls[k + m], c, boxed, lo, hi)) {
+                ++m;
+                continue;
+            }
+            uint32_t e = m + 1, elo, ehi;
+            while (e < run && kept(r.calls[k + e], c, boxed, elo, ehi))
+                ++e;
+            const uint32_t offset = r.command_offset + r.calls[k].command + m * stride;
+            if (e - m > 1) {
+                if (mesh.indices)
+                    device_->draw_indexed_indirect(pass, r.data, offset, e - m);
+                else
+                    device_->draw_indirect(pass, r.data, offset, e - m);
+            } else {
+                const RecordCall& call = r.calls[k + m];
+                const PreparedBatch& b = prepared.batches[call.batch];
+                const MeshMirror& mm = *b.mesh;
+                if (mm.indices)
+                    device_->draw_indexed(pass, b.elements, hi - lo, b.first + mm.first_index,
+                                          static_cast<int32_t>(mm.base_vertex), call.first + lo);
+                else
+                    device_->draw(pass, b.elements, hi - lo, b.first + mm.base_vertex, call.first + lo);
+            }
+            ++draw_calls;
+            drawn += e - m;
+            m = e;
+        }
+        return drawn;
+    };
     for (uint32_t c = 0; c < shadow_.fit.count; ++c) {
         gpu::RenderPassDesc desc{};
         desc.depth = {shadow_.maps,
@@ -6784,6 +6907,10 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                     continue;
                 }
                 const MeshMirror& mesh = *entry.mesh;
+                if (!reaches(k, run, c, mesh)) {
+                    k += run - 1;
+                    continue;
+                }
                 if (entry.caster != bound) {
                     device_->bind_pipeline(pass, entry.caster);
                     bound = entry.caster;
@@ -6837,20 +6964,8 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                     ++texture_binds;
                     bound_set = entry.samplers;
                 }
-                if (run > 1) {
-                    if (mesh.indices)
-                        device_->draw_indexed_indirect(pass, r.data, r.command_offset + call.command, run);
-                    else
-                        device_->draw_indirect(pass, r.data, r.command_offset + call.command, run);
-                    k += run - 1;
-                } else if (mesh.indices) {
-                    device_->draw_indexed(pass, entry.elements, call.instances, entry.first + mesh.first_index,
-                                          static_cast<int32_t>(mesh.base_vertex), call.first);
-                } else {
-                    device_->draw(pass, entry.elements, call.instances, entry.first + mesh.base_vertex, call.first);
-                }
-                casters += run;
-                ++draw_calls;
+                casters += draw_run(pass, k, run, c, mesh);
+                k += run - 1;
             }
         }
         device_->end_render_pass(pass);
@@ -6906,7 +7021,13 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                         k += run - 1;
                         continue;
                     }
+                    // Counted as wanted, drawn or culled: receivers read the layers as before (info[3]).
+                    blockers += run;
                     const MeshMirror& mesh = *entry.mesh;
+                    if (!reaches(k, run, c, mesh)) {
+                        k += run - 1;
+                        continue;
+                    }
                     if (entry.blocker != bound) {
                         device_->bind_pipeline(pass, entry.blocker);
                         bound = entry.blocker;
@@ -6967,20 +7088,8 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                         ++texture_binds;
                         bound_set = set_index;
                     }
-                    if (run > 1) {
-                        if (mesh.indices)
-                            device_->draw_indexed_indirect(pass, r.data, r.command_offset + call.command, run);
-                        else
-                            device_->draw_indirect(pass, r.data, r.command_offset + call.command, run);
-                        k += run - 1;
-                    } else if (mesh.indices) {
-                        device_->draw_indexed(pass, entry.elements, call.instances, entry.first + mesh.first_index,
-                                              static_cast<int32_t>(mesh.base_vertex), call.first);
-                    } else {
-                        device_->draw(pass, entry.elements, call.instances, entry.first + mesh.base_vertex, call.first);
-                    }
-                    blockers += run;
-                    ++draw_calls;
+                    (void)draw_run(pass, k, run, c, mesh);
+                    k += run - 1;
                 }
             }
             device_->end_render_pass(pass);
@@ -9754,11 +9863,15 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     if (gpu_blend_ && pairing && !present_on_cpu_) {
         Blending& b = blending_;
         b.same_pair = pairing->same_pair;
-        if (b.serial == 0 || b.serial != frame.serial || b.previous_serial != frame.previous_serial)
-            pack_inputs(current, previous, *pairing, frame.alpha); // logs a failure
-        else if (pairing->restart_count)
+        if (b.serial == 0 || b.serial != frame.serial || b.previous_serial != frame.previous_serial) {
+            // logs a failure; the pair's motion for the records' boxes, none when out of memory
+            if (!pack_inputs(current, previous, *pairing, frame.alpha) || !sweeper_.take(current, previous, *pairing))
+                sweeper_.clear();
+        } else if (pairing->restart_count) {
             (void)repack_restarts(current, previous, *pairing, frame.alpha);
+        }
     }
+    sweeper_.retake(current, previous);
     // The renderer holds both frames until the next present, whatever this one draws.
     layer_frame_ = frame;
     layer_current_ = &current;
@@ -10175,6 +10288,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         if (!is_ready)
             view_draws_.clear();
         bool written = begin_records(r, frame.view_count);
+        r.bounded = shadow_level_ && shadow_level_ != shadow_rays; // boxes for the shadow pass's cull
         for (uint32_t v = 0; written && v < views; ++v) {
             const sl_view_desc& view = frame.views[v];
             if (view.target != SL_TARGET_MAIN || !drawable(view))
@@ -10702,6 +10816,8 @@ bool GpuSink::begin_records(Records& r, uint32_t view_count) {
     r.ops.clear();
     r.jobs.clear();
     r.job_rows = 0;
+    r.bounds.clear();
+    r.bounded = false;
     if (!r.views.resize(view_count))
         return false;
     // The rows are written straight into the transfer buffer, cycled when the GPU still reads its last contents.
@@ -10828,6 +10944,17 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
     const SkinRefs& refs = skin_refs_[current.slot];
     const uint32_t per_call = motion ? max_motion_instances : max_instances;
     const uint32_t per_skin_call = motion ? max_skin_motion_instances : max_skin_instances;
+    // The shadow pass's cull (caster_cull.hpp): each entry's box, where its records place its draw as the cascades'
+    // matrices take the view's (world_clip). box is the last record's; an entry's is added with it, all or none.
+    const bool bounding = r.bounded && target == 0;
+    const DrawPlace centered = at.stretched ? column_place(SL_ANCHOR_CENTER) : DrawPlace{true};
+    CullBox box;
+    const auto add_box = [&r](const CullBox& b) {
+        if (r.bounded && !r.bounds.push_back(b)) {
+            r.bounded = false; // out of memory: nothing is culled
+            r.bounds.reset();
+        }
+    };
     const uint32_t* order = current.order.data();
     for (uint32_t k = current.view_first[v], end = current.view_first[v + 1], next = first_batch; k < end; ++next) {
         // A batch: draws that differ only in their transforms and anchor, so the first stands for all.
@@ -10852,6 +10979,18 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         if (skinned && !r.skins_ready)
             continue; // their transforms or handles could not be copied (logged)
         const bool particles = mesh.layout.primitive == SL_PRIMITIVE_PARTICLES;
+        // The batch's mesh's bounds where its records can be boxed: a retained triangle mesh's, cast or blocked, at no
+        // constant depth, its joints or terms as its pipelines read them.
+        const MeshBounds* bounds = nullptr;
+        if (bounding && (entry.caster || entry.blocker) && !particles && entry.depth_offset == 0.0f &&
+            !mesh.layout.vertex_blend && mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES && mesh.id) {
+            const uint32_t index = handle_index(mesh.id);
+            if (index < meshes_.size() && &mesh == &meshes_[index]) {
+                const MeshBounds& b = mesh_bounds_[index];
+                if (b.boxed && skinned == !b.joints.empty() && (mesh.layout.weights != 0) == b.weighed)
+                    bounds = &b;
+            }
+        }
         // The row of the batch's fragment block for a pass, or of blended draw j's with its color or combiner
         // parameters in place of the batch's, which nothing written later shares: on the GPU a job's.
         const auto fragment = [&](bool second, const sl_draw_desc* blended, uint32_t j) {
@@ -11036,6 +11175,10 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
             const bool placed =
                 instance.xform_count && instance.xforms[0].id && instance.xforms[0].id <= frame.xform_count;
             const DrawPlace to = place_of(instance);
+            box = bounds && to.stretched == centered.stretched && to.a == centered.a && to.b == centered.b &&
+                          to.rows == centered.rows && to.s == centered.s && to.r == centered.r
+                      ? record_box(*bounds, frame, instance, skinned, r.gpu)
+                      : CullBox{};
             if (r.gpu) {
                 const uint32_t flags =
                     (motion ? op_motion : 0u) | (lighting ? op_lighting : 0u) | (skinned ? op_skinned : 0u);
@@ -11079,15 +11222,18 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
             }
             return record;
         };
-        // A call of one pass over the table entries from first: the records at records[0..n), with the pass's
-        // fragment block.
-        const auto add_call = [&](uint32_t pass, const uint32_t* records, uint32_t n, uint32_t fragment_block) {
+        // A call of one pass over the table entries from first: the records at records[0..n), their boxes at
+        // boxes[0..n), with the pass's fragment block.
+        const auto add_call = [&](uint32_t pass, const uint32_t* records, const CullBox* boxes, uint32_t n,
+                                  uint32_t fragment_block) {
             const auto first = static_cast<uint32_t>(r.entries.size());
             if (fragment_block == UINT32_MAX || !r.entries.resize(first + n) ||
                 !r.calls.push_back({next, first, n, 0, static_cast<uint8_t>(pass)}))
                 return false;
-            for (uint32_t i = 0; i < n; ++i)
+            for (uint32_t i = 0; i < n; ++i) {
                 r.entries[first + i] = {records[i], fragment_block};
+                add_box(boxes[i]);
+            }
             return true;
         };
         const uint8_t* blends = frame.draw_blends;
@@ -11138,6 +11284,7 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         const uint32_t chunk =
             entry.pass_count == 2 ? (lighting ? std::min(per_push, max_lit_instances) : per_push) : UINT32_MAX;
         uint32_t records[max_instances];
+        CullBox boxes[max_instances];
         const uint32_t lights = lighting ? light_block(nullptr, 0) : 0;
         if (lights == UINT32_MAX)
             return false;
@@ -11154,8 +11301,11 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                     return false;
                 if (entry.pass_count == 2) {
                     records[n] = record;
+                    boxes[n] = box;
                 } else if (!r.entries.push_back({record, 0})) {
                     return false;
+                } else {
+                    add_box(box);
                 }
                 ++n;
             }
@@ -11163,7 +11313,7 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                 continue;
             if (entry.pass_count == 2) {
                 for (uint32_t p = 0; p < 2; ++p)
-                    if (!add_call(p, records, n, fragment(p == 1, nullptr, 0)))
+                    if (!add_call(p, records, boxes, n, fragment(p == 1, nullptr, 0)))
                         return false;
             } else {
                 const uint32_t block = fragment(false, nullptr, 0);
@@ -11183,8 +11333,9 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
             const uint32_t record = own_lights == UINT32_MAX ? UINT32_MAX : add_record(j, own_lights);
             if (record == UINT32_MAX)
                 return false;
+            const CullBox own = box;
             for (uint32_t p = 0; p < entry.pass_count; ++p)
-                if (!add_call(p, &record, 1, fragment(p == 1, &instance, j)))
+                if (!add_call(p, &record, &own, 1, fragment(p == 1, &instance, j)))
                     return false;
             drew(1);
         }
@@ -11248,6 +11399,46 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
     }
     out.written = true;
     return true;
+}
+
+CullBox GpuSink::record_box(const MeshBounds& bounds, const sl_resolved_frame& frame, const sl_draw_desc& draw,
+                            bool skinned, bool gpu) {
+    // A transform's box of a local box: the frame's on the CPU's path, the pair's motion on the GPU's.
+    const bool swept = gpu && sweeper_.holds(frame.serial, frame.previous_serial);
+    const auto take = [&](uint32_t x, const SweepBox& local, SweepBox& out) {
+        if (!gpu) {
+            out = place_box(frame.xforms[x], local);
+            return true;
+        }
+        return swept && sweeper_.sweep(x, local, out);
+    };
+    if (!skinned) {
+        // By its first transform, or as it is without one (mesh.hlsli).
+        const SweepBox local = local_box(bounds.lo, bounds.hi);
+        if (!(draw.xform_count && draw.xforms[0].id && draw.xforms[0].id <= frame.xform_count))
+            return finish_box(local);
+        SweepBox out;
+        return take(draw.xforms[0].id - 1, local, out) ? finish_box(out) : CullBox{};
+    }
+    // Each joint's box by the transform its handle names (the skin refs), then the weighted sum of them.
+    SweepBox all;
+    const auto joints = static_cast<uint32_t>(bounds.joints.size() / 6);
+    for (uint32_t j = 0; j < joints; ++j) {
+        const float* b = bounds.joints.data() + size_t{j} * 6;
+        const float lo[3] = {b[0], b[1], b[2]}, hi[3] = {b[3], b[4], b[5]};
+        const SweepBox local = local_box(lo, hi);
+        if (local.empty)
+            continue; // it moves no vertex
+        if (j >= draw.xform_count || !draw.xforms[j].id || draw.xforms[j].id > frame.xform_count)
+            return {};
+        SweepBox out;
+        if (!take(draw.xforms[j].id - 1, local, out))
+            return {};
+        merge_box(all, out);
+    }
+    if (bounds.weighed)
+        all = weigh_box(all, bounds.sum_lo, bounds.sum_hi, bounds.sum_abs, bounds.most_terms);
+    return finish_box(all);
 }
 
 // Copies the present's records, table and commands to the GPU after the views' write_view(), or logs once that its

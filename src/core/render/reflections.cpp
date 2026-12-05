@@ -322,9 +322,7 @@ float reflective_roughness(uint8_t rough, uint8_t plane, uint8_t shine) {
 }
 
 uint32_t reflect_shine(float f0, float roughness) {
-    const auto unorm16 = [](float v) {
-        return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 65535.0f + 0.5f);
-    };
+    const auto unorm16 = [](float v) { return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 65535.0f + 0.5f); };
     return unorm16(f0) | unorm16(roughness) << 16;
 }
 

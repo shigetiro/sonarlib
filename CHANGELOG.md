@@ -122,9 +122,9 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 
 - Shadows: wedges and boxes over caves and ruins, a dark shape over a scene lit from its side, characters left unlit
   in shadow, and patterns that changed every few steps.
-- Ambient occlusion that shook as the camera moved, flickered on cut-out leaves and fences, and darkened in spots on a
-  wall seen between a character's edges as the character moved; planar reflections that popped from one floor to
-  another.
+- Ambient occlusion that shook as the camera moved, flickered on cut-out leaves and fences, darkened in spots on a
+  wall seen between a character's edges as the character moved, and lost its darkening in rows on ground seen at a
+  steep slant; planar reflections that popped from one floor to another.
 - A reset that launches the program again (`sl_os_reset`) losing the log file's last lines, its own line among them.
 - The porting tools: `sl_port.py update` losing merges when its gate failed, the rewrite step running again on every
   build after a configure, and the `host64` pass narrowing an address a variadic function reads.

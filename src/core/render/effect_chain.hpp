@@ -1,12 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The GPU sink's effects (render.h, sl_render_set_bloom): bloom, drawn into the main target once a present at its
-// effect point, between the game's scene and its 2D, and the scene kept for the next present's screen-space
-// reflections. The GPU sink makes one on its device; record_main_pass ends the main pass at the point, calls draw(),
-// begins the pass again and calls composite().
+// The GPU sink's effects (render.h, sl_render_set_bloom and sl_render_set_ambient_occlusion): bloom and ambient
+// occlusion, drawn into the main target once a present at its effect point, between the game's scene and its 2D. The
+// GPU sink makes one on its device; record_main_pass ends the main pass at the point, calls draw(), begins the pass
+// again and calls composite().
 //
 // Bloom. The bright pass (effects_bright.frag) draws the scene's pixels into the first of 6 levels, half their size
 // and at most 1280 pixels on the longer side, each level half the one before; each level is the one above it
 // through a 9-tap tent (effects_tent.frag), and from the last up each level's tent is added to the one above it.
+//
+// Ambient occlusion, at the first level's size: each texel the w of the nearest surface among the main depth's pixels
+// it covers (effects_occlusion_depth.frag), ground-truth ambient occlusion from it (effects_occlusion.frag), a
+// depth-aware blur across and one down (effects_occlusion_blur.frag), the blend with what the last present kept at the
+// same surfaces (effects_occlusion_temporal.frag), then an upsample to the target's size (effects_upsample.frag), which
+// blends the nearest half-size texels whose w is near the pixel's, or all of them where none is, and keeps from the
+// darkening what the main target's cover marks as hidden by see-through layers. Where the GPU cannot gather the depth
+// (GLES 3.0), each texel's w is that of the pixel under its center, as the kept scene's is (effects_kept_w.frag).
+//
+// The occlusion kept over presents. Each present keeps its occlusion and the camera it was drawn from; the next one
+// that continues the scene view (sl_resolved_frame::view_history) takes 85% of it at each surface the last one saw at
+// the same w, reprojected by the two cameras, and the rest its own. The estimator's pattern is the same at every
+// present, so a view that holds still draws the same occlusion. A present with no kept occlusion, as the first, the
+// first after a cut or after the occlusion was off or its textures made again, draws its own alone.
 //
 // The kept scene (17k.3), which the next present's screen-space reflections read: the scene's color, blitted to the
 // first level's size, and its w (effects_kept_w.frag), 0 where nothing was drawn. The march through it
@@ -17,12 +31,13 @@
 // textures of their faces, rgba16_float, made at the first update (surround()) and released with the kept scene, each
 // update drawn from the kept scene and the other (effects_surround.frag).
 //
-// The composite (effects_composite.frag) is drawn in the main pass over the scene's pixels: the bloom's first level,
-// added to the color.
+// The composite is drawn in the main pass over the scene's pixels: with bloom alone, its first level, added to the
+// color (effects_composite.frag); with the occlusion, the bloom's first level, if drawn, as the color, added, and the
+// occlusion as the alpha, which the blend multiplies the target by (effects_occlusion_composite.frag).
 //
 // Textures. Made at the first draw with an effect on, for the target's size at its ceiling, and again when it
-// changes; below the ceiling the passes draw into their top-left part. Bloom turned off releases its own, the kept
-// scene at release_history().
+// changes; below the ceiling the passes draw into their top-left part. An effect turned off releases its own, the
+// kept scene at release_history().
 //
 // Failures. Shaders, pipelines and textures the device cannot make leave the effect undrawn, logged once. Main
 // thread.
@@ -48,8 +63,16 @@ namespace sonar::render {
 class EffectChain {
   public:
     // The fragment shaders, by Stage; with fullscreen.vert.
-    static constexpr const char* fragment_names[] = {"effects_bright.frag", "effects_tent.frag", "effects_kept_w.frag",
-                                                     "effects_composite.frag"};
+    static constexpr const char* fragment_names[] = {"effects_bright.frag",
+                                                     "effects_tent.frag",
+                                                     "effects_kept_w.frag",
+                                                     "effects_occlusion_depth.frag",
+                                                     "effects_occlusion.frag",
+                                                     "effects_occlusion_blur.frag",
+                                                     "effects_occlusion_temporal.frag",
+                                                     "effects_upsample.frag",
+                                                     "effects_composite.frag",
+                                                     "effects_occlusion_composite.frag"};
 
     explicit EffectChain(gpu::Device& device) : device_(device) {}
     EffectChain(const EffectChain&) = delete;
@@ -63,7 +86,8 @@ class EffectChain {
     // The main target the effects read, as the main pass leaves it at the point.
     struct Target {
         gpu::Texture* color;    // resolved
-        gpu::Texture* depth;    // sampled, or its resolved color; null: no kept scene, logged once
+        gpu::Texture* depth;    // sampled, or its resolved color; null: no occlusion, logged once
+        gpu::Texture* cover;    // the see-through layers' marks, which keep the occlusion off them; null: none
         uint32_t width, height; // its size at its ceiling, which the textures are made for
     };
     // The scene view, as the sink drew it.
@@ -71,12 +95,15 @@ class EffectChain {
         gpu::Rect region;       // its pixels in the target
         gpu::Viewport viewport; // mapped
         sl_mat44 projection;    // widened for the display
+        sl_mat34 view;          // its eye from the world
+        bool continues;         // the view the last present showed, with no cut: the occlusion it kept is blended in
     };
     // Records the passes before the composite in cmd, outside any pass, and keeps what the composite draws. False
-    // when it draws nothing: bloom and the kept scene off or undrawable, or the scene's pixels empty.
+    // when it draws nothing: both effects off or undrawable, or the scene's pixels empty.
     bool draw(gpu::CommandBuffer* cmd, const Effects& effects, const Target& target, const Scene& scene);
     // What draw() drew last.
     bool drew_bloom() const { return drawn_.bloom; }
+    bool drew_occlusion() const { return drawn_.occlusion; }
     bool drew_history() const { return drawn_.history; }
 
     // The scene kept for the next present's reflections, as draw() left it when drew_history().
@@ -96,14 +123,15 @@ class EffectChain {
         gpu::Format color = gpu::Format::invalid;
         gpu::Format motion = gpu::Format::invalid;      // invalid: none
         gpu::Format depth_color = gpu::Format::invalid; // invalid: none
+        gpu::Format cover = gpu::Format::invalid;       // invalid: none
         gpu::Format depth = gpu::Format::invalid;
         uint32_t samples = 1;
         bool operator==(const Attachments&) const = default;
     };
-    // After a draw() that drew bloom, records the composite into pass, the main pass begun again on the target. False,
-    // logged once, when its pipeline cannot be made, and when bloom was not drawn.
+    // After a draw() that drew, records the composite into pass, the main pass begun again on the target. False,
+    // logged once, when its pipeline cannot be made.
     bool composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const Attachments& attachments);
-    // Releases bloom's textures: bloom is off.
+    // Releases bloom's and the occlusion's textures: both effects are off.
     void release_textures();
     // Releases the kept scene's, and the surroundings': screen-space reflections are off.
     void release_history();
@@ -139,7 +167,19 @@ class EffectChain {
                     uint32_t width, uint32_t height, const ReflectRays& rays, const RayReflectUniforms& uniforms);
 
   private:
-    enum Stage : uint32_t { stage_bright, stage_tent, stage_kept_w, stage_composite, stage_count };
+    enum Stage : uint32_t {
+        stage_bright,
+        stage_tent,
+        stage_kept_w,
+        stage_occlusion_depth,
+        stage_occlusion,
+        stage_occlusion_blur,
+        stage_occlusion_temporal,
+        stage_upsample,
+        stage_composite,
+        stage_occlusion_composite,
+        stage_count
+    };
     static constexpr uint32_t levels = 6;
 
     // One fullscreen draw into rect of `into`.
@@ -155,7 +195,7 @@ class EffectChain {
     };
     // What the composite draws, as draw() left it.
     struct Drawn {
-        bool bloom = false, history = false;
+        bool bloom = false, occlusion = false, history = false;
         float strength = 0.0f;
         gpu::Rect region{};
         uint32_t level_width = 0, level_height = 0; // the first level's part drawn
@@ -164,7 +204,10 @@ class EffectChain {
     gpu::GraphicsPipeline* pipeline(Stage stage, gpu::Format format, bool add);
     // The textures for a target of width x height, made or made again; false, logged, when they cannot be.
     bool bloom_textures(uint32_t width, uint32_t height);
+    bool occlusion_textures(uint32_t width, uint32_t height);
     bool history_textures(uint32_t width, uint32_t height);
+    void release_bloom();
+    void release_occlusion();
     bool record(gpu::CommandBuffer* cmd, const Pass& pass);
     void fail(const char* message, bool& logged);
 
@@ -175,20 +218,48 @@ class EffectChain {
     gpu::Sampler* point_ = nullptr;  // clamped
     bool ready_ = false;
     // The passes' pipelines: bright and tent into rgba16_float, the tent added too; the kept scene's w into
-    // r32_float.
+    // r32_float; the occlusion's w and the share of each texel its surface covers into rg32_float; the occlusion and
+    // its blur and its blend with the kept one into rg16_float; the upsample into r8_unorm.
     gpu::GraphicsPipeline* bright_ = nullptr;
     gpu::GraphicsPipeline* tent_ = nullptr;
     gpu::GraphicsPipeline* tent_add_ = nullptr;
     gpu::GraphicsPipeline* kept_w_ = nullptr;
-    gpu::GraphicsPipeline* composite_ = nullptr;
-    Attachments composite_for_{};
-    bool composite_failed_ = false; // for composite_for_
+    gpu::GraphicsPipeline* occlusion_depth_ = nullptr;
+    gpu::GraphicsPipeline* occlusion_ = nullptr;
+    gpu::GraphicsPipeline* occlusion_blur_ = nullptr;
+    gpu::GraphicsPipeline* occlusion_temporal_ = nullptr;
+    gpu::GraphicsPipeline* upsample_ = nullptr;
+    // The composites, for made_for's attachments: bloom alone's, then the occlusion's.
+    struct Composite {
+        gpu::GraphicsPipeline* pipeline = nullptr;
+        Attachments made_for{};
+        bool failed = false; // for made_for
+    };
+    Composite composites_[2];
     // The textures, for a target of width_ x height_.
     gpu::Texture* bloom_[levels] = {};
     uint32_t bloom_width_ = 0, bloom_height_ = 0;
+    gpu::Texture* w_half_ = nullptr;
+    gpu::Texture* occlusion_half_[2] = {};
+    gpu::Texture* occlusion_full_ = nullptr;
+    // The occlusion kept over presents, each present's blend into the one the last did not write.
+    gpu::Texture* occlusion_kept_[2] = {};
+    uint32_t occlusion_width_ = 0, occlusion_height_ = 0;
+    // What the last present kept in occlusion_kept_[kept_.index], and where it was drawn from: its scene view's clip
+    // from the world, its clip's x / w and y / w to its texels (x = to_texel[0] x/w + to_texel[1], y likewise), its
+    // part's last texel and the unit its w is kept in.
+    struct KeptOcclusion {
+        bool valid = false;
+        uint32_t index = 0;
+        double clip_from_world[4][4] = {};
+        double to_texel[4] = {};
+        int32_t high[2] = {};
+        float w_unit = 0.0f;
+    };
+    KeptOcclusion kept_;
     History history_;
     uint32_t history_width_ = 0, history_height_ = 0;
-    bool bloom_failed_ = false, history_failed_ = false; // logged, for their sizes
+    bool bloom_failed_ = false, occlusion_failed_ = false, history_failed_ = false; // logged, for their sizes
     Drawn drawn_;
     // The march's shader and its pipeline, for march_depth_'s depth.
     gpu::Shader* march_shader_ = nullptr;

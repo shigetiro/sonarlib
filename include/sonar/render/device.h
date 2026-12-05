@@ -126,9 +126,8 @@ typedef struct sl_render_desc {
     const sl_post_desc* post;
     const char* pipeline_cache; /**< the GPU sink's pipeline list, a host path, of the pipelines it made, with the
                                      driver's compiled pipelines beside it in the same name with ".slpd"
-                                     (sl_render_save_pipelines), and the baked ambient occlusion's packs in the
-                                     folder "occlusion" beside it (sl_render_set_ambient_occlusion); NULL:
-                                     "pipelines.slpc" in SL_USER_DIR_CACHE after sl_fs_init, else none; "": none */
+                                     (sl_render_save_pipelines); NULL: "pipelines.slpc" in SL_USER_DIR_CACHE after
+                                     sl_fs_init, else none; "": none */
     /** The GPU sink's tables, each rounded up to a power of two and allocated at init. A draw whose pipeline or sampler
         finds its table full is skipped; a material whose specialized shader finds its table full, or whose specialized
         pipeline finds the pipelines three quarters full, falls back to the general shader, an interpreter that goes
@@ -155,9 +154,8 @@ typedef struct sl_render_desc {
         once; 0: 4096. A desc of the size before this field takes 4096. */
     uint32_t max_morph_weights;
     /** The game's world units in a meter, 0 or more: the added lights the scene's glows give (SL_LIGHTING_ADDED)
-        reach 11 meters from a map's static glow and 5 from one that moves, and the baked ambient occlusion's rays
-        1.5 meters (sl_render_set_ambient_occlusion); 0, unknown, as a desc of the size before this field takes:
-        the lights reach by their glows' sizes, and the rays a 64th of the still world's largest piece. */
+        reach 11 meters from a map's static glow and 5 from one that moves; 0, unknown, as a desc of the size before
+        this field takes: they reach by their glows' sizes. */
     float world_meter;
 } sl_render_desc;
 
@@ -233,13 +231,11 @@ typedef struct sl_effects_tuning {
     /** How softly the glow starts over the threshold: a pixel `e` over it gives `e * e / (e + knee)`, nearly
         `e - knee` far over it; 0.1; 0 to 1. */
     float bloom_knee;
-    float bloom_subtle; /**< sonar.video.bloom subtle's strength; 2; 0 to 8 */
-    float bloom_strong; /**< strong's; 4; 0 to 8 */
-    /** The occlusion's three fields, unused: kept for the ABI since the screen's occlusion pass went, and still
-        refused out of their ranges. */
-    float occlusion_radius;   /**< unused; 0 to 0.25 */
-    float occlusion_strength; /**< unused; 0 to 4 */
-    float occlusion_fade;     /**< unused; 0 to 1 */
+    float bloom_subtle;       /**< sonar.video.bloom subtle's strength; 2; 0 to 8 */
+    float bloom_strong;       /**< strong's; 4; 0 to 8 */
+    float occlusion_radius;   /**< the radius, as a share of the scene view's height; 0.04; 0 to 0.25 */
+    float occlusion_strength; /**< 1; 0 to 4 */
+    float occlusion_fade;     /**< where the fade starts, as a share of the far distance; 0.5; 0 to 1 */
     float bloom_faint;        /**< faint's, the least; 1; 0 to 8 */
     /** How much of its color the key light's shadow takes from a draw whose material lights no channel, a prelit one
         (sonar.video.shadows; SL_DRAW_RECEIVES_SHADOWS): 0 to 1; 0, the default, the key light's share of the light of

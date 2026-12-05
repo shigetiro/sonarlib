@@ -1,16 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The main target's color targets past the color: motion vectors at target 1 in the variants that define MESH_MOTION
 // (motion.hlsli), then the fragment's depth as a color in those that define MESH_DEPTH_COLOR, for a multisampled
-// target, whose depth copies read it resolved since its depth cannot be. Mesh variants for a multisampled target
-// define MESH_COVERAGE too, and write the samples their alpha cutoff covers (cutoff.hlsli) in place of discarding
-// below it.
+// target, whose depth copies read it resolved since its depth cannot be, then the cover, where see-through layers mark
+// what they hide for the ambient occlusion to keep its darkening from them, in those that define MESH_COVER, which only
+// clears write among the built-in shaders. Mesh variants for a multisampled target define MESH_COVERAGE too, and write
+// the samples their alpha cutoff covers (cutoff.hlsli) in place of discarding below it.
 #ifndef SONAR_SHADERS_TARGETS_HLSLI
 #define SONAR_SHADERS_TARGETS_HLSLI
 
 #include "cutoff.hlsli"
 #include "motion.hlsli"
 
-#if defined(MESH_MOTION) || defined(MESH_DEPTH_COLOR)
+#ifdef MESH_COVER
+#if defined(MESH_MOTION) && defined(MESH_DEPTH_COLOR)
+#define COVER_TARGET SV_Target3
+#elif defined(MESH_MOTION) || defined(MESH_DEPTH_COLOR)
+#define COVER_TARGET SV_Target2
+#else
+#define COVER_TARGET SV_Target1
+#endif
+#endif
+
+#if defined(MESH_MOTION) || defined(MESH_DEPTH_COLOR) || defined(MESH_COVER)
 #define MESH_TARGETS
 struct TargetOutput {
     float4 color : SV_Target0;
@@ -21,6 +32,9 @@ struct TargetOutput {
 #endif
 #elif defined(MESH_DEPTH_COLOR)
     float depth : SV_Target1;
+#endif
+#ifdef MESH_COVER
+    float2 cover : COVER_TARGET;
 #endif
 #ifdef MESH_COVERAGE
     uint coverage : SV_Coverage;

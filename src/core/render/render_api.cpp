@@ -154,7 +154,8 @@ constexpr FeatureSetting feature_settings[] = {
     {"sonar.video.sharpen", SL_RENDER_FEATURE_POST, "This GPU backend cannot run the post chain"},
     {"sonar.video.sharpness", SL_RENDER_FEATURE_POST, "This GPU backend cannot run the post chain"},
     {"sonar.video.bloom", SL_RENDER_FEATURE_BLOOM, "This GPU backend cannot draw the effects"},
-    {"sonar.video.ambient_occlusion", SL_RENDER_FEATURE_AMBIENT_OCCLUSION, native_note},
+    {"sonar.video.ambient_occlusion", SL_RENDER_FEATURE_AMBIENT_OCCLUSION,
+     "This GPU backend cannot draw the effects or read the depth they need"},
     {"sonar.video.dynamic_resolution", SL_RENDER_FEATURE_DYNAMIC_RESOLUTION,
      "This GPU backend cannot time its frames beside its submits"},
 };

@@ -109,7 +109,7 @@ inline DepthToW depth_to_w(const sl_mat44& p, float min_depth, float max_depth) 
     return to;
 }
 
-// The w of a depth, as effects_kept_w.frag's w_of() gives it; 0 at ndc 1 or past it, the far clear, and where it is not
+// The w of a depth, as effects.hlsli's w_of() gives it; 0 at ndc 1 or past it, the far clear, and where it is not
 // valid.
 inline float depth_w(const DepthToW& to, float depth) {
     if (!to.valid)

@@ -11,7 +11,6 @@ manager, and the grammar of the text formats a port writes: replay scripts, devi
 | [Package](#package-format) | `SLPACK` | 1 | `sonar/import.h` and `sonar/fs.h` |
 | [Pipeline list](#pipeline-list) | `SLPL` | 2 | the GPU sink |
 | [Pipeline cache](#pipeline-cache) | `SLPD` | 1 | the GPU sink |
-| [Baked occlusion](#baked-occlusion) | `SLAO` | 2 | the GPU sink |
 | [Input recording](#input-recordings) | `SLIR` | 2 | `sonar/input.h` |
 
 Integers in these formats are little-endian on every host; bytes in the console's layout, such as a card file, are
@@ -190,31 +189,6 @@ wrote it, so the file carries their identity. The sink replaces it as it does th
 
 A file that is missing, damaged or of another version is left out, and the driver takes the data only when it names
 the same GPU, driver cache and driver version. Otherwise the cache starts empty and the run compiles what it lacks.
-
-## Baked occlusion
-
-The baked occlusion holds the openness of the still world's vertices ([Rendering](rendering.md#bloom-and-ambient-occlusion)),
-so a scene seen before reads its values instead of baking them again. The values depend only on the triangles, so
-they hold for any GPU, and deleting the packs costs only bakes. The packs live in `occlusion/` beside the pipeline
-list, one `<sequence>.slao` written after each bake that baked anything; past 32 MiB in all the oldest go. A goldens
-run (`sl_render_set_shader_wait`) neither reads nor writes them.
-
-| Offset | Type | Field |
-|---|---|---|
-| 0 | `u8[4]` | magic: `SLAO` |
-| 4 | `u32` | format version: 2 |
-| 8 | `u32[3]` | entry count, neighbor count, value count |
-| 20 | 24-byte entries | each a key (`u64`), its first neighbor and neighbor count, its first value and value count (`u32` each) |
-| after the entries | `u64` neighbors | each an occluder's content: its triangles in the world, their sides, and a cut-out's alpha |
-| after the neighbors | `u16` values | each a vertex's openness, 0 closed to 65535 open |
-| end minus 8 | `u64` | hash, seed `0x534C414F`, of every byte before it |
-
-An entry is one placement of a mesh as a bake saw it: the values of its vertices from the lowest to the highest its
-draw names, baked against the occluders its neighbors name, those whose boxes came within the bake's reach. Its key
-hashes the format version, the bake's settings and the placement's own triangles in the world with their sides, so it
-stays whatever else is seen. Several entries can share a key, the latest first: a placement seen again reads the
-latest whose neighbors include all of those it has now, and bakes again only when one is new. A damaged pack or one of
-a later version is left out; one of an earlier version is removed.
 
 ## Input recordings
 

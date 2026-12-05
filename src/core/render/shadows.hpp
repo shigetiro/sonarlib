@@ -273,19 +273,6 @@ struct ReflectUniforms {
 };
 static_assert(sizeof(ReflectUniforms) == 6 * 16);
 
-// The contacts' block (world_occlusion.hpp, contact_uniforms), after the reflects variant's block in fragment uniform
-// slot 0, for each view of the world while ambient occlusion is on: what an occlusion variant's lit fragment reads to
-// darken its ambient light near the characters (sl_frame::contacts). A view that is not of the world has count 0.
-struct ContactUniforms {
-    float world[3][4];  // a point's world position from its eye position, each row times (x, y, z, 1)
-    float normal[3][4]; // a normal's direction in the world from its eye space's, each row times (x, y, z); then 0
-    uint32_t count[4];  // the contacts, at most max_contacts; then 0
-    // Each contact: its ellipsoid's center in the world and its strength (contact_strength times its fade); 1 over its
-    // half sides, then 0; its half sides squared, then 0.
-    float contacts[max_contacts][3][4];
-};
-static_assert(sizeof(ContactUniforms) == 31 * 16);
-
 // The water's Fresnel reflectance, f0 0.02, and a polished surface's, 0.04, a dielectric's (17k.2): a reflective
 // draw's (DrawClass::f0), the plane's in ReflectUniforms::mirror and, off the plane, the draw's in its block.
 constexpr float reflect_f0 = 0.02f;

@@ -1067,31 +1067,6 @@ bool reads_eye_point(const Specialization& special, const ShaderVariant& variant
     return lit_per_pixel(special, variant) || vertices_keep_lighting(special, variant);
 }
 
-// Whether a variant's fragment lights its channels by the baked occlusion its vertex passes (ShaderVariant::occlusion):
-// lit at each pixel; elsewhere the vertex lights them by it.
-bool reads_occlusion(const Specialization& special, const ShaderVariant& variant) {
-    return variant.occlusion && special.channel_count != 0 && lit_per_pixel(special, variant);
-}
-
-// Whether a variant's fragment darkens the ambient light by the contacts near its points (ContactUniforms): an
-// occlusion variant's with a channel. Lit per pixel, its lighting takes them with the baked occlusion; where its
-// vertices light the channels, they pass each channel's share of its color parts that the ambient light gives
-// (shares_contacts), which the contacts take from at each pixel.
-bool reads_contacts(const Specialization& special, const ShaderVariant& variant) {
-    return variant.occlusion && special.channel_count != 0;
-}
-bool shares_contacts(const Specialization& special, const ShaderVariant& variant) {
-    return reads_contacts(special, variant) && !lit_per_pixel(special, variant);
-}
-
-// The share of a prelit color an openness leaves: occlusion_prelit_strength of its darkening.
-Value prelit_openness(Graph& g, Value open) {
-    const Value one = g.cf(1.0f);
-    const Value closed = g.sub(one, open);
-    const Value darkened = g.mul(closed, g.cf(occlusion_prelit_strength));
-    return g.sub(one, darkened);
-}
-
 // Whether a variant's draws receive the key light's shadow by rays (SL_SHADOWS_RAYS), and so read the scene of rays.
 bool ray_receiver(const ShaderVariant& variant) {
     return variant.shadows == shadow_rays && !variant.caster && !variant.particles;
@@ -1179,14 +1154,6 @@ class ChannelLighting {
         ambient_ = ambient;
         shadowed_ = true;
     }
-    // The point's baked occlusion (ShaderVariant::occlusion), 0 to 1 open: open scales the ambient light of the
-    // channels that light their color, and prelit_open the colors of those that light nothing, which are their light
-    // already; both before the lights the game places and the added lights.
-    void occlude(Value open, Value prelit_open) {
-        open_ = open;
-        prelit_open_ = prelit_open;
-        occluded_ = true;
-    }
     // The map's paint's relief in its baked light (FragmentLowering::relieve), 0.4 to 1.6: from here on it scales the
     // colors of the channels that light nothing, which are their maker's baked light, under the added lights' light.
     void relieve(Value relief) {
@@ -1196,11 +1163,6 @@ class ChannelLighting {
     // How far the added lights took channel 0's color past its clamp at 255 (1 in floats): the sum over the clamped
     // color, 1 or more, in each color part; none where they add to no channel 0.
     const F3* past_clamp() const { return has_past_ ? &past_ : nullptr; }
-    // From here on, each sum of channel j's color parts (sum) notes share(j): the share of them that the ambient light
-    // gives after the baked occlusion, 0 to 1, the part the contacts darken (shares_contacts); a channel that lights
-    // nothing, the share its occlusion takes from (occlusion_prelit_strength) of what its occlusion leaves.
-    void record_shares() { record_shares_ = true; }
-    Value share(uint32_t j) const { return shares_[j]; }
 
     // The point lit, in eye space, and its unit normal there.
     F3 eye_position{}, eye_normal{};
@@ -1290,10 +1252,8 @@ class ChannelLighting {
     F3 specular_fixed_{}, specular_moving_{};
     Value specular_seen_{};
     bool has_specular_seen_ = false;
-    Value visibility_{}, stand_in_{}, ambient_{}, open_{}, prelit_open_{}, relief_{};
-    bool added_on_ = false, scale_unlit_ = false, shadowed_ = false, occluded_ = false, record_shares_ = false;
-    bool relieved_ = false;
-    std::array<Value, 2> shares_{};
+    Value visibility_{}, stand_in_{}, ambient_{}, relief_{};
+    bool added_on_ = false, scale_unlit_ = false, shadowed_ = false, relieved_ = false;
     F3 past_{};
     bool has_past_ = false;
     // start_rays': the rays' start in the world, with 0 for their least length; the rows that take an eye-space point
@@ -1523,15 +1483,6 @@ F4 ChannelLighting::sum(uint32_t j, uint32_t part, const F4& vtx) {
         for (uint32_t k = 0; shadowed_ && part == 0 && k < 3; ++k) {
             l[k] = g_.mul(l[k], ambient_);
         }
-        for (uint32_t k = 0; occluded_ && part == 0 && k < 3; ++k) {
-            l[k] = g_.mul(l[k], open_);
-        }
-        const bool shares = record_shares_ && part == 0 && j < 2;
-        Value ambient{};
-        if (shares) {
-            ambient = g_.add(l[0], l[1]);
-            ambient = g_.add(ambient, l[2]);
-        }
         for (uint32_t i = 0; i < 8; ++i) {
             if (((c >> (8 + i)) & 1) == 0) {
                 continue;
@@ -1553,26 +1504,6 @@ F4 ChannelLighting::sum(uint32_t j, uint32_t part, const F4& vtx) {
                 l[k] = g_.sel(on, g_.add(l[k], g_.mul(color[k], k < 3 ? color_scale : scale)), l[k]);
             }
         }
-        if (shares) {
-            // The ambient light's share of the sum, which the lights may take below 0 where they face away.
-            Value total = g_.add(l[0], l[1]);
-            total = g_.add(total, l[2]);
-            const Value whole = g_.max(total, g_.cf(1.0f));
-            const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
-            shares_[j] = g_.clamp(g_.div(ambient, whole), zero, one);
-        }
-    } else if (occluded_ && part == 0) {
-        // A channel that lights nothing: its colors darkened as a light short of white would.
-        const Value occluded = g_.mul(white, prelit_open_);
-        for (uint32_t k = 0; k < 3; ++k) {
-            l[k] = occluded;
-        }
-        if (record_shares_ && j < 2) {
-            const Value darkened = g_.mul(open_, g_.cf(occlusion_prelit_strength));
-            shares_[j] = g_.div(darkened, prelit_open_);
-        }
-    } else if (record_shares_ && part == 0 && j < 2) {
-        shares_[j] = g_.cf(0.0f);
     }
     return l;
 }
@@ -1700,12 +1631,6 @@ constexpr uint32_t reflect_eye_row = shadow_uniform_rows + offsetof(ReflectUnifo
                    reflect_trace_row = shadow_uniform_rows + offsetof(ReflectUniforms, trace) / 16,
                    reflect_uniform_rows = shadow_uniform_rows + sizeof(ReflectUniforms) / 16;
 static_assert(march_result_slot == reflect_texture_slot + 1);
-// A contacts variant's block, after ReflectUniforms (shadows.hpp, ContactUniforms).
-constexpr uint32_t contact_world_row = reflect_uniform_rows + offsetof(ContactUniforms, world) / 16,
-                   contact_normal_row = reflect_uniform_rows + offsetof(ContactUniforms, normal) / 16,
-                   contact_count_row = reflect_uniform_rows + offsetof(ContactUniforms, count) / 16,
-                   contact_first_row = reflect_uniform_rows + offsetof(ContactUniforms, contacts) / 16,
-                   contact_uniform_rows = reflect_uniform_rows + sizeof(ContactUniforms) / 16;
 
 // The cosine and sine of the turn of a receiver's disc at a pixel: an interleaved gradient noise of the pixel's
 // position, a fraction from -1/2 to 1/2 of a turn.
@@ -2185,26 +2110,6 @@ class FragmentLowering {
     // over the last 14 degrees toward a surface edge-on to the light and is not on one turned away, whose shade is
     // in its colors.
     void read_prelit(const F3& eye);
-    // The share of the ambient light the contacts near a point leave, 0 to 1 (ContactUniforms, world_occlusion.hpp):
-    // at its eye position, by its normal in eye space of any length, the product over the block's contacts of
-    // 1 - strength * occ * window. 1 exactly where the block has none.
-    Value contact(const F3& eye, const F3& normal);
-    // The normal the contacts take at a point: the face's where the mesh has none, made or its own (face_normal).
-    F3 contact_normal(const F3& eye, const F3& normal);
-    // Where the vertices light the channels (shares_contacts): what the contacts leave of channel j's color parts,
-    // 1 less its share (ChannelLighting::share) of what they take; and the color c, 0 to 1, with its color parts
-    // times that.
-    Value contact_share(Value contact, Value share) {
-        const Value one = g_.cf(1.0f);
-        const Value taken = g_.sub(one, contact);
-        return g_.sub(one, g_.mul(share, taken));
-    }
-    Value contacted(Value c, uint32_t j);
-    std::array<Value, 2> contact_left_{};
-    bool contact_shares_ = false;
-    // Where the vertices light the channels, the eye position the contacts read, which eye_from_clip gives.
-    F3 contact_eye_{};
-    bool has_contact_eye_ = false;
     // A lit receiver's visibility of the key light, 0 to 1, where its face turns from the light: as a prelit one's
     // (read_prelit), the shadow by 4 times the cosine of its face's unit normal (face_normal) to the light's
     // direction, held to 0 and 1, so that none is on a face turned away. The maps see the faces, which the light
@@ -2474,9 +2379,6 @@ F3 FragmentLowering::eye_from_clip(uint32_t first) {
     if (lighting_) {
         return lighting_->eye_position;
     }
-    if (has_contact_eye_) {
-        return contact_eye_;
-    }
     // Its record has no eye rows: its eye position from its clip x, y and w, which location 13 holds
     // (MeshVertex::run), by the block's eye rows.
     const Value clip = g_.varying(13, of(f32, 3), Interpolation::smooth);
@@ -2594,25 +2496,8 @@ void FragmentLowering::read_row() {
                                   g_.div(g_.extract(depth, 0), g_.extract(depth, 1)), g_.extract(frag, 3)});
     }
     const bool prelit = prelit_receiver(special_, variant_);
-    // Where the vertices light the channels, the contacts' share of each (shares_contacts): the eye position and the
-    // first channel's share at location 13, the normal and the second's at 14.
-    const bool shares = shares_contacts(special_, variant_);
     if (!reads_eye_point(special_, variant_)) {
         base_ = g_.mul(g_.varying(row_location, of(u32), Interpolation::flat), g_.cu(4));
-        if (shares) {
-            const Value p = g_.varying(13, of(f32, 4), Interpolation::smooth);
-            const Value n = g_.varying(14, of(f32, 4), Interpolation::smooth);
-            F3 normal{};
-            for (uint32_t k = 0; k < 3; ++k) {
-                contact_eye_[k] = g_.extract(p, k);
-                normal[k] = g_.extract(n, k);
-            }
-            has_contact_eye_ = true;
-            const Value left = contact(contact_eye_, contact_normal(contact_eye_, normal));
-            contact_left_[0] = contact_share(left, g_.extract(p, 3));
-            contact_left_[1] = contact_share(left, g_.extract(n, 3));
-            contact_shares_ = true;
-        }
         if (prelit) {
             read_prelit(eye_from_clip(shadow_eye_row));
         }
@@ -2623,9 +2508,8 @@ void FragmentLowering::read_row() {
     base_ = g_.mul(g_.extract(rows, 0), g_.cu(4));
     lighting_.emplace(g_, special_);
     lighting_->load(g_.mul(g_.extract(rows, 1), g_.cu(4)));
-    const Value p = g_.varying(13, of(f32, shares ? 4 : 3), Interpolation::smooth);
-    const bool occluded = reads_occlusion(special_, variant_);
-    const Value n = g_.varying(14, of(f32, occluded || shares ? 4 : 3), Interpolation::smooth);
+    const Value p = g_.varying(13, of(f32, 3), Interpolation::smooth);
+    const Value n = g_.varying(14, of(f32, 3), Interpolation::smooth);
     for (uint32_t k = 0; k < 3; ++k) {
         lighting_->eye_position[k] = g_.extract(p, k);
         lighting_->eye_normal[k] = g_.extract(n, k);
@@ -2633,19 +2517,6 @@ void FragmentLowering::read_row() {
     lighting_->normalize_nonzero(lighting_->eye_normal);
     if (variant_.made_normals) {
         lighting_->face_eye();
-    }
-    if (occluded || shares) {
-        // The baked occlusion's openness, times what the contacts leave.
-        const F3 normal = contact_normal(lighting_->eye_position, lighting_->eye_normal);
-        const Value left = contact(lighting_->eye_position, normal);
-        if (occluded) {
-            const Value open = g_.mul(g_.extract(n, 3), left);
-            lighting_->occlude(open, prelit_openness(g_, open));
-        } else {
-            contact_left_[0] = contact_share(left, g_.extract(p, 3));
-            contact_left_[1] = contact_share(left, g_.extract(n, 3));
-            contact_shares_ = true;
-        }
     }
     // The normal the added lights light: its own, or its face's where it has none (lit_by_face), the map's with its
     // paint's relief (reliefs()), which its baked light then takes too (relieve); GX's lights keep its own.
@@ -2755,88 +2626,8 @@ void FragmentLowering::relieve(const F3& smooth, const F3& detailed, Value view)
     lighting_->relieve(g_.sel(has_up, mixed, one));
 }
 
-Value FragmentLowering::contacted(Value c, uint32_t j) {
-    if (!contact_shares_) {
-        return c;
-    }
-    std::array<Value, 4> parts{};
-    for (uint32_t k = 0; k < 4; ++k) {
-        const Value part = g_.extract(c, k);
-        parts[k] = k < 3 ? g_.mul(part, contact_left_[j]) : part;
-    }
-    return g_.construct(parts);
-}
-
-F3 FragmentLowering::contact_normal(const F3& eye, const F3& normal) {
-    const bool none = !variant_.made_normals && (variant_.vertex_inputs & 0x400) == 0;
-    return none ? face_normal(g_, eye) : normal;
-}
-
-Value FragmentLowering::contact(const F3& eye, const F3& normal) {
-    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
-    const auto row = [this](Value r) { return g_.cast(g_.uniform_load(0, r), f32); };
-    // The point and its normal in the world.
-    F3 p{}, n{};
-    for (uint32_t k = 0; k < 3; ++k) {
-        const Value m = row(g_.cu(contact_world_row + k));
-        Value at = g_.mul(g_.extract(m, 0), eye[0]);
-        for (uint32_t c = 1; c < 3; ++c) {
-            const Value term = g_.mul(g_.extract(m, c), eye[c]);
-            at = g_.add(at, term);
-        }
-        p[k] = g_.add(at, g_.extract(m, 3));
-        const Value r = row(g_.cu(contact_normal_row + k));
-        Value turned = g_.mul(g_.extract(r, 0), normal[0]);
-        for (uint32_t c = 1; c < 3; ++c) {
-            const Value term = g_.mul(g_.extract(r, c), normal[c]);
-            turned = g_.add(turned, term);
-        }
-        n[k] = turned;
-    }
-    // At most max_contacts, whatever the block holds.
-    const Value count = g_.min(g_.extract(g_.uniform_load(0, g_.cu(contact_count_row)), 0), g_.cu(max_contacts));
-    // Each contact, in the space where its ellipsoid is the unit sphere: d the way to its center over its half
-    // sides, the normal there n times them, so that the cosine is n.v / (|n h| |d|).
-    const Value i = g_.loop_begin(count);
-    const Value left = g_.loop_carry(one);
-    const Value first = g_.cu(contact_first_row);
-    const Value at = g_.add(first, g_.mul(i, g_.cu(3)));
-    const Value center = row(at);
-    const Value inverse = row(g_.add(at, g_.cu(1)));
-    const Value squared = row(g_.add(at, g_.cu(2)));
-    F3 v{}, d{};
-    for (uint32_t k = 0; k < 3; ++k) {
-        v[k] = g_.sub(g_.extract(center, k), p[k]);
-        d[k] = g_.mul(v[k], g_.extract(inverse, k));
-    }
-    Value dd = g_.mul(d[0], d[0]);
-    Value nv = g_.mul(n[0], v[0]);
-    const Value n0 = g_.mul(n[0], n[0]);
-    Value nn = g_.mul(n0, g_.extract(squared, 0));
-    for (uint32_t k = 1; k < 3; ++k) {
-        const Value d2 = g_.mul(d[k], d[k]);
-        dd = g_.add(dd, d2);
-        const Value nvk = g_.mul(n[k], v[k]);
-        nv = g_.add(nv, nvk);
-        const Value n2 = g_.mul(n[k], n[k]);
-        const Value nnk = g_.mul(n2, g_.extract(squared, k));
-        nn = g_.add(nn, nnk);
-    }
-    const Value lengths = g_.mul(dd, nn);
-    const Value cosine = g_.mul(nv, g_.rsqrt(g_.max(lengths, g_.cf(1e-12f))));
-    const Value facing = g_.max(cosine, zero);
-    const Value occ = g_.clamp(g_.div(facing, g_.max(dd, g_.cf(1e-4f))), zero, one);
-    const Value window = g_.clamp(g_.sub(one, g_.mul(dd, g_.cf(1.0f / 16.0f))), zero, one);
-    const Value strong = g_.mul(g_.extract(center, 3), occ);
-    const Value taken = g_.mul(strong, window);
-    g_.loop_next(left, g_.mul(left, g_.sub(one, taken)));
-    g_.loop_end();
-    return left;
-}
-
 Value FragmentLowering::pixel_channel(uint32_t j, uint32_t location) {
-    const Value clamped = g_.clamp(g_.varying(location, of(f32, 4), Interpolation::smooth), g_.cf(0.0f), g_.cf(1.0f));
-    const Value c = contacted(clamped, j);
+    const Value c = g_.clamp(g_.varying(location, of(f32, 4), Interpolation::smooth), g_.cf(0.0f), g_.cf(1.0f));
     F4 vtx{};
     for (uint32_t k = 0; k < 4; ++k) {
         vtx[k] = floats_ ? g_.extract(c, k) : g_.round_even(g_.mul(g_.extract(c, k), g_.cf(255.0f)));
@@ -3128,16 +2919,7 @@ void FragmentLowering::run() {
             return pixel_channel(bit - 1, location);
         }
         const Value c = g_.varying(location, of(f32, 4), Interpolation::smooth);
-        if (!contact_shares_) {
-            // As it was before the contacts, so that each compiler makes the same module as before.
-            return g_.to(g_.round_even(g_.mul(g_.clamp(c, g_.cf(0.0f), g_.cf(1.0f)), g_.cf(255.0f))), i32);
-        }
-        const Value zero = g_.cf(0.0f);
-        const Value one = g_.cf(1.0f);
-        const Value clamped = g_.clamp(c, zero, one);
-        const Value lit = contacted(clamped, bit - 1);
-        const Value scale = g_.cf(255.0f);
-        return g_.to(g_.round_even(g_.mul(lit, scale)), i32);
+        return g_.to(g_.round_even(g_.mul(g_.clamp(c, g_.cf(0.0f), g_.cf(1.0f)), g_.cf(255.0f))), i32);
     };
     const Value color0 = rasterized(1, 0), color1 = rasterized(2, 2);
 
@@ -3673,6 +3455,22 @@ void FragmentLowering::finish(Value color, Value z) {
     if (variant_.depth_color) {
         g_.color_out(z, variant_.motion ? 2 : 1);
     }
+    // The cover's mark: 1 - z, then the share of what is behind that the blend hides, none for a cutout.
+    if (variant_.cover != cover_none) {
+        const Value one = g_.cf(1.0f);
+        Value hidden = variant_.cover == cover_cutout ? g_.cf(0.0f) : one;
+        if (variant_.cover == cover_alpha || variant_.cover == cover_inv_alpha) {
+            hidden = g_.extract(color, 3);
+        } else if (variant_.cover == cover_color || variant_.cover == cover_inv_color) {
+            hidden = g_.mul(g_.add(g_.add(g_.extract(color, 0), g_.extract(color, 1)), g_.extract(color, 2)),
+                            g_.cf(1.0f / 3.0f));
+        }
+        if (variant_.cover == cover_inv_alpha || variant_.cover == cover_inv_color) {
+            hidden = g_.sub(one, hidden);
+        }
+        g_.color_out(g_.construct({g_.sub(one, z), hidden, g_.cf(0.0f), g_.cf(0.0f)}),
+                     1 + (variant_.motion ? 1 : 0) + (variant_.depth_color ? 1 : 0));
+    }
     if (variant_.combiner == combiner_early_depth) {
         g_.set_early_fragment_tests();
     }
@@ -3745,7 +3543,7 @@ void FragmentLowering::run_floats() {
         if (lighting_) {
             return pixel_channel(bit - 1, location);
         }
-        return contacted(saturate(g_.varying(location, f4, Interpolation::smooth)), bit - 1);
+        return saturate(g_.varying(location, f4, Interpolation::smooth));
     };
     const Value color0 = rasterized(1, 0), color1 = rasterized(2, 2);
 
@@ -4280,38 +4078,6 @@ void MeshVertex::run() {
     const bool per_pixel = lit_per_pixel(special_, variant_);
     const bool kept = vertices_keep_lighting(special_, variant_);
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
-    // The vertex's baked occlusion (ShaderVariant::occlusion): its word at the place in the record's word 2 plus its
-    // index, 24 bits wrapped, or word 0, all open, where the draw has no place; its openness then, mixed from the one
-    // shown before by the fade in the record's word's high 8 bits.
-    Value open{};
-    if (variant_.occlusion && channel_count != 0) {
-        const Value low24 = g_.cu(0xFFFFFFu);
-        const Value place = g_.band(head[2], low24);
-        const Value index = g_.vertex_index();
-        const Value sum = g_.add(place, index);
-        const Value wrapped = g_.band(sum, low24);
-        const Value has = g_.ne(head[2], g_.cu(0));
-        const Value at = g_.sel(has, wrapped, g_.cu(0));
-        const Value word = g_.load(occlusion_slot, at);
-        const Value fresh_bits = g_.band(word, g_.cu(0xFFFFu));
-        const Value shown_bits = g_.shr(word, g_.cu(16));
-        const Value fade_bits = g_.shr(head[2], g_.cu(24));
-        const Value fresh_whole = g_.to(fresh_bits, f32);
-        const Value shown_whole = g_.to(shown_bits, f32);
-        const Value fade_whole = g_.to(fade_bits, f32);
-        const Value fresh = g_.mul(fresh_whole, g_.cf(1.0f / 65535.0f));
-        const Value shown = g_.mul(shown_whole, g_.cf(1.0f / 65535.0f));
-        const Value fade = g_.mul(fade_whole, g_.cf(1.0f / 255.0f));
-        const Value step = g_.sub(fresh, shown);
-        const Value faded = g_.mul(step, fade);
-        open = g_.add(shown, faded);
-        lighting_.occlude(open, prelit_openness(g_, open));
-    }
-    // Where it lights the channels and the fragment takes the contacts, the ambient light's share of each.
-    const bool shares = shares_contacts(special_, variant_);
-    if (shares) {
-        lighting_.record_shares();
-    }
     F4 input_color = components(g_.attribute(1, of(f32, 4)), 4);
     F4 input_color1 = components(g_.attribute(3, of(f32, 4)), 4);
     if (blended && variant_.blended_color) {
@@ -4497,28 +4263,9 @@ void MeshVertex::run() {
         out(10, current);
         out(11, previous);
     }
-    // The channels' shares of the ambient light (ChannelLighting::share), in the w of the point and the normal.
-    const auto share = [&](uint32_t j) { return j < channel_count ? lighting_.share(j) : zero; };
-    if (shares) {
-        const F4 eye_share{eye_position[0], eye_position[1], eye_position[2], share(0)};
-        const F4 normal_share{eye_normal_unnormalized[0], eye_normal_unnormalized[1], eye_normal_unnormalized[2],
-                              share(1)};
-        out(13, eye_share);
-        out(14, normal_share);
-    }
     if (per_pixel || kept) {
-        if (shares) {
-            // Written above.
-        } else if (reads_occlusion(special_, variant_)) {
-            // The openness in the normal's w, for the fragment's lighting.
-            out(13, eye_position);
-            const F4 normal_open{eye_normal_unnormalized[0], eye_normal_unnormalized[1], eye_normal_unnormalized[2],
-                                 open};
-            out(14, normal_open);
-        } else {
-            out(13, eye_position);
-            out(14, eye_normal_unnormalized);
-        }
+        out(13, eye_position);
+        out(14, eye_normal_unnormalized);
         // The row of fragment blocks, the light block's for the fragment's channels, and with added lights the view's
         // slot in their buffer at its draw's owner tag, which its row of the records holds in word 2 (gpu_sink.cpp,
         // write_view).
@@ -4528,9 +4275,8 @@ void MeshVertex::run() {
         fragment_row_ = g_.construct(std::span<const Value>(rows.data(), row_count));
         out(row_location, std::span<const Value>(rows.data(), row_count));
     } else {
-        // A prelit receiver's fragment program makes its eye position from these (ShadowUniforms::eye), where the
-        // contacts' share does not give it.
-        if (!shares && (prelit_receiver(special_, variant_) || variant_.reflects != reflects_none)) {
+        // A prelit receiver's fragment program makes its eye position from these (ShadowUniforms::eye).
+        if (prelit_receiver(special_, variant_) || variant_.reflects != reflects_none) {
             out(13, clip_xyw);
         }
         fragment_row_ = g_.extract(table, 1);
@@ -4972,23 +4718,19 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         return SL_ERROR_INVALID_ARGUMENT;
     }
     if (variant.mirrored && (variant.reflects != reflects_none || variant.motion || variant.depth_color ||
-                             variant.coverage != 0 || variant.edges)) {
+                             variant.cover != cover_none || variant.coverage != 0 || variant.edges)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     if (variant.reflects > reflects_surface || variant.reflect_rough >= reflect_rough_steps ||
         (variant.reflect_rough != 0 && variant.reflects == reflects_none)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
-    if (variant.reflects == reflects_surface && (variant.motion || variant.depth_color || variant.coverage != 0)) {
+    if (variant.reflects == reflects_surface &&
+        (variant.motion || variant.depth_color || variant.cover != cover_none || variant.coverage != 0)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     // The relief's: made normals'.
     if (variant.relief && !variant.made_normals) {
-        return SL_ERROR_INVALID_ARGUMENT;
-    }
-    // The baked occlusion's: a rigid mesh's of triangles, drawn as it is, in the main view or the mirror.
-    if (variant.occlusion &&
-        (variant.skinned || variant.particles || variant.points || variant.blended || variant.caster)) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     Graph fragment(Stage::fragment);
@@ -5017,12 +4759,10 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     // and a prelit one read them.
     const bool receiver = variant.shadows != 0 && !variant.caster && !variant.particles;
     // A reflects variant's block follows the receiver's, whether or not it receives: the sink pushes both.
-    // A contacts variant's follows the reflects variant's: the sink pushes all three for it.
-    const uint32_t fragment_rows = reads_contacts(special, variant)    ? contact_uniform_rows
-                                   : variant.reflects != reflects_none ? reflect_uniform_rows
-                                   : receiver                          ? shadow_uniform_rows
-                                   : variant.blocker                   ? sizeof(BlockerRow) / 16
-                                                                       : 0;
+    const uint32_t fragment_rows = variant.reflects != reflects_none ? reflect_uniform_rows
+                                   : receiver                        ? shadow_uniform_rows
+                                   : variant.blocker                 ? sizeof(BlockerRow) / 16
+                                                                     : 0;
     // At SL_SHADOWS_RAYS no maps, but the scene of rays.
     const bool rays = ray_receiver(variant);
     // The records, and the added lights' buffer for a variant that adds them (lights.hpp); a ray receiver's declares
@@ -5058,8 +4798,6 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         row = lowering.fragment_row();
         if (variant.skinned) {
             vertex_resources.storage_buffers = (variant.motion ? 4 : 3) + (variant.weighted || variant.terms ? 1 : 0);
-        } else if (variant.occlusion) {
-            vertex_resources.storage_buffers = occlusion_slot + 1;
         }
         if (variant.caster) {
             vertex_resources.uniform_rows = 4;
@@ -5111,31 +4849,31 @@ void format_native(const Specialization& special, const ShaderVariant& variant, 
         std::snprintf(out + at, native_text_size - at, " %x %x %x %x %x %x %x %x %x %x %x",
                       unsigned{variant.vertex_inputs}, variant.inputs, unsigned{variant.combiner},
                       unsigned{variant.motion}, unsigned{variant.depth_color}, unsigned{variant.particles},
-                      variant.skinned     ? (variant.terms      ? 3u
-                                             : variant.weighted ? 2u
-                                                                : 1u)
-                      : variant.occlusion ? 4u
-                                          : 0u,
+                      variant.skinned ? (variant.terms      ? 3u
+                                         : variant.weighted ? 2u
+                                                            : 1u)
+                                      : 0u,
                       variant.blended ? (variant.blended_uv      ? 3u
                                          : variant.blended_color ? 2u
                                                                  : 1u)
                                       : 0u,
                       unsigned{variant.points}, unsigned{variant.gradients}, unsigned{variant.floats}));
-    // The fields after the eleven, as many as the last one not 0 needs: the lighting and the made normals, 2 with
-    // their relief; the caster, 2 for a blocker, and the shadows; smooth_text; edges; the coverage; the mirror and
-    // reflects; reflect_rough.
+    // The fields after the eleven, as many as the last one not 0 needs: the cover; the lighting and the made normals,
+    // 2 with their relief; the caster, 2 for a blocker, and the shadows; smooth_text; edges; the coverage; the mirror
+    // and reflects; reflect_rough.
     const unsigned caster = variant.blocker ? 2u : unsigned{variant.caster};
     const unsigned made_normals_written = variant.made_normals ? (variant.relief ? 2u : 1u) : 0u;
-    const unsigned extra[10] = {variant.lighting,    made_normals_written, caster,           variant.shadows,
-                                variant.smooth_text, variant.edges,        variant.coverage, variant.mirrored,
-                                variant.reflects,    variant.reflect_rough};
-    const uint32_t extras = variant.reflect_rough != 0                                      ? 10
-                            : variant.mirrored || variant.reflects != 0                     ? 9
-                            : variant.coverage != 0                                         ? 7
-                            : variant.edges                                                 ? 6
-                            : variant.smooth_text                                           ? 5
-                            : variant.caster || variant.shadows != 0                        ? 4
-                            : variant.lighting != lighting_vertices || variant.made_normals ? 2
+    const unsigned extra[11] = {variant.cover,    variant.lighting,    made_normals_written, caster,
+                                variant.shadows,  variant.smooth_text, variant.edges,        variant.coverage,
+                                variant.mirrored, variant.reflects,    variant.reflect_rough};
+    const uint32_t extras = variant.reflect_rough != 0                                      ? 11
+                            : variant.mirrored || variant.reflects != 0                     ? 10
+                            : variant.coverage != 0                                         ? 8
+                            : variant.edges                                                 ? 7
+                            : variant.smooth_text                                           ? 6
+                            : variant.caster || variant.shadows != 0                        ? 5
+                            : variant.lighting != lighting_vertices || variant.made_normals ? 3
+                            : variant.cover != cover_none                                   ? 1
                                                                                             : 0;
     for (uint32_t k = 0; k < extras; ++k) {
         at += static_cast<size_t>(std::snprintf(out + at, native_text_size - at, " %x", extra[k]));
@@ -5176,13 +4914,14 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         field = static_cast<uint32_t>(value);
         text = end;
     }
-    // The lighting and the made normals, 2 with their relief, when either is not 0; then the caster, 2 for a blocker,
-    // and the shadows, when either is not 0; then smooth_text, when it is 1, after all four; then edges, when it is 1,
-    // after all five; then the coverage, when it is not 0, after all six; then the mirror and reflects, when either is
-    // not 0, after all seven; then reflect_rough, when it is not 0, after all nine.
-    uint32_t extra[10] = {lighting_vertices, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    // The cover, when there is one, as a twelfth field; then the lighting and the made normals, 2 with their relief,
+    // when either is not 0; then the caster, 2 for a blocker, and the shadows, when either is not 0; then smooth_text,
+    // when it is 1, after all five; then edges, when it is 1, after all six; then the coverage, when it is not 0, after
+    // all seven; then the mirror and reflects, when either is not 0, after all eight; then reflect_rough, when it is
+    // not 0, after all ten.
+    uint32_t extra[11] = {cover_none, lighting_vertices, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     uint32_t extras = 0;
-    while (extras < 10 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
+    while (extras < 11 && *text == ' ' && text[1] >= '0' && text[1] <= '9') {
         char* end = nullptr;
         const unsigned long value = std::strtoul(text + 1, &end, 16);
         if (end == text + 1 || value > 0xFFul) {
@@ -5191,28 +4930,27 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
         extra[extras++] = static_cast<uint32_t>(value);
         text = end;
     }
-    if (extras == 1 || extras == 3 || extra[0] > lighting_vertices_added || extra[1] > 2 || extra[2] > 2 ||
-        extra[3] > shadow_rays || (extras == 2 && extra[0] == lighting_vertices && extra[1] == 0) ||
-        (extras == 4 && extra[2] == 0 && extra[3] == 0) || (extras == 5 && extra[4] != 1) ||
-        (extras == 6 && (extra[4] > 1 || extra[5] != 1)) ||
-        (extras == 7 && (extra[4] > 1 || extra[5] > 1 || !coverage_fits(extra[6]))) || extras == 8 ||
-        (extras >= 9 && (extra[4] > 1 || extra[5] > 1 || (extra[6] != 0 && !coverage_fits(extra[6])) || extra[7] > 1 ||
-                         extra[8] > reflects_surface || (extra[7] == 0 && extra[8] == 0))) ||
-        (extras == 10 && (extra[9] == 0 || extra[9] >= reflect_rough_steps || extra[8] == reflects_none))) {
+    const uint32_t cover = extra[0];
+    if (extras == 2 || extras == 4 || cover > cover_cutout || extra[1] > lighting_vertices_added || extra[2] > 2 ||
+        extra[3] > 2 || extra[4] > shadow_rays || (extras == 1 && cover == cover_none) ||
+        (extras == 3 && extra[1] == lighting_vertices && extra[2] == 0) ||
+        (extras == 5 && extra[3] == 0 && extra[4] == 0) || (extras == 6 && extra[5] != 1) ||
+        (extras == 7 && (extra[5] > 1 || extra[6] != 1)) ||
+        (extras == 8 && (extra[5] > 1 || extra[6] > 1 || !coverage_fits(extra[7]))) || extras == 9 ||
+        (extras >= 10 && (extra[5] > 1 || extra[6] > 1 || (extra[7] != 0 && !coverage_fits(extra[7])) || extra[8] > 1 ||
+                          extra[9] > reflects_surface || (extra[8] == 0 && extra[9] == 0))) ||
+        (extras == 11 && (extra[10] == 0 || extra[10] >= reflect_rough_steps || extra[9] == reflects_none))) {
         return false;
     }
     while (*text == ' ' || *text == '\n' || *text == '\r') {
         ++text;
     }
-    // 4 in the skinned field is a rigid mesh's occlusion: never a particle's, a blended one's, one of points or a
-    // caster's.
-    if (*text != 0 || fields[0] > 0xFFFFu || fields[2] > 0xFFu || (fields[6] == 3 && extra[1] != 0) ||
-        (fields[7] >= 2 && (fields[5] != 0 || fields[6] != 0 || fields[8] != 0)) ||
-        (fields[6] == 4 && (fields[5] != 0 || fields[7] != 0 || fields[8] != 0 || extra[2] != 0))) {
+    if (*text != 0 || fields[0] > 0xFFFFu || fields[2] > 0xFFu || (fields[6] == 3 && extra[2] != 0) ||
+        (fields[7] >= 2 && (fields[5] != 0 || fields[6] != 0 || fields[8] != 0))) {
         return false;
     }
     for (uint32_t f = 3; f < 11; ++f) {
-        if (fields[f] > (f == 6 ? 4u : f == 7 ? 3u : 1u)) { // skinned 0 to 4, blended 0 to 3
+        if (fields[f] > (f == 6 || f == 7 ? 3u : 1u)) { // skinned and blended 0 to 3
             return false;
         }
     }
@@ -5223,28 +4961,28 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->motion = fields[3] != 0;
     variant->depth_color = fields[4] != 0;
     variant->particles = fields[5] != 0;
-    variant->skinned = fields[6] != 0 && fields[6] != 4;
+    variant->skinned = fields[6] != 0;
     variant->weighted = fields[6] == 2;
     variant->terms = fields[6] == 3;
-    variant->occlusion = fields[6] == 4;
     variant->blended = fields[7] != 0;
     variant->blended_color = fields[7] >= 2;
     variant->blended_uv = fields[7] == 3;
     variant->points = fields[8] != 0;
     variant->gradients = fields[9] != 0;
     variant->floats = fields[10] != 0;
-    variant->lighting = static_cast<uint8_t>(extra[0]);
-    variant->made_normals = extra[1] != 0;
-    variant->relief = extra[1] == 2;
-    variant->caster = extra[2] != 0;
-    variant->blocker = extra[2] == 2;
-    variant->shadows = static_cast<uint8_t>(extra[3]);
-    variant->smooth_text = extra[4] != 0;
-    variant->edges = extra[5] != 0;
-    variant->coverage = static_cast<uint8_t>(extra[6]);
-    variant->mirrored = extra[7] != 0;
-    variant->reflects = static_cast<uint8_t>(extra[8]);
-    variant->reflect_rough = static_cast<uint8_t>(extra[9]);
+    variant->cover = static_cast<uint8_t>(cover);
+    variant->lighting = static_cast<uint8_t>(extra[1]);
+    variant->made_normals = extra[2] != 0;
+    variant->relief = extra[2] == 2;
+    variant->caster = extra[3] != 0;
+    variant->blocker = extra[3] == 2;
+    variant->shadows = static_cast<uint8_t>(extra[4]);
+    variant->smooth_text = extra[5] != 0;
+    variant->edges = extra[6] != 0;
+    variant->coverage = static_cast<uint8_t>(extra[7]);
+    variant->mirrored = extra[8] != 0;
+    variant->reflects = static_cast<uint8_t>(extra[9]);
+    variant->reflect_rough = static_cast<uint8_t>(extra[10]);
     return true;
 }
 

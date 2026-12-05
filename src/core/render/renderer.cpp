@@ -2132,7 +2132,7 @@ sl_result Renderer::submit(Frame* frame) {
     // a worker derives the rest, which then passes them by as every sink does.
     classes_.submit(*frame, resources_);
     if (!frame->classes.empty())
-        sink_->classified(*frame, resources_);
+        sink_->classified(*frame);
     // The swap replaces the older of the two latest. When no present has run its copies, it is drawn first, as the
     // last chance of all: so a goldens run between captures, and a window more than two frames behind, still runs
     // them. latest_ is written on this thread alone, so it is read here without the lock. That draw runs with no

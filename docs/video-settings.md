@@ -36,8 +36,7 @@ unavailable (`sl_settings_set_available`), and the overlay shows them disabled w
 | `shadows` | No native shaders or no shadow maps |
 | `msaa` | One sample a pixel only |
 | `antialiasing`, `upscale`, `sharpen`, `sharpness` | No post chain |
-| `bloom` | The backend can't draw the effects |
-| `ambient_occlusion` | The device can't run native shaders (SPIR-V) |
+| `bloom`, `ambient_occlusion` | The backend can't draw the effects or read the depth they need |
 | `dynamic_resolution` | The backend can't time its frames |
 
 A single choice can be unavailable too (`sl_settings_set_choice_available`). `rays` under `shadows` and under

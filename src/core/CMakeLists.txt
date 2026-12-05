@@ -64,7 +64,6 @@ add_library(sonar_core STATIC
     render/material_cache.cpp
     render/normals.cpp
     render/null_sink.cpp
-    render/occlusion_bake.cpp
     render/pipeline_cache_file.cpp
     render/pipeline_list.cpp
     render/ray_cutouts.cpp
@@ -80,7 +79,6 @@ add_library(sonar_core STATIC
     render/user_files.cpp
     render/panel_layout.cpp
     render/view_ids.cpp
-    render/world_occlusion.cpp
     runtime/init.cpp
     runtime/pacer.cpp
     runtime/runtime.cpp

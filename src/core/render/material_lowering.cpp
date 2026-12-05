@@ -986,10 +986,11 @@ bool reliefs(const Specialization& special, const ShaderVariant& variant) {
 constexpr float relief_texels = 3.0f, relief_steepest = 1.2f;
 
 // Whether a reflects variant's reflection takes its paint's relief (FragmentLowering::read_reflection): a rough one
-// drawn opaque, reflects_opaque, as ShaderVariant::relief is, of a map's prelit mesh as reliefs() has it, whose paint
-// stands for its surface, with the added lights or without. A sharp one, water's or a mirror's, stays as it was.
+// drawn opaque, reflects_opaque, whose made normals take the relief (ShaderVariant::relief, so that made normals off
+// turn it off), of a map's prelit mesh as reliefs() has it, whose paint stands for its surface, with the added lights
+// or without. A sharp one, water's or a mirror's, stays as it was.
 bool reflect_reliefs(const Specialization& special, const ShaderVariant& variant) {
-    return variant.reflects == reflects_opaque && variant.reflect_rough != 0 && !variant.blended &&
+    return variant.relief && variant.reflects == reflects_opaque && variant.reflect_rough != 0 && !variant.blended &&
            !variant.particles && special.channel_count != 0 && !lights_channels(special);
 }
 // pso-rewritten's share of its relief's tilt a reflection takes (SceneShading.hlsli, reflectionNormal, a quarter); the

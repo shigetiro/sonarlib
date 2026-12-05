@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Recording live input with the runtime, input, settings and os (input.h): a device script recorded and replayed
-// to the same partitions and settings, when a set step is seen, a stop at a boundary or at the runtime's stop, the
-// runtime's check of a script, the record status, the replay's settings layer and a replayed game's system settings,
-// the recording's start checked against the packages mounted and the program, and the saves it started from.
+// to the same partitions and settings, two players seated by press replayed to the same ports, when a set step is seen,
+// a stop at a boundary or at the runtime's stop, the runtime's check of a script, the record status, the replay's
+// settings layer and a replayed game's system settings, the recording's start checked against the packages mounted and
+// the program, and the saves it started from.
 #include "fs/file_system.hpp"
 
 #include <sonar/fs.h>
@@ -93,23 +94,29 @@ uint64_t wait_tick() {
     return info.index;
 }
 
-// Port 0's views and port.test.speed, by tick and by retrace from 0; the run takes tick 0's and retrace 0's itself.
+// Port 0's views, port 1's in ticks2 and retraces2 when `second`, and port.test.speed, by tick and by retrace from
+// 0; the run takes tick 0's and retrace 0's itself.
 struct Views {
     const Session* session = nullptr;
-    std::vector<sl_input_state> ticks, retraces;
+    bool second = false;
+    std::vector<sl_input_state> ticks, retraces, ticks2, retraces2;
     std::vector<int64_t> tick_speed, retrace_speed;
 
-    static sl_input_state read(sl_input_view view) {
+    static sl_input_state read(uint32_t port, sl_input_view view) {
         sl_input_state s{};
-        CHECK_EQ(sl_input_read(0, view, &s), SL_OK);
+        CHECK_EQ(sl_input_read(port, view, &s), SL_OK);
         return s;
     }
     void take_tick() {
-        ticks.push_back(read(SL_INPUT_VIEW_TICK));
+        ticks.push_back(read(0, SL_INPUT_VIEW_TICK));
+        if (second)
+            ticks2.push_back(read(1, SL_INPUT_VIEW_TICK));
         tick_speed.push_back(session->get());
     }
     void take_retrace() {
-        retraces.push_back(read(SL_INPUT_VIEW_RETRACE));
+        retraces.push_back(read(0, SL_INPUT_VIEW_RETRACE));
+        if (second)
+            retraces2.push_back(read(1, SL_INPUT_VIEW_RETRACE));
         retrace_speed.push_back(session->get());
     }
     static void on_retrace(void* user, uint64_t retrace) {
@@ -199,6 +206,71 @@ TEST_CASE("a scripted recording replays to the same partitions and settings") {
     for (uint64_t r = 1; r <= 2 * last; ++r) {
         CHECK_AT(same(replayed.retraces[r], live.retraces[r]), "retrace " + std::to_string(r));
         CHECK_AT(replayed.retrace_speed[r] == live.retrace_speed[r], "retrace " + std::to_string(r));
+    }
+}
+
+// Two pads seated by press: the second presses Start first and is player 1, then the first is player 2.
+constexpr char seats_script[] = "seats press\n"
+                                "0 0 add gamepad\n"
+                                "0 1 add gamepad\n"
+                                "1 0 press south\n"
+                                "3 1 press start\n"
+                                "5 1 release start\n"
+                                "7 0 press start\n"
+                                "9 0 release start\n"
+                                "11 1 press east\n"
+                                "13 0 release south\n"
+                                "15 1 release east\n";
+
+TEST_CASE("two players seated by press replay to the same ports with the seating plug") {
+    constexpr uint64_t last = 10;
+    Sink sink;
+    Views live;
+    live.second = true;
+    {
+        Session session;
+        REQUIRE_EQ(load_script(seats_script), SL_OK);
+        REQUIRE_EQ(start_runtime(2), SL_OK);
+        live.begin(session);
+        const sl_input_record_desc record = sink.desc();
+        REQUIRE_EQ(sl_input_record_start(&record), SL_OK);
+        live.run_to(last);
+        REQUIRE_EQ(sl_input_record_stop(), SL_OK);
+        CHECK_EQ(wait_tick(), last + 1);
+        CHECK_EQ(sl_input_record_get_state(), SL_INPUT_RECORD_DONE);
+    }
+    // Nothing is connected until a press; the second pad's Start in tick 1 (retrace 3) makes it player 1, and the
+    // first pad's in tick 3 (retrace 7) player 2, holding the A it pressed before it had a port.
+    REQUIRE(live.retraces.size() > 2 * last);
+    CHECK(!live.retraces[2].connected);
+    CHECK(!live.retraces2[2].connected);
+    CHECK(live.retraces[3].connected);
+    CHECK_EQ(live.retraces[3].pressed, uint64_t{1} << SL_INPUT_GC_BIT_START);
+    CHECK(!live.retraces2[6].connected);
+    CHECK(live.retraces2[7].connected);
+    CHECK_EQ(live.retraces2[7].buttons, (uint64_t{1} << SL_INPUT_GC_BIT_A) | (uint64_t{1} << SL_INPUT_GC_BIT_START));
+    CHECK_EQ(live.retraces[11].pressed, uint64_t{1} << SL_INPUT_GC_BIT_X);
+    CHECK_EQ(live.retraces2[13].released, uint64_t{1} << SL_INPUT_GC_BIT_A);
+
+    // The replay's input is plugged by default and has no devices: the recording's ports alone say who is who.
+    Views replayed;
+    replayed.second = true;
+    {
+        Session session;
+        CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PLUG);
+        REQUIRE_EQ(start_runtime(2), SL_OK);
+        replayed.begin(session);
+        REQUIRE_EQ(sl_input_replay_start(sink.bytes.data(), sink.bytes.size()), SL_OK);
+        replayed.run_to(last);
+    }
+    REQUIRE(replayed.retraces.size() > 2 * last);
+    for (uint64_t t = 1; t <= last; ++t) {
+        CHECK_AT(same(replayed.ticks[t], live.ticks[t]), "port 0 tick " + std::to_string(t));
+        CHECK_AT(same(replayed.ticks2[t], live.ticks2[t]), "port 1 tick " + std::to_string(t));
+    }
+    for (uint64_t r = 1; r <= 2 * last; ++r) {
+        CHECK_AT(same(replayed.retraces[r], live.retraces[r]), "port 0 retrace " + std::to_string(r));
+        CHECK_AT(same(replayed.retraces2[r], live.retraces2[r]), "port 1 retrace " + std::to_string(r));
     }
 }
 

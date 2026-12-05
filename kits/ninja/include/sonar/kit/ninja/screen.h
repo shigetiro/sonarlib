@@ -75,6 +75,20 @@
      there is no layout, on the null sink), about the point, held within the display: the kit scales each vertex's
      place on the screen toward the point in the eye's space, where a vertex position moves at every present as the
      point does. At 100 the vertices are the game's. The state's anchor and offsets are not read.
+   - SL_NINJA_SCREEN_BACKDROP, the game's 2D that fills the frame behind the rest, a picture, a pattern or an effect: a
+     view stretched and SL_VIEW_2D, its draws SL_ANCHOR_CENTER and SL_DRAW_CLASS_HUD, so it keeps its shape at the
+     frame's height in the display's middle, not at the UI scale, and what the game draws past the frame's sides shows
+     in the added columns. The fill rule does not take it, nor the kinds after it, which fill the added columns from
+     what the game draws, through its projection, orthographic or perspective, at each vertex's own depth, by the
+     display's columns read once a frame (as for a draw at a point of the scene; none on the null sink), and add each
+     draw's triangles after its own:
+     SL_NINJA_SCREEN_BACKDROP_REPEATED draws each triangle again at each whole frame's width over, for a pattern that
+     repeats at the frame's width; SL_NINJA_SCREEN_BACKDROP_MIRRORED mirrors it about each of the frame's sides, and
+     the mirror about the next, for a picture that does not repeat; SL_NINJA_SCREEN_BACKDROP_HELD sweeps each edge
+     on the draw's leftmost or rightmost column, within a column of it, where the draw reaches that side of the
+     frame, out to the display's side, its coordinates half a column inside the edge, for a plate whose edge's colour
+     fills the sides. Lines are repeated and mirrored, never swept. The state's anchor, ui_scale and offsets are not
+     read.
    - text: the draw is a font's glyphs, and carries SL_DRAW_TEXT, which a sink may draw text by (frame.h).
    - unordered: the draw is one of a list the game rebuilds each tick in an order of its own (above), drawn in a run
      that pairs with none.
@@ -134,7 +148,16 @@ typedef enum sl_ninja_screen_kind {
     SL_NINJA_SCREEN_EDGES = 2,
     /** The game's 2D at a point of the scene, sl_ninja_screen_state::point: where the widened scene shows it, at the
         UI scale about it */
-    SL_NINJA_SCREEN_IN_SCENE = 3
+    SL_NINJA_SCREEN_IN_SCENE = 3,
+    /** The game's 2D that fills the frame behind the rest: in a stretched view, its shape kept at the frame's height,
+        what is drawn past the frame's sides shown */
+    SL_NINJA_SCREEN_BACKDROP = 4,
+    /** As SL_NINJA_SCREEN_BACKDROP, each triangle drawn again at each frame's width over, where the display shows */
+    SL_NINJA_SCREEN_BACKDROP_REPEATED = 5,
+    /** As SL_NINJA_SCREEN_BACKDROP, each triangle mirrored about each of the frame's sides, where the display shows */
+    SL_NINJA_SCREEN_BACKDROP_MIRRORED = 6,
+    /** As SL_NINJA_SCREEN_BACKDROP, the draw's edges on the frame's sides swept to the display's */
+    SL_NINJA_SCREEN_BACKDROP_HELD = 7
 } sl_ninja_screen_kind;
 
 /** A vertex as the game hands it to GX: position, RGBA8 color and texture coordinate. */
@@ -247,7 +270,7 @@ SL_API void sl_ninja_screen_destroy(sl_ninja_screen* screen);
 /** Draws count vertices of primitive in the state, as GXBegin and the vertices after it drew them. SL_OK when taken
     into a run, and when it draws nothing (counted in empty). SL_ERROR_INVALID_ARGUMENT for a NULL screen, frame, state
     or vertices, an unsized state, a state field out of GX's range, an anchor core does not take (its column past
-    SL_ANCHOR_STRETCH, bits other than its rows', or both rows), a kind past SL_NINJA_SCREEN_IN_SCENE, a text mark
+    SL_ANCHOR_STRETCH, bits other than its rows', or both rows), a kind past SL_NINJA_SCREEN_BACKDROP_HELD, a text mark
     past 1, a ui_scale neither 0 nor 50 to 150, an unknown primitive, more than 65535 vertices, or a count the
     primitive does not take: quads in fours, triangles in threes and lines in twos, none of them 0. A strip or fan of
     fewer than three vertices or a line strip of fewer than two draws nothing, as on GX. SL_ERROR_BUSY, counted in

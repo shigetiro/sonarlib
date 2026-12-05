@@ -7,8 +7,10 @@
 // of that kind. Materials are the GX state as a Ginja key of one stage, through the
 // draw object's cache (draw.hpp), so the screen and the models map GX's pixel state alike (pixel.cpp). The game's 3D
 // (sl_ninja_screen_draw_world) is a frame mesh a draw, in the port's scene view, its vertices in the view's world and
-// its wide lines widened into quads as GX widens them.
+// its wide lines widened into quads as GX widens them. A backdrop's draw adds what fills the display's columns past the
+// frame's sides (screen_backdrop.hpp) after its own.
 #include "draw.hpp"
+#include "screen_backdrop.hpp"
 
 #include <sonar/base/hash_map.hpp>
 #include <sonar/base/memory.hpp>
@@ -62,7 +64,7 @@ bool valid(const sl_ninja_screen_state& s) {
            s.blend_destination <= 7 && s.logic_op <= 15 && s.depth_test <= 1 && s.depth_compare <= SL_GX_ALWAYS &&
            s.depth_write <= 1 && s.early_depth <= 1 && s.cull <= SL_GX_CULL_ALL && s.alpha_compare[0] <= SL_GX_ALWAYS &&
            s.alpha_compare[1] <= SL_GX_ALWAYS && s.alpha_op <= SL_GX_AOP_XNOR && anchor_taken(s.anchor) &&
-           s.kind <= SL_NINJA_SCREEN_IN_SCENE && s.text <= 1 && s.unordered <= 1 &&
+           s.kind <= SL_NINJA_SCREEN_BACKDROP_HELD && s.text <= 1 && s.unordered <= 1 &&
            sonar::ninja::valid_swap(s.swapped, s.ras_swap, s.texture_swap) && s.tev_mode <= SL_NINJA_TEV_PASSCLR &&
            (s.ui_scale == 0 || (s.ui_scale >= 50 && s.ui_scale <= 150));
 }
@@ -223,13 +225,18 @@ void widen(const sl_mat44& c, const sl_viewport& viewport, double half_width, sl
         out[i] = q[corner[i]];
 }
 
-// How a draw is placed (screen.h): a fill, the game's 2D by its anchor, over the scene, or the game's 2D at a point of
-// the scene.
-enum class Place : uint8_t { fill, game_2d, over_scene, in_scene };
+// How a draw is placed (screen.h): a fill, the game's 2D by its anchor, over the scene, the game's 2D at a point of
+// the scene, or a backdrop.
+enum class Place : uint8_t { fill, game_2d, over_scene, in_scene, backdrop };
+
+// Whether the state's kind is a backdrop's, which the fill rule does not take.
+bool is_backdrop(const sl_ninja_screen_state& s) { return s.kind >= SL_NINJA_SCREEN_BACKDROP; }
 
 Place place_of(const sl_ninja_screen_state& s, bool fills) {
     if (fills)
         return Place::fill;
+    if (is_backdrop(s))
+        return Place::backdrop;
     switch (s.kind) {
     case SL_NINJA_SCREEN_OVER_SCENE: return Place::over_scene;
     case SL_NINJA_SCREEN_IN_SCENE: return Place::in_scene;
@@ -239,7 +246,7 @@ Place place_of(const sl_ninja_screen_state& s, bool fills) {
 
 // The view's anchor and flags, and its draws' anchor: the game's 2D SL_VIEW_2D, and SL_VIEW_EDGES as well for the
 // edges' kind, unless stretched; a draw over the scene SL_VIEW_OVER_SCENE, drawn over the finished scene; the game's
-// 2D at a point of the scene a stretched SL_VIEW_2D, its draws centered.
+// 2D at a point of the scene and a backdrop a stretched SL_VIEW_2D, its draws centered.
 struct Placed {
     sl_anchor view;
     uint32_t flags;
@@ -251,7 +258,8 @@ Placed placed(const sl_ninja_screen_state& s, Place place) {
     switch (place) {
     case Place::fill: return {SL_ANCHOR_STRETCH, 0u, SL_ANCHOR_STRETCH};
     case Place::over_scene: return {SL_ANCHOR_STRETCH, SL_VIEW_OVER_SCENE, mark};
-    case Place::in_scene: return {SL_ANCHOR_STRETCH, SL_VIEW_2D, SL_ANCHOR_CENTER};
+    case Place::in_scene:
+    case Place::backdrop: return {SL_ANCHOR_STRETCH, SL_VIEW_2D, SL_ANCHOR_CENTER};
     case Place::game_2d: break;
     }
     if ((s.anchor & 0xFu) == SL_ANCHOR_STRETCH)
@@ -624,9 +632,12 @@ struct sl_ninja_screen {
     // The game's 3D's vertices, as recorded last (record_world), and its tev's.
     sonar::Vector<sl_ninja_screen_vertex> world;
     WorldTev tev;
+    // A backdrop's vertices and what it adds past the frame's sides, as made last, before its run takes them.
+    sonar::Vector<sl_ninja_screen_vertex> backdrop;
 
     // The display's rule for the frame's middle and its columns over the frame's, which the draws at a point of the
-    // scene are scaled and held by (about_of): read at the frame's first such draw (display); reset each frame.
+    // scene are scaled and held by (about_of) and a backdrop's reach is (screen_backdrop.hpp): read at the frame's
+    // first such draw (display); reset each frame.
     bool display_read = false;
     uint32_t display_ui = 100;
     double display_reach = 1.0;
@@ -916,7 +927,8 @@ struct sl_ninja_screen {
         d.mesh = mesh;
         d.material = material;
         d.color = sl_vec4{1.0f, 1.0f, 1.0f, 1.0f};
-        d.cls = (run.place == Place::game_2d || run.place == Place::in_scene) && (run.view.flags & SL_VIEW_2D)
+        d.cls = (run.place == Place::game_2d || run.place == Place::in_scene || run.place == Place::backdrop) &&
+                        (run.view.flags & SL_VIEW_2D)
                     ? SL_DRAW_CLASS_HUD
                     : SL_DRAW_CLASS_UNKNOWN;
         // An unordered run is not marked: its place says nothing of what it draws, so core pairs it by none.
@@ -979,9 +991,9 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
         return SL_OK;
     }
 
-    // The fill rule first, by the view's area alone, then the marks.
+    // The fill rule first, by the view's area alone, then the marks; a backdrop keeps its shape.
     const bool fills =
-        count == 4 &&
+        !is_backdrop(s) && count == 4 &&
         (p == SL_NINJA_SCREEN_QUADS || p == SL_NINJA_SCREEN_TRIANGLE_FAN || p == SL_NINJA_SCREEN_TRIANGLE_STRIP) &&
         fills_frame(view_of(s, placed(s, Place::game_2d)), s.position, vertices, screen->frame_width,
                     screen->frame_height);
@@ -996,17 +1008,62 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
         binding.sampler = s.sampler;
     }
 
+    // GX's transform of each position by the position matrix, into the scene's world for a draw in its eye space, or
+    // scaled about the point of the scene the draw is at; the color and coordinate as handed.
+    About about;
+    if (place == Place::in_scene) {
+        screen->display();
+        about = about_of(s, s.ui_scale ? s.ui_scale : screen->display_ui, screen->display_reach);
+    }
+    const sl_mat34 m =
+        in_scene_space(s, where) ? sonar::ninja::multiply(screen->scene_inverse, s.position) : s.position;
+    const uint32_t n = expanded(p, count);
+    const auto transform_into = [&](sl_ninja_screen_vertex* out) {
+        for (uint32_t i = 0; i < n; ++i) {
+            const sl_ninja_screen_vertex& v = vertices[source_of(p, i)];
+            sl_ninja_screen_vertex& o = out[i];
+            for (int r = 0; r < 3; ++r)
+                o.position[r] =
+                    m.m[r][0] * v.position[0] + m.m[r][1] * v.position[1] + m.m[r][2] * v.position[2] + m.m[r][3];
+            if (about.on) {
+                const double z = o.position[2], toward = 1.0 - about.keep;
+                o.position[0] = static_cast<float>(about.keep * o.position[0] + toward * (about.x0 + about.xz * z));
+                o.position[1] = static_cast<float>(about.keep * o.position[1] + toward * (about.y0 + about.yz * z));
+            }
+            std::memcpy(o.color, v.color, sizeof o.color);
+            o.uv[0] = v.uv[0];
+            o.uv[1] = v.uv[1];
+        }
+    };
+
+    // A backdrop that fills the display's columns past the frame's sides (screen_backdrop.hpp) is made first, its
+    // own vertices then what it adds, so that the run takes the whole.
+    sonar::ninja::Backdrop reach;
+    if (place == Place::backdrop && s.kind != SL_NINJA_SCREEN_BACKDROP) {
+        screen->display();
+        reach = sonar::ninja::backdrop_of(s.kind, s.orthographic != 0, s.projection, view.viewport, screen->frame_width,
+                                          screen->display_reach);
+    }
+    const uint32_t bound = sonar::ninja::backdrop_bound(reach, lines, n);
+    uint32_t total = n;
+    if (bound != 0) {
+        if (!screen->backdrop.resize(size_t{n} + bound))
+            return SL_ERROR_OUT_OF_MEMORY;
+        sl_ninja_screen_vertex* made = screen->backdrop.data();
+        transform_into(made);
+        total = n + sonar::ninja::backdrop_extend(reach, lines, made, n, made + n);
+    }
+
     // A draw of the open run's view, material, texture and kind joins it; any other closes it.
     sl_result result = SL_OK;
     sl_ninja_screen::Run& run = screen->run;
-    const uint32_t n = expanded(p, count);
     if (run.open &&
         (run.frame != frame || run.lines != lines || !(run.key == key) || !same_binding(run.binding, binding) ||
          !same_view(run.view, view) || run.place != place || run.anchor != where.draws || run.text != text ||
-         run.unordered != unordered || run.vertices.size() + n > max_run))
+         run.unordered != unordered || run.vertices.size() + total > max_run))
         result = screen->close_run();
     if (!run.open) {
-        if (!run.vertices.reserve(n))
+        if (!run.vertices.reserve(total))
             return SL_ERROR_OUT_OF_MEMORY;
         run.open = true;
         run.frame = frame;
@@ -1020,36 +1077,15 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
         run.unordered = unordered;
     }
     const size_t at = run.vertices.size();
-    if (!run.vertices.resize(at + n)) {
+    if (!run.vertices.resize(at + total)) {
         if (at == 0)
             run.open = false;
         return SL_ERROR_OUT_OF_MEMORY;
     }
-    // GX's transform of each position by the position matrix, into the scene's world for a draw in its eye space, or
-    // scaled about the point of the scene the draw is at; the color and coordinate as handed.
-    About about;
-    if (place == Place::in_scene) {
-        screen->display();
-        about = about_of(s, s.ui_scale ? s.ui_scale : screen->display_ui, screen->display_reach);
-    }
-    const sl_mat34 m =
-        in_scene_space(s, where) ? sonar::ninja::multiply(screen->scene_inverse, s.position) : s.position;
-    sl_ninja_screen_vertex* out = run.vertices.data() + at;
-    for (uint32_t i = 0; i < n; ++i) {
-        const sl_ninja_screen_vertex& v = vertices[source_of(p, i)];
-        sl_ninja_screen_vertex& o = out[i];
-        for (int r = 0; r < 3; ++r)
-            o.position[r] =
-                m.m[r][0] * v.position[0] + m.m[r][1] * v.position[1] + m.m[r][2] * v.position[2] + m.m[r][3];
-        if (about.on) {
-            const double z = o.position[2], toward = 1.0 - about.keep;
-            o.position[0] = static_cast<float>(about.keep * o.position[0] + toward * (about.x0 + about.xz * z));
-            o.position[1] = static_cast<float>(about.keep * o.position[1] + toward * (about.y0 + about.yz * z));
-        }
-        std::memcpy(o.color, v.color, sizeof o.color);
-        o.uv[0] = v.uv[0];
-        o.uv[1] = v.uv[1];
-    }
+    if (bound != 0)
+        std::memcpy(run.vertices.data() + at, screen->backdrop.data(), sizeof(sl_ninja_screen_vertex) * total);
+    else
+        transform_into(run.vertices.data() + at);
     ++screen->stats.draws;
     return result;
 }

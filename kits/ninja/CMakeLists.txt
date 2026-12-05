@@ -4,8 +4,8 @@
 # port whose game carries Ninja or Ginja. Depends on core and formats/gx.
 add_library(sonar_kit_ninja STATIC src/bindings.cpp src/check.cpp src/compile.cpp src/draw.cpp src/ginja.cpp
                                    src/ginja_draw.cpp src/host.cpp src/import.cpp src/morph.cpp src/pixel.cpp
-                                   src/pose.cpp src/screen.cpp src/shape.cpp src/source.cpp src/store.cpp
-                                   src/texture.cpp)
+                                   src/pose.cpp src/screen.cpp src/screen_backdrop.cpp src/shape.cpp src/source.cpp
+                                   src/store.cpp src/texture.cpp)
 add_library(sonar::kit_ninja ALIAS sonar_kit_ninja)
 target_include_directories(sonar_kit_ninja PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
                                                 "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")

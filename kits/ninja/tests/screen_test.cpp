@@ -10,6 +10,7 @@
 #include <sonar/kit/ninja/screen.h>
 #include <sonar/sonar.h>
 
+#include "screen_backdrop.hpp"
 #include "sl_test.hpp"
 
 #include <algorithm>
@@ -890,6 +891,250 @@ TEST_CASE("kit ninja screen: the edges' kind is the game's 2D with SL_VIEW_EDGES
     CHECK_EQ(problems(), 0u);
 }
 
+TEST_CASE("kit ninja screen: a backdrop is a stretched 2D view at the frame's height, its draws HUD, never a fill") {
+    Fixture f;
+    sl_ninja_screen_state s = base_state();
+    s.anchor = SL_ANCHOR_LEFT; // not read
+    s.ui_scale = 80;           // nor this
+    const uint8_t kinds[4] = {SL_NINJA_SCREEN_BACKDROP, SL_NINJA_SCREEN_BACKDROP_REPEATED,
+                              SL_NINJA_SCREEN_BACKDROP_MIRRORED, SL_NINJA_SCREEN_BACKDROP_HELD};
+    for (const uint8_t kind : kinds) {
+        s.kind = kind;
+        draw_quad(f, s, quad(0, 0, 640, 480)); // the whole frame, which a fill would be: no added columns, no copies
+    }
+    sl_resolved_frame r;
+    f.present(r);
+    REQUIRE_EQ(r.view_count, 1u);
+    CHECK_EQ(r.views[0].flags, SL_VIEW_2D);
+    CHECK_EQ(static_cast<int>(r.views[0].anchor), SL_ANCHOR_STRETCH);
+    CHECK_EQ(r.views[0].ui_scale, 0u);
+    CHECK_EQ(r.views[0].ui_offset_x, 0);
+    REQUIRE_EQ(r.draw_count, 1u); // the kinds' draws join one run
+    CHECK_EQ(static_cast<int>(r.draws[0].desc.anchor), SL_ANCHOR_CENTER);
+    CHECK_EQ(static_cast<int>(r.draws[0].desc.cls), SL_DRAW_CLASS_HUD);
+    REQUIRE_EQ(r.frame_meshes[0].vertex_count, 24u);
+    const sl_ninja_screen_vertex* v = mesh_vertices(r, 0);
+    for (uint32_t k = 0; k < 4; ++k)
+        check_box(box_of(v, 6 * k, 6), 0, 0, 640, 480);
+    CHECK_EQ(problems(), 0u);
+}
+
+namespace {
+
+using sonar::ninja::Backdrop;
+using sonar::ninja::Reach;
+
+// The base state's projection and viewport, of the frame 640 wide, on a display that shows reach of its width.
+Backdrop backdrop(uint32_t kind, double reach) {
+    const sl_ninja_screen_state s = base_state();
+    return sonar::ninja::backdrop_of(kind, true, s.projection, s.viewport, 640, reach);
+}
+
+// q's two triangles as the kit expands them, 0-1-2 and 0-2-3, into out.
+void triangles(const Quad& q, sl_ninja_screen_vertex out[6]) {
+    static constexpr int corner[6] = {0, 1, 2, 0, 2, 3};
+    for (int i = 0; i < 6; ++i)
+        out[i] = q.v[corner[i]];
+}
+
+double turn(const sl_ninja_screen_vertex* t) {
+    return (double{t[1].position[0]} - t[0].position[0]) * (double{t[2].position[1]} - t[0].position[1]) -
+           (double{t[1].position[1]} - t[0].position[1]) * (double{t[2].position[0]} - t[0].position[0]);
+}
+
+} // namespace
+
+TEST_CASE("kit ninja screen: a backdrop's reach is the display's columns in the frame's, through its projection") {
+    // 1.5 frames wide: the display shows the frame's columns -160 to 800, eye x 1 a column from 0.
+    Backdrop b = backdrop(SL_NINJA_SCREEN_BACKDROP_REPEATED, 1.5);
+    CHECK(b.reach == Reach::repeated);
+    CHECK_EQ(b.width, 640.0);
+    CHECK_NEAR(b.low, -160.0, 1e-6);
+    CHECK_NEAR(b.high, 800.0, 1e-6);
+    // The projection is float: 2 / 640 a column to a few parts in 1e8.
+    double column = 0.0;
+    const float at[3] = {100.0f, 20.0f, -1.0f};
+    REQUIRE(sonar::ninja::backdrop_column(b, at, column));
+    CHECK_NEAR(column, 100.0, 1e-5);
+    CHECK_NEAR(sonar::ninja::backdrop_eye_x(b, at, -160.0), -160.0f, 1e-3f);
+    CHECK(backdrop(SL_NINJA_SCREEN_BACKDROP_MIRRORED, 1.5).reach == Reach::mirrored);
+    CHECK(backdrop(SL_NINJA_SCREEN_BACKDROP_HELD, 1.5).reach == Reach::held);
+    // None for the plain kind, a display no wider than the frame, or a projection that puts no x on the screen.
+    CHECK(backdrop(SL_NINJA_SCREEN_BACKDROP, 1.5).reach == Reach::as_drawn);
+    CHECK(backdrop(SL_NINJA_SCREEN_BACKDROP_HELD, 1.0).reach == Reach::as_drawn);
+    const sl_ninja_screen_state s = base_state();
+    sl_mat44 flat = s.projection;
+    flat.m[0][0] = 0.0f;
+    CHECK(sonar::ninja::backdrop_of(SL_NINJA_SCREEN_BACKDROP_HELD, true, flat, s.viewport, 640, 1.5).reach ==
+          Reach::as_drawn);
+    // The frame's projection, 640 eye columns, over a viewport of the right half: eye x 0 at column 320, half a
+    // column each; the widened clip x of the viewport reaches columns 240 to 720.
+    const sl_mat44 half = gx_ortho(0.0f, 480.0f, 0.0f, 640.0f, 0.0f, 100.0f);
+    const sl_viewport right{320.0f, 0.0f, 320.0f, 480.0f, 0.0f, 1.0f};
+    b = sonar::ninja::backdrop_of(SL_NINJA_SCREEN_BACKDROP_REPEATED, true, half, right, 640, 1.5);
+    CHECK(b.reach == Reach::repeated);
+    const float origin[3] = {0.0f, 0.0f, -1.0f}, two[3] = {2.0f, 0.0f, -1.0f};
+    REQUIRE(sonar::ninja::backdrop_column(b, origin, column));
+    CHECK_NEAR(column, 320.0, 1e-5);
+    REQUIRE(sonar::ninja::backdrop_column(b, two, column));
+    CHECK_NEAR(column, 321.0, 1e-5);
+    CHECK_NEAR(b.low, 240.0, 1e-5);
+    CHECK_NEAR(b.high, 720.0, 1e-5);
+}
+
+namespace {
+
+// A perspective as GX reads its six values: x m[0][0] x + m[0][2] z over -z, so at depth -100 the frame's 640
+// columns are eye x -100 to 100, 3.2 columns each, and at -200 -200 to 200.
+sl_mat44 gx_perspective() {
+    sl_mat44 p{};
+    p.m[0][0] = 1.0f;
+    p.m[1][1] = 0.75f;
+    p.m[2][2] = -1.0f;
+    p.m[2][3] = -1.0f;
+    p.m[3][2] = -1.0f;
+    return p;
+}
+
+// q at depth z.
+Quad at_depth(Quad q, float z) {
+    for (sl_ninja_screen_vertex& v : q.v)
+        v.position[2] = z;
+    return q;
+}
+
+} // namespace
+
+TEST_CASE("kit ninja screen: a backdrop drawn through a perspective fills the display's columns at its own depth") {
+    const sl_ninja_screen_state s = base_state();
+    const sl_mat44 p = gx_perspective();
+    // Behind the eye there is no column.
+    Backdrop b = sonar::ninja::backdrop_of(SL_NINJA_SCREEN_BACKDROP_REPEATED, false, p, s.viewport, 640, 1.5);
+    REQUIRE(b.reach == Reach::repeated);
+    double column = 0.0;
+    const float behind[3] = {0.0f, 0.0f, 1.0f}, near_edge[3] = {-100.0f, 0.0f, -100.0f};
+    CHECK(!sonar::ninja::backdrop_column(b, behind, column));
+    REQUIRE(sonar::ninja::backdrop_column(b, near_edge, column));
+    CHECK_NEAR(column, 0.0, 1e-9);
+    // The frame's width at -100, and at -200, each copied a frame's width over at its own depth.
+    sl_ninja_screen_vertex in[12];
+    triangles(at_depth(quad(-100, 0, 100, 100), -100.0f), in);
+    triangles(at_depth(quad(-200, 0, 200, 100), -200.0f), in + 6);
+    sl_ninja_screen_vertex out[64];
+    REQUIRE_EQ(sonar::ninja::backdrop_bound(b, false, 12), 24u);
+    REQUIRE_EQ(sonar::ninja::backdrop_extend(b, false, in, 12, out), 24u);
+    check_box(box_of(out, 0, 6), -300, 0, -100, 100);
+    check_box(box_of(out, 6, 6), -600, 0, -200, 100);
+    check_box(box_of(out, 12, 6), 100, 0, 300, 100);
+    check_box(box_of(out, 18, 6), 200, 0, 600, 100);
+    for (int i = 0; i < 24; ++i)
+        CHECK_EQ(out[i].position[2], in[i % 12].position[2]);
+    // Held: the plate at -100 swept to the display's sides, columns -160 and 800, eye x -150 and 150, half a column
+    // in of its 640 columns of u 0 to 1.
+    b = sonar::ninja::backdrop_of(SL_NINJA_SCREEN_BACKDROP_HELD, false, p, s.viewport, 640, 1.5);
+    REQUIRE_EQ(sonar::ninja::backdrop_extend(b, false, in, 6, out), 12u);
+    check_box(box_of(out, 0, 6), -150, 0, -100, 100);
+    check_box(box_of(out, 6, 6), 100, 0, 150, 100);
+    for (int i = 0; i < 6; ++i) {
+        CHECK_NEAR(out[i].uv[0], 0.5f / 640.0f, 1e-6f);
+        CHECK_NEAR(out[6 + i].uv[0], 1.0f - 0.5f / 640.0f, 1e-6f);
+    }
+    CHECK((turn(out) > 0.0) == (turn(in) > 0.0));
+    CHECK((turn(out + 6) > 0.0) == (turn(in) > 0.0));
+}
+
+TEST_CASE("kit ninja screen: a repeated backdrop is drawn again at each frame's width over, where the display shows") {
+    sl_ninja_screen_vertex in[6];
+    triangles(quad(0, 0, 640, 480), in);
+    sl_ninja_screen_vertex out[64];
+    // 1.5 frames wide: one copy each side.
+    Backdrop b = backdrop(SL_NINJA_SCREEN_BACKDROP_REPEATED, 1.5);
+    REQUIRE_EQ(sonar::ninja::backdrop_bound(b, false, 6), 12u);
+    REQUIRE_EQ(sonar::ninja::backdrop_extend(b, false, in, 6, out), 12u);
+    check_box(box_of(out, 0, 6), -640, 0, 0, 480);
+    check_box(box_of(out, 6, 6), 640, 0, 1280, 480);
+    for (int i = 0; i < 6; ++i) {
+        CHECK(std::memcmp(out[i].uv, in[i].uv, sizeof in[i].uv) == 0);
+        CHECK(std::memcmp(out[i].color, in[i].color, sizeof in[i].color) == 0);
+        CHECK_EQ(out[i].position[1], in[i].position[1]);
+        CHECK_EQ(out[i].position[2], in[i].position[2]);
+    }
+    // 3.5 frames wide, columns -800 to 1440: two each side, of which a quad of the left half shows in three; at
+    // -1280 to -960 it is past the display's side.
+    b = backdrop(SL_NINJA_SCREEN_BACKDROP_REPEATED, 3.5);
+    REQUIRE_EQ(sonar::ninja::backdrop_bound(b, false, 6), 24u);
+    triangles(quad(0, 0, 320, 480), in);
+    REQUIRE_EQ(sonar::ninja::backdrop_extend(b, false, in, 6, out), 18u);
+    check_box(box_of(out, 0, 6), -640, 0, -320, 480);
+    check_box(box_of(out, 6, 6), 640, 0, 960, 480);
+    check_box(box_of(out, 12, 6), 1280, 0, 1600, 480);
+    // Lines are copied as they are: at 1880 a line from column 600 is past the display's side.
+    const sl_ninja_screen_vertex line[2] = {vertex(600, 10), vertex(640, 10)};
+    REQUIRE_EQ(sonar::ninja::backdrop_bound(b, true, 2), 8u);
+    REQUIRE_EQ(sonar::ninja::backdrop_extend(b, true, line, 2, out), 6u);
+    const float expected[6] = {-680.0f, -640.0f, -40.0f, 0.0f, 1240.0f, 1280.0f};
+    for (int i = 0; i < 6; ++i)
+        CHECK_NEAR(out[i].position[0], expected[i], 1e-3f); // through the float projection's scale
+}
+
+TEST_CASE("kit ninja screen: a mirrored backdrop is mirrored about each of the frame's sides, its winding kept") {
+    sl_ninja_screen_vertex in[6];
+    triangles(quad(0, 0, 320, 480), in);
+    sl_ninja_screen_vertex out[64];
+    const Backdrop b = backdrop(SL_NINJA_SCREEN_BACKDROP_MIRRORED, 3.5);
+    REQUIRE_EQ(sonar::ninja::backdrop_bound(b, false, 6), 24u);
+    // Copy -1 mirrored about column 0, copy 1 about 640, copy 2 that about 1280; copy -2 is past the side.
+    REQUIRE_EQ(sonar::ninja::backdrop_extend(b, false, in, 6, out), 18u);
+    check_box(box_of(out, 0, 6), -320, 0, 0, 480);
+    check_box(box_of(out, 6, 6), 960, 0, 1280, 480);
+    check_box(box_of(out, 12, 6), 1280, 0, 1600, 480);
+    for (int t = 0; t < 3; ++t) {
+        CHECK((turn(out + 6 * t) > 0.0) == (turn(in) > 0.0));
+        CHECK((turn(out + 6 * t + 3) > 0.0) == (turn(in + 3) > 0.0));
+    }
+    // A mirrored vertex keeps its coordinate: the frame's left edge, u 0, is at the mirror's right edge.
+    for (int i = 0; i < 6; ++i)
+        CHECK_EQ(out[i].uv[0], out[i].position[0] == 0.0f ? 0.0f : 1.0f);
+    // The even copy is moved, not mirrored: the vertices in the order handed.
+    for (int i = 0; i < 6; ++i) {
+        CHECK_EQ(out[12 + i].position[0], in[i].position[0] + 1280.0f);
+        CHECK_EQ(out[12 + i].uv[0], in[i].uv[0]);
+    }
+}
+
+TEST_CASE("kit ninja screen: a held backdrop sweeps its edges on the frame's sides out to the display's") {
+    sl_ninja_screen_vertex out[64];
+    const Backdrop b = backdrop(SL_NINJA_SCREEN_BACKDROP_HELD, 1.5);
+    REQUIRE_EQ(sonar::ninja::backdrop_bound(b, false, 6), 36u);
+    REQUIRE_EQ(sonar::ninja::backdrop_bound(b, true, 6), 0u);
+    // A logo's tile at the left side, 256 columns of u 0 to 1: its left edge swept to column -160, read half a
+    // column in.
+    sl_ninja_screen_vertex in[6];
+    triangles(quad(0, 0, 256, 256), in);
+    REQUIRE_EQ(sonar::ninja::backdrop_extend(b, false, in, 6, out), 6u);
+    check_box(box_of(out, 0, 6), -160, 0, 0, 256);
+    for (int i = 0; i < 6; ++i) {
+        CHECK_NEAR(out[i].uv[0], 0.5f / 256.0f, 1e-7f);
+        CHECK(out[i].uv[1] == 0.0f || out[i].uv[1] == 1.0f);
+        CHECK(std::memcmp(out[i].color, in[0].color, sizeof in[0].color) == 0);
+    }
+    CHECK((turn(out) > 0.0) == (turn(in) > 0.0));
+    CHECK((turn(out + 3) > 0.0) == (turn(in) > 0.0));
+    // A plate of columns 0 to 639, as the console's flat polygon: both edges, the right within a column of the side.
+    triangles(quad(0, 0, 639, 479), in);
+    REQUIRE_EQ(sonar::ninja::backdrop_extend(b, false, in, 6, out), 12u);
+    check_box(box_of(out, 0, 12), -160, 0, 800, 479);
+    // A tile in the middle, and lines, add nothing.
+    triangles(quad(256, 0, 512, 256), in);
+    CHECK_EQ(sonar::ninja::backdrop_extend(b, false, in, 6, out), 0u);
+    const sl_ninja_screen_vertex line[2] = {vertex(0, 10), vertex(0, 20)};
+    CHECK_EQ(sonar::ninja::backdrop_extend(b, true, line, 2, out), 0u);
+    // A draw past the frame's side sweeps from its own leftmost column.
+    triangles(quad(-8, 0, 100, 100), in);
+    REQUIRE_EQ(sonar::ninja::backdrop_extend(b, false, in, 6, out), 6u);
+    check_box(box_of(out, 0, 6), -160, 0, -8, 100);
+}
+
 TEST_CASE("kit ninja screen: a text mark gives its draws SL_DRAW_TEXT, in runs of their own") {
     Fixture f;
     sl_ninja_screen_state s = base_state();
@@ -1257,7 +1502,7 @@ TEST_CASE("kit ninja screen: arguments out of range are refused and nothing is t
              SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.ui_scale = 49; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.ui_scale = 151; }), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.kind = 4; }), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.kind = 8; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.text = 2; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.swapped = 2; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.swapped = 1, t.ras_swap[2] = 4; }),

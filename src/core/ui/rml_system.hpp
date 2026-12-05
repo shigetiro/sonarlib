@@ -3,9 +3,10 @@
 // and RmlUi keeps them until sl_ui_shutdown.
 //
 // Time is the overlay's own clock, the sum of its frames' deltas, so what RmlUi times follows the frames it is given
-// and nothing else. Its log goes to sonarlib's, module "ui". The clipboard is the system's where there is one, and
-// the overlay's own as well, so a copy pastes back without one. The file interface opens nothing: every file the
-// overlay uses is built into the library (ui/embedded.hpp), and an open RmlUi asks for fails and is logged.
+// and nothing else. Its log goes to sonarlib's, module "ui", and a message it repeats word for word goes to debug. The
+// clipboard is the system's where there is one, and the overlay's own as well, so a copy pastes back without one. The
+// file interface opens nothing: every file the overlay uses is built into the library (ui/embedded.hpp), and an open
+// RmlUi asks for fails and is logged.
 #pragma once
 
 #include <RmlUi/Core/FileInterface.h>
@@ -31,8 +32,12 @@ class RmlSystem final : public Rml::SystemInterface {
     uint32_t faults() const { return faults_; }
 
   private:
+    static constexpr uint32_t said_limit = 64; // the distinct messages remembered, oldest forgotten first
+
     double time_ = 0;
     uint32_t faults_ = 0;
+    uint64_t said_[said_limit] = {}; // the messages said at their own level, hashed with their type
+    uint32_t said_next_ = 0;
     char clipboard_[1024] = {}; // the text copied or pasted last, cut to fit
 };
 

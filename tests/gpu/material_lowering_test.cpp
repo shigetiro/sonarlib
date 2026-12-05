@@ -1399,6 +1399,7 @@ struct LampOptions {
 };
 
 // Each list of lamps drawn over the quad as two frames, the second's pixels kept, with sl_render_set_lighting's flags.
+// Each list is a new place, its first frame a cut, so the last list's lights go at once rather than fading out.
 LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one_cell,
                       const std::vector<std::vector<Lamp>>& frames, const LampOptions& options = {}) {
     LampFrames out;
@@ -1570,6 +1571,8 @@ LampFrames draw_lamps(const Quad& quad, uint32_t lighting, bool floats, bool one
             REQUIRE(frame != nullptr);
             const sl_view view = sl_frame_view(frame, &vd);
             REQUIRE(view.id != 0);
+            if (pass == 0)
+                REQUIRE_EQ(sl_view_snap(frame, view), SL_OK);
             // Of the world, so that it receives the lights.
             const sl_mat34 still = sl_mat34_identity();
             const sl_xform surface_xf = sl_xform_set(frame, 0x8FFu, &still, 0);
@@ -2488,6 +2491,9 @@ ShadowFrames draw_shadows(const std::vector<ShadowScene>& scenes, bool exact = t
             }
             const sl_view view = sl_frame_view(frame, &vd);
             REQUIRE(view.id != 0);
+            // Each scene a new place, its first frame a cut, so the last scene's lamp goes at once.
+            if (pass == 0)
+                REQUIRE_EQ(sl_view_snap(frame, view), SL_OK);
             const sl_mat34 floor_at = translation(0.0f, static_cast<float>(-h), 0.0f);
             const sl_xform floor_xf = sl_xform_set(frame, 0xA00u, &floor_at, 0);
             const sl_mat34 caster_at = span(c.lo, c.hi);
@@ -3516,6 +3522,352 @@ TEST_CASE("material lowering: a view from another eye neither takes the mirror n
     CHECK_EQ(corner_changed, 0u);
     CHECK_EQ(mirror_moved, 0u);
     CHECK(both.stats[0].reflect_presents >= 2u);
+}
+
+#if SONAR_TEST_RAYS // a build without ray queries has no case that draws by rays
+// Reflections by rays (17m.1): the camera 30° over a floor of black water, prelit, and two boxes over it, each in no
+// combiner, so drawn in its texture times its vertex color times the draw's: the near box ahead where its reflection
+// lies under it in view, the far one off to the side and above the view's top edge, where only a reflected ray meets
+// it. Each step sets a mode and presents that many frames, the boxes colored (the texture red over blue, the vertex
+// color ray_vertex) or white (a white texture and vertex color), the far box drawn or not, and its lamp: 0 none, the
+// boxes in no combiner; 1 the boxes in a lighting channel that lights nothing, its material the vertex color, times
+// the texture, with the added lights on; 2 that and a light by the near box's face toward the camera; 3 the light with
+// the added lights off. The last frame's pixels and stats are kept. The scene of rays is asked for at the start, and
+// the added lights where a step has a lamp.
+constexpr uint8_t ray_vertex[4] = {204, 255, 153, 255};
+constexpr double ray_tilt = 0.5, ray_tilt_cos = 0.86602540378443865; // the sine and cosine of 30°
+constexpr double ray_floor = -5.0;                                   // the floor's height, the eye at 0
+struct RayStep {
+    sl_reflections mode;
+    uint32_t presents;
+    bool colored;
+    bool far_box;
+    uint8_t lamp;
+};
+struct RayFrames {
+    std::vector<std::vector<uint8_t>> pixels;
+    std::vector<sl_render_stats> stats;
+};
+
+RayFrames draw_ray_reflections(const std::vector<RayStep>& steps) {
+    RayFrames out;
+    const Library library(nullptr);
+    sl_init_desc init{};
+    init.app_name = "gpu-material-lowering";
+    init.log_level = SL_LOG_ERROR;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_render_desc desc{};
+    desc.sink = SL_RENDER_SINK_GPU;
+    desc.backend = SL_GPU_BACKEND_SDLGPU;
+    desc.width = shadow_target;
+    desc.height = shadow_target;
+    desc.pipeline_cache = "";
+    desc.flags = SL_RENDER_RAY_SCENE;
+    REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+    REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+    REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+    sl_effects_tuning tuning{};
+    tuning.reflection_strength = 2.0f;
+    REQUIRE_EQ(sl_render_set_effects_tuning(&tuning), SL_OK);
+    REQUIRE(!steps.empty());
+    REQUIRE_EQ(sl_render_set_reflections(steps.front().mode), SL_OK);
+    // Before the meshes, so that their shapes are taken.
+    const bool lamps = std::any_of(steps.begin(), steps.end(), [](const RayStep& s) { return s.lamp != 0; });
+    if (lamps)
+        REQUIRE_EQ(sl_render_set_lighting(SL_LIGHTING_ADDED), SL_OK);
+
+    // The floor at ray_floor, wider than the view reaches.
+    const float fy = static_cast<float>(ray_floor);
+    const float floor_vertices[4][3] = {{-400, fy, 10}, {400, fy, 10}, {400, fy, -400}, {-400, fy, -400}};
+    const uint16_t quad_indices[6] = {0, 1, 2, 0, 2, 3};
+    const sl_vertex_attribute position_only[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
+    sl_mesh_desc md{};
+    md.vertex_count = 4;
+    md.vertex_stride = 12;
+    md.attributes = position_only;
+    md.attribute_count = 1;
+    md.index_count = 6;
+    md.index_format = SL_INDEX_U16;
+    md.primitive = SL_PRIMITIVE_TRIANGLES;
+    md.vertices = floor_vertices;
+    md.indices = quad_indices;
+    const sl_mesh floor = sl_mesh_create(&md);
+    REQUIRE(floor.id != 0);
+    // The boxes: the unit cube, its first coordinates (x, 1 - y), so each side is red over blue, the top red and the
+    // bottom blue; their vertex color ray_vertex, or white.
+    struct BoxVertex {
+        float position[3];
+        float uv[2];
+        uint8_t color[4];
+    };
+    const sl_vertex_attribute box_attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                  {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12},
+                                                  {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 20}};
+    BoxVertex colored_cube[8], white_cube[8];
+    for (uint32_t v = 0; v < 8; ++v) {
+        const float x = static_cast<float>((v & 1) ^ ((v >> 1) & 1)), y = static_cast<float>((v >> 1) & 1),
+                    z = static_cast<float>((v >> 2) & 1);
+        colored_cube[v] = {{x, y, z}, {x, 1.0f - y}, {ray_vertex[0], ray_vertex[1], ray_vertex[2], ray_vertex[3]}};
+        white_cube[v] = {{x, y, z}, {x, 1.0f - y}, {255, 255, 255, 255}};
+    }
+    const uint16_t cube_indices[36] = {0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1,
+                                       3, 2, 6, 3, 6, 7, 0, 3, 7, 0, 7, 4, 1, 5, 6, 1, 6, 2};
+    sl_mesh_desc cd = md;
+    cd.vertex_count = 8;
+    cd.vertex_stride = sizeof(BoxVertex);
+    cd.attributes = box_attributes;
+    cd.attribute_count = 3;
+    cd.index_count = 36;
+    cd.vertices = colored_cube;
+    cd.indices = cube_indices;
+    const sl_mesh colored_box = sl_mesh_create(&cd);
+    REQUIRE(colored_box.id != 0);
+    cd.vertices = white_cube;
+    const sl_mesh white_box = sl_mesh_create(&cd);
+    REQUIRE(white_box.id != 0);
+    // The textures, 8 x 8: the top half red and the bottom blue; and white.
+    uint8_t red_blue[8 * 8 * 4], white[8 * 8 * 4];
+    for (uint32_t t = 0; t < 64; ++t) {
+        const bool top = t / 8 < 4;
+        red_blue[t * 4 + 0] = top ? 255 : 0;
+        red_blue[t * 4 + 1] = 0;
+        red_blue[t * 4 + 2] = top ? 0 : 255;
+        red_blue[t * 4 + 3] = 255;
+        for (uint32_t k = 0; k < 4; ++k)
+            white[t * 4 + k] = 255;
+    }
+    sl_texture_desc td{};
+    td.width = 8;
+    td.height = 8;
+    td.format = SL_TEXTURE_RGBA8;
+    td.data = red_blue;
+    const sl_texture red_blue_texture = sl_texture_create(&td);
+    REQUIRE(red_blue_texture.id != 0);
+    td.data = white;
+    const sl_texture white_texture = sl_texture_create(&td);
+    REQUIRE(white_texture.id != 0);
+    sl_texture_binding colored_binding{}, white_binding{};
+    colored_binding.texture = red_blue_texture;
+    white_binding.texture = white_texture;
+    for (sl_texture_binding* b : {&colored_binding, &white_binding}) {
+        b->sampler.wrap_u = b->sampler.wrap_v = SL_WRAP_CLAMP;
+        b->sampler.min_filter = b->sampler.mag_filter = SL_FILTER_LINEAR;
+    }
+
+    // The floor: register 0's color, black, unlit and with no channel. The boxes: no combiner.
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    sl_combiner_stage& stage = combiner.stages[0];
+    stage.konst_color = SL_KCSEL_K0;
+    stage.konst_alpha = SL_KCSEL_K0_A;
+    stage.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_C0, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    stage.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_A0, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    stage.texture = SL_COMBINER_NO_TEXTURE;
+    stage.channel = SL_COLOR_ZERO;
+    sl_material_desc material{};
+    material.cull = SL_CULL_NONE;
+    material.combiner = &combiner;
+    const sl_material floor_material = sl_material_create(&material);
+    REQUIRE(floor_material.id != 0);
+    sl_material_desc plain{};
+    plain.cull = SL_CULL_NONE;
+    const sl_material box_material = sl_material_create(&plain);
+    REQUIRE(box_material.id != 0);
+    // The boxes in a lighting channel: the texture times the channel, which lights nothing, its material the vertex's.
+    sl_combiner_desc channel_combiner = combiner;
+    sl_combiner_stage& channel_stage = channel_combiner.stages[0];
+    channel_stage.color = {SL_CC_ZERO, SL_CC_TEXC,    SL_CC_RASC, SL_CC_ZERO, SL_TEV_ADD,
+                           SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    channel_stage.alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_RASA, SL_TEV_ADD,
+                           SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    channel_stage.texture = 0;
+    channel_stage.texcoord = 0;
+    channel_stage.channel = SL_COLOR0A0;
+    channel_combiner.channel_count = 1;
+    channel_combiner.lighting[0] = {0, SL_CHANNEL_FROM_VERTEX, SL_CHANNEL_FROM_REGISTER,
+                                    0, SL_DIFFUSE_NONE,        SL_ATTENUATION_NONE};
+    channel_combiner.lighting[2] = channel_combiner.lighting[0];
+    sl_material_desc channel_desc = plain;
+    channel_desc.combiner = &channel_combiner;
+    const sl_material channel_material = sl_material_create(&channel_desc);
+    REQUIRE(channel_material.id != 0);
+    sl_combiner_params floor_params{};
+    floor_params.registers[1][3] = 255;
+
+    // The camera at the origin, looking down 30°.
+    sl_view_desc vd = shadow_view();
+    vd.camera.view.m[1][1] = static_cast<float>(ray_tilt_cos);
+    vd.camera.view.m[1][2] = static_cast<float>(-ray_tilt);
+    vd.camera.view.m[2][1] = static_cast<float>(ray_tilt);
+    vd.camera.view.m[2][2] = static_cast<float>(ray_tilt_cos);
+    // The near box 3 wide, its top under the eye, so the horizon above it holds only the sky; the far box 40 ahead,
+    // 15 to the side and from 16 up, 21.8° over the eye where the view's top edge is 15°.
+    const double near_lo[3] = {-1.5, -4.5, -17.0}, near_hi[3] = {1.5, -1.0, -14.0};
+    const double far_lo[3] = {12.0, 16.0, -46.0}, far_hi[3] = {18.0, 22.0, -40.0};
+    const size_t frame_bytes = size_t{shadow_target} * shadow_target * 4;
+    for (const RayStep& step : steps) {
+        REQUIRE_EQ(sl_render_set_reflections(step.mode), SL_OK);
+        if (lamps)
+            REQUIRE_EQ(sl_render_set_lighting(step.lamp == 3 ? 0u : SL_LIGHTING_ADDED), SL_OK);
+        for (uint32_t pass = 0; pass < step.presents; ++pass) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view view = sl_frame_view(frame, &vd);
+            REQUIRE(view.id != 0);
+            const sl_mat34 floor_at = sl_mat34_identity();
+            const sl_xform floor_xf = sl_xform_set(frame, 0xC00u, &floor_at, 0);
+            const sl_mat34 near_at = span(near_lo, near_hi), far_at = span(far_lo, far_hi);
+            const sl_xform near_xf = sl_xform_set(frame, 0xC01u, &near_at, 0);
+            const sl_xform far_xf = sl_xform_set(frame, 0xC02u, &far_at, 0);
+            REQUIRE((floor_xf.id && near_xf.id && far_xf.id));
+            sl_draw_desc d{};
+            d.mesh = floor;
+            d.material = floor_material;
+            d.xforms = &floor_xf;
+            d.xform_count = 1;
+            d.color = {1, 1, 1, 1};
+            d.cls = SL_DRAW_CLASS_WATER;
+            d.combiner_params = &floor_params;
+            REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+            d.mesh = step.colored ? colored_box : white_box;
+            d.material = step.lamp != 0 ? channel_material : box_material;
+            d.combiner_params = nullptr;
+            d.textures = step.colored ? &colored_binding : &white_binding;
+            d.texture_count = 1;
+            d.cls = SL_DRAW_CLASS_CHARACTER;
+            d.xforms = &near_xf;
+            REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+            if (step.far_box) {
+                d.xforms = &far_xf;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+            }
+            if (step.lamp >= 2) {
+                // A light 1.5 before the near box's face toward the camera, at its middle, reaching 4.
+                sl_scene_light_desc light{};
+                light.struct_size = sizeof light;
+                light.position = {0.0f, -2.75f, -12.5f};
+                light.radius = 4.0f;
+                light.color = {4.0f, 4.0f, 4.0f};
+                REQUIRE_EQ(sl_frame_scene_light(frame, view, &light), SL_OK);
+            }
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        }
+        std::vector<uint8_t> pixels(frame_bytes);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
+        out.pixels.push_back(std::move(pixels));
+        sl_render_stats stats{};
+        sl_render_get_stats(&stats);
+        out.stats.push_back(stats);
+    }
+    return out;
+}
+#endif
+
+TEST_CASE("material lowering: a reflection by rays by numbers") {
+    // Off, then at rays colored and white, at rays without the far box, and at screen with and without it. The floor
+    // is black but for what it reflects, so its pixel is what it reflects times its share: white's pixel is the share,
+    // the same in both, as their shapes are. Where white's floor reflects anything, colored's is the texture's color
+    // times the vertex color times that share, within 3: red over blue, so a pixel's red over the vertex color's and
+    // its blue over its sum to the share, and its green is none. The far box changes the floor's pixels at rays and
+    // not at screen, where the screen never held it.
+#if !SONAR_TEST_RAYS
+    // A build without ray queries draws nothing by rays: nothing to check.
+#else
+    const RayFrames r = draw_ray_reflections({{SL_REFLECTIONS_OFF, 2, true, true, 0},
+                                              {SL_REFLECTIONS_RAYS, 4, true, true, 0},
+                                              {SL_REFLECTIONS_RAYS, 4, false, true, 0},
+                                              {SL_REFLECTIONS_RAYS, 4, true, false, 0},
+                                              {SL_REFLECTIONS_SCREEN, 4, true, true, 0},
+                                              {SL_REFLECTIONS_SCREEN, 4, true, false, 0}});
+    REQUIRE_EQ(r.pixels.size(), size_t{6});
+    const std::vector<uint8_t>&off = r.pixels[0], &colored = r.pixels[1], &white = r.pixels[2],
+          &near_only = r.pixels[3], &screen = r.pixels[4], &screen_near = r.pixels[5];
+    CHECK_EQ(r.stats[0].reflect_ray_presents, 0u);
+    CHECK(r.stats[1].reflect_ray_presents >= 2u);
+    CHECK(r.stats[3].reflect_ray_presents > r.stats[2].reflect_ray_presents);
+    CHECK_EQ(r.stats[5].reflect_ray_presents, r.stats[3].reflect_ray_presents);
+    CHECK(r.stats[1].hit_texture_layers >= 2u);
+    CHECK_EQ(r.stats[5].hit_textures_missed, 0u);
+    const double vr = ray_vertex[0] / 255.0, vb = ray_vertex[2] / 255.0;
+    uint32_t reflecting = 0, red = 0, blue = 0, wrong = 0, far_seen = 0, far_off_floor = 0, screen_moved = 0;
+    for (size_t p = 0; p + 4 <= off.size(); p += 4) {
+        const bool on_floor = off[p] == 0 && off[p + 1] == 0 && off[p + 2] == 0;
+        if (!std::equal(&colored[p], &colored[p] + 4, &near_only[p])) {
+            ++far_seen;
+            far_off_floor += !on_floor;
+        }
+        screen_moved += !std::equal(&screen[p], &screen[p] + 4, &screen_near[p]);
+        const double share = white[p + 1];
+        if (!on_floor || share < 8.0)
+            continue;
+        ++reflecting;
+        // The red part t of the texel: red over the vertex color's red, its blue part blue over its blue.
+        const double rr = colored[p] / vr, bb = colored[p + 2] / vb;
+        const double t = rr + bb > 0.0 ? rr / (rr + bb) : 0.5;
+        const double want_r = vr * t * share, want_b = vb * (1.0 - t) * share;
+        const bool ok = std::fabs(colored[p] - want_r) <= 3.0 && std::fabs(colored[p + 2] - want_b) <= 3.0 &&
+                        colored[p + 1] <= 3 && white[p] == white[p + 1] && white[p + 2] == white[p + 1];
+        if (!ok && wrong++ < 8)
+            std::printf("  pixel %zu: (%u, %u, %u) where the share is %u, (%.1f, 0, %.1f) wanted\n", p / 4, colored[p],
+                        colored[p + 1], colored[p + 2], white[p + 1], want_r, want_b);
+        red += t > 0.95 && share >= 16.0;
+        blue += t < 0.05 && share >= 16.0;
+    }
+    std::printf("  reflections by rays: %u floor pixels reflect, %u red, %u blue, %u wrong; the far box changes %u "
+                "(%u off the floor), at screen %u\n",
+                reflecting, red, blue, wrong, far_seen, far_off_floor, screen_moved);
+    CHECK(reflecting >= 64u);
+    CHECK(red >= 8u);
+    CHECK(blue >= 8u);
+    CHECK_EQ(wrong, 0u);
+    CHECK(far_seen >= 8u);
+    CHECK_EQ(far_off_floor, 0u);
+    CHECK_EQ(screen_moved, 0u);
+#endif
+}
+
+TEST_CASE("material lowering: the added lights at a reflected ray's hit") {
+    // The boxes in a lighting channel, at rays: with the added lights on and none given, with a light by the near box's
+    // face, and with that light and the added lights off. Where the floor reflects the near box, the light makes it
+    // brighter and nowhere darker; with the added lights off the floor is as with none given, byte for byte.
+#if !SONAR_TEST_RAYS
+    // A build without ray queries draws nothing by rays: nothing to check.
+#else
+    const RayFrames r = draw_ray_reflections({{SL_REFLECTIONS_OFF, 2, true, false, 1},
+                                              {SL_REFLECTIONS_RAYS, 4, true, false, 1},
+                                              {SL_REFLECTIONS_RAYS, 4, true, false, 2},
+                                              {SL_REFLECTIONS_RAYS, 4, true, false, 3}});
+    REQUIRE_EQ(r.pixels.size(), size_t{4});
+    const std::vector<uint8_t>&off = r.pixels[0], &unlit = r.pixels[1], &lamp = r.pixels[2], &lights_off = r.pixels[3];
+    uint32_t reflecting = 0, brighter = 0, darker = 0, off_moved = 0;
+    for (size_t p = 0; p + 4 <= off.size(); p += 4) {
+        const bool on_floor = off[p] == 0 && off[p + 1] == 0 && off[p + 2] == 0;
+        if (!on_floor)
+            continue;
+        off_moved += !std::equal(&unlit[p], &unlit[p] + 4, &lights_off[p]);
+        if (unlit[p] + unlit[p + 2] < 8)
+            continue;
+        ++reflecting;
+        bool up = false, down = false;
+        for (size_t k = 0; k < 3; ++k) {
+            up |= lamp[p + k] > unlit[p + k] + 2;
+            down |= lamp[p + k] + 1 < unlit[p + k];
+        }
+        brighter += up;
+        darker += down;
+    }
+    std::printf("  added lights at a hit: %u floor pixels reflect, %u brighter, %u darker; added lights off moves %u\n",
+                reflecting, brighter, darker, off_moved);
+    CHECK(reflecting >= 64u);
+    CHECK(brighter >= reflecting / 4);
+    CHECK_EQ(darker, 0u);
+    CHECK_EQ(off_moved, 0u);
+#endif
 }
 
 // ---- Smoothed text --------------------------------------------------------------------------------------------------

@@ -242,18 +242,22 @@ typedef enum sl_bloom {
 SL_DEV_API sl_result sl_render_set_bloom(sl_bloom bloom);
 /* Ambient occlusion, on or off, with no pass of its own: the native materials' programs read it, so a device without
    them (SL_RENDER_FEATURE_NATIVE_MATERIALS) draws none. The GPU sink bakes the still world's occlusion at its vertices,
-   on a worker of its own once the scene's still draws of the world (SL_DRAW_STATIC) have stayed the same for a few
-   frames: each vertex's openness under the world's opaque triangles within a reach (sl_render_desc::world_meter), a
-   nearer one darkening more, multiplied into the ambient light of its specialized combiner material's lit channels, and
-   into the color of a prelit one's at 0.6 of its strength, in the planar mirror too. A cut-out's triangles occlude
+   on a worker of its own that no frame waits for: each vertex's openness under the world's opaque triangles within a
+   reach (sl_render_desc::world_meter), a nearer one darkening more, multiplied into the ambient light of its
+   specialized combiner material's lit channels, and into the color of a prelit one's at 0.6 of its strength, in the
+   planar mirror too. A still draw of the world (SL_DRAW_STATIC) takes part 45 frames after it is first seen; the draws
+   seen together are one world, and what was seen of the current one stays in it whatever the view, so a turn, a new
+   window size or a setting that does not change the world bakes nothing. A cut-out's triangles occlude
    where its alpha passes its test, read as the ray shadows read it. The 8 characters that cast shadows nearest a camera
    (SL_DRAW_CLASS_CHARACTER, SL_DRAW_CASTS_SHADOWS) darken the still world near them, each by an ellipsoid in the box
    around it, and take the still world's openness above their box's center into their lit channels' ambient color (the
    material's register, not a vertex color), fading to a new value over the same 0.6 seconds. The scene's classes are
    wanted while it is on. A bake fades in over 0.6 seconds once the pipelines that read it are made, a new one from the
-   one shown, and a draw that moves fades back to none; the bakes are kept on disk by their triangles beside the
-   pipeline list (sl_render_desc::pipeline_cache), at most 32 MiB of them, the oldest removed first. Turning it off
-   forgets the scene's. Frames and their hashes do not change, nor the main target. */
+   one shown, and a draw that moves from where it was first seen leaves the bake for good, fading back to none. The
+   bakes are kept on disk by their triangles and their neighbors' beside the pipeline list
+   (sl_render_desc::pipeline_cache), at most 32 MiB of them, the oldest removed first: a draw baked once reads its
+   values when seen again, in this run or the next. Each world logs its first bake at info. Turning it off forgets the
+   scene's. Frames and their hashes do not change, nor the main target. */
 SL_DEV_API sl_result sl_render_set_ambient_occlusion(int on);
 
 /* sl_render_set_lighting's flags. */
@@ -323,8 +327,10 @@ typedef enum sl_shadows {
    otherwise. The scene's classes are wanted while shadows are on. A draw that blends nothing and writes depth casts
    (SL_DRAW_CASTS_SHADOWS) when it is a character's, or the world's in a material that lights a channel; a part of the
    world in a material that lights none, a prelit one, whose shade is in its colors already, casts only by a rule file's
-   flag. A draw of the world, a character or water receives (SL_DRAW_RECEIVES_SHADOWS). In a material that lights a
-   channel (SL_DRAW_LIT) it is lit at each pixel even with SL_LIGHTING_PER_PIXEL off, the key light's share of its light
+   flag, or from the first move of its transform through the world on, as a ship that flies or a door that slides,
+   whose maker could not shade the world under it, but not while the camera holds it before itself nor at a cut. A draw
+   of the world, a character or water receives (SL_DRAW_RECEIVES_SHADOWS). In a material that lights a channel
+   (SL_DRAW_LIT) it is lit at each pixel even with SL_LIGHTING_PER_PIXEL off, the key light's share of its light
    darkened where the maps shadow it, its other lights and ambient as they are; under the sky, 0.6 of its ambient light.
    In a material that lights none, its color is darkened where the maps shadow it and its surface faces the key light:
    by sl_effects_tuning.shadow_prelit, or by default by the key light's share of the light of the lit draws it lights,
@@ -336,8 +342,11 @@ typedef enum sl_shadows {
    agree, a shadow's edge, and 4 times more over the tenth of a cascade that blends into the next, in a filter whose
    radius in the world is a thirtieth of the radius of the character the first cascade ends by, under the sky 0.43 of
    it, and at least 1.5 texels. The game's blob shadows (SL_DRAW_CLASS_BLOB_SHADOW) are hidden, but those whose color is
-   bright, a glow, and the hidden classes are left as they are (sl_render_set_hidden_classes). The draws of a view of
-   the game's own shadow map (SL_VIEW_SHADOW_MAP) are hidden too, so that its copy holds the view's clear and the game's
+   bright, a glow, and the hidden classes are left as they are (sl_render_set_hidden_classes). An effect or a part of
+   the world that a kit classes, laid on the ground (blended, flat and level, writing no depth) in a dark color and a
+   blend that adds nothing, and that no rule file classes, is one too while shadows are on, where the innermost owner it
+   was recorded in (sl_owner_begin_keyed) draws a character in any of its runs that frame. The draws of a view of the
+   game's own shadow map (SL_VIEW_SHADOW_MAP) are hidden too, so that its copy holds the view's clear and the game's
    projected shadow is none. Frames and their hashes do not change. A change of level draws by the general shader,
    unshadowed, until its pipelines are made, and a caster whose pipeline is not made does not cast
    (sl_render_stats.shadow_casters_unmade). Where the device takes no native shader the call succeeds and changes
@@ -362,34 +371,51 @@ SL_DEV_API sl_result sl_render_set_shadows(sl_shadows level);
 typedef enum sl_reflections {
     SL_REFLECTIONS_OFF = 0,
     SL_REFLECTIONS_PLANAR = 1, /* the largest reflective plane in view mirrored, the rest from the screen */
-    SL_REFLECTIONS_SCREEN = 2  /* from the screen alone */
+    SL_REFLECTIONS_SCREEN = 2, /* from the screen alone */
+    SL_REFLECTIONS_RAYS = 3    /* by rays through the scene of rays, the screen where they meet nothing */
 } sl_reflections;
 /* Dynamic reflections; off at sl_render_init. The Liberty tier. A reflective draw (SL_DRAW_REFLECTIVE: water that is
-   flat and level, a glossy surface of the world at any angle, or a draw a rule file marks; none that reads a copy of
-   the frame) in a view of the world reflects, at the strength its own data gives it (docs/rendering.md,
-   Reflections). With SL_REFLECTIONS_PLANAR, the planes of the reflective draws that are flat and level, or flat and
-   marked sharp by a rule file, are placed in the world each present, coplanar ones merged at their mean by area, and
-   the largest whose side the camera is on, by its draws' size over their distance from the first view of the world's
-   camera, is chosen, kept until another is 1.5 times larger. The plane fades over a quarter of a second of the game's
-   time: one overtaken fades out before the larger fades in, and one chosen with none before fades in, the first after
-   the change whole. The GPU sink draws the frame's views of the world again, mirrored about it and
-   clipped at it, into a target of half the main target's size, by the material's own programs, unshadowed and
-   without added lights; reflective draws with a plane, particles and materials without native shaders
-   are not drawn there, and a glossy wall is. A reflective draw's pixel on the plane, facing as it does, then blends the
-   mirror in, at the plane's weight, and less over a narrow band off it or turned from it, by Fresnel's share at its
-   angle to the view and its roughness, times its strength and sl_effects_tuning.reflection_strength. Any other
-   reflective pixel, and every one with SL_REFLECTIONS_SCREEN, which draws no mirror, blends in what the previous
-   present's scene shows along its reflected view instead: the GPU sink keeps that scene's color and depth at half its
-   size at the effects' point, draws the reflective draws' surfaces again at half the main target's size, and marches
-   each of their pixels' reflected ray through what was kept in a pass of its own, whose result the draw reads, its
-   share Fresnel's of water for water and of a dielectric for any other, faded where the ray leaves what was kept, times
-   the strengths (sl_render_stats.reflect_screen_presents). The first present after a change, or after the scene's size
-   changes, has nothing kept, and draws as before. The scene's classes are wanted while reflections are on. Frames and
-   their hashes do not change. A change draws reflective draws as before, and leaves draws out of the mirror, until
-   their pipelines are made (sl_render_stats.reflect_unmade). Where the device takes no native shader the call succeeds
-   and changes nothing. SL_ERROR_INVALID_ARGUMENT for a choice not defined here; SL_ERROR_BUSY while the target follows
-   a window, whose sonar.video.reflections sets it (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null
-   sink, SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+   flat and level, a glossy surface of the world at any angle, a floor by its maker's shine or smooth paint, a wall or
+   a ceiling by its paint's roughness, or a draw a rule file marks; none that reads a copy of the frame) in a view of
+   the world reflects, at the strength its own data gives it (docs/rendering.md, Reflections). With
+   SL_REFLECTIONS_PLANAR, the planes of the reflective draws that are flat and level under the view's camera, floors,
+   or flat and marked sharp by a rule file, are placed in the world each present, coplanar ones merged at their mean by
+   area, and the largest whose side the camera is on, by its draws' size over their distance from the first view of the
+   world's camera, is chosen, kept until another is 1.5 times larger. The plane fades over a quarter of a second of the
+   game's time: one overtaken fades out before the larger fades in, and one chosen with none before fades in, the first
+   after the change whole. The GPU sink draws the frame's views of the world again, mirrored about it and clipped at it,
+   into a target of half the main target's size, by the material's own programs, unshadowed and without added lights;
+   reflective draws with a plane, particles and materials without native shaders are not drawn there, and a glossy wall
+   is. A reflective draw's pixel on the plane, facing as it does, then blends the mirror in, at the plane's weight, and
+   less over a narrow band off it or turned from it, by Fresnel's share at its angle to the view and its roughness,
+   times its strength and sl_effects_tuning.reflection_strength. Any other reflective pixel, and every one with
+   SL_REFLECTIONS_SCREEN, which draws no mirror, blends in what the previous present's scene shows along its reflected
+   view instead: the GPU sink keeps that scene's color and depth at half its size at the effects' point, draws the
+   reflective draws' surfaces again at half the main target's size, and marches each of their pixels' reflected ray
+   through what was kept in a pass of its own, whose result the draw reads, its share Fresnel's of water for water and
+   of a dielectric for any other, faded where the ray leaves what was kept, times the strengths
+   (sl_render_stats.reflect_screen_presents). The share that leaves takes the kept surroundings: a cube of six faces of
+   128 texels about the kept camera, of what each kept scene showed each way and how far, made again when the kept view
+   or the choice changes or every 8 presents while it stands, the faces before carried over by their distances where the
+   camera moved under a tenth of its far plane's distance; a ray is followed through their distances to what it passes
+   behind, a rough one that reflects little read by its direction alone. With SL_REFLECTIONS_RAYS that pass casts a ray
+   instead, from each texel's surface, reflected about its face, through the scene of rays (SL_RAY_MASK_WORLD |
+   SL_RAY_MASK_CHARACTER, the closest hit), and shows what it meets shaded by the hit draw's own material: its texture's
+   small copy, at a level by the ray's cone, times its rasterized color and constant, its lit channels lit by its
+   ambient and the key light (docs/rendering.md, Ray tracing); a ray that meets nothing shows the kept surroundings in
+   its direction, or the kept scene where its direction lies where they saw nothing, the sky included; its share 1,
+   scaled as the march's (sl_render_stats.reflect_ray_presents). It takes a device with ray queries, without which it
+   reflects as SL_REFLECTIONS_SCREEN; the scene of rays is made from every live mesh, and each live texture's small
+   copy, at the first frame after rays are chosen (at sl_render_init where SL_RENDER_RAY_SCENE asks or
+   sonar.video.reflections is rays at the start), and the march stands in until both are built. Which draws are
+   reflective, and their shares, are the same as with SL_REFLECTIONS_SCREEN; only what a reflective pixel shows changes.
+   The first present after a change, or after the scene's size changes, has nothing kept, and draws as before. The
+   scene's classes are wanted while reflections are on. Frames and their hashes do not change. A change draws reflective
+   draws as before, and leaves draws out of the mirror, until their pipelines are made (sl_render_stats.reflect_unmade).
+   Where the device takes no native shader the call succeeds and changes nothing. SL_ERROR_INVALID_ARGUMENT for a choice
+   not defined here; SL_ERROR_BUSY while the target follows a window, whose sonar.video.reflections sets it
+   (sl_window_settings_bind, window.h); SL_ERROR_UNSUPPORTED on the null sink, SL_ERROR_NOT_INITIALIZED while stopped.
+   Main thread. */
 SL_DEV_API sl_result sl_render_set_reflections(sl_reflections mode);
 /* Whether the GPU sink waits for its specialized pipelines, on or off; off at sl_render_init. On, sl_frame_submit
    returns only once every specialized pipeline its frame and every earlier one asked for is made or has failed,

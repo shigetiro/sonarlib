@@ -198,6 +198,11 @@ sl_gx_copy_decode
 sl_gx_dl_decode
 sl_gx_dl_result_string
 sl_gx_efb_values
+sl_gx_fog_compute
+sl_gx_fog_range_adjust
+sl_gx_fog_range_table
+sl_gx_light_distance
+sl_gx_light_spot
 sl_gx_material_decode
 sl_gx_material_params_decode
 sl_gx_mesh_builder_add
@@ -208,12 +213,14 @@ sl_gx_mesh_builder_destroy
 sl_gx_mesh_builder_indices
 sl_gx_mesh_builder_vertices
 sl_gx_native_target
+sl_gx_project
 sl_gx_projection_to_core
 sl_gx_register_bp_write
 sl_gx_register_state_init
 sl_gx_register_xf_write
 sl_gx_sampler
 sl_gx_texmap_decode
+sl_gx_texture_buffer_size
 sl_gx_texture_cache_create
 sl_gx_texture_cache_destroy
 sl_gx_texture_cache_frame

@@ -120,7 +120,9 @@ bool same_lens(const sl_view_desc& a, const sl_view_desc& b);
 //     column is clamp(M0·e / w, 0, X - 1) and its row clamp(M1·e / w, 0, Y - 1), each truncated;
 //   - 3: the slices' scale and bias, floats: its slice is clamp(log2(w) * scale + bias, 0, Z - 1), truncated; then
 //     the word of its view's ray stops; then 0;
-//   - 4: the words of its first light, cell and index, and X | Y << 8 | Z << 16;
+//   - 4: the world's up, +Y as shadows.hpp has it, a unit direction in the view's eye space, then 0: what the map's
+//     relief tilts toward in its baked light (material_lowering.cpp, FragmentLowering::relieve);
+//   - 5: the words of its first light, cell and index, and X | Y << 8 | Z << 16;
 // - each light, 2 rows of floats: its eye-space position and reach, then its color and its kind (PlacedLight::kind),
 //   once for each view, its tags' headers naming tag 0's; then the view's ray stops, a float for each light: the
 //   least a receiver's ray toward it stops short of it, in the view's eye space, its size (PlacedLight::size) or
@@ -129,8 +131,9 @@ bool same_lens(const sl_view_desc& a, const sl_view_desc& b);
 // - each cell, by (slice * Y + row) * X + column, a word: its first index in the low light_cell_first_bits bits
 //   and their count above them;
 // - the indices, a byte each, four to a word, the first in its lowest bits.
-// A view that bins no lights has the empty header, at every tag: one cell with none.
-constexpr uint32_t light_header_rows = 5;
+// A view that bins none, as a 2D one, has the empty header, at every tag: one cell with none, and no up. A view that
+// bins lights has its own header while none are given, of one cell, so that its draws still read its up.
+constexpr uint32_t light_header_rows = 6;
 constexpr uint32_t light_cell_first_bits = 23;
 // The least a receiver's ray toward an added light stops short of it at SL_SHADOWS_RAYS, where the light's own size is
 // less, in meters by sl_render_desc.world_meter (none without it): about the half of a lamp's glass or an actor's body,

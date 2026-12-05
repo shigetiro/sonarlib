@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The still world's baked ambient occlusion as the game thread keeps it (render/world_occlusion.hpp): a floor and a
 // box on it, the box moving away, after which the floor bakes again without it and fades over from what it showed,
-// and the box coming to rest elsewhere, where it occludes again once it has rested quiet_submits submits; and the box
-// as a cut-out, which occludes where its alpha passes; and characters by the box, which take less of their ambient
-// light.
+// and the box coming to rest elsewhere, where it stays out; the floor baked once, which a resize, a second visit and
+// the next run read and never bake again; another floor seen after it, which the box does not occlude; the box as a
+// cut-out, which occludes where its alpha passes; and characters by the box, which take less of their ambient light.
 #include "render/world_occlusion.hpp"
 
+#include "fs_test_util.hpp"
 #include "sl_test.hpp"
 
 #include <chrono>
@@ -13,7 +14,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -31,6 +34,11 @@ using sonar::render::XformRecord;
 
 constexpr uint32_t grid = 17; // the floor's vertices a side: 4 m by 4 m, a quarter of a meter apart, at y = 0
 constexpr float step = 0.25f;
+
+// A wait on the worker ends when its bake lands or a minute on: a gate on a loaded machine runs the worker, and the
+// pack's synced write, many times slower than the milliseconds they take alone.
+using Clock = std::chrono::steady_clock;
+Clock::time_point worker_deadline() { return Clock::now() + std::chrono::minutes(1); }
 
 // The floor's vertex at x, z.
 uint32_t floor_vertex(float x, float z) {
@@ -180,7 +188,7 @@ struct World {
 
 } // namespace
 
-TEST_CASE("a mover leaves the baked occlusion, fades over and joins again where it rests") {
+TEST_CASE("a mover leaves the baked occlusion for good, and the floor fades over to open") {
     World w;
     const uint32_t near_a = floor_vertex(0.75f, 0.0f), far = floor_vertex(-2.0f, -2.0f);
     const uint32_t near_b = floor_vertex(1.5f, 0.75f);
@@ -199,7 +207,7 @@ TEST_CASE("a mover leaves the baked occlusion, fades over and joins again where 
     // worker baked it without the box; then it fades from that to open.
     float y = 0.0f;
     bool rebaked = false;
-    for (int i = 0; i < 2000 && !rebaked; ++i) {
+    for (const Clock::time_point end = worker_deadline(); !rebaked && Clock::now() < end;) {
         y += 0.5f;
         w.move_box(at(0.0f, y, 0.0f));
         w.submit(false);
@@ -227,20 +235,104 @@ TEST_CASE("a mover leaves the baked occlusion, fades over and joins again where 
     const uint32_t open_b = w.floor_word(near_b) & 0xFFFFu;
     CHECK_EQ(open_b, 65535u);
 
-    // It comes to rest at B. For quiet_submits submits it stays out; at the next it is captured where it rests,
-    // occludes again, and the floor beside B bakes darker.
+    // It comes to rest at B and stays out: a placement that moved occludes nothing again, so that a door or a turning
+    // prop never bakes its neighbors over and over.
     const uint32_t before = w.words[0] & 0xFFFFFFu;
     w.move_box(at(1.5f, 0.0f, 1.5f));
-    for (uint32_t k = 0; k < WorldOcclusion::quiet_submits; ++k) {
+    for (uint32_t k = 0; k < WorldOcclusion::settle_submits + 4 * WorldOcclusion::quiet_submits; ++k) {
         w.submit(true);
         CHECK_EQ(w.words[0] & 0xFFFFFFu, before);
         CHECK_EQ(w.floor_word(near_b) & 0xFFFFu, 65535u);
     }
+    CHECK_EQ(w.occlusion.baked(), 2u);
+    CHECK_EQ(w.occlusion.read_count(), 0u);
+    w.occlusion.stop();
+}
+
+namespace {
+
+// A run's submits, a couple of milliseconds apart, until the floor shows its values in full.
+void show_floor(World& w) {
+    w.submit(false);
+    for (const Clock::time_point end = worker_deadline(); (w.words[0] == 0 || w.fade() < 255u) && Clock::now() < end;) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        w.submit(false);
+    }
+    REQUIRE(w.words[0] != 0);
+    REQUIRE_EQ(w.fade(), 255u);
+}
+
+} // namespace
+
+TEST_CASE("the floor baked once is read again: a resize, a second visit and the next run bake nothing") {
+    sonar::test::TempDir dir("world_occlusion_again");
+    const uint32_t near_a = floor_vertex(0.75f, 0.0f);
+    uint32_t value = 0;
+    {
+        World w;
+        w.occlusion.configure(dir.str().c_str(), 1.0f);
+        show_floor(w);
+        CHECK_EQ(w.occlusion.baked(), 1u);
+        CHECK_EQ(w.occlusion.read_count(), 0u);
+        value = w.floor_word(near_a) & 0xFFFFu;
+        CHECK(value < 62000u);
+        CHECK(!std::filesystem::is_empty(dir.path()));
+        // A resize: a narrower view leaves the box out, a wider one draws it again, in another order. The floor keeps
+        // its values and nothing bakes.
+        const uint32_t region = w.words[0] & 0xFFFFFFu;
+        w.frame.draw_count = 1;
+        for (int k = 0; k < 200; ++k)
+            w.submit(false);
+        w.frame.draw_count = 2;
+        std::swap(w.frame.draws[0], w.frame.draws[1]);
+        std::swap(w.frame.classes[0], w.frame.classes[1]);
+        std::swap(w.draws[0], w.draws[1]);
+        for (int k = 0; k < 200; ++k)
+            w.submit(false);
+        CHECK_EQ(w.words[1] & 0xFFFFFFu, region);
+        std::swap(w.frame.draws[0], w.frame.draws[1]);
+        std::swap(w.frame.classes[0], w.frame.classes[1]);
+        std::swap(w.draws[0], w.draws[1]);
+        for (int k = 0; k < 200; ++k)
+            w.submit(false);
+        CHECK_EQ(w.words[0] & 0xFFFFFFu, region);
+        CHECK_EQ(w.occlusion.baked(), 1u);
+        CHECK_EQ(w.occlusion.read_count(), 0u);
+        // A second visit: the world forgotten and seen again reads what it baked.
+        w.occlusion.clear();
+        show_floor(w);
+        CHECK_EQ(w.occlusion.baked(), 1u);
+        CHECK_EQ(w.occlusion.read_count(), 1u);
+        CHECK_EQ(w.floor_word(near_a) & 0xFFFFu, value);
+        w.occlusion.stop();
+    }
+    // The next run reads its pack.
+    World w;
+    w.occlusion.configure(dir.str().c_str(), 1.0f);
+    show_floor(w);
+    CHECK_EQ(w.occlusion.baked(), 0u);
+    CHECK_EQ(w.occlusion.read_count(), 1u);
+    CHECK_EQ(w.floor_word(near_a) & 0xFFFFu, value);
+    w.occlusion.stop();
+}
+
+TEST_CASE("a world seen after another bakes without the other's placements") {
+    World w;
+    const uint32_t near_a = floor_vertex(0.75f, 0.0f);
     w.submit(true);
-    CHECK((w.words[0] & 0xFFFFFFu) != before);
-    CHECK((w.floor_word(near_b) & 0xFFFFu) < 62000u);
-    CHECK_EQ(w.floor_word(near_b) >> 16, 65535u); // faded from open
-    CHECK_EQ(w.fade(), 255u);
+    CHECK((w.floor_word(near_a) & 0xFFFFu) < 62000u);
+    // Another map: a floor of its own where the first stood, an eighth of a meter aside, and no box. The box, its
+    // meshes still held, is no occluder of it.
+    const uint32_t other = floor_mesh(w.resources);
+    sl_xform other_xform{3};
+    REQUIRE(w.frame.xforms.push_back(XformRecord{at(0.125f, 0, 0), 3, 0, 0}));
+    w.frame.xform_count = 3;
+    w.frame.draws[0].desc.mesh.id = other;
+    w.frame.draws[0].desc.xforms = &other_xform;
+    w.frame.draw_count = 1;
+    w.submit(true);
+    REQUIRE(w.words[0] != 0);
+    CHECK_EQ(w.floor_word(near_a) & 0xFFFFu, 65535u);
     w.occlusion.stop();
 }
 

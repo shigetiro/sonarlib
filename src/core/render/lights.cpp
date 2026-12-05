@@ -596,10 +596,12 @@ void write_empty_lights(uint32_t* out, uint32_t view_count, uint32_t light_owner
 bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views,
                          uint32_t view_count, bool one_cell, uint32_t light_owners, float stop) {
     words_.clear();
+    light_count = std::min(light_count, max_given_lights);
+    // One cell where none are given: the header is there for its up.
+    one_cell = one_cell || light_count == 0;
     const uint32_t gx = one_cell ? 1 : light_grid_x, gy = one_cell ? 1 : light_grid_y;
     const uint32_t gz = one_cell ? 1 : light_grid_z;
     const uint32_t cell_count = gx * gy * gz;
-    light_count = std::min(light_count, max_given_lights);
     // The views' words, then the empty header and its one cell.
     if (!words_.resize(empty_lights_words(view_count, light_owners))) {
         words_.clear();
@@ -608,11 +610,11 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
     write_empty_lights(words_.data(), view_count, light_owners);
 
     // Each view's eye from its world, and its lens.
-    if (light_count != 0 && !eyes_.resize(view_count)) {
+    if (!eyes_.resize(view_count)) {
         words_.clear();
         return false;
     }
-    for (uint32_t v = 0; light_count != 0 && v < view_count; ++v) {
+    for (uint32_t v = 0; v < view_count; ++v) {
         Eye& eye = eyes_[v];
         eye.from_world = Mat34(views[v].camera.view);
         const auto& m = eye.from_world.m;
@@ -630,7 +632,7 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
     for (uint32_t v = 0; v < view_count; ++v) {
         const sl_view_desc& view = views[v];
         float near = 0.0f, far = 0.0f;
-        if (light_count == 0 || view.target != SL_TARGET_MAIN || (view.flags & (SL_VIEW_2D | SL_VIEW_SHADOW_MAP)) ||
+        if (view.target != SL_TARGET_MAIN || (view.flags & (SL_VIEW_2D | SL_VIEW_SHADOW_MAP)) ||
             !depth_range(view.camera.projection, &near, &far))
             continue;
         const auto& p = view.camera.projection.m;
@@ -640,6 +642,12 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
             m1[c] = static_cast<float>(gy) * 0.5f * (p[3][c] - p[1][c]);
             m3[c] = p[3][c];
         }
+        // The world's up in its eye space: the eye's +Y column, at unit length; none where it has no length.
+        const auto& e = eyes_[v].from_world.m;
+        float up[4] = {e[0][1], e[1][1], e[2][1], 0.0f};
+        const float length = std::sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+        for (int k = 0; k < 3; ++k)
+            up[k] = length > 0.0f ? up[k] / length : 0.0f;
         const float scale = static_cast<float>(gz) / std::log2(far / near);
         const float bias = -std::log2(near) * scale;
         const auto slice = [&](float w) { return std::log2(std::max(w, min_w)) * scale + bias; };
@@ -758,6 +766,7 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
             std::memcpy(h + 8, m3, sizeof m3);
             h[12] = scale, h[13] = bias, h[15] = 0.0f;
             words_[size_t{at} * 4 + 14] = stop_words;
+            std::memcpy(h + 16, up, sizeof up);
             uint32_t* offsets = &words_[size_t{at + light_header_rows - 1} * 4];
             offsets[0] = light_words;
             offsets[1] = cell_words;

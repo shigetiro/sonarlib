@@ -201,11 +201,14 @@ constexpr sl_shadows shadows_levels[] = {SL_SHADOWS_OFF, SL_SHADOWS_LOW, SL_SHAD
                                          SL_SHADOWS_RAYS};
 constexpr uint32_t shadows_count = std::size(shadows_names);
 static_assert(std::size(shadows_levels) == shadows_count && shadows_levels[shadows_count - 1] == SL_SHADOWS_RAYS);
-// sonar.video.reflections's, read by name, and the choice each is: the first, the default.
-constexpr const char* reflections_names[] = {"off", "planar", "screen"};
-constexpr sl_reflections reflections_modes[] = {SL_REFLECTIONS_OFF, SL_REFLECTIONS_PLANAR, SL_REFLECTIONS_SCREEN};
+// sonar.video.reflections's, read by name, and the choice each is: the first, the default, the last rays
+// (window_reflections_rays_chosen).
+constexpr const char* reflections_names[] = {"off", "planar", "screen", "rays"};
+constexpr sl_reflections reflections_modes[] = {SL_REFLECTIONS_OFF, SL_REFLECTIONS_PLANAR, SL_REFLECTIONS_SCREEN,
+                                                SL_REFLECTIONS_RAYS};
 constexpr uint32_t reflections_count = std::size(reflections_names);
-static_assert(std::size(reflections_modes) == reflections_count);
+static_assert(std::size(reflections_modes) == reflections_count &&
+              reflections_modes[reflections_count - 1] == SL_REFLECTIONS_RAYS);
 // sonar.video.draw_distance's, read by name, and the factor on the game's distances each is
 // (sl_render_get_draw_distance): the first, the game's own, its default.
 constexpr const char* draw_distance_names[] = {"game", "far_plane"};
@@ -241,7 +244,7 @@ static_assert(std::size(anisotropy_labels) == anisotropy_count);
 static_assert(std::size(bloom_costs) == bloom_count);
 constexpr sl_setting_cost shadows_costs[] = {cost_free, cost_heavy, cost_heavy, cost_heavy, cost_heavy};
 static_assert(std::size(shadows_costs) == shadows_count);
-constexpr sl_setting_cost reflections_costs[] = {cost_free, cost_heavy, cost_moderate};
+constexpr sl_setting_cost reflections_costs[] = {cost_free, cost_heavy, cost_moderate, cost_heavy};
 static_assert(std::size(reflections_costs) == reflections_count);
 // Not measured: what the far plane adds is the port's draws of what the game hid, which depends on the scene.
 constexpr const char* draw_distance_labels[] = {"Game's", "Far plane"};
@@ -704,7 +707,8 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
             video_key::reflections, "Reflections", reflections_names, reflections_count, 0,
             "Water and glossy floors and walls reflect the scene, each as strongly as its own material gives; planar "
             "draws the scene again, mirrored about the largest flat one in view, for more GPU; screen reflects what "
-            "the screen shows, for less",
+            "the screen shows, for less. Rays trace each reflection through the scene, showing what the screen does "
+            "not, on a build and GPU with ray queries; without them, the screen is reflected and the choice says why",
             {.cost = cost_heavy, .costs = reflections_costs});
         if (result != SL_OK)
             return result;
@@ -897,6 +901,10 @@ void clear_display() {
 float window_draw_distance() { return g_draw_distance.load(std::memory_order_acquire); }
 
 bool window_shadows_rays_chosen() { return settings_chosen(video_key::shadows, shadows_names[shadows_count - 1]); }
+
+bool window_reflections_rays_chosen() {
+    return settings_chosen(video_key::reflections, reflections_names[reflections_count - 1]);
+}
 
 uint32_t window_reflections_chosen() {
     for (uint32_t i = 1; i < reflections_count; ++i)

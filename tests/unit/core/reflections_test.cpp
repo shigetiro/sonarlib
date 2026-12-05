@@ -2,6 +2,7 @@
 // Planar reflections on the CPU (render/reflections.hpp): the planes merged and chosen, held by a margin, and the
 // mirror's matrix that draws the frame again about the chosen one.
 #include "render/reflections.hpp"
+#include "render/hit_textures.hpp"
 #include "render/lights.hpp"
 #include "render/shadows.hpp"
 
@@ -477,6 +478,195 @@ TEST_CASE("the march's rows") {
     CHECK(u.trace[0] == 1.0f);
 }
 
+TEST_CASE("the rays' block and the added lights a hit takes") {
+    using sonar::render::PlacedLight;
+    using sonar::render::RayReflectUniforms;
+    using sonar::render::ScreenHistory;
+    const double at[3] = {0.0, 10.0, 20.0};
+    const sl_mat34 view = camera(at, 0.5235987755982988);
+    const sl_mat44 projection = perspective(1.0f, 16.0f / 9.0f, 0.1f, 1000.0f);
+    ScreenHistory history;
+    history.kept = true;
+    sonar::render::clip_from_world(projection, view, history.clip_from_world);
+    RayReflectUniforms u;
+    REQUIRE(sonar::render::ray_reflect_uniforms(history, view, projection, 1000.0, 360, u));
+    // The world rows undo the view: the eye's origin is the camera's place.
+    for (int r = 0; r < 3; ++r)
+        CHECK_NEAR(u.world[r][3], at[r], 1e-4);
+    CHECK_NEAR(u.cone[0], 2.0 / (360.0 * (1.0 / std::tan(0.5))), 1e-7);
+    CHECK_NEAR(u.cone[1], sonar::render::ray_reach * 1000.0, 1.0);
+    CHECK(u.cone[2] == static_cast<float>(sonar::render::hit_copy_size));
+    CHECK(u.cone[3] == static_cast<float>(sonar::render::hit_copy_levels));
+    CHECK(u.light_count[0] == 0.0f);
+    history.kept = false;
+    CHECK(!sonar::render::ray_reflect_uniforms(history, view, projection, 1000.0, 360, u));
+    history.kept = true;
+    REQUIRE(sonar::render::ray_reflect_uniforms(history, view, projection, 1000.0, 360, u));
+
+    // The surfaces' view, one of its lens whose camera stands 5 to the side (a layer drawn apart), and one of another
+    // lens.
+    sl_view_desc views[3]{};
+    for (sl_view_desc& v : views) {
+        v.target = SL_TARGET_MAIN;
+        v.camera.view = view;
+        v.camera.projection = projection;
+    }
+    views[1].camera.view.m[0][3] -= 5.0f;
+    views[2].camera.view.m[0][3] -= 5.0f;
+    views[2].camera.projection = perspective(0.8f, 16.0f / 9.0f, 0.1f, 1000.0f);
+    const auto light = [](float x, float y, float z, float reach, uint32_t seen_in, uint32_t owner, float kind) {
+        PlacedLight l{};
+        l.position[0] = x, l.position[1] = y, l.position[2] = z;
+        l.reach = reach;
+        l.color[0] = 0.5f, l.color[1] = 0.25f, l.color[2] = x;
+        l.kind = kind;
+        l.view = seen_in;
+        l.owner = owner;
+        return l;
+    };
+    std::vector<PlacedLight> lights = {
+        light(1.0f, 2.0f, 3.0f, 10.0f, 0, 2, 0.0f),       // an owner's alone: not taken
+        light(1.0f, 2.0f, 3.0f, 10.0f, 1, 0, 1.0f),       // by its own view's camera, of the same lens: 5 over
+        light(1.0f, 2.0f, 3.0f, 10.0f, 2, 0, 2.0f),       // another lens's: by the surfaces' camera, where it is
+        light(0.0f, 10.0f, -1500.0f, 400.0f, 0, 0, 0.0f), // 1520 from the eye, reach 400: past the far plane
+        light(0.0f, 10.0f, -1100.0f, 400.0f, 0, 0, 0.0f), // 1120 from it: taken
+        light(1.0f, 2.0f, 3.0f, 0.0f, 0, 0, 0.0f),        // no reach
+    };
+    for (uint32_t k = 0; k < 10; ++k)
+        lights.push_back(light(static_cast<float>(k), 0.0f, 0.0f, 5.0f, 0, 0, 0.0f));
+    const uint32_t n =
+        sonar::render::place_hit_lights(lights.data(), static_cast<uint32_t>(lights.size()), views, 3, 0, 1000.0, u);
+    CHECK_EQ(n, sonar::render::ray_hit_lights);
+    CHECK(u.light_count[0] == static_cast<float>(sonar::render::ray_hit_lights));
+    const auto place = [&](uint32_t i, double x, double y, double z, double reach) {
+        CHECK_NEAR(u.lights[i][0][0], x, 1e-3);
+        CHECK_NEAR(u.lights[i][0][1], y, 1e-3);
+        CHECK_NEAR(u.lights[i][0][2], z, 1e-3);
+        CHECK_NEAR(u.lights[i][0][3], reach, 1e-4);
+    };
+    place(0, -4.0, 2.0, 3.0, 10.0);
+    CHECK(u.lights[0][1][0] == 0.5f);
+    CHECK(u.lights[0][1][1] == 0.25f);
+    CHECK(u.lights[0][1][3] == 1.0f);
+    place(1, 1.0, 2.0, 3.0, 10.0);
+    CHECK(u.lights[1][1][3] == 2.0f);
+    place(2, 0.0, 10.0, -1100.0, 400.0);
+    for (uint32_t i = 3; i < sonar::render::ray_hit_lights; ++i)
+        place(i, i - 3.0, 0.0, 0.0, 5.0);
+    // None, or a view past the views: none, and the rows zeroed.
+    CHECK_EQ(sonar::render::place_hit_lights(lights.data(), 0, views, 3, 0, 1000.0, u), 0u);
+    CHECK(u.light_count[0] == 0.0f);
+    CHECK(u.lights[0][0][3] == 0.0f);
+    CHECK_EQ(sonar::render::place_hit_lights(lights.data(), 5, views, 3, 3, 1000.0, u), 0u);
+}
+
+TEST_CASE("the kept surroundings") {
+    using sonar::render::MarchUniforms;
+    using sonar::render::ScreenHistory;
+    using sonar::render::Surroundings;
+    using sonar::render::SurroundUniforms;
+    const double at[3] = {0.0, 10.0, 20.0};
+    const sl_mat34 view = camera(at, 0.5235987755982988);
+    const sl_mat44 projection = perspective(1.0f, 16.0f / 9.0f, 0.1f, 1000.0f);
+    ScreenHistory history;
+    history.kept = true;
+    history.around = true;
+    std::memcpy(history.eye, at, sizeof at);
+    history.far = 1000.0;
+    sonar::render::clip_from_world(projection, view, history.clip_from_world);
+    const float screen[4] = {0.25f, 0.25f, -0.25f, 0.25f}, limit[4] = {0.001f, 0.002f, 0.499f, 0.498f};
+    std::memcpy(history.screen, screen, sizeof screen);
+    std::memcpy(history.limit, limit, sizeof limit);
+
+    // None kept: due, and made about the kept camera with none before.
+    Surroundings none, kept;
+    CHECK(sonar::render::surround_due(history, none));
+    SurroundUniforms u;
+    REQUIRE(sonar::render::surround_uniforms(history, none, u, kept));
+    CHECK(kept.kept);
+    for (int k = 0; k < 3; ++k)
+        CHECK(kept.center[k] == at[k]);
+    CHECK(u.moved[3] == 0.0f);
+    CHECK(u.side[0] == static_cast<float>(sonar::render::surround_side));
+    CHECK(u.side[1] == 1.0f / static_cast<float>(sonar::render::surround_side));
+    CHECK(u.side[2] == 1000.0f);
+    for (int k = 0; k < 4; ++k) {
+        CHECK(u.screen[k] == screen[k]);
+        CHECK(u.limit[k] == limit[k]);
+    }
+    // A point of the world, as a direction from the center times its distance, lands where the kept clip has it.
+    const double p[3] = {3.0, 1.0, -4.0};
+    double clip[4];
+    const double point[4] = {p[0], p[1], p[2], 1.0};
+    times(clip_of(view, projection), point, clip);
+    const int rows[3] = {0, 1, 3};
+    for (int r = 0; r < 3; ++r) {
+        double got = u.kept[r][3];
+        for (int k = 0; k < 3; ++k)
+            got += u.kept[r][k] * (p[k] - at[k]);
+        CHECK_NEAR(got, clip[rows[r]], 1e-3);
+    }
+
+    // Held still: due again only after surround_still_presents presents; turned, at once.
+    for (uint32_t i = 1; i < sonar::render::surround_still_presents; ++i)
+        CHECK(!sonar::render::surround_due(history, kept));
+    CHECK(sonar::render::surround_due(history, kept));
+    Surroundings again;
+    REQUIRE(sonar::render::surround_uniforms(history, kept, u, again));
+    CHECK(again.still == 0u);
+    CHECK(!sonar::render::surround_due(history, again));
+    sonar::render::clip_from_world(projection, camera(at, 0.4), history.clip_from_world);
+    CHECK(sonar::render::surround_due(history, again));
+
+    // Moved a little: the ones before read, by the move; moved past surround_jump of the far distance: started again.
+    history.eye[0] = 1.5;
+    REQUIRE(sonar::render::surround_uniforms(history, kept, u, again));
+    CHECK(u.moved[0] == 1.5f);
+    CHECK(u.moved[1] == 0.0f);
+    CHECK(u.moved[2] == 0.0f);
+    CHECK(u.moved[3] == 1.0f);
+    history.eye[0] = 150.0;
+    REQUIRE(sonar::render::surround_uniforms(history, kept, u, again));
+    CHECK(u.moved[3] == 0.0f);
+    history.eye[0] = 0.0;
+
+    // The march's rows for them: a point in the surfaces' eye space to its place in the world less the center, then
+    // how far a ray goes, its steps, kept and a face's texels.
+    MarchUniforms m{};
+    REQUIRE(sonar::render::around_rows(kept, view, 1000.0, m));
+    double e[3];
+    for (int r = 0; r < 3; ++r)
+        e[r] = view.m[r][0] * p[0] + view.m[r][1] * p[1] + view.m[r][2] * p[2] + view.m[r][3];
+    for (int r = 0; r < 3; ++r)
+        CHECK_NEAR(m.around[r][0] * e[0] + m.around[r][1] * e[1] + m.around[r][2] * e[2] + m.around[r][3], p[r] - at[r],
+                   1e-4);
+    CHECK(m.surround[0] == 1000.0f);
+    CHECK(m.surround[1] == sonar::render::surround_steps);
+    CHECK(m.surround[2] == 1.0f);
+    CHECK(m.surround[3] == static_cast<float>(sonar::render::surround_side));
+    // A far beyond half floats' reach: held under it.
+    REQUIRE(sonar::render::around_rows(kept, view, 1.0e6, m));
+    CHECK(m.surround[0] == static_cast<float>(sonar::render::surround_most_distance));
+    // None kept, or no far: none, the rows zeroed.
+    CHECK(!sonar::render::around_rows(none, view, 1000.0, m));
+    CHECK(m.surround[2] == 0.0f);
+    CHECK(m.around[0][0] == 0.0f);
+    CHECK(!sonar::render::around_rows(kept, view, 0.0, m));
+    // A view without perspective, or no scene kept: no update, the block zeroed and none kept after.
+    history.around = false;
+    CHECK(!sonar::render::surround_due(history, none));
+    CHECK(!sonar::render::surround_uniforms(history, kept, u, again));
+    CHECK(!again.kept);
+    CHECK(u.side[0] == 0.0f);
+    history.around = true;
+    history.kept = false;
+    CHECK(!sonar::render::surround_uniforms(history, kept, u, again));
+    // And the march's own block leaves them unread.
+    history.kept = true;
+    REQUIRE(sonar::render::march_uniforms(history, view, m));
+    CHECK(m.surround[2] == 0.0f);
+}
+
 TEST_CASE("the paint's busyness") {
     using sonar::render::detail_unmeasured;
     using sonar::render::paint_detail;
@@ -590,6 +780,7 @@ TEST_CASE("the levels a reflection makes") {
 TEST_CASE("a surface's own shine") {
     using sonar::render::detail_unmeasured;
     using sonar::render::env_textures;
+    using sonar::render::grazing_at;
     using sonar::render::grazing_share;
     using sonar::render::maker_gloss;
     using sonar::render::Material;
@@ -611,15 +802,23 @@ TEST_CASE("a surface's own shine") {
         CHECK(paint_gloss(d) > paint_gloss(static_cast<uint8_t>(d + 1)));
 
     // The most a surface reflects, at a grazing angle: all of it sharp, water's or a dielectric's; less as it
-    // roughens, a polished dielectric's at its glossiest 0.38 of Karis's terms times 0.7; still over what is drawn at
+    // roughens, a polished dielectric's at its glossiest 0.38 by Karis's terms; still over what is drawn at
     // the roughest step.
     CHECK(grazing_share(0.02f, 0) == 1.0f);
     CHECK(grazing_share(0.04f, 0) == 1.0f);
-    CHECK_NEAR(grazing_share(0.04f, 1), 0.2646, 1e-3);
+    CHECK_NEAR(grazing_share(0.04f, 1), 0.3780, 1e-3);
     for (uint8_t r = 1; r + 1 < reflect_rough_steps; ++r)
         CHECK(grazing_share(0.04f, r) > grazing_share(0.04f, static_cast<uint8_t>(r + 1)));
     CHECK(grazing_share(0.04f, reflect_rough_steps - 1) > visible_share);
     CHECK(grazing_share(0.02f, 1) < grazing_share(0.04f, 1));
+    // At any roughness, a step's at its own: the glossiest paint's 0.2, 0.6's 0.09; what is drawn only up to about
+    // 0.79, so a standing surface of paint rougher than that reflects nothing.
+    for (uint8_t r = 0; r < reflect_rough_steps; ++r)
+        CHECK(grazing_at(0.04f, sonar::render::reflect_roughness[r]) == grazing_share(0.04f, r));
+    CHECK_NEAR(grazing_at(0.04f, 0.45f), 0.1973, 1e-3);
+    CHECK_NEAR(grazing_at(0.04f, 0.6f), 0.0909, 1e-3);
+    CHECK(grazing_at(0.04f, 0.78f) > visible_share);
+    CHECK(grazing_at(0.04f, 0.8f) < visible_share);
 
     // A floor's paint, grey 96, and an environment map, grey 32, read at coordinates made from the normals and added:
     // a quarter of what it shows is the map's.

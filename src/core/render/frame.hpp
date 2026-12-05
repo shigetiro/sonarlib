@@ -160,6 +160,10 @@ struct DrawClass {
     // 1: a flat cut-out of the world laid on a flat solid part of it (classes.cpp), which rays pass: its marks would
     // shadow the surface it lies on, which stops them itself. 0 for any other.
     uint8_t layer;
+    // The added lights' highlight on it (material_lowering.cpp, ChannelLighting::add_lights), while lights are
+    // wanted: its roughness, then its Fresnel reflectance at normal incidence in red, green and blue, in 255ths
+    // (classes.cpp); all 0 for none, which the shaders take as a surface of no metal at specular_roughness.
+    uint8_t shine[4];
 };
 
 // A light's color packed as light_color_set | 0xRRGGBB; 0 for none.
@@ -205,6 +209,9 @@ struct FrameLight {
     // area light's, which a ray toward it stops short of (lights.hpp, PlacedLight::size); 0 for a kit's light of the
     // scene or the console's.
     float size = 0.0f;
+    // How far it has come in, or is left of it once gone, 0 to 1, by the last frame's lights (classes.cpp,
+    // fade_lights); its color is times it once the classes have sorted the frame's lights.
+    float fade = 1.0f;
 };
 
 // A light of the scene a kit gives (sl_frame_scene_light), as recorded: its transform as an index in xforms,

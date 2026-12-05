@@ -7,6 +7,7 @@
 #include "render/classes.hpp"
 #include "render/dynamic_resolution.hpp"
 #include "render/gpu_clock.hpp"
+#include "render/hit_textures.hpp"
 #include "render/lights.hpp"
 #include "render/material_lowering.hpp"
 #include "render/normals.hpp"
@@ -662,6 +663,10 @@ struct TextureMirror {
     bool levels_fit = false;
     uint32_t kept_generation = 0;
     uint64_t levels_serial = 0;
+    // Game thread, for the reflections' hits (GpuSink::queue_hit_copy): its levels, and its layer of small copies,
+    // hit_none for none.
+    uint8_t mips = 1;
+    uint32_t hit_layer = hit_none;
 };
 
 // The format a texture's made levels are held in: its own, or RGBA8 for a block-compressed one, which no device
@@ -720,6 +725,8 @@ struct MaterialMirror {
     // Opaque, writing its color, and keeping fragments by an alpha test or cutoff rays follow: its draws' triangles
     // stop the baked occlusion's rays where it keeps them (occlusion_parts(), occlusion_holes()).
     bool holes = false;
+    // What a reflected ray sees of its draws (render/hit_records.hpp).
+    HitRecipe hits;
 };
 
 // CombinerUniforms::inputs for a draw: what a mesh layout has, and what a material's generators and channels make
@@ -2045,6 +2052,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         out.reflect_batches = reflect_batches_.load(std::memory_order_relaxed);
         out.reflect_unmade = reflect_unmade_.load(std::memory_order_relaxed);
         out.reflect_screen_presents = reflect_screen_presents_.load(std::memory_order_relaxed);
+        out.reflect_ray_presents = reflect_ray_presents_.load(std::memory_order_relaxed);
+        out.hit_texture_layers = hit_texture_layers_.load(std::memory_order_relaxed);
+        out.hit_textures_missed = hit_textures_missed_.load(std::memory_order_relaxed);
     }
 
   private:
@@ -2751,6 +2761,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     RayCover ray_cover(const sl_draw_desc& d) const;
     // A tested cut-out draw's record (render/ray_cutouts.hpp), from the current frame's values.
     CutoutRecord cutout_record(const sl_resolved_frame& frame, const RayDraw& r) const;
+    // A placed draw's hit record (render/hit_records.hpp), from the current frame's values: its texture's layer where
+    // its small copy is ready or recorded in the command buffer being recorded, else none.
+    HitRecord hit_record_of(const sl_resolved_frame& frame, const RayDraw& r) const;
     // Stages a mesh's vertices, or with terms its weights buffer's rows, then its morph targets' position deltas and
     // normal deltas, three floats an element (a vertex, or a term), for the copy to its morph buffer. Game thread.
     bool stage_morph(const MeshMirror& m, const void* data, uint32_t data_bytes, uint32_t elements,
@@ -2773,8 +2786,21 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Drops the staged copies into the ray-input buffers of rays, which is being destroyed. Game thread.
     void drop_staged(const RayScene& rays);
     // Records the staged copies in a copy pass at cmd's start, through the kept transfer buffer or, past its most, one
-    // of their own. False when they cannot be, the pass possibly part recorded: the copies stay staged. Main thread.
+    // of their own, then the hits' small copies of the textures. False when the staged copies cannot be, the pass
+    // possibly part recorded: the copies stay staged. Main thread.
     bool record_staged(gpu::CommandBuffer* cmd);
+    // record_staged's copies, holding staged_.mutex.
+    bool record_uploads(gpu::CommandBuffer* cmd);
+    // The reflections' small copies of the textures (render/hit_textures.hpp, M6 step 17m.1), while reflections are
+    // rays: each texture made since gets a layer of the array and its copy is queued, those live when they turned on
+    // at once (feed_hits); the copies queued are recorded after the staged ones, their array made, or made again
+    // twice as deep with its layers copied, first (record_hit_copies); and once recorded each layer stands for its
+    // texture in the hit records draw_main makes after it, in that command buffer, and, once it is submitted, after
+    // (staged_done; not submitted, the copy is recorded again). A texture destroyed frees its layer, and its copy goes;
+    // reflections not rays, every layer, and the array at the next command buffer.
+    void feed_hits();
+    void queue_hit_copy(TextureMirror& t);           // game thread, holding staged_.mutex
+    void record_hit_copies(gpu::CommandBuffer* cmd); // main thread, holding staged_.mutex
     // After record_staged: once its command buffer is submitted, the copies it recorded are removed and those staged
     // since move to the front, and the replacements none of whose copies are left stand in for their textures; when
     // it is not, they stay for the next. Main thread, under draw_mutex_.
@@ -2907,6 +2933,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // view of the world's fit and its receivers' block, and the casters drawn into the maps, counted where presented.
     // Main thread, in draw_main().
     void choose_key(const Frame& current, uint32_t views);
+    // The reflections' pass at rays (EffectChain::march_rays) into the surfaces' result; false where it was not drawn.
+    bool reflect_rays(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, uint32_t views);
     void draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current, uint32_t views,
                       const PreparedDraws& prepared, const Mapping& map, bool recorded, bool presented);
     // The mirror at a present (M6 step 17k.1): the plane chosen from the present's reflectors by the first view of the
@@ -3228,6 +3256,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     std::atomic<bool> rays_wanted_{false};         // the main thread's, for the game thread
     bool rays_capable_ = false;                    // the device has ray queries
     bool rays_refused_ = false;                    // use_shadows logged that rays draw as medium
+    bool reflect_rays_refused_ = false;            // use_reflections logged that rays draw as screen
     uint32_t rays_meshes_ = 0;                     // the meshes a scene holds: init's max_meshes
     uint32_t rays_textures_ = 0;                   // and textures: init's max_textures
     // Game thread, on a device with ray queries or the native materials: each live texture's alpha as cutout_mask made
@@ -3247,8 +3276,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return rays_built_ ? "the GPU has no ray queries" : "this build has no ray queries";
     }
     bool rays_placed_ = false; // present placed the next build's draws
-    // Whether this present builds the scene of rays: it was asked for, or shadows trace it.
-    bool rays_built() const { return rays_ && (rays_asked_ || shadow_level_ == shadow_rays); }
+    // Whether the scene of rays is wanted: it was asked for, or shadows or reflections trace it.
+    bool rays_wanted_now() const {
+        return rays_asked_ || shadow_level_ == shadow_rays || reflections_ == SL_REFLECTIONS_RAYS;
+    }
+    // Whether this present builds the scene of rays: it is wanted.
+    bool rays_built() const { return rays_ && rays_wanted_now(); }
     // Whether receivers trace the key's shadows by rays: shadows are rays, and the scene was readied (ready_rays) or
     // its first build submitted. A preparation's too: the main thread sets rays_ holding change_lock_ alone.
     bool rays_traced() const { return shadow_level_ == shadow_rays && rays_ && rays_->shader_ready(); }
@@ -3304,6 +3337,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     std::atomic<uint64_t> reflect_batches_{0};         // ::reflect_batches
     std::atomic<uint64_t> reflect_unmade_{0};          // ::reflect_unmade
     std::atomic<uint64_t> reflect_screen_presents_{0}; // ::reflect_screen_presents
+    std::atomic<uint64_t> reflect_ray_presents_{0};    // ::reflect_ray_presents
+    std::atomic<uint64_t> hit_texture_layers_{0};      // ::hit_texture_layers
+    std::atomic<uint64_t> hit_textures_missed_{0};     // ::hit_textures_missed
     // While record_main_pass begins its first pass: 1 + the view whose clear is the pass's load op, and its values.
     uint32_t load_view_ = 0;
     sl_vec4 load_color_{0.0f, 0.0f, 0.0f, 1.0f};
@@ -3427,7 +3463,32 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     };
     static constexpr uint32_t staged_least = 1u << 20; // the kept transfer buffer's smallest size
     static constexpr uint32_t staged_most = 4u << 20;  // and largest: more bytes go through one of their own
+    static constexpr uint32_t hit_copies_frame = 128;  // the small copies a command buffer records at most
     Staged staged_;
+    // The reflections' small copies (record_hit_copies). The copies queued, their layers and whether any are wanted
+    // under staged_.mutex; the array and the layers ready the main thread's.
+    struct HitCopy {
+        uint32_t id = 0; // its texture's handle
+        gpu::Texture* texture = nullptr;
+        uint32_t layer = 0;
+        uint32_t width = 0, height = 0, mips = 1;
+        bool recorded = false; // in a command buffer not yet submitted
+    };
+    struct HitCopies {
+        HitLayers layers;
+        Vector<HitCopy> copies;
+        bool on = false;
+        bool reset = false;   // turned off since the main thread last recorded: the layers ready go
+        bool backlog = false; // turned on with textures made before: the next command buffer copies them all
+        gpu::Texture* array = nullptr;
+        uint32_t array_layers = 0;
+        bool failed = false; // the array could not be made: logged once, none is made again until hits turn off
+        // By the texture's handle index: its handle, and its layer from bit 32, once its copy is recorded.
+        Vector<uint64_t> ready;
+    };
+    HitCopies hits_;
+    std::atomic<bool> hits_wanted_{false}; // the main thread's, for the game thread: reflections are rays
+    bool hits_fed_ = false;                // game thread: the live textures' copies were queued
     gpu::Shader* shaders_[shader_count] = {};
     gpu::Texture* white_ = nullptr;
     gpu::Sampler* white_sampler_ = nullptr;
@@ -3846,6 +3907,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // The scene the effect chain kept at this present, and the one the last present kept, which this one's reflective
     // draws march (17k.3).
     ScreenHistory screen_kept_, screen_history_;
+    // The surroundings the effect chain keeps from them (17k.5), made again after a change of choice, and whether the
+    // last present's are still to be taken in (draw_surfaces).
+    Surroundings surround_;
+    bool surround_pending_ = false;
     bool screen_kept() const {
         return reflections_ && screen_history_.kept && effects_chain_ && effects_chain_->history().color &&
                effects_chain_->history().w;
@@ -4022,6 +4087,7 @@ GpuSink::~GpuSink() {
     device_->release(staged_.transfer);
     for (const Replacement& r : staged_.replacements)
         device_->release(r.texture);
+    device_->release(hits_.array);
     for (TextureMirror& t : textures_)
         device_->release(t.texture);
     for (ScaledCopy& c : scaled_copies_) {
@@ -4142,9 +4208,10 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         }
     }
     // Ray queries wherever the build and the GPU have them, so that the scene of rays can be made whenever it is
-    // wanted: asked for, or shadows are rays, at the start (window_shadows_rays_chosen) or later.
+    // wanted: asked for, or shadows or reflections are rays, at the start (window_shadows_rays_chosen,
+    // window_reflections_rays_chosen) or later.
     rays_asked_ = (desc.flags & SL_RENDER_RAY_SCENE) != 0;
-    const bool rays_wanted = rays_asked_ || window_shadows_rays_chosen();
+    const bool rays_wanted = rays_asked_ || window_shadows_rays_chosen() || window_reflections_rays_chosen();
     device_desc.rays = true;
     if (device_desc.shader_formats == 0) {
         SL_ERROR("render", "the GPU sink's shaders were built in no format a GPU backend takes");
@@ -4562,6 +4629,7 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.specialization = 0;
     m.cutout = false;
     m.rays = {};
+    m.hits = hit_recipe(material);
     if (material.blend == SL_BLEND_OPAQUE &&
         (material.alpha_cutoff > 0.0f || (material.has_combiner && material.combiner.alpha_test)))
         m.rays = cutout_recipe(material);
@@ -4681,6 +4749,7 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
     // Made levels are for a texture of one level, held in a format the device draws into: its own, or RGBA8 for a
     // block-compressed one where the device's blit decodes it.
     t.format = format;
+    t.mips = static_cast<uint8_t>(std::min(texture.mip_count, 255u));
     t.levels_fit = !t.copy_target && texture.mip_count <= 1 && (texture.width > 1 || texture.height > 1) &&
                    (levels_format(format) == format || levels_decode_) &&
                    (levels_formats_ >> static_cast<uint32_t>(levels_format(format)) & 1) != 0;
@@ -4708,6 +4777,10 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
     t.texture = made;
     if (const uint64_t serial = levels_serial_.load(std::memory_order_acquire); serial && t.levels_fit)
         queue_levels(t, serial);
+    if (hits_fed_) {
+        const std::lock_guard<std::mutex> lock(staged_.mutex);
+        queue_hit_copy(t);
+    }
     // Its alpha as rays test cut-outs by it: of a texture made, as one that is not samples as white.
     keep_ray_mask(id, logical, given);
 }
@@ -4715,6 +4788,15 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
 void GpuSink::texture_destroyed(uint32_t id) {
     TextureMirror& t = textures_[handle_index(id)];
     drop_staged(id, true);
+    // Its small copy, recorded or not, and its layer; a command buffer that holds the texture keeps it alive.
+    if (t.hit_layer != hit_none) {
+        const std::lock_guard<std::mutex> lock(staged_.mutex);
+        for (size_t i = hits_.copies.size(); i-- > 0;)
+            if (hits_.copies[i].id == id)
+                hits_.copies.erase(i);
+        hits_.layers.free(t.hit_layer);
+        hit_texture_layers_.store(hits_.layers.used(), std::memory_order_relaxed);
+    }
     if (const uint32_t i = handle_index(id); i < ray_masks_.size() && ray_masks_[i].id == id)
         ray_masks_[i] = {};
     if (rays_fed_)
@@ -4779,6 +4861,53 @@ CutoutRecord GpuSink::cutout_record(const sl_resolved_frame& frame, const RayDra
     if (texture.id && texture.mask.kind == CutoutMaskKind::mask)
         c.mask = texture.at;
     return c;
+}
+
+HitRecord GpuSink::hit_record_of(const sl_resolved_frame& frame, const RayDraw& r) const {
+    const sl_draw_desc& d = frame.draws[r.draw].desc;
+    const MaterialMirror& material = materials_[handle_index(d.material.id)];
+    const HitRecipe& recipe = material.hits;
+    const RayScene::CutoutMesh mesh = rays_->cutout_mesh(r.mesh);
+    const HitPlace place{mesh.attributes, mesh.indices, r.first, hit_none}; // build places the skinned positions
+    const float (*rows[2])[4] = {nullptr, nullptr};
+    float scale[2] = {1.0f, 1.0f};
+    uint32_t layer = hit_none, sampling = 0;
+    // Its texture's copy where the slot holds a texture whose copy is ready, as the draw samples it: by the
+    // generator's matrices, by the texels its coordinates span over the texture's; a draw without a combiner and
+    // coordinates samples none.
+    if (recipe.texture != HitRecipe::none && recipe.texture < d.texture_count && d.textures &&
+        (material.combiner || mesh.uv)) {
+        const sl_texture_binding& b = d.textures[recipe.texture];
+        const uint32_t id = b.texture.id;
+        const size_t index = handle_index(id);
+        if (id && index < hits_.ready.size() && static_cast<uint32_t>(hits_.ready[index]) == id) {
+            const TextureMirror& t = textures_[index];
+            layer = static_cast<uint32_t>(hits_.ready[index] >> 32);
+            sampling = hit_sampling(static_cast<uint32_t>(b.sampler.wrap_u), static_cast<uint32_t>(b.sampler.wrap_v),
+                                    t.swizzle);
+            const uint32_t n = recipe.generator == HitRecipe::none ? 0u : recipe.generator;
+            if (recipe.generator != HitRecipe::none) {
+                for (uint32_t k = 0; k < 2; ++k) {
+                    const uint32_t entry = k * SL_COMBINER_MAX_TEXGENS + n;
+                    const uint32_t xform =
+                        entry < d.texture_xform_count && d.texture_xforms ? d.texture_xforms[entry].id : 0;
+                    if (xform && xform <= frame.xform_count)
+                        rows[k] = frame.xforms[xform - 1].m;
+                }
+            }
+            const uint32_t width = t.size & 0xFFFFu, height = t.size >> 16;
+            if (d.combiner_params) {
+                const uint16_t (&size)[2] = d.combiner_params->texcoord_size[n];
+                if (size[0] && width)
+                    scale[0] = static_cast<float>(size[0]) / static_cast<float>(width);
+                if (size[1] && height)
+                    scale[1] = static_cast<float>(size[1]) / static_cast<float>(height);
+            }
+        }
+    }
+    float matrix[2][3];
+    hit_matrix(rows[0], rows[1], scale[0], scale[1], matrix);
+    return hit_record(recipe, place, d.combiner_params, d.color, matrix, layer, sampling);
 }
 
 bool GpuSink::stage_texture(uint32_t id, gpu::Texture* made, const Texture& texture, gpu::Format format, uint32_t total,
@@ -4892,6 +5021,50 @@ void GpuSink::feed_rays(const Resources& resources) {
     rays_made_.store(rays_fed_, std::memory_order_release);
 }
 
+void GpuSink::feed_hits() {
+    const bool wanted = hits_wanted_.load(std::memory_order_relaxed);
+    if (wanted == hits_fed_)
+        return;
+    hits_fed_ = wanted;
+    const std::lock_guard<std::mutex> lock(staged_.mutex);
+    if (wanted) {
+        hits_.on = true;
+        hits_.backlog = true;
+        for (TextureMirror& t : textures_)
+            if (t.id && t.texture)
+                queue_hit_copy(t);
+    } else {
+        // The copies recorded go with their command buffer, which holds what they read.
+        hits_.on = false;
+        hits_.reset = true;
+        hits_.backlog = false;
+        hits_.copies.clear();
+        hits_.layers = HitLayers{};
+        for (TextureMirror& t : textures_)
+            t.hit_layer = hit_none;
+    }
+    hit_texture_layers_.store(hits_.layers.used(), std::memory_order_relaxed);
+    hit_textures_missed_.store(hits_.layers.missed(), std::memory_order_relaxed);
+}
+
+void GpuSink::queue_hit_copy(TextureMirror& t) {
+    // Not a copy target, whose texels copies write later, nor a block-compressed texture where the device's blit
+    // cannot decode it: their hits read white.
+    if (t.copy_target || !t.texture || t.hit_layer != hit_none ||
+        (gpu::format_info(t.format).block_size != 1 && !levels_decode_))
+        return;
+    const uint32_t layer = hits_.layers.take();
+    if (layer != hit_none) {
+        const HitCopy c{t.id, t.texture, layer, t.size & 0xFFFFu, t.size >> 16, t.mips, false};
+        if (hits_.copies.push_back(c))
+            t.hit_layer = layer;
+        else
+            hits_.layers.free(layer);
+    }
+    hit_texture_layers_.store(hits_.layers.used(), std::memory_order_relaxed);
+    hit_textures_missed_.store(hits_.layers.missed(), std::memory_order_relaxed);
+}
+
 void GpuSink::take_rays() {
     // A scene taken or given up changes what the frames' preparations decide (rays_traced): they are forgotten, and
     // the present prepares its frame's views itself.
@@ -4908,7 +5081,7 @@ void GpuSink::take_rays() {
         }
         return;
     }
-    if (rays_asked_ || shadow_level_ == shadow_rays || rays_building_ || rays_dropped_.load(std::memory_order_relaxed))
+    if (rays_wanted_now() || rays_building_ || rays_dropped_.load(std::memory_order_relaxed))
         return;
     rays_placed_ = false;
     rays_dropped_.store(rays_, std::memory_order_release);
@@ -5018,6 +5191,14 @@ void GpuSink::drop_staged(const RayScene& rays) {
 
 bool GpuSink::record_staged(gpu::CommandBuffer* cmd) {
     const std::lock_guard<std::mutex> lock(staged_.mutex);
+    if (!record_uploads(cmd))
+        return false;
+    // After the uploads, which write the textures copied.
+    record_hit_copies(cmd);
+    return true;
+}
+
+bool GpuSink::record_uploads(gpu::CommandBuffer* cmd) {
     const auto bytes = static_cast<uint32_t>(staged_.bytes.size());
     staged_.recorded = staged_.recorded_bytes = 0;
     bool levels = false; // made levels wait for their making
@@ -5096,10 +5277,120 @@ bool GpuSink::record_staged(gpu::CommandBuffer* cmd) {
     return ok;
 }
 
+void GpuSink::record_hit_copies(gpu::CommandBuffer* cmd) {
+    if (hits_.reset) {
+        hits_.reset = false;
+        hits_.ready.clear();
+        hits_.failed = false;
+    }
+    if (!hits_.on) {
+        device_->release(hits_.array); // once the GPU is done with it
+        hits_.array = nullptr;
+        hits_.array_layers = 0;
+        return;
+    }
+    // The array as deep as the layers, its layers so far copied into the new one.
+    const uint32_t layers = hits_.layers.layers();
+    if (!hits_.failed && layers > hits_.array_layers) {
+        gpu::TextureDesc desc{};
+        desc.type = gpu::TextureType::tex2d_array;
+        desc.format = gpu::Format::rgba8_unorm;
+        desc.usage = gpu::texture_sampler | gpu::texture_color_target;
+        desc.width = desc.height = hit_copy_size;
+        desc.depth_or_layers = layers;
+        desc.mip_levels = hit_copy_levels;
+        desc.debug_name = "hit copies";
+        gpu::Texture* made = device_->create_texture(desc);
+        bool ok = made != nullptr;
+        if (ok && hits_.array) {
+            gpu::CopyPass* pass = device_->begin_copy_pass(cmd);
+            ok = pass != nullptr;
+            for (uint32_t layer = 0; ok && layer < hits_.array_layers; ++layer)
+                for (uint32_t level = 0; ok && level < hit_copy_levels; ++level) {
+                    const uint32_t side = hit_copy_size >> level;
+                    ok = device_->copy(pass, {hits_.array, level, layer, 0, 0, 0, side, side, 1},
+                                       {made, level, layer, 0, 0, 0}, false);
+                }
+            if (pass)
+                device_->end_copy_pass(pass);
+        }
+        if (ok) {
+            device_->release(hits_.array);
+            hits_.array = made;
+            hits_.array_layers = layers;
+        } else {
+            device_->release(made);
+            hits_.failed = true;
+            SL_WARN("render", "the GPU sink could not make the reflections' small copies of %u textures: %s", layers,
+                    hits_.array ? "the hits of those past them read white"
+                                : "reflections by rays are drawn from "
+                                  "the screen");
+        }
+    }
+    if (!hits_.array)
+        return;
+    // Each copy's first level from the texture's level nearest the copy's side, and each next from the texture's
+    // next where it has one, else from the copy's level before. At most hit_copies_frame a command buffer, so a
+    // load's many textures spread over its frames; but every texture made before rays were chosen at once, so the
+    // frame after the choice is shaded as a start's.
+    const uint32_t most = hits_.backlog ? UINT32_MAX : hit_copies_frame;
+    hits_.backlog = false;
+    uint32_t count = 0;
+    for (HitCopy& c : hits_.copies) {
+        if (c.recorded || c.layer >= hits_.array_layers)
+            continue;
+        if (count++ == most)
+            break;
+        const uint32_t from = hit_copy_level(c.width, c.height, c.mips);
+        bool ok = true;
+        for (uint32_t k = 0; ok && k < hit_copy_levels; ++k) {
+            const uint32_t side = hit_copy_size >> k;
+            gpu::BlitDesc b{};
+            if (from + k < c.mips)
+                b.source = {c.texture,
+                            from + k,
+                            0,
+                            0,
+                            0,
+                            0,
+                            texture_level_side(c.width, from + k),
+                            texture_level_side(c.height, from + k),
+                            1};
+            else
+                b.source = {hits_.array, k - 1, c.layer, 0, 0, 0, side * 2, side * 2, 1};
+            b.destination = {hits_.array, k, c.layer, 0, 0, 0, side, side, 1};
+            b.filter = gpu::Filter::linear;
+            b.load = gpu::LoadOp::dont_care;
+            ok = device_->blit(cmd, b);
+        }
+        // Recorded, its layer stands for its texture in what the command buffer records after it (staged_done takes
+        // it back if the command buffer is not submitted). Out of memory, its hits read white.
+        c.recorded = ok;
+        const size_t index = handle_index(c.id);
+        if (ok && (index < hits_.ready.size() || hits_.ready.resize(textures_.size(), uint64_t{0})))
+            hits_.ready[index] = uint64_t{c.id} | uint64_t{c.layer} << 32;
+    }
+}
+
 void GpuSink::staged_done(bool submitted) {
     const std::lock_guard<std::mutex> lock(staged_.mutex);
     const uint32_t recorded = staged_.recorded, recorded_bytes = staged_.recorded_bytes;
     staged_.recorded = staged_.recorded_bytes = 0;
+    // The small copies recorded: submitted, done, their layers standing for their textures from their recording on;
+    // not, recorded again, and read white until then.
+    for (size_t i = hits_.copies.size(); i-- > 0;) {
+        HitCopy& c = hits_.copies[i];
+        if (!c.recorded)
+            continue;
+        c.recorded = false;
+        if (submitted) {
+            hits_.copies.erase(i);
+            continue;
+        }
+        const size_t index = handle_index(c.id);
+        if (index < hits_.ready.size() && static_cast<uint32_t>(hits_.ready[index]) == c.id)
+            hits_.ready[index] = 0;
+    }
     for (Replacement& r : staged_.replacements)
         if (r.making == Making::recording)
             r.making = submitted ? Making::made : Making::waiting;
@@ -5620,6 +5911,8 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
                  : pixel_lit                                 ? lighting_pixels
                                                              : lighting_vertices;
     v.made_normals = key.normal_format == made_normal;
+    // An opaque draw's, a cutout's too, takes its paint's relief by them; a blended layer's keeps them smooth.
+    v.relief = v.made_normals && key.blend == SL_BLEND_OPAQUE;
     v.motion = motion_vectors_ && main;
     v.depth_color = depth_colors_ && main;
     v.particles = key.primitive == SL_PRIMITIVE_PARTICLES;
@@ -5889,7 +6182,7 @@ void GpuSink::use_shadows(uint32_t level) {
     }
     // The game thread makes the scene of rays at its next frame, from every live mesh, for the present after to take
     // and trace (take_rays), or gives it up.
-    rays_wanted_.store(rays_asked_ || level == shadow_rays, std::memory_order_relaxed);
+    rays_wanted_.store(rays_wanted_now(), std::memory_order_relaxed);
     ++pair_generation_;
     shadow_.key.reset();
     shadow_.serial = 0;
@@ -5905,12 +6198,23 @@ void GpuSink::use_shadows(uint32_t level) {
 void GpuSink::use_reflections(uint32_t mode) {
     if (!special_ready_)
         return;
+    // Rays need ray queries: without them, screen reflections, logged once and said by the rays choice
+    // (render_mark_video_settings). Chosen with no scene of rays, or no hit records or small copies yet, the reflective
+    // draws read the screen's march until the present that has them (draw_surfaces).
+    if (mode == SL_REFLECTIONS_RAYS && !rays_capable_) {
+        if (!reflect_rays_refused_)
+            SL_WARN("render", "%s: reflections=rays draw as screen", rays_missing_reason());
+        reflect_rays_refused_ = true;
+        mode = SL_REFLECTIONS_SCREEN;
+    }
     // The targets go as their mode turns off, and are made at the first present that draws them: the kept scene's,
     // which either mode marches off the mirror's plane, and the mirror's for planar reflections.
     if (!mode) {
         if (effects_chain_)
             effects_chain_->release_history();
         screen_kept_ = screen_history_ = {};
+        surround_ = {};
+        surround_pending_ = false;
     }
     if (mode != SL_REFLECTIONS_PLANAR) {
         device_->release(mirror_.color);
@@ -5930,10 +6234,16 @@ void GpuSink::use_reflections(uint32_t mode) {
         for (PreparedDraws& prepared : prepared_)
             prepared.serial = 0;
     }
+    // The game thread makes the scene of rays at its next frame, and the textures' small copies, or gives them up.
+    rays_wanted_.store(rays_wanted_now(), std::memory_order_relaxed);
+    hits_wanted_.store(mode == SL_REFLECTIONS_RAYS, std::memory_order_relaxed);
     ++pair_generation_;
     mirror_.placed.clear();
     mirror_.chooser.reset();
     mirror_.drawn = false;
+    // The surroundings hold what the last choice's frames showed, its reflections too: made again from the next kept
+    // scene, not read for up to surround_still_presents more presents while they show another choice's.
+    surround_ = {};
     empty_receiver_uniforms(shadow_.empty); // the block of the views shadows do not fit
 }
 
@@ -6064,6 +6374,22 @@ void GpuSink::draw_surfaces(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
     MarchUniforms march{};
     if (!any || !march_uniforms(screen_history_, mirror_.eye, march) || !surface_targets())
         return;
+    // The surroundings, from the scene the last present kept, once a present where it moved or turned, else every
+    // few; then their rows, read by the surfaces' eye and the world view's far distance.
+    if (!effects_chain_->surroundings())
+        surround_ = {};
+    if (surround_pending_) {
+        surround_pending_ = false;
+        SurroundUniforms update;
+        Surroundings after;
+        if (surround_due(screen_history_, surround_) && surround_uniforms(screen_history_, surround_, update, after) &&
+            effects_chain_->surround(cmd, update))
+            surround_ = after;
+    }
+    const uint32_t fv = first_world_view(frame.views, views);
+    KeyReach reach{};
+    if (fv != UINT32_MAX && key_reach(frame.views[fv], reach))
+        around_rows(surround_, mirror_.eye, reach.far, march);
 
     // One pass into the eye positions, the faces and a depth of its own cleared to the far depth: in it, each view's
     // reflective batches by the main pass's records, tables and indirect arguments, its matrix and depth range as the
@@ -6213,11 +6539,60 @@ void GpuSink::draw_surfaces(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
     texture_binds_.fetch_add(texture_binds, std::memory_order_relaxed);
     storage_binds_.fetch_add(storage_binds, std::memory_order_relaxed);
     uniform_pushes_.fetch_add(uniform_pushes, std::memory_order_relaxed);
-    surfaces_.marched = effects_chain_->march(cmd, surfaces_.result, surfaces_.depth, depth_format_, surfaces_.eye,
-                                              surfaces_.face, surfaces_.width, surfaces_.height, march);
+    // At rays, each texel's ray through the scene of rays this command buffer built, its hits shaded by their records
+    // and the small copies; where any of them is not there, or the pass could not be drawn, the march. (marched is
+    // true here, for the views' blocks above: it says whether the result was drawn only from here on.)
+    bool drawn = reflections_ == SL_REFLECTIONS_RAYS && reflect_rays(cmd, frame, views);
+    if (!drawn)
+        drawn = effects_chain_->march(cmd, surfaces_.result, surfaces_.depth, depth_format_, surfaces_.eye,
+                                      surfaces_.face, surfaces_.width, surfaces_.height, march);
+    surfaces_.marched = drawn;
     // Its levels, which rough surfaces read: where the device cannot make them, the first stands in for them.
     if (surfaces_.marched && surfaces_.levels > 1 && !device_->generate_mipmaps(cmd, surfaces_.result))
         surfaces_.levels = 1;
+}
+
+bool GpuSink::reflect_rays(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, uint32_t views) {
+    if (!rays_ || !rays_building_ || !rays_->hits_built() || !rays_->shader_ready() || !hits_.array)
+        return false;
+    const uint32_t fv = first_world_view(frame.views, views);
+    KeyReach reach{};
+    RayReflectUniforms u;
+    if (fv == UINT32_MAX || !key_reach(frame.views[fv], reach) ||
+        !ray_reflect_uniforms(screen_history_, mirror_.eye, frame.views[fv].camera.projection, reach.far,
+                              surfaces_.height, u))
+        return false;
+    // The key light shadows chose this frame (choose_key): its place, or the sky's straight up; none, w 0.
+    const uint32_t light = shadow_.sky ? shadow_.key.level() : shadow_.chosen;
+    if (light < shadow_.candidates.size()) {
+        const KeyCandidate& key = shadow_.candidates[light];
+        if (shadow_.sky) {
+            u.key[1] = 1.0f;
+            u.key[3] = 2.0f;
+        } else {
+            std::memcpy(u.key, key.position, sizeof key.position);
+            u.key[3] = 1.0f;
+        }
+        for (int k = 0; k < 3; ++k)
+            u.key_color[k] = key.color[k] / 255.0f;
+    }
+    // The frame's added lights a hit takes, the brightest few; the surroundings a miss reads.
+    if (lighting_ & SL_LIGHTING_ADDED)
+        place_hit_lights(added_.placed.data(), static_cast<uint32_t>(added_.placed.size()), frame.views, views, fv,
+                         reach.far, u);
+    around_rows(surround_, mirror_.eye, reach.far, u.march);
+    EffectChain::ReflectRays rays;
+    rays.scene = rays_->shader_top();
+    rays.records = rays_->hits_buffer();
+    rays.attributes = rays_->words_buffer();
+    rays.skinned = rays_->skin_buffer();
+    rays.copies = hits_.array;
+    const bool drawn = effects_chain_->march_rays(
+        cmd, sl_shader_blob_library_find(&ray_shaders, "effects_reflect_rays.frag"), surfaces_.result, surfaces_.depth,
+        depth_format_, surfaces_.eye, surfaces_.face, surfaces_.width, surfaces_.height, rays, u);
+    if (drawn)
+        reflect_ray_presents_.fetch_add(1, std::memory_order_relaxed);
+    return drawn;
 }
 
 void GpuSink::choose_key(const Frame& current, uint32_t views) {
@@ -7622,6 +7997,7 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
     if (!occlusion_on_.load(std::memory_order_relaxed) && !occlusion_.empty())
         occlusion_.clear();
     feed_rays(resources);
+    feed_hits();
     checks_.submitted(frame, resources);
     mirror_frame_meshes(frame);
     morph_frame(frame);
@@ -9706,6 +10082,10 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         for (uint32_t i = 0; i < tested; ++i)
             rays_->cutout_records()[i] = cutout_record(frame, rays_->draws()[i]);
     }
+    // And each draw's hit record, at its custom index too, for reflections by rays: made by draw_main, after the
+    // copies its command buffer records first.
+    if (rays_)
+        rays_->want_hits(rays_placed_ && reflections_ == SL_REFLECTIONS_RAYS);
     // A present whose wait failed is not drawn, its fence left for the next to wait for. One a bound window presents
     // is drawn by that window's present.
     if (finished && hold_) {
@@ -10078,8 +10458,8 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         }
         return upload_records(r, cmd, written);
     };
-    // The key light, before the records mark it.
-    if (shadow_level_)
+    // The key light, before the records mark it, and for the hits of reflections by rays.
+    if (shadow_level_ || reflections_ == SL_REFLECTIONS_RAYS)
         choose_key(current, views);
     // The copies of the resources made since the last command buffer go first, before anything reads them.
     if (cmd && !record_staged(cmd)) {
@@ -10136,6 +10516,17 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         // The scene's ray structures, the skinned draws' by the transforms just written.
         if (rays_ && presented && rays_placed_) {
             rays_done(false); // a held build never submitted
+            // Each draw's hit record, for reflections by rays, once the small copies this command buffer records are
+            // there (record_hit_copies): the first present after a live choice shades its hits as a start's does.
+            if (reflections_ == SL_REFLECTIONS_RAYS) {
+                Vector<HitRecord>& hits = rays_->hit_records();
+                const Vector<RayDraw>& draws = rays_->draws();
+                if (hits.resize(draws.size())) {
+                    for (size_t i = 0; i < draws.size(); ++i)
+                        hits[i] = hit_record_of(frame, draws[i]);
+                } else
+                    hits.clear(); // out of memory: the build uploads none, and the march stands in
+            }
             const bool skins = ray_skins && (gpu ? recorded && transform_count : skin_transforms_.ready);
             rays_building_ =
                 rays_->build(cmd, skins ? r.skins : nullptr, skins ? transform_count : 0, ray_morphs(current));
@@ -10157,6 +10548,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         if (presented) {
             screen_history_ = screen_kept_;
             screen_kept_ = {};
+            surround_pending_ = screen_history_.kept;
             if (screen_kept())
                 reflect_screen_presents_.fetch_add(1, std::memory_order_relaxed);
         }
@@ -10389,6 +10781,13 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
         clip_from_world(projection, view.camera.view, screen_kept_.clip_from_world);
         std::memcpy(screen_kept_.screen, h.screen, sizeof h.screen);
         std::memcpy(screen_kept_.limit, h.limit, sizeof h.limit);
+        // A perspective view's camera and far distance, which the surroundings are kept around.
+        KeyReach reach{};
+        screen_kept_.around = key_reach(view, reach);
+        if (screen_kept_.around) {
+            std::memcpy(screen_kept_.eye, reach.camera, sizeof reach.camera);
+            screen_kept_.far = reach.far;
+        }
     }
     pass = begin_main_pass(cmd, false, m.keep);
     if (!pass)
@@ -10813,6 +11212,14 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
             }
             for (uint32_t c = 0; c < SL_COMBINER_LIGHTING_CHANNELS; ++c)
                 light.channels[c] = lighting->channels[c] & (0xFFu | present << 8);
+            // While the lights are added, the highlight of the batch's first draw (DrawClass::shine), whose draws
+            // share its textures: its roughness and Fresnel red at bits 16 and 24 of channel 0's word, its green and
+            // blue at channel 1's (ChannelLighting::add_lights).
+            if ((lighting_ & SL_LIGHTING_ADDED) && batch[0] < current.classes.size()) {
+                const uint8_t* shine = current.classes[batch[0]].shine;
+                light.channels[0] |= uint32_t{shine[0]} << 16 | uint32_t{shine[1]} << 24;
+                light.channels[1] |= uint32_t{shine[2]} << 16 | uint32_t{shine[3]} << 24;
+            }
         }
         // The light block of the batch's draws, or of blended draw j, whose registers may differ from its batch's:
         // on the GPU its colors are a job's. open: a character's openness (OcclusionSlot::characters), which its

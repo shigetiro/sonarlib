@@ -446,6 +446,9 @@ float window_draw_distance();
 // not yet: render init asks it before a window registers the setting, to know whether to make the scene of rays.
 // Any thread.
 bool window_shadows_rays_chosen();
+// Whether the player chose "rays" for sonar.video.reflections, the same way: render init asks it to make the scene of
+// rays and the textures' small copies its hits read from the start. Any thread.
+bool window_reflections_rays_chosen();
 // The reflections the player chose (sl_reflections), sonar.video.reflections, by the settings file, the command line or
 // a change the next frame_begin applies: the GPU sink lists the planes of the frames the game records before that
 // present (classes_want_reflections_chosen) and claims the pipelines that present draws them by. Any thread.

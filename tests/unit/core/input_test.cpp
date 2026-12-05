@@ -345,7 +345,8 @@ TEST_CASE("sonar.input.rumble sets every port's rumble strength") {
     CHECK_EQ(sl_input_port_get_rumble_strength(1), 0.4f);
     CHECK_EQ(sl_settings_set_int(rumble, 101), SL_ERROR_INVALID_ARGUMENT);
 
-    // The game's rumble runs at 40; a change to 0 stops it at the next update.
+    // The game's rumble runs at 40; a change to 0 stops it at the next update. The pad takes port 0 as it comes.
+    REQUIRE_EQ(sl_input_set_seating(SL_INPUT_SEATING_PLUG, 0), SL_OK);
     REQUIRE(backend.add(1, 0, SL_INPUT_DEVICE_GAMEPAD, SL_INPUT_DEVICE_CAN_RUMBLE, 5));
     CHECK_EQ(backend.pump(2), 1u);
     CHECK_EQ(sl_input_rumble(0, SL_INPUT_RUMBLE_START), SL_OK);
@@ -379,6 +380,78 @@ TEST_CASE("sonar.input.rumble sets every port's rumble strength") {
     REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
     CHECK_EQ(sl_input_port_get_rumble_strength(0), 0.7f);
     CHECK_EQ(sl_input_port_get_rumble_strength(1), 0.7f);
+    sl_shutdown();
+}
+
+TEST_CASE("sonar.input.seats sets the seating, and a device script keeps its own") {
+    sl_init_desc init{};
+    init.log_level = SL_LOG_WARN;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    CHECK_EQ(sl_input_set_seating(SL_INPUT_SEATING_PRESS, 0), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PLUG);
+    CHECK_EQ(sl_input_port_swap(0, 1, 0), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_input_device_set_port(sl_input_device{1}, 0, 0), SL_ERROR_NOT_INITIALIZED);
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PLUG);
+    const int unknown = 9;
+    sl_input_seating bad;
+    std::memcpy(&bad, &unknown, sizeof bad);
+    CHECK_EQ(sl_input_set_seating(bad, 0), SL_ERROR_INVALID_ARGUMENT);
+
+    // Bound, the setting's press holds at once, before any device joins.
+    REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
+    const sl_setting seats = sl_settings_find("sonar.input.seats");
+    REQUIRE(seats.id != 0);
+    CHECK_EQ(sl_settings_get_choice(seats), 0u);
+    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PRESS);
+    // A change on another thread holds from the next update.
+    sl_result changed = SL_ERROR_BUSY;
+    std::thread other([&] { changed = sl_settings_set_text(seats, "plug"); });
+    other.join();
+    CHECK_EQ(changed, SL_OK);
+    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PRESS);
+    sl_input_update();
+    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PLUG);
+    REQUIRE_EQ(sl_settings_set_text(seats, "press"), SL_OK);
+    sl_input_update();
+    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PRESS);
+
+    // A script without a seats line seats by plug, whatever the setting says, before and after a bind.
+    sl_input_shutdown();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    REQUIRE_EQ(sl_input_set_seating(SL_INPUT_SEATING_PRESS, 0), SL_OK);
+    const char plain[] = "0 0 add gamepad\n";
+    const sl_input_script_desc plain_script{plain, sizeof plain - 1, {}};
+    REQUIRE_EQ(sl_input_script_load(&plain_script, nullptr), SL_OK);
+    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PLUG);
+    REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
+    sl_input_update();
+    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PLUG);
+    CHECK_EQ(sl_input_port_device_count(0), 1u);
+
+    // A script's `seats press`: the second pad's Start makes it player 1, the first's player 2.
+    sl_input_shutdown();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    const char pressed[] = "seats press\n"
+                           "0 0 add gamepad\n"
+                           "0 1 add gamepad\n"
+                           "2 1 press start\n"
+                           "4 0 press start\n";
+    const sl_input_script_desc pressed_script{pressed, sizeof pressed - 1, {}};
+    REQUIRE_EQ(sl_input_script_load(&pressed_script, nullptr), SL_OK);
+    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PRESS);
+    sl_input_device list[2];
+    REQUIRE_EQ(sl_input_device_list(list, 2), 2u);
+    CHECK_EQ(sl_input_device_get_port(list[0]), 1u);
+    CHECK_EQ(sl_input_device_get_port(list[1]), 0u);
+    REQUIRE_EQ(sl_settings_set_text(seats, "plug"), SL_OK);
+    sl_input_update();
+    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PRESS);
+    // The players change places through the library's calls.
+    CHECK_EQ(sl_input_port_swap(0, 1, 0), SL_OK);
+    CHECK_EQ(sl_input_device_get_port(list[0]), 0u);
+    CHECK_EQ(sl_input_device_set_port(list[1], 3, 0), SL_OK);
+    CHECK_EQ(sl_input_device_get_port(list[1]), 3u);
     sl_shutdown();
 }
 
@@ -710,6 +783,12 @@ TEST_CASE("a script refuses what it can't place") {
         {"0 set a key=1", 1, "set takes key=value"},
         {"0 set sonar.no.such.key=1", 1, "not a registered setting"},
         {"18446744073709551615 0 add gamepad", 1, "the retrace is past what the clock reaches"},
+        {"seats", 1, "seats takes press or plug"},
+        {"seats sit", 1, "seats takes press or plug"},
+        {"seats press now", 1, "the line goes on past its step"},
+        {"seats press\nseats plug", 2, "seats comes once, before every step"},
+        {"0 0 add gamepad\nseats press", 2, "seats comes once, before every step"},
+        {"seatsplug", 1, "the retrace is not a number"},
     };
     for (const Refusal& r : refusals) {
         sl_input_script_error error{};
@@ -1157,6 +1236,148 @@ TEST_CASE("ports: automatic assignment, removal, reconnection and reassignment")
     CHECK_EQ(rig.in.port_set_profile(3, SL_INPUT_PROFILE_GAMECUBE, 71), SL_OK);
     rig.in.begin_tick(80);
     CHECK(rig.tick(3).connected);
+}
+
+TEST_CASE("seats by press: the first Start or Enter takes the lowest free port") {
+    Rig rig;
+    CHECK_EQ(rig.in.seating(), SL_INPUT_SEATING_PLUG);
+    CHECK_EQ(rig.in.set_seating(2, 0), SL_ERROR_INVALID_ARGUMENT);
+    REQUIRE_EQ(rig.in.set_seating(SL_INPUT_SEATING_PRESS, 0), SL_OK);
+    CHECK_EQ(rig.in.seating(), SL_INPUT_SEATING_PRESS);
+    const sl_input_device kb = rig.add(1, SL_INPUT_DEVICE_KEYBOARD);
+    const sl_input_device mouse = rig.add(1, SL_INPUT_DEVICE_MOUSE);
+    const sl_input_device a = rig.add(2, SL_INPUT_DEVICE_GAMEPAD, 111);
+    const sl_input_device b = rig.add(2, SL_INPUT_DEVICE_GAMEPAD, 222);
+    // Nothing has a port, and no port reads as connected, until a press; other buttons and keys seat nothing.
+    rig.button(b, 3, SL_INPUT_GAMEPAD_SOUTH, true);
+    rig.key(kb, 3, SL_INPUT_KEY_SPACE, true);
+    for (const sl_input_device d : {kb, mouse, a, b})
+        CHECK_EQ(rig.in.device_port(d), SL_INPUT_PORT_NONE);
+    rig.in.begin_tick(5);
+    for (uint32_t p = 0; p < 4; ++p)
+        CHECK(!rig.tick(p).connected);
+
+    // The second pad presses Start first: it is player 1, holding what it held, and its Start reaches the game.
+    rig.button(b, 10, SL_INPUT_GAMEPAD_START, true);
+    CHECK_EQ(rig.in.device_port(b), 0u);
+    rig.in.begin_tick(20);
+    sl_input_gc_pad p = rig.pad(0);
+    CHECK_EQ(p.connected, uint8_t{1});
+    CHECK_EQ(p.buttons, uint16_t(SL_INPUT_GC_BUTTON_A | SL_INPUT_GC_BUTTON_START));
+    // Enter on the keyboard: player 2, and the mouse with it.
+    rig.key(kb, 21, SL_INPUT_KEY_RETURN, true);
+    CHECK_EQ(rig.in.device_port(kb), 1u);
+    CHECK_EQ(rig.in.device_port(mouse), 1u);
+    CHECK_EQ(rig.in.port_device_count(1), 2u);
+    // A seated pad's Start is only Start.
+    rig.button(b, 22, SL_INPUT_GAMEPAD_START, false);
+    rig.button(b, 23, SL_INPUT_GAMEPAD_START, true);
+    CHECK_EQ(rig.in.device_port(b), 0u);
+    // The first pad: player 3.
+    rig.button(a, 24, SL_INPUT_GAMEPAD_START, true);
+    CHECK_EQ(rig.in.device_port(a), 2u);
+    rig.in.begin_tick(30);
+    CHECK(rig.tick(1).connected);
+    CHECK(rig.tick(2).connected);
+    CHECK(!rig.tick(3).connected);
+
+    // Player 1's pad leaves: its port waits for it, so a new pad's press takes port 3.
+    CHECK_EQ(rig.in.device_remove(b, 31), SL_OK);
+    const sl_input_device c = rig.add(32, SL_INPUT_DEVICE_GAMEPAD, 333);
+    CHECK_EQ(rig.in.device_port(c), SL_INPUT_PORT_NONE);
+    rig.button(c, 33, SL_INPUT_GAMEPAD_START, true);
+    CHECK_EQ(rig.in.device_port(c), 3u);
+    // The pad comes back to its port with no press.
+    const sl_input_device b2 = rig.add(34, SL_INPUT_DEVICE_GAMEPAD, 222);
+    CHECK_EQ(rig.in.device_port(b2), 0u);
+    // A full house: a fifth pad's press takes nothing.
+    const sl_input_device e = rig.add(35, SL_INPUT_DEVICE_GAMEPAD, 555);
+    rig.button(e, 36, SL_INPUT_GAMEPAD_START, true);
+    CHECK_EQ(rig.in.device_port(e), SL_INPUT_PORT_NONE);
+    rig.button(e, 37, SL_INPUT_GAMEPAD_START, false);
+    // With no other port free, a waiting one is given away: its pad then waits for a press like a new one.
+    CHECK_EQ(rig.in.device_remove(a, 38), SL_OK);
+    rig.button(e, 39, SL_INPUT_GAMEPAD_START, true);
+    CHECK_EQ(rig.in.device_port(e), 2u);
+    const sl_input_device a2 = rig.add(40, SL_INPUT_DEVICE_GAMEPAD, 111);
+    CHECK_EQ(rig.in.device_port(a2), SL_INPUT_PORT_NONE);
+
+    // Swapping ports 0 and 1: the keyboard and mouse become player 1 and the pad player 2.
+    rig.key(kb, 41, SL_INPUT_KEY_SPACE, false);
+    rig.button(b2, 41, SL_INPUT_GAMEPAD_SOUTH, true);
+    CHECK_EQ(rig.in.port_swap(0, 4, 41), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(rig.in.port_swap(1, 1, 42), SL_OK);
+    CHECK_EQ(rig.in.port_swap(0, 1, 42), SL_OK);
+    CHECK_EQ(rig.in.device_port(kb), 0u);
+    CHECK_EQ(rig.in.device_port(mouse), 0u);
+    CHECK_EQ(rig.in.device_port(b2), 1u);
+    CHECK_EQ(rig.in.port_device_count(0), 2u);
+    CHECK_EQ(rig.in.port_device_count(1), 1u);
+    rig.in.begin_tick(50);
+    // What each holds moves with it: the keyboard's Return (Start), the pad's A.
+    CHECK_EQ(rig.pad(0).buttons, uint16_t{SL_INPUT_GC_BUTTON_START});
+    CHECK_EQ(rig.pad(1).buttons, uint16_t{SL_INPUT_GC_BUTTON_A});
+    // The removed pad a port waits for moves with the swap: c's port 3 waits for 333 once c leaves, and after a
+    // swap of 2 and 3, port 2 does; c comes back there.
+    CHECK_EQ(rig.in.device_remove(c, 51), SL_OK);
+    CHECK_EQ(rig.in.port_swap(2, 3, 52), SL_OK);
+    CHECK_EQ(rig.in.device_port(e), 3u);
+    const sl_input_device c2 = rig.add(53, SL_INPUT_DEVICE_GAMEPAD, 333);
+    CHECK_EQ(rig.in.device_port(c2), 2u);
+}
+
+TEST_CASE("seats: going to plug seats the waiting devices in their order, and a keyboard port of none") {
+    sl_input_desc desc{};
+    desc.keyboard_port = SL_INPUT_PORT_NONE;
+    Rig rig(desc);
+    REQUIRE_EQ(rig.in.set_seating(SL_INPUT_SEATING_PRESS, 0), SL_OK);
+    const sl_input_device kb = rig.add(1, SL_INPUT_DEVICE_KEYBOARD);
+    const sl_input_device a = rig.add(2, SL_INPUT_DEVICE_GAMEPAD, 111);
+    const sl_input_device b = rig.add(3, SL_INPUT_DEVICE_GAMEPAD, 222);
+    const sl_input_device c = rig.add(4, SL_INPUT_DEVICE_GAMEPAD, 333);
+    // With no keyboard port, the keyboard claims none.
+    rig.key(kb, 5, SL_INPUT_KEY_RETURN, true);
+    CHECK_EQ(rig.in.device_port(kb), SL_INPUT_PORT_NONE);
+    rig.button(c, 6, SL_INPUT_GAMEPAD_START, true);
+    CHECK_EQ(rig.in.device_port(c), 0u);
+    // Plug: a, then b, take the lowest ports with no gamepad, and the keyboard stays out.
+    REQUIRE_EQ(rig.in.set_seating(SL_INPUT_SEATING_PLUG, 10), SL_OK);
+    CHECK_EQ(rig.in.device_port(a), 1u);
+    CHECK_EQ(rig.in.device_port(b), 2u);
+    CHECK_EQ(rig.in.device_port(kb), SL_INPUT_PORT_NONE);
+    rig.in.begin_tick(20);
+    CHECK(rig.tick(1).connected);
+    CHECK(rig.tick(2).connected);
+    // By plug, Start seats nothing more: a new pad takes its port as it comes.
+    const sl_input_device d = rig.add(21, SL_INPUT_DEVICE_GAMEPAD, 444);
+    CHECK_EQ(rig.in.device_port(d), 3u);
+    // Back to press: every seated device keeps its port.
+    REQUIRE_EQ(rig.in.set_seating(SL_INPUT_SEATING_PRESS, 22), SL_OK);
+    CHECK_EQ(rig.in.device_port(a), 1u);
+    CHECK_EQ(rig.in.device_port(d), 3u);
+}
+
+TEST_CASE("seats by press from a keyboard on the keyboard port, which mice then join") {
+    Rig rig;
+    REQUIRE_EQ(rig.in.set_seating(SL_INPUT_SEATING_PRESS, 0), SL_OK);
+    const sl_input_device pad = rig.add(1, SL_INPUT_DEVICE_GAMEPAD, 111);
+    const sl_input_device kb = rig.add(1, SL_INPUT_DEVICE_KEYBOARD);
+    // The keypad's Enter claims as Return does: player 1, as it pressed first.
+    rig.key(kb, 2, SL_INPUT_KEY_KP_ENTER, true);
+    CHECK_EQ(rig.in.device_port(kb), 0u);
+    rig.button(pad, 3, SL_INPUT_GAMEPAD_START, true);
+    CHECK_EQ(rig.in.device_port(pad), 1u);
+    // A mouse and a second keyboard that come later join the keyboard's port at once.
+    const sl_input_device mouse = rig.add(4, SL_INPUT_DEVICE_MOUSE);
+    const sl_input_device kb2 = rig.add(4, SL_INPUT_DEVICE_KEYBOARD);
+    CHECK_EQ(rig.in.device_port(mouse), 0u);
+    CHECK_EQ(rig.in.device_port(kb2), 0u);
+    // Taken out by hand, the first keyboard waits for a press again; the others keep the port.
+    CHECK_EQ(rig.in.device_set_port(kb, SL_INPUT_PORT_NONE, 5), SL_OK);
+    CHECK_EQ(rig.in.device_port(mouse), 0u);
+    rig.key(kb, 6, SL_INPUT_KEY_RETURN, false);
+    rig.key(kb, 7, SL_INPUT_KEY_RETURN, true);
+    CHECK_EQ(rig.in.device_port(kb), 2u);
 }
 
 TEST_CASE("devices list in the order added, with their names, products and ports") {

@@ -363,6 +363,8 @@ class WindowSystem {
     // Hands the route a line for the player (EventRoute::notice). None while a device script runs, whose devices are
     // the only ones, so a host's pad coming or going never shows in its pictures.
     void notice(bool warn, const char* format, ...);
+    // A device's name for the player: the platform's, or its kind's.
+    static const char* device_name(const Device& d);
     // A device or joystick the platform added or removed: the device table, input and the player's notice.
     void device_added(const platform::Event& e, uint64_t time_ns);
     void device_removed(uint64_t backend_id, uint64_t time_ns);

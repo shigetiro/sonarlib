@@ -31,7 +31,7 @@ constexpr const char* overlay[] = {"sonar.ui.effects", "sonar.ui.hud", "sonar.ui
 
 // ---- Audio and input ----
 constexpr const char* sound[] = {"sonar.audio.volume"};
-constexpr const char* controllers[] = {"sonar.input.rumble"};
+constexpr const char* controllers[] = {"sonar.input.seats", "sonar.input.rumble"};
 
 // ---- Console ----
 constexpr const char* system_menu[] = {"sonar.system.language", "sonar.system.sound_mode",

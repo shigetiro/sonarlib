@@ -78,7 +78,15 @@ class Input {
     // Stops every motor the backend was told to run, for shutdown: the backend hears of each one as a stop.
     void stop_rumble();
 
+    // sl_input_set_seating and sl_input_get_seating. request_seating asks for a seating from any thread, for a
+    // setting's watch: the next update() sets it at the latest time sent, unless a script is loaded.
+    sl_result set_seating(uint32_t seating, uint64_t time_ns);
+    sl_input_seating seating() const { return static_cast<sl_input_seating>(seating_); }
+    void request_seating(sl_input_seating seating) {
+        seating_request_.store(static_cast<uint8_t>(seating), std::memory_order_release);
+    }
     sl_result device_set_port(sl_input_device device, uint32_t port, uint64_t time_ns);
+    sl_result port_swap(uint32_t a, uint32_t b, uint64_t time_ns);
     uint32_t device_port(sl_input_device device) const;
     // sl_input_device_list and sl_input_device_get_info.
     uint32_t device_list(sl_input_device* out, uint32_t capacity) const;
@@ -198,7 +206,12 @@ class Input {
     void reevaluate_port(uint8_t p, bool reset);
     void attach(Device& d, uint8_t p);
     void detach(Device& d);
-    uint8_t choose_port(const sl_input_device_desc& desc) const;
+    // The port a device takes as it is added, or as plug seats it.
+    uint8_t choose_port(sl_input_device_kind kind, uint64_t persistent_id) const;
+    // By press: the port a keyboard claimed, which keyboards and mice join, and the port a press claims.
+    uint8_t keyboard_seat() const;
+    uint8_t free_seat() const;
+    void claim(Device& d);
     MainPort* port_at(uint32_t p) { return p < port_count_ ? &ports_[p] : nullptr; }
     const MainPort* port_at(uint32_t p) const { return p < port_count_ ? &ports_[p] : nullptr; }
 
@@ -217,6 +230,9 @@ class Input {
     HandlePool<Device, 16> devices_{max_devices};
     MainPort ports_[SL_INPUT_MAX_PORTS];
     uint8_t keyboard_port_ = 0;
+    uint8_t seating_ = SL_INPUT_SEATING_PLUG;
+    static constexpr uint8_t no_request = 0xFF;
+    std::atomic<uint8_t> seating_request_{no_request};
     uint64_t added_ = 0;     // devices added, for their order
     uint64_t sent_time_ = 0; // the latest time sent: event times never go back
     bool any_pending_ = false;

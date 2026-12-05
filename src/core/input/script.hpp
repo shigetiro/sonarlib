@@ -9,10 +9,11 @@
 //   <retrace> set <key>=<value>
 //   <retrace> close
 //
-// A device is 0 to 15, the script's own number. A control is input.h's gamepad button or key name after its
-// prefix, lowercase with hyphens (SL_INPUT_GAMEPAD_DPAD_UP is dpad-up, SL_INPUT_KEY_RETURN return); an axis its
-// gamepad axis name the same way. `#` starts a comment; blank lines are skipped; CR LF ends a line as LF does.
-// Retraces never decrease from one line to the next.
+// and, once before every step, `seats press` or `seats plug` (no retrace). A device is 0 to 15, the script's own
+// number. A control is input.h's gamepad button or key name after its prefix, lowercase with hyphens
+// (SL_INPUT_GAMEPAD_DPAD_UP is dpad-up, SL_INPUT_KEY_RETURN return); an axis its gamepad axis name the same way. `#`
+// starts a comment; blank lines are skipped; CR LF ends a line as LF does. Retraces never decrease from one line to the
+// next.
 //
 // Parsing checks each line on its own and against the devices the lines before added: a press on a device not
 // added, or an add of one already there, is refused. A set step's key and value are checked by the caller, which
@@ -31,14 +32,14 @@ namespace sonar::input {
 inline constexpr uint32_t script_devices = 16;
 
 struct ScriptStep {
-    enum Kind : uint8_t { add, remove, event, set, close } kind = event;
+    enum Kind : uint8_t { add, remove, event, set, close, seats } kind = event;
     uint64_t retrace = 0;
     uint32_t line = 0;
     uint32_t device = 0;
     sl_input_device_kind device_kind = SL_INPUT_DEVICE_GAMEPAD; // add
     sl_input_event_type event_type = SL_INPUT_EVENT_GAMEPAD_BUTTON;
     uint16_t code = 0;
-    int32_t value = 0;
+    int32_t value = 0;    // seats: the sl_input_seating
     std::string_view key; // set: views of the script's text
     std::string_view text;
 };

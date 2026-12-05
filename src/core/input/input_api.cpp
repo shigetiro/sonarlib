@@ -25,6 +25,7 @@
 #include <atomic>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
 #include <mutex>
 #include <thread>
 
@@ -77,10 +78,31 @@ void apply_rumble(sl_setting rumble) {
         (void)input->port_set_rumble_strength(port, strength);
 }
 
+// The seating setting: its choices in the overlay's order, and the seating each names.
+constexpr const char* seats_key = "sonar.input.seats";
+constexpr const char* seats_names[] = {"press", "plug"};
+constexpr const char* seats_labels[] = {"First to press Start or Enter", "As plugged in"};
+constexpr sl_input_seating seats_values[] = {SL_INPUT_SEATING_PRESS, SL_INPUT_SEATING_PLUG};
+
+// Asks for the setting's seating, which the next sl_input_update sets, as a watch may run on any thread; on the main
+// thread, `now` sets it at once. A loaded script keeps its own.
+void apply_seats(sl_setting seats, bool now) {
+    const uint32_t index = sl_settings_get_choice(seats);
+    Use input;
+    if (!input || index >= std::size(seats_values) || input->script_loaded())
+        return;
+    input->request_seating(seats_values[index]);
+    if (now)
+        input->update();
+}
+
 void rumble_watch(void*, sl_setting setting) {
     const sl_setting rumble = sl_settings_find(rumble_key);
     if (rumble.id != 0 && rumble.id == setting.id)
         apply_rumble(rumble);
+    const sl_setting seats = sl_settings_find(seats_key);
+    if (seats.id != 0 && seats.id == setting.id)
+        apply_seats(seats, false);
 }
 
 constexpr const char* log_module = "input";
@@ -495,6 +517,32 @@ uint32_t sl_input_port_device_count(uint32_t port) {
     return input ? input->port_device_count(port) : 0;
 }
 
+sl_result sl_input_set_seating(sl_input_seating seating, uint64_t time_ns) {
+    Use input;
+    if (!input)
+        return SL_ERROR_NOT_INITIALIZED;
+    // Read as an integer: a C caller may store any value in the enum, which C++ may not load as the enum.
+    uint32_t value;
+    static_assert(sizeof seating == sizeof value);
+    std::memcpy(&value, &seating, sizeof value);
+    return input->set_seating(value, time_ns);
+}
+
+sl_input_seating sl_input_get_seating(void) {
+    Use input;
+    return input ? input->seating() : SL_INPUT_SEATING_PLUG;
+}
+
+sl_result sl_input_device_set_port(sl_input_device device, uint32_t port, uint64_t time_ns) {
+    Use input;
+    return input ? input->device_set_port(device, port, time_ns) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_input_port_swap(uint32_t a, uint32_t b, uint64_t time_ns) {
+    Use input;
+    return input ? input->port_swap(a, b, time_ns) : SL_ERROR_NOT_INITIALIZED;
+}
+
 uint32_t sl_input_device_list(sl_input_device* out, uint32_t capacity) {
     Use input;
     return input ? input->device_list(out, capacity) : 0;
@@ -620,11 +668,29 @@ sl_result sl_input_settings_bind(void) {
         if (const sl_result result = sl_settings_register(&desc, &setting); result != SL_OK)
             return result;
     }
+    if (!sl_settings_find(seats_key).id) {
+        sl_setting_desc desc{};
+        desc.key = seats_key;
+        desc.type = SL_SETTING_CHOICE;
+        desc.apply = SL_SETTING_APPLY_NOW;
+        desc.label = "Players join";
+        desc.help = "Which controller is which player: the first to press Start, or Enter on a keyboard, or as each is "
+                    "plugged in";
+        desc.choices = seats_names;
+        desc.choice_count = static_cast<uint32_t>(std::size(seats_names));
+        desc.choice_labels = seats_labels;
+        desc.default_int = 0;
+        sl_setting setting;
+        if (const sl_result result = sl_settings_register(&desc, &setting); result != SL_OK)
+            return result;
+    }
     // Taken out and put back, the watch is installed once, though an earlier bind failed before installing it.
     (void)sl_settings_remove_watch(rumble_watch, nullptr);
     if (const sl_result result = sl_settings_add_watch(rumble_watch, nullptr); result != SL_OK)
         return result;
     apply_rumble(sl_settings_find(rumble_key));
+    // Before the window's devices join input, which they do at its next pump.
+    apply_seats(sl_settings_find(seats_key), true);
     return SL_OK;
 }
 
@@ -821,6 +887,7 @@ sl_result sl_input_script_load(const sl_input_script_desc* desc, sl_input_script
         return SL_ERROR_OUT_OF_MEMORY;
     Vector<Input::SetStep> sets;
     uint64_t device_steps = 0;
+    uint32_t seating = SL_INPUT_SEATING_PLUG;
     sl_result result = SL_OK;
     for (const input::ScriptStep& step : steps) {
         const uint64_t time = sl_rate_time_ns(rate, step.retrace);
@@ -848,6 +915,7 @@ sl_result sl_input_script_load(const sl_input_script_desc* desc, sl_input_script
             ok = sets.push_back(std::move(close));
             break;
         }
+        case input::ScriptStep::seats: seating = static_cast<uint32_t>(step.value); continue;
         case input::ScriptStep::add: ok = backend->add(time, step.device, step.device_kind); break;
         case input::ScriptStep::remove: ok = backend->remove(time, step.device); break;
         case input::ScriptStep::event:
@@ -866,6 +934,8 @@ sl_result sl_input_script_load(const sl_input_script_desc* desc, sl_input_script
     if (result == SL_OK && device_steps > input->queue_free() / input::max_profile_events())
         result = SL_ERROR_OUT_OF_MEMORY;
     if (result == SL_OK) {
+        // The script's seating, whatever sonar.input.seats says, before its devices come.
+        (void)input->set_seating(seating, 0);
         input->script_set(std::move(sets), rate);
         (void)backend->pump(UINT64_MAX);
     }

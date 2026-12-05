@@ -292,7 +292,21 @@ sl_result parse_script(std::string_view text, Vector<ScriptStep>& out, ScriptErr
             continue;
         ScriptStep step;
         step.line = line_number;
-        const char* refused = parse_line(line, added, step);
+        const char* refused = nullptr;
+        if (line.starts_with("seats") && (line.size() == 5 || space(line[5]))) {
+            std::string_view rest = line.substr(5);
+            const std::string_view how = word(rest);
+            step.kind = ScriptStep::seats;
+            step.value = how == "press" ? SL_INPUT_SEATING_PRESS : SL_INPUT_SEATING_PLUG;
+            if (how != "press" && how != "plug")
+                refused = "seats takes press or plug";
+            else if (!trim(rest).empty())
+                refused = "the line goes on past its step";
+            else if (!out.empty())
+                refused = "seats comes once, before every step";
+        } else {
+            refused = parse_line(line, added, step);
+        }
         if (!refused && step.retrace < last)
             refused = "the retrace is before the line before's";
         if (refused) {

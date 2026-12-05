@@ -66,6 +66,9 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   comes or goes or has no mapping; and a GameCube motor that coasts or brakes as the game stops it.
 - Input devices' names and products (`sl_input_device_desc.name`, `product`), listed with their ports by
   `sl_input_device_list` and `sl_input_device_get_info`.
+- Seats by first press (`sl_input_set_seating`, `sonar.input.seats`, press by default once bound): the first device
+  to press Start, or Enter on a keyboard, is player 1, the next player 2, and a pad that comes back returns to its
+  port. `sl_input_port_swap` and `sl_input_device_set_port` move players; a device script says `seats press` for it.
 - `sl_port.py symbols`, which fails when an object, library or program a port links defines or uses a symbol a
   pattern finds, such as GX's in a port whose every GX call is a seam.
 

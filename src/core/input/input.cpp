@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace sonar::input {
 
@@ -192,13 +193,16 @@ void Input::detach(Device& d) {
     d.toggles = ToggleState{};
 }
 
-uint8_t Input::choose_port(const sl_input_device_desc& desc) const {
-    if (desc.kind != SL_INPUT_DEVICE_GAMEPAD)
-        return keyboard_port_;
-    if (desc.persistent_id != 0)
+uint8_t Input::choose_port(sl_input_device_kind kind, uint64_t persistent_id) const {
+    const bool press = seating_ == SL_INPUT_SEATING_PRESS;
+    if (kind != SL_INPUT_DEVICE_GAMEPAD)
+        return press && keyboard_port_ != port_none ? keyboard_seat() : keyboard_port_;
+    if (persistent_id != 0)
         for (uint8_t p = 0; p < port_count_; ++p)
-            if (ports_[p].waiting_for == desc.persistent_id && ports_[p].gamepads == 0)
+            if (ports_[p].waiting_for == persistent_id && ports_[p].gamepads == 0)
                 return p;
+    if (press)
+        return port_none;
     for (uint8_t p = 0; p < port_count_; ++p)
         if (ports_[p].gamepads == 0 && ports_[p].waiting_for == 0)
             return p;
@@ -206,6 +210,46 @@ uint8_t Input::choose_port(const sl_input_device_desc& desc) const {
         if (ports_[p].gamepads == 0)
             return p;
     return port_none;
+}
+
+uint8_t Input::keyboard_seat() const {
+    // The earliest added keyboard or mouse with a port has it.
+    uint8_t seat = port_none;
+    uint64_t order = UINT64_MAX;
+    devices_.for_each([&](uint32_t, const Device& d) {
+        if (d.kind != SL_INPUT_DEVICE_GAMEPAD && d.port != port_none && d.order < order) {
+            seat = d.port;
+            order = d.order;
+        }
+    });
+    return seat;
+}
+
+uint8_t Input::free_seat() const {
+    for (uint8_t p = 0; p < port_count_; ++p)
+        if (ports_[p].devices == 0 && ports_[p].waiting_for == 0)
+            return p;
+    for (uint8_t p = 0; p < port_count_; ++p)
+        if (ports_[p].devices == 0)
+            return p;
+    return port_none;
+}
+
+// A press seats a device without a port: the caller evaluates it and refreshes its port.
+void Input::claim(Device& d) {
+    const bool gamepad = d.kind == SL_INPUT_DEVICE_GAMEPAD;
+    if (!gamepad && keyboard_port_ == port_none)
+        return;
+    const uint8_t p = free_seat();
+    if (p == port_none)
+        return;
+    ports_[p].waiting_for = 0;
+    attach(d, p);
+    if (!gamepad)
+        devices_.for_each([&](uint32_t, Device& other) {
+            if (other.kind != SL_INPUT_DEVICE_GAMEPAD && other.port == port_none)
+                attach(other, p);
+        });
 }
 
 // ---- Main side: the backend -------------------------------------------------------------------------------------
@@ -225,7 +269,7 @@ sl_input_device Input::device_add(const sl_input_device_desc* desc, uint64_t tim
     d->order = ++added_;
     copy_name(d->name, desc->name);
     copy_name(d->product, desc->product);
-    const uint8_t p = choose_port(*desc);
+    const uint8_t p = choose_port(desc->kind, desc->persistent_id);
     if (p != port_none && desc->kind == SL_INPUT_DEVICE_GAMEPAD)
         ports_[p].waiting_for = 0;
     attach(*d, p);
@@ -258,11 +302,13 @@ sl_result Input::device_event(sl_input_device device, const sl_input_event* even
         return SL_ERROR_INVALID_ARGUMENT;
     DeviceRaw& raw = d->raw;
     const bool down = event->value != 0;
+    bool claims = false; // a press of Start or Enter, which seats a device without a port by press
     switch (event->type) {
     case SL_INPUT_EVENT_GAMEPAD_BUTTON: {
         if (d->kind != SL_INPUT_DEVICE_GAMEPAD || event->code >= SL_INPUT_GAMEPAD_BUTTON_COUNT)
             return SL_ERROR_INVALID_ARGUMENT;
         const uint32_t bit = 1u << event->code;
+        claims = down && !(raw.buttons & bit) && event->code == SL_INPUT_GAMEPAD_START;
         raw.buttons = down ? raw.buttons | bit : raw.buttons & ~bit;
         break;
     }
@@ -276,6 +322,7 @@ sl_result Input::device_event(sl_input_device device, const sl_input_event* even
             return SL_ERROR_INVALID_ARGUMENT;
         const uint64_t bit = uint64_t{1} << (event->code % 64);
         uint64_t& word = raw.keys[event->code / 64];
+        claims = down && !(word & bit) && (event->code == SL_INPUT_KEY_RETURN || event->code == SL_INPUT_KEY_KP_ENTER);
         word = down ? word | bit : word & ~bit;
         break;
     }
@@ -289,6 +336,8 @@ sl_result Input::device_event(sl_input_device device, const sl_input_event* even
     default: return SL_ERROR_INVALID_ARGUMENT;
     }
     send_pending();
+    if (claims && d->port == port_none && seating_ == SL_INPUT_SEATING_PRESS)
+        claim(*d);
     if (d->port != port_none) {
         evaluate_device(*d);
         refresh(d->port, event->time_ns);
@@ -298,6 +347,9 @@ sl_result Input::device_event(sl_input_device device, const sl_input_event* even
 
 void Input::update() {
     send_pending();
+    if (const uint8_t seating = seating_request_.exchange(no_request, std::memory_order_acq_rel);
+        seating != no_request && !script_loaded())
+        (void)set_seating(seating, sent_time_);
     if (!backend_.rumble)
         return;
     devices_.for_each([&](uint32_t id, Device& d) {
@@ -326,6 +378,63 @@ void Input::stop_rumble() {
 }
 
 // ---- Main side: ports and settings ------------------------------------------------------------------------------
+
+sl_result Input::set_seating(uint32_t seating, uint64_t time_ns) {
+    if (seating != SL_INPUT_SEATING_PLUG && seating != SL_INPUT_SEATING_PRESS)
+        return SL_ERROR_INVALID_ARGUMENT;
+    send_pending();
+    seating_ = static_cast<uint8_t>(seating);
+    if (seating != SL_INPUT_SEATING_PLUG)
+        return SL_OK;
+    // Each device without a port takes one as plug adds it, in the order they were added.
+    sl_input_device list[max_devices];
+    const uint32_t count = device_list(list, max_devices);
+    uint32_t touched = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        Device* d = devices_.get(list[i]);
+        if (!d || d->port != port_none)
+            continue;
+        const uint8_t p = choose_port(d->kind, d->persistent_id);
+        if (p == port_none)
+            continue;
+        if (d->kind == SL_INPUT_DEVICE_GAMEPAD)
+            ports_[p].waiting_for = 0;
+        attach(*d, p);
+        touched |= 1u << p;
+    }
+    for (uint8_t p = 0; p < port_count_; ++p)
+        if (touched & (1u << p))
+            refresh(p, time_ns);
+    return SL_OK;
+}
+
+sl_result Input::port_swap(uint32_t a, uint32_t b, uint64_t time_ns) {
+    if (a >= port_count_ || b >= port_count_)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (a == b)
+        return SL_OK;
+    send_pending();
+    // Every device leaves both ports before any joins the other, so the counts never pass through a mixed state.
+    struct Move {
+        uint32_t id;
+        uint8_t to;
+    };
+    Move moves[max_devices];
+    uint32_t count = 0;
+    devices_.for_each([&](uint32_t id, Device& d) {
+        if (d.port != a && d.port != b)
+            return;
+        moves[count++] = {id, static_cast<uint8_t>(d.port == a ? b : a)};
+        detach(d);
+    });
+    for (uint32_t i = 0; i < count; ++i)
+        if (Device* d = devices_.get(moves[i].id))
+            attach(*d, moves[i].to);
+    std::swap(ports_[a].waiting_for, ports_[b].waiting_for);
+    refresh(static_cast<uint8_t>(a), time_ns);
+    refresh(static_cast<uint8_t>(b), time_ns);
+    return SL_OK;
+}
 
 sl_result Input::device_set_port(sl_input_device device, uint32_t port, uint64_t time_ns) {
     Device* d = devices_.get(device);

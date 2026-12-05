@@ -128,13 +128,20 @@ sl_input_desc idesc = {SL_SIZE(sl_input_desc)};
 idesc.port_count = 4;
 if (sl_input_init(&idesc) != SL_OK)
     return 1;
-sl_input_settings_bind(); /* sonar.input.rumble */
+sl_input_settings_bind(); /* sonar.input.rumble, sonar.input.seats */
 ```
 
-`sl_input_init` and `sl_window_init` may start in either order. Keyboards and mice join `keyboard_port` (port 0 by
-default, so port 0 reads as connected whenever a keyboard is present). A gamepad that reconnects returns to its old port
-by its persistent ID; a new one takes the lowest port without a gamepad. A program with its own platform layer reports
-devices and events with `sl_input_device_add`, `sl_input_device_remove` and `sl_input_device_event`, and calls
+`sl_input_init` and `sl_window_init` may start in either order. How devices take ports is the seating
+(`sl_input_set_seating`). By plug, input's own default, keyboards and mice join `keyboard_port` (port 0 by default, so
+port 0 reads as connected whenever a keyboard is present), and a new gamepad takes the lowest port without a gamepad. By
+press, which `sonar.input.seats` makes the default once bound, no device has a port until it presses Start, or a
+keyboard Enter: that press takes the lowest port with no device and reaches the game, so whatever presses first is
+player 1 with no setup, and the overlay names the player. Keyboards and mice join the port a keyboard claimed. Either
+way, a gamepad that reconnects returns to its old port by its persistent ID while the port waits for it; a press gives a
+waiting port away only when no other is free. `sl_input_port_swap` makes two players change places and
+`sl_input_device_set_port` moves one device; each port keeps its own bindings. A device script picks its own seating
+(`seats press`), plug without one, so scripts and replays stay as they were. A program with its own platform layer
+reports devices and events with `sl_input_device_add`, `sl_input_device_remove` and `sl_input_device_event`, and calls
 `sl_input_update` once per iteration. `sl_input_device_list` and `sl_input_device_get_info` give the devices in the
 order they came, each with its port and the name and product it was added with, for a page that shows them.
 

@@ -1412,8 +1412,13 @@ void WindowSystem::route_input(Device& d, const sl_input_event& event, uint64_t 
     // A release always reaches input, whatever the route did with it.
     const bool release = event.type != SL_INPUT_EVENT_GAMEPAD_AXIS && !pressed;
     if (d.input.id && (!taken || release)) {
+        // A press may seat a device without a port (SL_INPUT_SEATING_PRESS): the player hears which they are.
+        const bool unseated = press && sl_input_device_get_port(d.input) == SL_INPUT_PORT_NONE;
         sl_input_device_event(d.input, &event);
         (void)d.told.record(event);
+        if (unseated)
+            if (const uint32_t port = sl_input_device_get_port(d.input); port != SL_INPUT_PORT_NONE)
+                notice(false, "%s is player %u", device_name(d), port + 1);
     }
     if (taken)
         follow_wants(pump_ns);
@@ -1602,6 +1607,12 @@ void WindowSystem::notice(bool warn, const char* format, ...) {
     g_route->notice(text, warn ? 1 : 0);
 }
 
+const char* WindowSystem::device_name(const Device& d) {
+    if (d.name[0])
+        return d.name;
+    return d.kind == SL_INPUT_DEVICE_KEYBOARD ? "Keyboard" : d.kind == SL_INPUT_DEVICE_MOUSE ? "Mouse" : "Controller";
+}
+
 void WindowSystem::device_added(const platform::Event& e, uint64_t time_ns) {
     Device* d = find_device(e.device);
     if (!d)
@@ -1630,9 +1641,11 @@ void WindowSystem::device_added(const platform::Event& e, uint64_t time_ns) {
         return;
     const uint32_t port = d->input.id ? sl_input_device_get_port(d->input) : SL_INPUT_PORT_NONE;
     if (port != SL_INPUT_PORT_NONE)
-        notice(false, "%s connected: player %u", d->name[0] ? d->name : "Controller", port + 1);
+        notice(false, "%s connected: player %u", device_name(*d), port + 1);
+    else if (d->input.id && sl_input_get_seating() == SL_INPUT_SEATING_PRESS)
+        notice(false, "%s connected: press Start to join", device_name(*d));
     else
-        notice(false, "%s connected", d->name[0] ? d->name : "Controller");
+        notice(false, "%s connected", device_name(*d));
 }
 
 void WindowSystem::device_removed(uint64_t backend_id, uint64_t time_ns) {
@@ -1644,9 +1657,9 @@ void WindowSystem::device_removed(uint64_t backend_id, uint64_t time_ns) {
         sl_input_device_remove(d->input, time_ns);
     if (d->kind == SL_INPUT_DEVICE_GAMEPAD) {
         if (port != SL_INPUT_PORT_NONE)
-            notice(true, "%s disconnected: player %u", d->name[0] ? d->name : "Controller", port + 1);
+            notice(true, "%s disconnected: player %u", device_name(*d), port + 1);
         else
-            notice(false, "%s disconnected", d->name[0] ? d->name : "Controller");
+            notice(false, "%s disconnected", device_name(*d));
     }
     *d = Device{};
 }

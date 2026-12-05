@@ -472,10 +472,10 @@ typedef struct sl_input_desc {
 /* ---- Lifetime ---------------------------------------------------------------------------------------------- */
 
 /** Starts the library's input module; NULL desc means every default. Every port starts disconnected, with the
-    default bindings of its profile. SL_ERROR_NOT_INITIALIZED before sl_init, SL_ERROR_ALREADY_INITIALIZED while
-    started, SL_ERROR_INVALID_ARGUMENT for a port_count above SL_INPUT_MAX_PORTS, an event_capacity above 1048576,
-    an unknown profile or a keyboard_port at or above the port count other than SL_INPUT_PORT_NONE,
-    SL_ERROR_OUT_OF_MEMORY when memory runs out. Main thread. */
+    default bindings of its profile, and devices take ports by plug (sl_input_set_seating). SL_ERROR_NOT_INITIALIZED
+    before sl_init, SL_ERROR_ALREADY_INITIALIZED while started, SL_ERROR_INVALID_ARGUMENT for a port_count above
+    SL_INPUT_MAX_PORTS, an event_capacity above 1048576, an unknown profile or a keyboard_port at or above the port
+    count other than SL_INPUT_PORT_NONE, SL_ERROR_OUT_OF_MEMORY when memory runs out. Main thread. */
 SL_API sl_result sl_input_init(const sl_input_desc* desc);
 /** Stops it: rumbling devices get a stop through the backend, devices are forgotten, a replay ends and a recording in
     progress is dropped without its end (stop it first to keep it). Calls running on other threads finish first; later
@@ -489,11 +489,13 @@ SL_API uint32_t sl_input_port_count(void);
 
 /* ---- Main side: the backend -------------------------------------------------------------------------------- */
 
-/** Adds a device at time_ns and assigns it a port: keyboards and mice join desc.keyboard_port; a gamepad returns
-    to the port it was removed from when its persistent_id matches, or else takes the lowest port with no
-    gamepad, preferring ports no removed gamepad is waiting for; with every port's gamepad taken, a gamepad gets no
-    port. A port with a device reads as connected. Returns the zero handle while input is stopped, when the device
-    table (64 devices) is full, and for a NULL desc or one of an unknown kind. Main thread. */
+/** Adds a device at time_ns and assigns it a port by the seating (sl_input_set_seating). By plug, keyboards and
+    mice join desc.keyboard_port; a gamepad returns to the port it was removed from when its persistent_id matches,
+    or else takes the lowest port with no gamepad, preferring ports no removed gamepad is waiting for; with every
+    port's gamepad taken, a gamepad gets no port. By press, a gamepad returns to its port as by plug but otherwise
+    gets none until it claims one, and keyboards and mice join the port a keyboard claimed, or none. A port with a
+    device reads as connected. Returns the zero handle while input is stopped, when the device table (64 devices) is
+    full, and for a NULL desc or one of an unknown kind. Main thread. */
 SL_API sl_input_device sl_input_device_add(const sl_input_device_desc* desc, uint64_t time_ns);
 /** Removes a device at time_ns. A port left without devices reads as disconnected, and keeps its place for the
     device: reconnecting it restores the port. SL_ERROR_INVALID_ARGUMENT for a stale device. Main thread. */
@@ -513,6 +515,35 @@ SL_API void sl_input_update(void);
 SL_API uint32_t sl_input_device_get_port(sl_input_device device);
 /** Devices assigned to `port`; 0 for a port out of range. Main thread. */
 SL_API uint32_t sl_input_port_device_count(uint32_t port);
+/** How devices take ports. */
+typedef enum sl_input_seating {
+    /** As they are added: keyboards and mice the keyboard port, each gamepad the lowest free one. The default. */
+    SL_INPUT_SEATING_PLUG = 0,
+    /** As they first press: a device without a port takes the lowest port with no device when it presses Start on a
+        gamepad, or Return or the keypad's Enter on a keyboard, and the press reaches the game. Ports no removed
+        gamepad is waiting for go first; with none left, a waiting port is given away. Every keyboard and mouse
+        without a port joins the one a keyboard claims, and a gamepad that comes back returns to its port while it
+        waits. With desc.keyboard_port SL_INPUT_PORT_NONE, keyboards claim none. */
+    SL_INPUT_SEATING_PRESS = 1
+} sl_input_seating;
+
+/** Sets how devices take ports from now on. Devices with ports keep them; going to plug, each device without one
+    takes a port as plug adds it, in the order they were added. SL_ERROR_INVALID_ARGUMENT for an unknown seating,
+    SL_ERROR_NOT_INITIALIZED while input is stopped. sonar.input.seats sets it (sl_input_settings_bind), and a device
+    script sets its own (input_script.h). Main thread. */
+SL_API sl_result sl_input_set_seating(sl_input_seating seating, uint64_t time_ns);
+/** The seating; SL_INPUT_SEATING_PLUG while input is stopped. Main thread. */
+SL_API sl_input_seating sl_input_get_seating(void);
+/** Moves a device to `port`, or out of every port with SL_INPUT_PORT_NONE, at time_ns, as the player asked: what it
+    holds leaves its old port and reaches the new one. A gamepad moved in ends the waiting of a removed one for that
+    port. SL_ERROR_INVALID_ARGUMENT for a stale device or a port out of range, SL_ERROR_NOT_INITIALIZED while input
+    is stopped. Main thread. */
+SL_API sl_result sl_input_device_set_port(sl_input_device device, uint32_t port, uint64_t time_ns);
+/** Swaps two ports' devices at time_ns, and which removed gamepads wait for each: the players change places. Each
+    port keeps its own bindings and stick and trigger settings. SL_ERROR_INVALID_ARGUMENT for a port out of range,
+    SL_ERROR_NOT_INITIALIZED while input is stopped; the same port twice does nothing. Main thread. */
+SL_API sl_result sl_input_port_swap(uint32_t a, uint32_t b, uint64_t time_ns);
+
 /** Writes up to `capacity` of the devices added and not removed, in the order they were added, and returns how many
     there are; `out` may be NULL to count them. 0 while input is stopped. Main thread. */
 SL_API uint32_t sl_input_device_list(sl_input_device* out, uint32_t capacity);
@@ -577,15 +608,17 @@ SL_API sl_result sl_input_port_get_trigger(uint32_t port, uint32_t trigger, sl_i
     port out of range. Any thread. */
 SL_API float sl_input_port_get_rumble_strength(uint32_t port);
 
-/** Registers the rumble strength as a library setting (settings.h), so the settings file keeps it and the overlay
-    shows it, on the first call, and sets every port's strength to it over 100 now and at each change:
+/** Registers the rumble strength and the seating as library settings (settings.h), so the settings file keeps them
+    and the overlay shows them, on the first call; sets every port's strength to the first over 100 now and at each
+    change, and the seating to the second now and at the next sl_input_update after each change:
       sonar.input.rumble  int 0 to 100, default 100, applied at once
+      sonar.input.seats   press (default) or plug, the seating (sl_input_seating); left alone while a device
+                          script is loaded, as the script has its own
     A value the settings file or the command line holds is adopted at registration. A restarted input starts every
-    port at full strength, so bind again after each sl_input_init; the setting stays registered until sl_shutdown.
-    A call after one that failed finishes what it left, and the watch is never installed twice.
+    port at full strength and seats by plug, so bind again after each sl_input_init; the settings stay registered
+    until sl_shutdown. A call after one that failed finishes what it left, and the watch is never installed twice.
     SL_ERROR_NOT_INITIALIZED before sl_init or while input is stopped, or the registration's or the watch's error
-    (sl_settings_add_watch). Main thread. A change to the setting may come from any thread, which sets the
-    strengths. */
+    (sl_settings_add_watch). Main thread. A change to a setting may come from any thread. */
 SL_API sl_result sl_input_settings_bind(void);
 
 /* ---- Game side: partitions and reads ----------------------------------------------------------------------- */

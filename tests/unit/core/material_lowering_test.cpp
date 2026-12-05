@@ -370,8 +370,8 @@ std::vector<Lowered> reflects_corpus() {
                 continue;
             }
             c.variant.reflects = static_cast<uint8_t>(1 + out.size() % 2);
-            // Each step of roughness in turn, with each blend.
-            c.variant.reflect_rough = static_cast<uint8_t>(out.size() / 2 % sonar::render::reflect_rough_steps);
+            // Sharp and rough in turn, with each blend.
+            c.variant.reflect_rough = static_cast<uint8_t>(out.size() / 2 % 2);
             out.push_back(std::move(c));
         }
     }

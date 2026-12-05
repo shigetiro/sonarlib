@@ -141,6 +141,13 @@ float maker_gloss(const Material& material, const sl_draw_desc& d, const Texture
 float grazing_share(float f0, uint8_t rough);
 // The same at any roughness from 0 to 1.
 float grazing_at(float f0, float roughness);
+// A reflective draw's roughness, as reflected() takes it from its block (DrawClass): 0, sharp, at step 0 (rough); a
+// floor's with a plane to mirror its step's, whose polish its strength gives; any other's its highlight's (shine, in
+// 255ths, DrawClass::shine), its paint's own roughness, a metal's toward the glossiest step, or its step's where it has
+// none.
+float reflective_roughness(uint8_t rough, uint8_t plane, uint8_t shine);
+// A reflective draw's shine word (reflect_shine_word): f0 and roughness, each 0 to 1, in 65535ths, f0 in the low half.
+uint32_t reflect_shine(float f0, float roughness);
 // A share of the reflection under this, at its most, is not drawn: under 8 of 255 steps against the most contrast.
 constexpr float visible_share = 1.0f / 32.0f;
 

@@ -777,6 +777,29 @@ TEST_CASE("the levels a reflection makes") {
     }
 }
 
+TEST_CASE("the roughness a reflective draw reflects at, and its shine word") {
+    using sonar::render::reflect_rough_steps;
+    using sonar::render::reflect_roughness;
+    using sonar::render::reflect_shine;
+    using sonar::render::reflective_roughness;
+
+    // A sharp one at 0, whatever its highlight; a floor with its plane at its step's; one with no plane at its
+    // highlight's, in 255ths, or its step's where it has none.
+    CHECK(reflective_roughness(0, 0, 120) == 0.0f);
+    CHECK(reflective_roughness(0, 1, 0) == 0.0f);
+    CHECK(reflective_roughness(reflect_rough_steps, 0, 120) == 0.0f);
+    for (uint8_t r = 1; r < reflect_rough_steps; ++r) {
+        CHECK(reflective_roughness(r, 1, 120) == reflect_roughness[r]);
+        CHECK(reflective_roughness(r, 0, 0) == reflect_roughness[r]);
+        CHECK(reflective_roughness(r, 0, 115) == 115.0f / 255.0f);
+    }
+    // f0 in the low half, the roughness in the high, each in 65535ths, clamped to 0 to 1.
+    CHECK(reflect_shine(0.0f, 0.0f) == 0u);
+    CHECK(reflect_shine(0.04f, 0.45f) == (2621u | 29491u << 16));
+    CHECK(reflect_shine(2.0f, -1.0f) == 65535u);
+    CHECK(reflect_shine(-1.0f, 1.0f) == 65535u << 16);
+}
+
 TEST_CASE("a surface's own shine") {
     using sonar::render::detail_unmeasured;
     using sonar::render::env_textures;

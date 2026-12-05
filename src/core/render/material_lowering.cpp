@@ -3411,33 +3411,50 @@ Value FragmentLowering::reflected(Value color) {
     const auto mix = [&](Value mirror_term, Value march_term) {
         return g_.add(g_.mul(on, mirror_term), g_.mul(off, march_term));
     };
-    // Karis's analytic environment BRDF at the surface's roughness (ShaderVariant::reflect_rough), of f0 at the angle
-    // to the normal: the plane's on it, the draw's own off it (DrawClass::f0, water's or a dielectric's). Its terms at
-    // roughness r are r (-1, -0.0275, -0.572, 0.022) + (1, 0.0425, 1.04, -0.04), folded here; at 0, the sharp
-    // surface's, as they always were.
-    const uint8_t rough_step = variant_.reflect_rough < reflect_rough_steps ? variant_.reflect_rough : uint8_t{0};
-    const float roughness = reflect_roughness[rough_step];
+    // Karis's analytic environment BRDF at the surface's roughness, of f0 at the angle to the normal: the plane's on
+    // it, the draw's own off it, both from the draw's block (reflect_shine_word, DrawClass::f0 and
+    // reflective_roughness). Its terms at roughness r are r (-1, -0.0275, -0.572, 0.022) + (1, 0.0425, 1.04, -0.04);
+    // at 0, the sharp surface's (ShaderVariant::reflect_rough), as they always were.
+    const bool rough = variant_.reflect_rough != 0;
     const Value facing = mix(g_.neg(np), g_.neg(dot3(reflect_face_, eye)));
     const Value nv = g_.clamp(g_.mul(facing, inverse_distance), zero, one);
-    const Value f0 = mix(g_.extract(mirror, 3), fword(reflect_f0_word));
-    Value scale, bias;
-    if (rough_step == 0) {
+    const Value shine = word(reflect_shine_word);
+    const Value own_f0 = g_.mul(g_.to(g_.band(shine, g_.cu(65535)), f32), g_.cf(1.0f / 65535.0f));
+    const Value f0 = mix(g_.extract(mirror, 3), own_f0);
+    Value scale, bias, roughness = zero;
+    if (!rough) {
         const Value a004 = g_.add(g_.min(one, g_.exp2(g_.mul(nv, g_.cf(-9.28f)))), g_.cf(0.0425f));
         scale = g_.sub(g_.cf(1.04f), g_.mul(a004, g_.cf(1.04f)));
         bias = g_.sub(g_.mul(a004, g_.cf(1.04f)), g_.cf(0.04f));
     } else {
-        const float x = 1.0f - roughness;
-        const Value a004 = g_.add(g_.mul(g_.min(g_.cf(x * x), g_.exp2(g_.mul(nv, g_.cf(-9.28f)))), g_.cf(x)),
-                                  g_.cf(0.0425f - 0.0275f * roughness));
-        scale = g_.sub(g_.cf(1.04f - 0.572f * roughness), g_.mul(a004, g_.cf(1.04f)));
-        bias = g_.add(g_.mul(a004, g_.cf(1.04f)), g_.cf(0.022f * roughness - 0.04f));
+        // One builder call a statement where two would be arguments of a third, as in read_prelit.
+        const Value high = g_.shr(shine, g_.cu(16));
+        const Value units = g_.to(high, f32);
+        roughness = g_.mul(units, g_.cf(1.0f / 65535.0f));
+        const Value x = g_.sub(one, roughness);
+        const Value x2 = g_.mul(x, x);
+        const Value toward = g_.mul(nv, g_.cf(-9.28f));
+        const Value grazing = g_.exp2(toward);
+        const Value least = g_.min(x2, grazing);
+        const Value times = g_.mul(least, x);
+        const Value lean = g_.mul(roughness, g_.cf(-0.0275f));
+        const Value lean_bias = g_.add(lean, g_.cf(0.0425f));
+        const Value a004 = g_.add(times, lean_bias);
+        const Value a104 = g_.mul(a004, g_.cf(1.04f));
+        const Value fall = g_.mul(roughness, g_.cf(-0.572f));
+        const Value top = g_.add(fall, g_.cf(1.04f));
+        scale = g_.sub(top, a104);
+        const Value rise = g_.mul(roughness, g_.cf(0.022f));
+        const Value low = g_.sub(rise, g_.cf(0.04f));
+        bias = g_.add(a104, low);
     }
     // Each draw gives its strength of that share, the share its own data gives it, a polished level one its polish
     // of it (DrawClass::strength).
     Value fresnel = g_.clamp(g_.add(g_.mul(f0, scale), bias), zero, one);
     fresnel = g_.mul(fresnel, fword(reflect_strength_word));
     // The mirror at the pixel over the main target's size; a rough surface's blurred, at its roughness squared times
-    // the mirror's levels (pso-rewritten's planarSample).
+    // the mirror's levels (pso-rewritten's planarSample), at most the roughest step's, the last level made
+    // (reflect_levels_made).
     // Moved by its ripple (ripple()), by at most a 64th of the target each way.
     const Value frag = g_.frag_coord();
     std::array<Value, 2> place{};
@@ -3450,16 +3467,16 @@ Value FragmentLowering::reflected(Value color) {
         }
     }
     const Value at = g_.construct({place[0], place[1]});
-    const Value mirror_level =
-        rough_step == 0 ? zero : g_.mul(g_.cf(roughness * roughness), g_.extract(row(reflect_trace_row), 3));
+    const Value blur = rough ? g_.min(roughness, g_.cf(reflect_roughness[reflect_rough_steps - 1])) : zero;
+    const Value blur2 = rough ? g_.mul(blur, blur) : zero;
+    const Value mirror_level = rough ? g_.mul(blur2, g_.extract(row(reflect_trace_row), 3)) : zero;
     const Value mirrored = g_.sample_level(reflect_texture_slot, at, mirror_level);
 
     // Off the plane, what the reflected ray met in the scene the previous present kept, as the march drew it at half
     // the target's size (effects_reflect.frag): its color times its share, then the share, read where the mirror is,
     // so its edges blend as the mirror's do, and blurred as the mirror is by its own levels: the share weighs the
     // colors it averages. Where the march drew nothing for this view, a share of 0.
-    const Value march_level =
-        rough_step == 0 ? zero : g_.mul(g_.cf(roughness * roughness), g_.extract(row(reflect_trace_row), 1));
+    const Value march_level = rough ? g_.mul(blur2, g_.extract(row(reflect_trace_row), 1)) : zero;
     const Value marched = g_.sample_level(march_result_slot, at, march_level);
     const Value seen_share = g_.extract(marched, 3);
     const Value screen_share = g_.mul(g_.extract(row(reflect_trace_row), 0), seen_share);
@@ -3508,9 +3525,13 @@ void FragmentLowering::surface() {
     // Wholly on the plane as reflected() takes it, where the mirror alone is read and nothing is marched.
     const Value on = g_.ge(on_plane(plane), g_.cf(1.0f));
     g_.color_out(g_.construct({eye[0], eye[1], eye[2], g_.sel(on, g_.cf(0.0f), g_.cf(1.0f))}), 0);
-    const uint8_t rough_step = variant_.reflect_rough < reflect_rough_steps ? variant_.reflect_rough : uint8_t{0};
-    g_.color_out(
-        g_.construct({reflect_face_[0], reflect_face_[1], reflect_face_[2], g_.cf(reflect_roughness[rough_step])}), 1);
+    // Its roughness, the draw's from its block (reflect_shine_word), 0 for a sharp one.
+    Value roughness = g_.cf(0.0f);
+    if (variant_.reflect_rough != 0) {
+        const Value high = g_.shr(word(reflect_shine_word), g_.cu(16));
+        roughness = g_.mul(g_.to(high, f32), g_.cf(1.0f / 65535.0f));
+    }
+    g_.color_out(g_.construct({reflect_face_[0], reflect_face_[1], reflect_face_[2], roughness}), 1);
 }
 
 void FragmentLowering::finish(Value color, Value z) {

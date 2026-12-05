@@ -84,7 +84,8 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - `sonar.video.ui_scale` takes 50 to 150 percent.
 - Reflections reach past the screen: what the screen saw about the camera is kept in a small cube, read where the
   march or a ray finds nothing. Walls, ceilings, pillars and machines reflect at their paint's own roughness, 0.6
-  where it cannot be measured, as pso-rewritten reflects a surface it has not reviewed; floors are unchanged.
+  where it cannot be measured, as pso-rewritten reflects a surface it has not reviewed, the same roughness the added
+  lights' highlight takes. Floors are unchanged.
 - An input recording is written as the game runs, so one cut short by a crash still replays.
 
 ### Removed

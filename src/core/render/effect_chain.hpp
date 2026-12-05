@@ -11,25 +11,25 @@
 // Ambient occlusion, at the first level's size: each texel the w of the nearest surface among the main depth's pixels
 // it covers (effects_occlusion_depth.frag), ground-truth ambient occlusion from it (effects_occlusion.frag), a
 // depth-aware blur across and one down (effects_occlusion_blur.frag), the blend with what the last present kept at the
-// same surfaces (effects_occlusion_temporal.frag), then an upsample to the target's size (effects_upsample.frag),
-// which blends the nearest half-size texels whose w is near the pixel's, or all of them where none is, and keeps from
-// the darkening what the main target's cover marks as hidden by see-through layers.
+// same surfaces (effects_occlusion_temporal.frag), then an upsample to the target's size (effects_upsample.frag), which
+// blends the nearest half-size texels whose w is near the pixel's, or all of them where none is, and keeps from the
+// darkening what the main target's cover marks as hidden by see-through layers. Where the GPU cannot gather the depth
+// (GLES 3.0), each texel's w is that of the pixel under its center, as the kept scene's is (effects_kept_w.frag).
 //
 // The occlusion kept over presents. Each present keeps its occlusion and the camera it was drawn from; the next one
 // that continues the scene view (sl_resolved_frame::view_history) takes 85% of it at each surface the last one saw at
-// the same w, reprojected by the two cameras, and the rest its own. As the view moves the estimator's pattern turns,
-// the next 16 of its sequence a present, so its few samples average out over presents instead of crawling with the
-// screen; while it stays, the pattern does too, and the occlusion settles on one picture. A present with no kept
-// occlusion, as the first, the first after a cut or after the occlusion was off or its textures made again, draws its
-// own alone, with the pattern it started with.
+// the same w, reprojected by the two cameras, and the rest its own. The estimator's pattern is the same at every
+// present, so a view that holds still draws the same occlusion. A present with no kept occlusion, as the first, the
+// first after a cut or after the occlusion was off or its textures made again, draws its own alone.
 //
 // The kept scene (17k.3), which the next present's screen-space reflections read: the scene's color, blitted to the
-// first level's size, and its w (effects_occlusion_w.frag), 0 where nothing was drawn. The march through it
+// first level's size, and its w (effects_kept_w.frag), 0 where nothing was drawn. The march through it
 // (effects_reflect.frag, march()), at half the main target's size, for the reflective surfaces the GPU sink's surface
 // pass drew; its shader and pipeline are made at its first call.
 //
-// The composite (effects_composite.frag) is drawn in the main pass over the scene's pixels: the bloom's first level
-// as the color, added, and the occlusion as the alpha, which the blend multiplies the target by.
+// The composite is drawn in the main pass over the scene's pixels: with bloom alone, its first level, added to the
+// color (effects_composite.frag); with the occlusion, the bloom's first level, if drawn, as the color, added, and the
+// occlusion as the alpha, which the blend multiplies the target by (effects_occlusion_composite.frag).
 //
 // Textures. Made at the first draw with an effect on, for the target's size at its ceiling, and again when it
 // changes; below the ceiling the passes draw into their top-left part. An effect turned off releases its own, the
@@ -60,13 +60,14 @@ class EffectChain {
     // The fragment shaders, by Stage; with fullscreen.vert.
     static constexpr const char* fragment_names[] = {"effects_bright.frag",
                                                      "effects_tent.frag",
-                                                     "effects_occlusion_w.frag",
+                                                     "effects_kept_w.frag",
                                                      "effects_occlusion_depth.frag",
                                                      "effects_occlusion.frag",
                                                      "effects_occlusion_blur.frag",
                                                      "effects_occlusion_temporal.frag",
                                                      "effects_upsample.frag",
-                                                     "effects_composite.frag"};
+                                                     "effects_composite.frag",
+                                                     "effects_occlusion_composite.frag"};
 
     explicit EffectChain(gpu::Device& device) : device_(device) {}
     EffectChain(const EffectChain&) = delete;
@@ -140,13 +141,14 @@ class EffectChain {
     enum Stage : uint32_t {
         stage_bright,
         stage_tent,
-        stage_occlusion_w,
+        stage_kept_w,
         stage_occlusion_depth,
         stage_occlusion,
         stage_occlusion_blur,
         stage_occlusion_temporal,
         stage_upsample,
         stage_composite,
+        stage_occlusion_composite,
         stage_count
     };
     static constexpr uint32_t levels = 6;
@@ -192,15 +194,19 @@ class EffectChain {
     gpu::GraphicsPipeline* bright_ = nullptr;
     gpu::GraphicsPipeline* tent_ = nullptr;
     gpu::GraphicsPipeline* tent_add_ = nullptr;
-    gpu::GraphicsPipeline* occlusion_w_ = nullptr;
+    gpu::GraphicsPipeline* kept_w_ = nullptr;
     gpu::GraphicsPipeline* occlusion_depth_ = nullptr;
     gpu::GraphicsPipeline* occlusion_ = nullptr;
     gpu::GraphicsPipeline* occlusion_blur_ = nullptr;
     gpu::GraphicsPipeline* occlusion_temporal_ = nullptr;
     gpu::GraphicsPipeline* upsample_ = nullptr;
-    gpu::GraphicsPipeline* composite_ = nullptr;
-    Attachments composite_for_{};
-    bool composite_failed_ = false; // for composite_for_
+    // The composites, for made_for's attachments: bloom alone's, then the occlusion's.
+    struct Composite {
+        gpu::GraphicsPipeline* pipeline = nullptr;
+        Attachments made_for{};
+        bool failed = false; // for made_for
+    };
+    Composite composites_[2];
     // The textures, for a target of width_ x height_.
     gpu::Texture* bloom_[levels] = {};
     uint32_t bloom_width_ = 0, bloom_height_ = 0;

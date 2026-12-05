@@ -59,7 +59,7 @@ static const float power = 2.2;
 float w_at(int2 q) { return source_texture.Load(int3(q, 0)).r; }
 
 // A texel's w and the share of its footprint its surface covers; a share of 0, from a w drawn without one
-// (effects_occlusion_w.frag), is taken as all of it.
+// (effects_kept_w.frag), is taken as all of it.
 float2 texel_at(int2 q) {
     const float2 s = source_texture.Load(int3(q, 0)).rg;
     return float2(s.x, s.y > 0.0 ? s.y : 1.0);

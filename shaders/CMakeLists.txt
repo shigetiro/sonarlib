@@ -8,11 +8,12 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     copy.frag.hlsl
     effects_bright.frag.hlsl
     effects_composite.frag.hlsl
+    effects_kept_w.frag.hlsl
     effects_occlusion.frag.hlsl
     effects_occlusion_blur.frag.hlsl
+    effects_occlusion_composite.frag.hlsl
     effects_occlusion_depth.frag.hlsl
     effects_occlusion_temporal.frag.hlsl
-    effects_occlusion_w.frag.hlsl
     effects_reflect.frag.hlsl
     effects_tent.frag.hlsl
     effects_upsample.frag.hlsl

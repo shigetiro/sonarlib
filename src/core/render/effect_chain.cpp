@@ -28,6 +28,22 @@ struct PassUniforms {
 };
 static_assert(sizeof(PassUniforms) == 48);
 
+// effects_kept_w.frag's KeptW: a texel p reads the depth at origin + p · ratio, kept between low and high, and its w
+// is numerator / (ndc · p32 − p22), ndc = (depth − min_depth) · depth_scale.
+struct KeptWUniforms {
+    float origin[2];
+    float ratio[2];
+    int32_t low[2];
+    int32_t high[2];
+    float numerator;
+    float p32;
+    float p22;
+    float min_depth;
+    float depth_scale;
+    float pad[3];
+};
+static_assert(sizeof(KeptWUniforms) == 64);
+
 // effects.hlsli's Occlusion, for the estimator, the blur and the upsample.
 struct OcclusionUniforms {
     uint32_t mode; // effects_occlusion.frag: 0, the estimator; 1, the blur along `step`
@@ -75,9 +91,8 @@ struct CompositeUniforms {
     float ratio[2];
     float high[2];
     float texel[2];
-    float strength; // the bloom's, over its levels; 0: none
-    uint32_t occlusion;
-    float pad[2];
+    float strength; // the bloom's, over its levels; 0: none, the occlusion's composite alone
+    float pad[3];
 };
 static_assert(sizeof(CompositeUniforms) == 48);
 
@@ -86,7 +101,7 @@ constexpr gpu::Format half_format = gpu::Format::rg16_float;
 constexpr gpu::Format w_format = gpu::Format::r32_float;
 constexpr gpu::Format w_cover_format = gpu::Format::rg32_float; // the occlusion's w and the share its surface covers
 constexpr gpu::Format full_format = gpu::Format::r8_unorm;
-constexpr uint32_t most_level = 1280;     // the first level's longer side, at most
+constexpr uint32_t most_level = 1280;   // the first level's longer side, at most
 constexpr float occlusion_keep = 0.85f; // the kept occlusion's share where the last present saw the surface
 
 gpu::Texture* create_target(gpu::Device& device, gpu::Format format, uint32_t width, uint32_t height,
@@ -137,13 +152,33 @@ bool reproject_rows(const double (&kept_clip_from_world)[4][4], const double (&t
     return true;
 }
 
+// KeptWUniforms for a pass of lw x lh texels over the scene's pixels in region.
+KeptWUniforms kept_w_uniforms(const gpu::Rect& region, uint32_t lw, uint32_t lh, const DepthToW& to) {
+    KeptWUniforms u{};
+    u.origin[0] = static_cast<float>(region.x);
+    u.origin[1] = static_cast<float>(region.y);
+    u.ratio[0] = static_cast<float>(region.width) / static_cast<float>(lw);
+    u.ratio[1] = static_cast<float>(region.height) / static_cast<float>(lh);
+    u.low[0] = region.x;
+    u.low[1] = region.y;
+    u.high[0] = region.x + region.width - 1;
+    u.high[1] = region.y + region.height - 1;
+    u.numerator = to.numerator;
+    u.p32 = to.p32;
+    u.p22 = to.p22;
+    u.min_depth = to.min_depth;
+    u.depth_scale = to.scale;
+    return u;
+}
+
 } // namespace
 
 EffectChain::~EffectChain() {
     release_textures();
     release_history();
-    for (gpu::GraphicsPipeline* p : {bright_, tent_, tent_add_, occlusion_w_, occlusion_depth_, occlusion_,
-                                     occlusion_blur_, occlusion_temporal_, upsample_, composite_, march_})
+    for (gpu::GraphicsPipeline* p :
+         {bright_, tent_, tent_add_, kept_w_, occlusion_depth_, occlusion_, occlusion_blur_, occlusion_temporal_,
+          upsample_, composites_[0].pipeline, composites_[1].pipeline, march_})
         device_.release(p);
     device_.release(march_shader_);
     device_.release(linear_);
@@ -188,10 +223,16 @@ void EffectChain::fail(const char* message, bool& logged) {
 }
 
 gpu::GraphicsPipeline* EffectChain::pipeline(Stage stage, gpu::Format format, bool add) {
-    static constexpr const char* names[] = {
-        "effects bright",    "effects tent",           "effects occlusion w",        "effects occlusion depth",
-        "effects occlusion", "effects occlusion blur", "effects occlusion temporal", "effects upsample",
-        "effects composite"};
+    static constexpr const char* names[] = {"effects bright",
+                                            "effects tent",
+                                            "effects kept w",
+                                            "effects occlusion depth",
+                                            "effects occlusion",
+                                            "effects occlusion blur",
+                                            "effects occlusion temporal",
+                                            "effects upsample",
+                                            "effects composite",
+                                            "effects occlusion composite"};
     static_assert(std::size(names) == stage_count);
     gpu::GraphicsPipelineDesc d{};
     d.vertex = vertex_shader_;
@@ -256,7 +297,7 @@ bool EffectChain::history_textures(uint32_t width, uint32_t height) {
     history_width_ = width;
     history_height_ = height;
     const uint32_t w = level_side(width), h = level_side(height);
-    bool made = occlusion_w_ || (occlusion_w_ = pipeline(stage_occlusion_w, w_format, false));
+    bool made = kept_w_ || (kept_w_ = pipeline(stage_kept_w, w_format, false));
     made = made && (history_.color = create_target(device_, bloom_format, w, h, "effects kept color")) != nullptr;
     made = made && (history_.w = create_target(device_, w_format, w, h, "effects kept w")) != nullptr;
     if (made)
@@ -374,14 +415,14 @@ bool EffectChain::occlusion_textures(uint32_t width, uint32_t height) {
     occlusion_width_ = width;
     occlusion_height_ = height;
     const uint32_t w = level_side(width), h = level_side(height);
-    bool made = (occlusion_ || (occlusion_ = pipeline(stage_occlusion, half_format, false))) &&
-                (upsample_ || (upsample_ = pipeline(stage_upsample, full_format, false))) &&
-                (occlusion_depth_ ||
-                 (occlusion_depth_ =
-                      pipeline(fragment_shaders_[stage_occlusion_depth] ? stage_occlusion_depth : stage_occlusion_w,
-                               w_cover_format, false))) &&
-                (occlusion_blur_ || (occlusion_blur_ = pipeline(stage_occlusion_blur, half_format, false))) &&
-                (occlusion_temporal_ || (occlusion_temporal_ = pipeline(stage_occlusion_temporal, half_format, false)));
+    bool made =
+        (occlusion_ || (occlusion_ = pipeline(stage_occlusion, half_format, false))) &&
+        (upsample_ || (upsample_ = pipeline(stage_upsample, full_format, false))) &&
+        (occlusion_depth_ ||
+         (occlusion_depth_ = pipeline(fragment_shaders_[stage_occlusion_depth] ? stage_occlusion_depth : stage_kept_w,
+                                      w_cover_format, false))) &&
+        (occlusion_blur_ || (occlusion_blur_ = pipeline(stage_occlusion_blur, half_format, false))) &&
+        (occlusion_temporal_ || (occlusion_temporal_ = pipeline(stage_occlusion_temporal, half_format, false)));
     made = made && (w_half_ = create_target(device_, w_cover_format, w, h, "effects occlusion w")) != nullptr;
     for (gpu::Texture*& t : occlusion_half_)
         made = made && (t = create_target(device_, half_format, w, h, "effects occlusion")) != nullptr;
@@ -482,23 +523,10 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         blit.load = gpu::LoadOp::dont_care;
         blit.cycle = true;
         device_.blit(cmd, blit);
-        // The w, as the occlusion's.
-        OcclusionUniforms u{};
-        u.origin[0] = fx;
-        u.origin[1] = fy;
-        u.ratio[0] = static_cast<float>(rw) / static_cast<float>(lw);
-        u.ratio[1] = static_cast<float>(rh) / static_cast<float>(lh);
-        u.low[0] = region.x;
-        u.low[1] = region.y;
-        u.high[0] = region.x + region.width - 1;
-        u.high[1] = region.y + region.height - 1;
-        u.numerator = to.numerator;
-        u.p32 = to.p32;
-        u.p22 = to.p22;
-        u.min_depth = to.min_depth;
-        u.depth_scale = to.scale;
+        // The w.
+        const KeptWUniforms u = kept_w_uniforms(region, lw, lh, to);
         const gpu::TextureSamplerBinding w_in[] = {{target.depth, point_}};
-        if (!record(cmd, {history_.w, top_left(lw, lh), false, occlusion_w_, w_in, 1, &u, sizeof u}))
+        if (!record(cmd, {history_.w, top_left(lw, lh), false, kept_w_, w_in, 1, &u, sizeof u}))
             return false;
         // A clip's x/w and y/w to the kept textures' u and v: the scene's pixel by its viewport, then the region's
         // pixel scaled to the first level's.
@@ -614,9 +642,12 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
             kept_.valid && scene.continues &&
             reproject_rows(kept_.clip_from_world, kept_.to_texel, scene.view, u.center, u.focal, to.p32, tu.reproject);
         // The half-size w, which the estimator reads at every tap: each texel's nearest surface and the share of the
-        // texel it covers.
+        // texel it covers; where the GPU cannot gather, the pixel under its center, as the kept scene's.
         const gpu::TextureSamplerBinding w_in[] = {{target.depth, point_}};
-        if (!record(cmd, {w_half_, top_left(lw, lh), false, occlusion_depth_, w_in, 1, &u, sizeof u}))
+        const KeptWUniforms ku = kept_w_uniforms(region, lw, lh, to);
+        const bool gathers = fragment_shaders_[stage_occlusion_depth] != nullptr;
+        if (!record(cmd, {w_half_, top_left(lw, lh), false, occlusion_depth_, w_in, 1,
+                          gathers ? static_cast<const void*>(&u) : &ku, gathers ? sizeof u : sizeof ku}))
             return false;
         const gpu::TextureSamplerBinding estimate_in[] = {{w_half_, point_}};
         if (!record(cmd, {occlusion_half_[0], top_left(lw, lh), false, occlusion_, estimate_in, 1, &u, sizeof u}))
@@ -686,20 +717,21 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
 bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const Attachments& a) {
     if (!drawn_.bloom && !drawn_.occlusion)
         return false; // nothing to composite, the kept scene alone or nothing
-    if (!composite_ || !(composite_for_ == a)) {
-        if (composite_for_ == a && composite_failed_)
+    Composite& made = composites_[drawn_.occlusion ? 1 : 0];
+    if (!made.pipeline || !(made.made_for == a)) {
+        if (made.made_for == a && made.failed)
             return false;
-        device_.release(composite_);
+        device_.release(made.pipeline);
         gpu::GraphicsPipelineDesc d{};
         d.vertex = vertex_shader_;
-        d.fragment = fragment_shaders_[stage_composite];
+        d.fragment = fragment_shaders_[drawn_.occlusion ? stage_occlusion_composite : stage_composite];
         d.rasterizer.cull = gpu::CullMode::none;
-        // dst · occlusion + bloom; the target's alpha kept.
+        // dst + bloom, or dst · occlusion + bloom; the target's alpha kept.
         gpu::ColorTarget& c = d.color_targets[0];
         c.format = a.color;
         c.blend = true;
         c.src_color = gpu::BlendFactor::one;
-        c.dst_color = gpu::BlendFactor::src_alpha;
+        c.dst_color = drawn_.occlusion ? gpu::BlendFactor::src_alpha : gpu::BlendFactor::one;
         c.color_op = gpu::BlendOp::add;
         c.src_alpha = gpu::BlendFactor::zero;
         c.dst_alpha = gpu::BlendFactor::one;
@@ -712,11 +744,11 @@ bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, cons
             }
         d.depth_format = a.depth;
         d.samples = a.samples;
-        d.debug_name = "effects composite";
-        composite_ = device_.create_pipeline(d);
-        composite_for_ = a;
-        composite_failed_ = composite_ == nullptr;
-        if (!composite_) {
+        d.debug_name = drawn_.occlusion ? "effects occlusion composite" : "effects composite";
+        made.pipeline = device_.create_pipeline(d);
+        made.made_for = a;
+        made.failed = made.pipeline == nullptr;
+        if (!made.pipeline) {
             fail("the GPU sink's effects cannot make their composite's pipeline: they are not drawn",
                  composite_logged_);
             return false;
@@ -736,16 +768,18 @@ bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, cons
         u.texel[1] = 1.0f / static_cast<float>(level.height);
         u.strength = drawn_.strength;
     }
-    u.occlusion = drawn_.occlusion ? 1u : 0u;
-    // A slot of an effect not drawn holds the other's texture, which it does not read.
-    gpu::Texture* const occlusion = drawn_.occlusion ? occlusion_full_ : bloom_[0];
-    gpu::Texture* const glow = drawn_.bloom ? bloom_[0] : occlusion_full_;
-    const gpu::TextureSamplerBinding in[] = {{occlusion, point_}, {glow, linear_}};
-    device_.bind_pipeline(pass, composite_);
+    // The occlusion's composite without bloom gives the bloom's slot the occlusion, which it does not read.
+    const gpu::TextureSamplerBinding bloom_in[] = {{bloom_[0], linear_}};
+    const gpu::TextureSamplerBinding occlusion_in[] = {{occlusion_full_, point_},
+                                                       {drawn_.bloom ? bloom_[0] : occlusion_full_, linear_}};
+    device_.bind_pipeline(pass, made.pipeline);
     device_.set_viewport(pass, {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.width),
                                 static_cast<float>(r.height), 0.0f, 1.0f});
     device_.set_scissor(pass, r);
-    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, in, 2);
+    if (drawn_.occlusion)
+        device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, occlusion_in, 2);
+    else
+        device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, bloom_in, 1);
     device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &u, sizeof u);
     device_.draw(pass, 3, 1, 0, 0);
     return true;

@@ -5,7 +5,7 @@
 // footprint that surface covers. Four gathers of 2 x 2 pixels about the footprint's center read all of a footprint 4
 // pixels on a side, the 2 x 2 of one 2 on a side twice over, and 16 spread over a wider one. The texel's w is the mean
 // of those within 1/20 of the nearest; 0 when all are at the far plane. A single pixel's w, as the w of the kept scene
-// is (effects_occlusion_w.frag), flips between a cut-out's leaves and what lies behind them as the cut-out moves by
+// is (effects_kept_w.frag), flips between a cut-out's leaves and what lies behind them as the cut-out moves by
 // less than a texel, which the darkening showed as texels flickering where nothing moved; the nearest surface holds
 // the texel wherever its leaves lie within it.
 //

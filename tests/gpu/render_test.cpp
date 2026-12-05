@@ -4791,6 +4791,9 @@ TEST_CASE("gpu render: the reach outside the view is the added lights' from the 
     REQUIRE_EQ(sl_render_set_shadows(SL_SHADOWS_LOW), SL_OK);
     frame();
     CHECK_EQ(sl_render_get_reach(1.0f), 110.0f);
+    float way[3] = {1.0f, 1.0f, 1.0f};
+    CHECK_EQ(sl_render_get_shadow_throw(way), 0.0f);
+    CHECK_EQ(way[1], 0.0f);
     REQUIRE_EQ(sl_render_set_lighting(0), SL_OK);
     frame();
     CHECK_EQ(sl_render_get_reach(1.0f), 0.0f);

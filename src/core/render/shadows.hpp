@@ -79,11 +79,12 @@ constexpr double sky_share = 0.6;
 // 0.43 under the sky, whose light comes from all of it above.
 constexpr double key_penumbra = 1.0 / 30.0, sky_penumbra = 0.43;
 
-// How far a key light throws a caster's shadow beyond the caster across the ground, in the caster's radii, for
-// sl_render_get_reach: its top's shadow, its height taken as its diameter, falls that height over the tangent of the
-// light's rise from the camera away, the rise held to at least min_key_rise; under the sky, whose light comes
-// straight down, the share of a radius its filter spreads the shadow (sky_penumbra).
-double shadow_throw(const KeyCandidate& key, const KeyReach& reach, bool sky);
+// Where a key light throws a caster's shadow, for sl_render_get_shadow_throw, in the caster's radii: into way, from
+// the caster's center the way the light travels, as far along it as the light takes to fall the caster's height,
+// taken as its diameter, so its top's shadow lands there; the light's rise from the camera held to at least
+// min_key_rise. Under the sky, whose light comes straight down, a diameter down. Returns the share of a radius the
+// shadow spreads beside that way: under the sky its filter's (sky_penumbra), 0 under a key light.
+double shadow_throw(const KeyCandidate& key, const KeyReach& reach, bool sky, double (&way)[3]);
 
 // The filter's radius in the world for a caster's radius (first_split's, as blend_radius takes it) and maps size
 // texels a side: under a key light key_penumbra of it at low's 1,024, and half as much each time the side doubles, so

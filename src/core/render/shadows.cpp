@@ -187,18 +187,23 @@ bool key_reach(const sl_view_desc& view, KeyReach& out) {
     return true;
 }
 
-double shadow_throw(const KeyCandidate& key, const KeyReach& reach, bool sky) {
+double shadow_throw(const KeyCandidate& key, const KeyReach& reach, bool sky, double (&way)[3]) {
+    way[0] = 0.0, way[1] = -2.0, way[2] = 0.0;
     if (sky)
         return sky_penumbra;
-    double length = 0.0;
+    double toward[3], length = 0.0;
     for (int k = 0; k < 3; ++k) {
-        const double d = static_cast<double>(key.position[k]) - reach.camera[k];
-        length += d * d;
+        toward[k] = static_cast<double>(key.position[k]) - reach.camera[k];
+        length += toward[k] * toward[k];
     }
     length = std::sqrt(length);
-    const double rise =
-        std::max(length > 0.0 ? (static_cast<double>(key.position[1]) - reach.camera[1]) / length : 0.0, min_key_rise);
-    return 2.0 * std::sqrt(std::max(1.0 - rise * rise, 0.0)) / rise;
+    // A light at the camera's place has no way: straight down, as from above.
+    if (!(length > 0.0) || !std::isfinite(length))
+        return 0.0;
+    const double rise = std::max(toward[1] / length, min_key_rise);
+    for (int k = 0; k < 3; ++k)
+        way[k] = -toward[k] / length * 2.0 / rise;
+    return 0.0;
 }
 
 uint32_t KeyLight::choose(const KeyCandidate* lights, uint32_t count, const KeyReach& reach) {

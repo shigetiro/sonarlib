@@ -7795,13 +7795,23 @@ TEST_CASE("the widening is 1 with nothing to widen") {
 }
 
 TEST_CASE("nothing outside the view lights it or shades it with nothing drawing lights or shadows") {
-    CHECK_EQ(sl_render_get_reach(10.0f), 0.0f); // stopped
+    float way[3] = {1.0f, 1.0f, 1.0f};
+    const auto none = [&] {
+        CHECK_EQ(sl_render_get_reach(10.0f), 0.0f);
+        CHECK_EQ(sl_render_get_shadow_throw(way), 0.0f);
+        CHECK_EQ(way[0], 0.0f);
+        CHECK_EQ(way[1], 0.0f);
+        CHECK_EQ(way[2], 0.0f);
+        way[0] = way[1] = way[2] = 1.0f;
+    };
+    none(); // stopped
+    CHECK_EQ(sl_render_get_shadow_throw(nullptr), 0.0f);
     Library lib;
     REQUIRE_EQ(lib.started(), SL_OK);
-    CHECK_EQ(sl_render_get_reach(10.0f), 0.0f); // the null sink draws neither
+    none(); // the null sink draws neither
     sl_frame* frame = sl_frame_begin();
     REQUIRE(frame != nullptr);
-    CHECK_EQ(sl_render_get_reach(10.0f), 0.0f);
+    none();
     REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
 }
 

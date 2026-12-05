@@ -408,11 +408,13 @@ from the same check. As with [draw distance](#distance-and-detail), it changes o
 
 What the game culls beside or behind the view can still light it or cast a shadow into it, and the added lights and
 shadows come from what is drawn: a lamp or a tree that leaves the view would take its light or its shadow with it.
-`sl_render_get_reach` gives, for a thing's bounding radius, how far outside the view that can happen, in the world's
-units: the added lights' reach while they are drawn, and the length the key light throws the shadow of a thing as tall
-as its diameter. The hook draws for drawing only what lies within that of the view; past it a light gives nothing and
-a shadow falls outside the view, so what is dropped there changes nothing shown. With shadows and added lights off it
-is 0, and the game's cull stands. It changes only at `sl_frame_begin`.
+`sl_render_get_reach` gives, for a thing's bounding radius, how far outside the view its light can reach, in the
+world's units, while the added lights are drawn. `sl_render_get_shadow_throw` gives where its shadow can fall while
+shadows are drawn: along the way the key light's light travels, as far as it takes to fall the thing's diameter, with
+the sky's spread beside it. The hook draws for drawing only a thing that gives light within the reach of the view, or
+whose sphere swept along that way comes into it; past them a light gives nothing and a shadow falls outside the view,
+so what is dropped there changes nothing shown. With shadows and added lights off both are 0, and the game's cull
+stands. They change only at `sl_frame_begin`.
 
 What the hook keeps only for its light or shadow, it records between `sl_frame_unseen(frame, 1)` and
 `sl_frame_unseen(frame, 0)`. Its draws are unseen: the main pass, the mirror, the surface pass and captures leave them

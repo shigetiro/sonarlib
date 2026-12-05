@@ -30,7 +30,8 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - Shadows by ray queries (`sonar.video.shadows` `rays`, `SL_RENDER_FEATURE_RAYS`) where the GPU has them, on SDL_GPU
   built with sonarlib's own patches (`SONAR_SDL3_RAYS`, off by default).
 - `sl_render_save_pipelines`, so a game's pipelines are compiled once and not at every start.
-- `sl_render_get_reach`, how far outside the view a thing may light it or cast a shadow into it, for a culling hook.
+- `sl_render_get_reach` and `sl_render_get_shadow_throw`, how far outside the view a thing's light may reach it and
+  where its shadow may fall, for a culling hook.
 - `sl_frame_unseen`, which marks the draws a culling hook keeps only for their light or shadow: the view's own pass
   leaves them out.
 - Porting tools: the `layout` rewrite pass (fields at the console's raw offsets, records at their console size, byte

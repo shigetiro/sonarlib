@@ -1998,7 +1998,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     float widening() const override;
     Reach reach() const override {
-        return {reach_lights_.load(std::memory_order_relaxed), reach_share_.load(std::memory_order_relaxed)};
+        Reach out{reach_lights_.load(std::memory_order_relaxed), reach_share_.load(std::memory_order_relaxed)};
+        for (int k = 0; k < 3; ++k)
+            out.shadow_way[k] = reach_way_[k].load(std::memory_order_relaxed);
+        return out;
     }
     uint32_t samples() const override { return shown_samples_.load(std::memory_order_relaxed); }
     uint32_t features() const override { return features_; }
@@ -3162,11 +3165,18 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // widening()'s display width with no bound window, for any thread: init's or the last set_aspect's, from the
     // call, or what the target last followed.
     std::atomic<uint32_t> shown_columns_{0};
-    // reach()'s, for any thread: whether the added lights are drawn (use_lighting, use_specialized), and the key
-    // light's throw in a caster's radii while shadows are drawn (choose_key; 0 from use_shadows and use_specialized
-    // while they are off).
+    // reach()'s, for any thread: whether the added lights are drawn (use_lighting, use_specialized), and where the key
+    // light throws a caster's shadow while shadows are drawn (choose_key; none from use_shadows and use_specialized
+    // while they are off, reach_shadow). A reader between a frame's stores may take some of each frame's, which only
+    // moves the way by the light's change in a frame.
     std::atomic<bool> reach_lights_{false};
     std::atomic<float> reach_share_{0.0f};
+    std::atomic<float> reach_way_[3] = {};
+    void reach_shadow(float share = 0.0f, const double* way = nullptr) {
+        reach_share_.store(share, std::memory_order_relaxed);
+        for (int k = 0; k < 3; ++k)
+            reach_way_[k].store(way ? static_cast<float>(way[k]) : 0.0f, std::memory_order_relaxed);
+    }
     uint32_t pending_scale_ = 0;   // sl_render_set_scale's, for the next present; 0: none
     uint32_t pending_display_ = 0; // sl_render_set_aspect's display width, for the next present; 0: none
     uint32_t failed_scale_ = 0;    // the followed target the GPU could not make, not tried again; 0: none
@@ -5739,7 +5749,7 @@ void GpuSink::use_specialized(bool on) {
     classes_want(classes_want_reflections, on && reflections_ != 0);
     reach_lights_.store(on && (lighting_ & SL_LIGHTING_ADDED) != 0, std::memory_order_relaxed);
     if (!on)
-        reach_share_.store(0.0f, std::memory_order_relaxed);
+        reach_shadow();
     // The list's, made from the first time the switch is on, at the samples the target has then.
     if (on && !special_listed_.empty())
         queue_specialized(special_listed_);
@@ -5868,7 +5878,7 @@ void GpuSink::use_shadows(uint32_t level) {
     }
     classes_want(classes_want_shadows, specialized_ && level != 0);
     if (!level)
-        reach_share_.store(0.0f, std::memory_order_relaxed);
+        reach_shadow();
     if (level == shadow_level_)
         return;
     {
@@ -6226,7 +6236,7 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
     KeyReach reach{};
     if (v == UINT32_MAX || !key_reach(current.views[v], reach) || !shadow_.candidates.resize(current.light_count)) {
         shadow_.key.reset();
-        reach_share_.store(0.0f, std::memory_order_relaxed);
+        reach_shadow();
         return;
     }
     // A light no transform places is no candidate: black, with no identity.
@@ -6249,13 +6259,18 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
     if (shadow_.chosen != UINT32_MAX && !shadow_.marks.resize(current.light_count, uint8_t{0}))
         shadow_.chosen = UINT32_MAX;
     if (shadow_.chosen == UINT32_MAX && !shadow_.sky) {
-        reach_share_.store(0.0f, std::memory_order_relaxed);
+        reach_shadow();
         return;
     }
     const uint32_t light = shadow_.sky ? level : shadow_.chosen;
     const KeyCandidate& key = shadow_.candidates[light];
-    reach_share_.store(specialized_ ? static_cast<float>(shadow_throw(key, reach, shadow_.sky)) : 0.0f,
-                       std::memory_order_relaxed);
+    if (specialized_) {
+        double way[3];
+        const double share = shadow_throw(key, reach, shadow_.sky, way);
+        reach_shadow(static_cast<float>(share), way);
+    } else {
+        reach_shadow();
+    }
     for (uint32_t i = 0; !shadow_.sky && i < current.light_count; ++i)
         shadow_.marks[i] = same_key(shadow_.candidates[i], key, reach) ? 1
                            : far_light(shadow_.candidates[i], reach)   ? 2

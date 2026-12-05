@@ -611,22 +611,33 @@ TEST_CASE("a caster's filter at each level") {
     CHECK_EQ(shadow_penumbra(1.04, true, 0), 0.0);
 }
 
-TEST_CASE("how far a key light throws a caster's shadow") {
+TEST_CASE("where a key light throws a caster's shadow") {
     using sonar::render::shadow_throw;
     KeyReach reach{};
     reach.camera[0] = 10.0, reach.camera[1] = 2.0, reach.camera[2] = -5.0;
-    // Risen 45 degrees from the camera: a thing as tall as its diameter, two radii, throws two radii.
-    CHECK_NEAR(shadow_throw(light(1, 1e6f + 10.0f, 1e6f + 2.0f, -5.0f, 255.0f), reach, false), 2.0, 1e-3);
-    // Straight above, none; risen 30 degrees, two radii over the tangent of 30.
-    CHECK_NEAR(shadow_throw(light(1, 10.0f, 1e6f, -5.0f, 255.0f), reach, false), 0.0, 1e-6);
-    CHECK_NEAR(shadow_throw(light(1, 10.0f + static_cast<float>(1e6 * std::sqrt(3.0)), 1e6f + 2.0f, -5.0f, 255.0f),
-                            reach, false),
-               2.0 * std::sqrt(3.0), 1e-3);
-    // Lower than the key light's least rise, as at it; under the sky the filter's share.
-    const double low =
-        2.0 * std::sqrt(1.0 - sonar::render::min_key_rise * sonar::render::min_key_rise) / sonar::render::min_key_rise;
-    CHECK_NEAR(shadow_throw(light(1, 1e6f, 2.0f, -5.0f, 255.0f), reach, false), low, 1e-6);
-    CHECK_EQ(shadow_throw(light(1, 1e6f, 2.0f, -5.0f, 255.0f), reach, true), sonar::render::sky_penumbra);
+    double way[3];
+    const auto way_is = [&](double x, double y, double z) {
+        CHECK_NEAR(way[0], x, 1e-3);
+        CHECK_NEAR(way[1], y, 1e-3);
+        CHECK_NEAR(way[2], z, 1e-3);
+    };
+    // Risen 45 degrees from the camera along +X: its light falls a diameter, two radii, over two radii along -X.
+    CHECK_EQ(shadow_throw(light(1, 1e6f + 10.0f, 1e6f + 2.0f, -5.0f, 255.0f), reach, false, way), 0.0);
+    way_is(-2.0, -2.0, 0.0);
+    // Straight above, straight down a diameter; risen 30 degrees along +Z, a diameter over the tangent of 30 along -Z.
+    CHECK_EQ(shadow_throw(light(1, 10.0f, 1e6f, -5.0f, 255.0f), reach, false, way), 0.0);
+    way_is(0.0, -2.0, 0.0);
+    CHECK_EQ(shadow_throw(light(1, 10.0f, 1e6f + 2.0f, -5.0f + static_cast<float>(1e6 * std::sqrt(3.0)), 255.0f), reach,
+                          false, way),
+             0.0);
+    way_is(0.0, -2.0, -2.0 * std::sqrt(3.0));
+    // Lower than the key light's least rise, its way as long as at it; under the sky a diameter down, and the filter's
+    // share beside it.
+    const double rise = sonar::render::min_key_rise;
+    CHECK_EQ(shadow_throw(light(1, 1e6f, 2.0f, -5.0f, 255.0f), reach, false, way), 0.0);
+    way_is(-2.0 / rise, 0.0, 0.0);
+    CHECK_EQ(shadow_throw(light(1, 1e6f, 2.0f, -5.0f, 255.0f), reach, true, way), sonar::render::sky_penumbra);
+    way_is(0.0, -2.0, 0.0);
 }
 
 TEST_CASE("the shadows' shares") {

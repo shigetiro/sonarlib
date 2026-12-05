@@ -248,18 +248,28 @@ SL_API float sl_render_get_widening(void);
     each sl_window_frame_begin of that window, so it changes only at those calls. Any thread. */
 SL_API float sl_render_get_draw_distance(void);
 
-/** How far outside the view, in the world's units (sl_render_desc.world_meter), a thing of bounding sphere `radius`
-    may still light the view or cast a shadow into it, for a culling hook's drawing result: where game code hides what
-    lies beside or behind the view, the hook draws what lies within this of the view, and leaves the game its own
-    result (docs/rendering.md, Culling at the wider edges). The larger of the added lights' reach while they are drawn
-    (sonar.video.added_lights: the farthest of a class rule's reach=, a fixed light's 11 metres by world_meter, or
-    without world_meter 20 times the thing's diameter) and, while shadows are drawn under a key light,
-    the length its light throws the shadow of a thing as tall as its diameter across the ground; a light gives nothing
-    and a shadow falls nowhere farther, so what the hook drops there changes nothing shown. 0 with both off, on the
-    null sink and while stopped, and for shadows before the first frame's key light. It changes only at
-    sl_frame_begin, which takes the settings the sink draws by and its last frame's key light, so all the hooks of a
-    frame answer alike. Any thread. */
+/** How far outside the view, in the world's units (sl_render_desc.world_meter), the light a thing of bounding sphere
+    `radius` gives may still light the view, for a culling hook's drawing result: where game code hides what lies
+    beside or behind the view, the hook draws a thing that gives light within this of the view, and leaves the game its
+    own result (docs/rendering.md, Culling at the wider edges). The added lights' reach while they are drawn
+    (sonar.video.added_lights): the farthest of a class rule's reach=, a fixed light's 11 metres by world_meter, or
+    without world_meter 20 times the thing's diameter; a light gives nothing farther, so what the hook drops there
+    changes nothing shown. 0 with them off, on the null sink and while stopped. It changes only at sl_frame_begin,
+    which takes the settings the sink draws by, so all the hooks of a frame answer alike. Any thread. */
 SL_API float sl_render_get_reach(float radius);
+
+/** Where the shadow a thing casts may fall, for a culling hook as sl_render_get_reach: writes to way[0..2] the way the
+    key light's light travels in the world, as long as the distance along it that light takes to fall the thing's
+    height, taken as its diameter, in its radii; and returns the share of its radius the shadow spreads beside that.
+    The thing's shadow falls within its radius plus that share of the segment from its center to its center plus
+    `radius` times way, so the hook draws a thing hidden beside or behind the view whose sphere swept along it comes
+    into the view, and drops the rest, whose shadow falls outside the view. Under a key light its rise from the camera
+    is held to at least 0.2 and the share is 0; under the sky, whose light comes straight down, way is (0, -2, 0) and
+    the share is its filter's, 0.43. 0 and a way of 0 while shadows are off (sonar.video.shadows), on the null sink and
+    while stopped, and before the first frame's key light. It changes only at sl_frame_begin, which takes the settings
+    the sink draws by and its last frame's key light, so all the hooks of a frame answer alike. way may be NULL. Any
+    thread. */
+SL_API float sl_render_get_shadow_throw(float way[3]);
 
 /** Copies the GPU sink's main target, as the latest sl_render_present left it, to out, capacity bytes: its pixels
     (sl_render_get_target_size) as RGBA, 8 bits per channel, from the top row down, row_bytes apart (0: width * 4),

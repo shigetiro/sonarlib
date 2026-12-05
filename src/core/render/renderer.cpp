@@ -1246,10 +1246,13 @@ Frame* Renderer::frame_begin() {
     wait_prepared(slot, begin_waits_, begin_wait_ns_);
     recording_ = &frames_[slot];
     recording_->begin(++serial_);
-    // What sl_render_get_reach gives while the frame records, so that all of its hooks answer alike.
+    // What sl_render_get_reach and sl_render_get_shadow_throw give while the frame records, so that all of its hooks
+    // answer alike.
     const RenderSink::Reach reach = sink_->reach();
     reach_lights_.store(reach.lights, std::memory_order_relaxed);
     reach_share_.store(reach.shadow_share, std::memory_order_relaxed);
+    for (int k = 0; k < 3; ++k)
+        reach_way_[k].store(reach.shadow_way[k], std::memory_order_relaxed);
     // sl_owner_id counts afresh: the entries of earlier frames' stamps are empty.
     if (++pair_stamp_ == 0) {
         std::fill(pair_counts_.begin(), pair_counts_.end(), PairCount{});
@@ -1538,12 +1541,17 @@ sl_light Renderer::frame_light(Frame* frame, const sl_light_desc& desc) {
 }
 
 float Renderer::reach(float radius) const {
-    // A light gives none past its reach, so what lies farther from the view lights none of it; a shadow lies within
-    // its throw of its caster. A fixed light reaches the farthest of a light's kinds.
+    // A light gives none past its reach, so what lies farther from the view lights none of it. A fixed light reaches
+    // the farthest of a light's kinds.
     if (!(radius > 0.0f) || !std::isfinite(radius))
         radius = 0.0f;
-    const float lights = reach_lights_.load(std::memory_order_relaxed) ? classes_.farthest_light(radius) : 0.0f;
-    return std::max(lights, radius * reach_share_.load(std::memory_order_relaxed));
+    return reach_lights_.load(std::memory_order_relaxed) ? classes_.farthest_light(radius) : 0.0f;
+}
+
+float Renderer::shadow_throw(float (&way)[3]) const {
+    for (int k = 0; k < 3; ++k)
+        way[k] = reach_way_[k].load(std::memory_order_relaxed);
+    return reach_share_.load(std::memory_order_relaxed);
 }
 
 sl_result Renderer::frame_scene_light(Frame* frame, sl_view view, const sl_scene_light_desc& desc) {

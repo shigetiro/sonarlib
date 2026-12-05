@@ -645,6 +645,15 @@ float sl_render_get_reach(float radius) {
     return r ? r->reach(radius) : 0.0f;
 }
 
+float sl_render_get_shadow_throw(float way[3]) {
+    float own[3] = {};
+    Use r;
+    const float share = r ? r->shadow_throw(own) : 0.0f;
+    if (way)
+        std::memcpy(way, own, sizeof own);
+    return share;
+}
+
 void sl_frame_unseen(sl_frame* frame, int unseen) {
     if (Use r; r)
         r->unseen(frame, unseen != 0);

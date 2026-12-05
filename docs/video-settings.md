@@ -40,9 +40,9 @@ unavailable (`sl_settings_set_available`), and the overlay shows them disabled w
 | `ambient_occlusion` | The device can't run native shaders (SPIR-V) |
 | `dynamic_resolution` | The backend can't time its frames |
 
-A single choice can be unavailable too (`sl_settings_set_choice_available`). `rays` under `shadows` is, when the sink
-can't build a ray scene (`SL_RENDER_FEATURE_RAYS`); medium shadow maps are drawn instead, and a stored `rays` stays
-stored. With the null sink everything is available.
+A single choice can be unavailable too (`sl_settings_set_choice_available`). `rays` under `shadows` and under
+`reflections` is, when the sink can't build a ray scene (`SL_RENDER_FEATURE_RAYS`); medium shadow maps, or screen
+reflections, are drawn instead, and a stored `rays` stays stored. With the null sink everything is available.
 
 ## When changes apply
 
@@ -143,7 +143,7 @@ draws a kit marks `SL_DRAW_TEXT`, in the native shaders only.
 | `made_normals` | on, off | off | free | Makes normals for shapes the game made without them |
 | `added_lights` | on, off | off | moderate | Lamps, fires and spells light the surfaces around them |
 | `shadows` | `off`, `low`, `medium`, `high`, `rays` | `off` | heavy | Shadows from the key light, in place of the game's round ones |
-| `reflections` | `off`, `planar`, `screen` | `off` | heavy | Water and glossy surfaces reflect the scene |
+| `reflections` | `off`, `planar`, `screen`, `rays` | `off` | heavy | Water and glossy surfaces reflect the scene |
 
 Shadow maps are 2 cascades of 1024 texels a side at `low`, 3 of 2048 at `medium` and 4 of 4096 at `high`. `rays`
 traces each shadow toward the light instead. It needs a GPU with ray queries and a library built with
@@ -153,8 +153,11 @@ only while made normals are on. Those normals then follow the relief of its text
 its painted shading show.
 
 `screen` reflections reflect what is on the screen and are moderate. `planar` draws the world again, mirrored in the
-largest reflecting surface in view, and is heavy. A port tunes the effects' strength and which draws are world, sky
-or effect: see [Lighting and shadows](rendering.md#lighting-and-shadows) and [Reflections](rendering.md#reflections).
+largest reflecting surface in view, and is heavy. `rays` traces each reflective pixel's reflection through the scene,
+so a floor, a wall or a pillar shows what is off the screen or hidden, lit by the key light, at a ray a pixel at half
+size; it needs ray queries as shadows' `rays` does, and is `screen` without them. It is heavy. A port tunes the
+effects' strength and which draws are world, sky or effect: see
+[Lighting and shadows](rendering.md#lighting-and-shadows) and [Reflections](rendering.md#reflections).
 
 ### Distance
 

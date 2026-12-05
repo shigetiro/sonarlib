@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/reflections.hpp"
 
+#include "render/hit_textures.hpp"
 #include "render/lights.hpp"
 #include "render/shadows.hpp"
 #include "render/texture_convert.hpp"
@@ -301,13 +302,15 @@ float maker_gloss(const Material& material, const sl_draw_desc& d, const Texture
 }
 
 float grazing_share(float f0, uint8_t rough) {
-    const float r = reflect_roughness[rough < reflect_rough_steps ? rough : 0];
+    return grazing_at(f0, reflect_roughness[rough < reflect_rough_steps ? rough : 0]);
+}
+
+float grazing_at(float f0, float r) {
     // reflected()'s terms at a cosine of 0, where 2^(-9.28 n.v) is 1.
     const float x = 1.0f - r;
     const float a004 = std::min(x * x, 1.0f) * x + 0.0425f - 0.0275f * r;
     const float scale = 1.04f - 0.572f * r - 1.04f * a004, bias = 1.04f * a004 + 0.022f * r - 0.04f;
-    const float fresnel = std::clamp(f0 * scale + bias, 0.0f, 1.0f);
-    return r > 0.0f ? fresnel * (1.0f - r) : fresnel;
+    return std::clamp(f0 * scale + bias, 0.0f, 1.0f);
 }
 
 bool water_material(const Material& material, uint32_t scrolled, uint32_t copied) {
@@ -562,6 +565,150 @@ bool march_uniforms(const ScreenHistory& history, const sl_mat34& view, MarchUni
     out.trace[1] = march_length;
     out.trace[2] = march_thickness;
     return true;
+}
+
+bool ray_reflect_uniforms(const ScreenHistory& history, const sl_mat34& view, const sl_mat44& projection, double far,
+                          uint32_t height, RayReflectUniforms& out) {
+    std::memset(&out, 0, sizeof out);
+    double world[4][4];
+    if (!march_uniforms(history, view, out.march) || !world_from_eye(view, world) || height == 0) {
+        std::memset(&out, 0, sizeof out);
+        return false;
+    }
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 4; ++k)
+            out.world[r][k] = static_cast<float>(world[r][k]);
+    // A texel's angle across the view's height: its tangent's span, 2 / p11, over the texels; 0 for a projection
+    // without perspective.
+    const double p11 = projection.m[1][1];
+    const bool perspective = projection.m[3][2] != 0.0f;
+    const double angle = perspective && p11 != 0.0 ? 2.0 / (std::fabs(p11) * height) : 0.0;
+    out.cone[0] = std::isfinite(angle) ? static_cast<float>(angle) : 0.0f;
+    const double reach = ray_reach * far;
+    out.cone[1] = std::isfinite(reach) && reach > 0.0 ? static_cast<float>(reach) : 0.0f;
+    out.cone[2] = static_cast<float>(hit_copy_size);
+    out.cone[3] = static_cast<float>(hit_copy_levels);
+    return true;
+}
+
+bool surround_due(const ScreenHistory& history, Surroundings& surroundings) {
+    if (!history.kept || !history.around)
+        return false;
+    if (!surroundings.kept || std::memcmp(surroundings.clip, history.clip_from_world, sizeof surroundings.clip) != 0)
+        return true;
+    return ++surroundings.still >= surround_still_presents;
+}
+
+bool surround_uniforms(const ScreenHistory& history, const Surroundings& before, SurroundUniforms& out,
+                       Surroundings& after) {
+    std::memset(&out, 0, sizeof out);
+    after = {};
+    const double* eye = history.eye;
+    if (!history.kept || !history.around || !(history.far > 0.0) || !std::isfinite(history.far) ||
+        !std::isfinite(eye[0]) || !std::isfinite(eye[1]) || !std::isfinite(eye[2])) {
+        return false;
+    }
+    // The kept clip of a point at the center plus a direction times its distance: the rows' xyz times the direction,
+    // plus the center's own clip.
+    static constexpr int rows[3] = {0, 1, 3};
+    for (int r = 0; r < 3; ++r) {
+        const double (&k)[4] = history.clip_from_world[rows[r]];
+        const double own = k[0] * eye[0] + k[1] * eye[1] + k[2] * eye[2] + k[3];
+        const double row[4] = {k[0], k[1], k[2], own};
+        for (int c = 0; c < 4; ++c) {
+            if (!std::isfinite(row[c])) {
+                std::memset(&out, 0, sizeof out);
+                return false;
+            }
+            out.kept[r][c] = static_cast<float>(row[c]);
+        }
+    }
+    std::memcpy(out.screen, history.screen, sizeof out.screen);
+    std::memcpy(out.limit, history.limit, sizeof out.limit);
+    // The ones before, about a center near enough.
+    const double moved[3] = {eye[0] - before.center[0], eye[1] - before.center[1], eye[2] - before.center[2]};
+    const double length = std::sqrt(moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]);
+    if (before.kept && std::isfinite(length) && length < surround_jump * history.far) {
+        for (int k = 0; k < 3; ++k)
+            out.moved[k] = static_cast<float>(moved[k]);
+        out.moved[3] = 1.0f;
+    }
+    out.side[0] = static_cast<float>(surround_side);
+    out.side[1] = 1.0f / static_cast<float>(surround_side);
+    out.side[2] = static_cast<float>(std::min(history.far, surround_most_distance));
+    after.kept = true;
+    std::memcpy(after.center, eye, sizeof after.center);
+    std::memcpy(after.clip, history.clip_from_world, sizeof after.clip);
+    return true;
+}
+
+bool around_rows(const Surroundings& surroundings, const sl_mat34& view, double far, MarchUniforms& out) {
+    std::memset(out.around, 0, sizeof out.around);
+    std::memset(out.surround, 0, sizeof out.surround);
+    double world[4][4];
+    if (!surroundings.kept || !(far > 0.0) || !std::isfinite(far) || !world_from_eye(view, world))
+        return false;
+    float rows[3][4];
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 4; ++k) {
+            const double v = world[r][k] - (k == 3 ? surroundings.center[r] : 0.0);
+            if (!std::isfinite(v))
+                return false;
+            rows[r][k] = static_cast<float>(v);
+        }
+    std::memcpy(out.around, rows, sizeof out.around);
+    out.surround[0] = static_cast<float>(std::min(far, surround_most_distance));
+    out.surround[1] = surround_steps;
+    out.surround[2] = 1.0f;
+    out.surround[3] = static_cast<float>(surround_side);
+    return true;
+}
+
+uint32_t place_hit_lights(const PlacedLight* lights, uint32_t light_count, const sl_view_desc* views,
+                          uint32_t view_count, uint32_t surfaces, double far, RayReflectUniforms& out) {
+    std::memset(out.light_count, 0, sizeof out.light_count);
+    std::memset(out.lights, 0, sizeof out.lights);
+    if (!lights || !views || surfaces >= view_count)
+        return 0;
+    // A matrix's scale, its longest column's length, as LightsWriter::write takes an eye's.
+    const auto scale_of = [](const auto& m) {
+        double s = 0.0;
+        for (int c = 0; c < 3; ++c)
+            s = std::max(s, double{m[0][c]} * m[0][c] + double{m[1][c]} * m[1][c] + double{m[2][c]} * m[2][c]);
+        return std::sqrt(s);
+    };
+    const double world_scale = scale_of(out.world);
+    const double eye[3] = {out.world[0][3], out.world[1][3], out.world[2][3]};
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < light_count && n < ray_hit_lights; ++i) {
+        const PlacedLight& light = lights[i];
+        if (light.owner != 0 || !(light.reach > 0.0f) || !std::isfinite(light.reach))
+            continue;
+        const sl_mat34& camera =
+            (light.view < view_count && same_lens(views[light.view], views[surfaces]) ? views[light.view]
+                                                                                      : views[surfaces])
+                .camera.view;
+        double e[3], w[3];
+        for (int r = 0; r < 3; ++r)
+            e[r] = camera.m[r][0] * double{light.position[0]} + camera.m[r][1] * double{light.position[1]} +
+                   camera.m[r][2] * double{light.position[2]} + camera.m[r][3];
+        for (int r = 0; r < 3; ++r)
+            w[r] = out.world[r][0] * e[0] + out.world[r][1] * e[1] + out.world[r][2] * e[2] + out.world[r][3];
+        const double reach = light.reach * scale_of(camera.m) * world_scale;
+        const double away = std::sqrt((w[0] - eye[0]) * (w[0] - eye[0]) + (w[1] - eye[1]) * (w[1] - eye[1]) +
+                                      (w[2] - eye[2]) * (w[2] - eye[2]));
+        if (!std::isfinite(away) || !(reach > 0.0) || !std::isfinite(reach) || !(away - reach < far * world_scale))
+            continue;
+        for (int k = 0; k < 3; ++k) {
+            out.lights[n][0][k] = static_cast<float>(w[k]);
+            out.lights[n][1][k] = light.color[k];
+        }
+        out.lights[n][0][3] = static_cast<float>(reach);
+        out.lights[n][1][3] = light.kind;
+        ++n;
+    }
+    out.light_count[0] = static_cast<float>(n);
+    return n;
 }
 
 void reflect_uniforms(const ReflectPlane* plane, bool marched, const sl_mat34& view, const sl_mat44& projection,

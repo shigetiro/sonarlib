@@ -18,6 +18,7 @@ namespace {
 
 using sonar::Vector;
 using sonar::render::hit_attributes;
+using sonar::render::hit_channel;
 using sonar::render::hit_channel1;
 using sonar::render::hit_constant;
 using sonar::render::hit_copied;
@@ -30,6 +31,9 @@ using sonar::render::hit_rasterized;
 using sonar::render::hit_recipe;
 using sonar::render::hit_record;
 using sonar::render::hit_rgba8;
+using sonar::render::hit_sampling;
+using sonar::render::hit_swizzle_rrrg;
+using sonar::render::hit_swizzle_rrrr;
 using sonar::render::hit_vertex_ambient;
 using sonar::render::hit_vertex_material;
 using sonar::render::HitArena;
@@ -104,13 +108,13 @@ TEST_CASE("hit recipes: lit, the material the register's and the ambient the ver
     Material m = combiner({textured()});
     m.combiner.channel_count = 1;
     m.combiner.lighting[0] = {1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_VERTEX, 1, 0, 0};
-    CHECK(hit_recipe(m).flags == (hit_rasterized | hit_lit | hit_vertex_ambient));
+    CHECK(hit_recipe(m).flags == (hit_rasterized | hit_channel | hit_lit | hit_vertex_ambient));
     // Color 1 without its channel gives zero, not taken.
     m.combiner.stages[0].channel = SL_COLOR1A1;
     CHECK(hit_recipe(m).flags == 0);
     m.combiner.channel_count = 2;
     m.combiner.lighting[1] = {0, SL_CHANNEL_FROM_VERTEX, SL_CHANNEL_FROM_VERTEX, 0, 0, 0};
-    CHECK(hit_recipe(m).flags == (hit_rasterized | hit_vertex_material | hit_channel1));
+    CHECK(hit_recipe(m).flags == (hit_rasterized | hit_channel | hit_vertex_material | hit_channel1));
 }
 
 TEST_CASE("hit recipes: a matrix generator of the first coordinates") {
@@ -217,17 +221,22 @@ TEST_CASE("hit records: a rigid draw's words") {
     CHECK(r.constant == 0xFFFFFFFFu);
     CHECK(r.material == rgba(10, 20, 30, 40));
     CHECK(r.ambient == rgba(50, 60, 70, 80));
-    CHECK(r.flags == (hit_rasterized | hit_lit));
-    CHECK(r.unused == 0);
+    CHECK(r.flags == (hit_rasterized | hit_channel | hit_lit));
+    CHECK(r.sampling == 0);
+    const HitRecord wrapped = hit_record(lit_recipe(), HitPlace{600, 1200, 30, hit_none}, &params, sl_vec4{}, identity,
+                                         7, hit_sampling(SL_WRAP_MIRROR, SL_WRAP_CLAMP, hit_swizzle_rrrg));
+    CHECK(wrapped.sampling == (2u | 1u << 2 | 2u << 4));
 }
 
 TEST_CASE("hit records: a skinned draw without indices, and a recipe without a texture") {
     HitRecipe flat = lit_recipe();
     flat.texture = HitRecipe::none;
-    const HitRecord r = hit_record(flat, HitPlace{0, hit_none, 0, 4096}, nullptr, sl_vec4{}, identity, 7);
+    const HitRecord r = hit_record(flat, HitPlace{0, hit_none, 0, 4096}, nullptr, sl_vec4{}, identity, 7,
+                                   hit_sampling(SL_WRAP_CLAMP, SL_WRAP_CLAMP, hit_swizzle_rrrr));
     CHECK(r.indices == hit_none);
     CHECK(r.positions == 4096);
     CHECK(r.layer == hit_none);
+    CHECK(r.sampling == 0); // no layer, nothing sampled
     CHECK(r.material == 0);
 }
 

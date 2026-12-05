@@ -3432,11 +3432,9 @@ Value FragmentLowering::reflected(Value color) {
         scale = g_.sub(g_.cf(1.04f - 0.572f * roughness), g_.mul(a004, g_.cf(1.04f)));
         bias = g_.add(g_.mul(a004, g_.cf(1.04f)), g_.cf(0.022f * roughness - 0.04f));
     }
-    // A polished surface gives its gloss, 1 less its roughness, of that share: polish over paint, not glass. And
-    // each draw its strength, the share of it its own data gives it (DrawClass::strength).
+    // Each draw gives its strength of that share, the share its own data gives it, a polished level one its polish
+    // of it (DrawClass::strength).
     Value fresnel = g_.clamp(g_.add(g_.mul(f0, scale), bias), zero, one);
-    if (rough_step != 0)
-        fresnel = g_.mul(fresnel, g_.cf(1.0f - roughness));
     fresnel = g_.mul(fresnel, fword(reflect_strength_word));
     // The mirror at the pixel over the main target's size; a rough surface's blurred, at its roughness squared times
     // the mirror's levels (pso-rewritten's planarSample).

@@ -39,6 +39,9 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - Reflections by ray queries (`sonar.video.reflections` `rays`, `SL_REFLECTIONS_RAYS`), each hit shaded by its draw's
   own material from a small copy of its texture; `sl_render_stats` gains `reflect_ray_presents`,
   `hit_texture_layers` and `hit_textures_missed`.
+- `sl_ui_set_hud` for native-resolution port HUD layers, `sl_ui_set_clipboard` / `sl_ui_get_clipboard` for overlay
+  clipboard access, focused-row `Ctrl+C`/`Ctrl+V` on text fields, and a controller on-screen keyboard (`#osk`) when
+  editing overlay fields with a gamepad.
 - `sl_render_save_pipelines`, so a game's pipelines are compiled once and not at every start.
 - `sl_render_get_reach` and `sl_render_get_shadow_throw`, how far outside the view a thing's light may reach it and
   where its shadow may fall, for a culling hook.

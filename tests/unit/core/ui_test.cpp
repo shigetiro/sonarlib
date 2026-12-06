@@ -3823,4 +3823,101 @@ TEST_CASE("sl_ui_set_hud shows port HUD while closed and allocates nothing when 
     CHECK_EQ(sl_ui_set_hud(huge.c_str()), SL_ERROR_INVALID_ARGUMENT);
 }
 
+TEST_CASE("overlay clipboard API, focused-row copy/paste, and controller on-screen keyboard") {
+    struct Form {
+        std::string value = "pso.example";
+        static void write(void* user, sl_ui_writer* w) {
+            auto& f = *static_cast<Form*>(user);
+            sl_ui_write_section(w, "Server");
+            sl_ui_write_field(w, "host", "Host", f.value.c_str());
+            sl_ui_write_section_close(w);
+        }
+        static void field(void* user, const char* id, const char* text) {
+            if (std::strcmp(id, "host") == 0)
+                static_cast<Form*>(user)->value = text;
+        }
+    };
+
+    char clip[64] = "";
+    CHECK_EQ(sl_ui_set_clipboard("nope"), SL_ERROR_NOT_INITIALIZED);
+    CHECK_EQ(sl_ui_get_clipboard(clip, sizeof clip), SL_ERROR_NOT_INITIALIZED);
+
+    Library library;
+    CHECK_EQ(sl_ui_get_clipboard(nullptr, 16), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_ui_get_clipboard(clip, 0), SL_ERROR_INVALID_ARGUMENT);
+    REQUIRE_EQ(sl_ui_set_clipboard("sylverant.net:9103"), SL_OK);
+    REQUIRE_EQ(sl_ui_get_clipboard(clip, sizeof clip), SL_OK);
+    CHECK_EQ(std::string(clip), "sylverant.net:9103");
+
+    Form form;
+    sl_ui_markup_page_desc desc{};
+    desc.title = "Net";
+    desc.write = &Form::write;
+    desc.field = &Form::field;
+    desc.user = &form;
+    sl_ui_page page{};
+    REQUIRE_EQ(sl_ui_add_markup_page(&desc, &page), SL_OK);
+    sl_ui_open_desc open{};
+    open.page = page;
+    open.flags = SL_UI_OPEN_COMPACT;
+    open.pages = &page;
+    open.page_count = 1;
+    REQUIRE_EQ(sl_ui_open(&open), SL_OK);
+    library.frame();
+    REQUIRE(Library::has_class("port-host", "focus"));
+
+    // Focused-row Ctrl+C copies field text; Ctrl+V pastes clipboard text straight into the field.
+    constexpr uint32_t key_c = 6, key_v = 25;
+    library.event(SL_UI_EVENT_KEY, key_ctrl, true);
+    library.event(SL_UI_EVENT_KEY, key_c, true);
+    library.event(SL_UI_EVENT_KEY, key_c, false);
+    library.event(SL_UI_EVENT_KEY, key_ctrl, false);
+    REQUIRE_EQ(sl_ui_get_clipboard(clip, sizeof clip), SL_OK);
+    CHECK_EQ(std::string(clip), "pso.example");
+
+    REQUIRE_EQ(sl_ui_set_clipboard("schthack.com\n"), SL_OK);
+    library.event(SL_UI_EVENT_KEY, key_ctrl, true);
+    library.event(SL_UI_EVENT_KEY, key_v, true);
+    library.event(SL_UI_EVENT_KEY, key_v, false);
+    library.event(SL_UI_EVENT_KEY, key_ctrl, false);
+    CHECK_EQ(form.value, "schthack.com");
+    library.frame();
+    CHECK_EQ(Library::text("pf-host"), "schthack.com");
+
+    // Gamepad South on a field opens #osk; West backspaces, D-pad+South types, North toggles uppercase, Start commits.
+    CHECK(Library::has_class("osk", "hidden"));
+    library.pad(SL_INPUT_GAMEPAD_SOUTH);
+    CHECK(!Library::has_class("osk", "hidden"));
+    // Caret starts at end: backspace "com" -> "schthack."
+    library.pad(SL_INPUT_GAMEPAD_WEST);
+    library.pad(SL_INPUT_GAMEPAD_WEST);
+    library.pad(SL_INPUT_GAMEPAD_WEST);
+    // Focus starts at row 1 col 0 ('q'): toggle uppercase ('Q') with North and press South -> "schthack.Q".
+    library.pad(SL_INPUT_GAMEPAD_NORTH);
+    library.pad(SL_INPUT_GAMEPAD_SOUTH);
+    // Move right once ('W') and press South -> "schthack.QW".
+    library.pad(SL_INPUT_GAMEPAD_DPAD_RIGHT);
+    library.pad(SL_INPUT_GAMEPAD_SOUTH);
+    library.pad(SL_INPUT_GAMEPAD_START);
+    CHECK(Library::has_class("osk", "hidden"));
+    CHECK_EQ(form.value, "schthack.QW");
+
+    // Re-open with gamepad, paste via OSK action row, and cancel with East to verify rollback.
+    REQUIRE_EQ(sl_ui_set_clipboard(":9103"), SL_OK);
+    library.pad(SL_INPUT_GAMEPAD_SOUTH);
+    CHECK(!Library::has_class("osk", "hidden"));
+    // Row 1 -> Row 4 (action row), move to Paste (col 3), press South, then East to cancel.
+    library.pad(SL_INPUT_GAMEPAD_DPAD_UP); // row 0
+    library.pad(SL_INPUT_GAMEPAD_DPAD_UP); // wraps to row 4 (actions), col 0 (Shift)
+    library.pad(SL_INPUT_GAMEPAD_DPAD_RIGHT);
+    library.pad(SL_INPUT_GAMEPAD_DPAD_RIGHT);
+    library.pad(SL_INPUT_GAMEPAD_DPAD_RIGHT); // col 3 (Paste)
+    library.pad(SL_INPUT_GAMEPAD_SOUTH);
+    library.frame();
+    CHECK_EQ(Library::text("pf-host"), "schthack.QW:9103");
+    library.pad(SL_INPUT_GAMEPAD_EAST);
+    CHECK(Library::has_class("osk", "hidden"));
+    CHECK_EQ(form.value, "schthack.QW");
+}
+
 TEST_CASE("ui.h is valid C") { CHECK_EQ(sl_test_ui_c(), 0); }

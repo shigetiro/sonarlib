@@ -254,7 +254,7 @@ SL_API sl_result sl_ui_set_theme_token(const char* name, const char* value);
     clears it. Parsed in the call: SL_ERROR_INVALID_ARGUMENT, the sheet before kept, for one RmlUi reports a fault
     in, one that would read a file, or one longer than SL_UI_STYLESHEET_MAX_LEN bytes; SL_ERROR_OUT_OF_MEMORY when
     memory runs out. A port's sheet may name the ids sheet, rail, brand, brand-mark, brand-name, page, page-title,
-    page-lede, page-body, details, foot and port-hud; the classes compact (on `#sheet`), plain (on body, with the
+    page-lede, page-body, details, foot, osk and port-hud; the classes compact (on `#sheet`), plain (on body, with the
     effects off), nav, current, navlabel, section, rows, row, focus, locked, tag, btn, toggle, seg, sel, slider, field
     and cost-*; and what its markup pages write. Anything else is sonarlib's to change. Main thread. */
 SL_API sl_result sl_ui_set_stylesheet(const char* rcss);
@@ -267,6 +267,15 @@ SL_API sl_result sl_ui_set_stylesheet(const char* rcss);
     Allocates nothing in sl_ui_frame while empty. SL_ERROR_NOT_INITIALIZED while stopped; SL_ERROR_INVALID_ARGUMENT
     when longer than SL_UI_HUD_MAX_LEN bytes; SL_ERROR_OUT_OF_MEMORY when memory runs out. Main thread. */
 SL_API sl_result sl_ui_set_hud(const char* rml);
+
+/** Copies UTF-8 text to the system clipboard and the overlay's own clipboard; NULL writes an empty string.
+    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
+SL_API sl_result sl_ui_set_clipboard(const char* text);
+
+/** Reads UTF-8 text from the system clipboard (or the overlay's own when none is available) into `out`,
+    NUL-terminated and truncated to `capacity - 1` bytes. SL_ERROR_NOT_INITIALIZED while stopped;
+    SL_ERROR_INVALID_ARGUMENT for NULL `out` or zero `capacity`. Main thread. */
+SL_API sl_result sl_ui_get_clipboard(char* out, size_t capacity);
 
 /** @name sl_ui_font_desc.flags */
 /** @{ */

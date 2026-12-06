@@ -83,6 +83,8 @@ class Overlay {
     sl_result set_theme_token(const char* name, const char* value);
     sl_result set_stylesheet(const char* rcss);
     sl_result set_hud(const char* rml);
+    sl_result set_clipboard(const char* text);
+    sl_result get_clipboard(char* out, size_t capacity);
     sl_result add_font(const sl_ui_font_desc& desc);
     sl_result open(const sl_ui_open_desc* desc);
     sl_result add_markup_page(const sl_ui_markup_page_desc& desc, sl_ui_page* out);
@@ -184,9 +186,19 @@ class Overlay {
     // Text fields.
     bool editing() const { return editing_[0] != '\0'; }
     Rml::Element* edited();
+    Rml::Element* field_element(const Stop& stop);
     void begin_edit(Rml::Element* input);
     void end_edit(bool commit);
     void focus_field(const Stop& stop);
+
+    // Controller on-screen keyboard (#osk), opened when editing a field with a gamepad.
+    void open_osk();
+    void close_osk();
+    void write_osk();
+    void osk_move(int dr, int dc);
+    void osk_press();
+    void osk_backspace();
+    void osk_paste();
 
     // The select's list.
     void open_popup(const char* row);
@@ -273,6 +285,12 @@ class Overlay {
     uint32_t popup_setting_ = 0;
     uint32_t popup_focus_ = 0;
     bool popup_dirty_ = false;
+    // The controller on-screen keyboard: open while editing a field from a gamepad.
+    bool osk_open_ = false;
+    bool osk_dirty_ = false;
+    uint8_t osk_layer_ = 0; // 0: lowercase, 1: uppercase, 2: symbols
+    int osk_row_ = 1;
+    int osk_col_ = 0;
 
     StatsPage stats_page_;
     ClassesPage classes_page_;
@@ -308,6 +326,7 @@ class Overlay {
     Rml::Element* body_element_ = nullptr;
     Rml::Element* rail_element_ = nullptr;
     Rml::Element* popup_element_ = nullptr;
+    Rml::Element* osk_element_ = nullptr;
     Rml::Element* sheet_element_ = nullptr;
     Rml::Element* page_element_ = nullptr;
     Rml::Element* undo_element_ = nullptr;

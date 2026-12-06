@@ -320,6 +320,16 @@ sl_result sl_ui_set_hud(const char* rml) {
     return u ? u->set_hud(rml) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_ui_set_clipboard(const char* text) {
+    Use u;
+    return u ? u->set_clipboard(text) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_ui_get_clipboard(char* out, size_t capacity) {
+    Use u;
+    return u ? u->get_clipboard(out, capacity) : SL_ERROR_NOT_INITIALIZED;
+}
+
 sl_result sl_ui_add_font(const sl_ui_font_desc* desc) {
     Use u;
     if (!u)

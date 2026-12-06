@@ -684,6 +684,7 @@ sl_ui_add_markup_page
 sl_ui_add_page
 sl_ui_find_page
 sl_ui_frame
+sl_ui_get_clipboard
 sl_ui_handle_event
 sl_ui_hide
 sl_ui_init
@@ -692,6 +693,7 @@ sl_ui_is_visible
 sl_ui_open
 sl_ui_remove_page
 sl_ui_select_page
+sl_ui_set_clipboard
 sl_ui_set_hud
 sl_ui_set_page_hidden
 sl_ui_set_save_store

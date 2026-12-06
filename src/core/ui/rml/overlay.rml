@@ -31,6 +31,7 @@
   </div>
 </div>
 <div id="popup" class="hidden"></div>
+<div id="osk" class="hidden"></div>
 <div id="hud" class="hidden"></div>
 <div id="port-hud" class="hidden"></div>
 <div id="toast-row" class="hidden"><div id="toast"><span id="toast-dot"></span><span id="toast-text"></span></div></div>

@@ -32,8 +32,46 @@ namespace {
 using KI = Rml::Input::KeyIdentifier;
 
 // USB HID usages the overlay acts on.
-constexpr uint32_t hid_e = 8, hid_q = 20, hid_return = 40, hid_escape = 41, hid_tab = 43, hid_space = 44,
-                   hid_right = 79, hid_left = 80, hid_down = 81, hid_up = 82, hid_keypad_enter = 88;
+constexpr uint32_t hid_c = 6, hid_e = 8, hid_q = 20, hid_v = 25, hid_return = 40, hid_escape = 41, hid_tab = 43,
+                   hid_space = 44, hid_right = 79, hid_left = 80, hid_down = 81, hid_up = 82, hid_keypad_enter = 88;
+
+// Controller on-screen keyboard rows: 4 character rows (10 keys each) + 1 action row (8 keys).
+constexpr int osk_row_count = 5;
+constexpr int osk_char_cols = 10;
+constexpr int osk_action_cols = 8;
+constexpr const char* const osk_rows[3][4][osk_char_cols] = {
+    {
+        {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
+        {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"},
+        {"a", "s", "d", "f", "g", "h", "j", "k", "l", "."},
+        {"z", "x", "c", "v", "b", "n", "m", "-", "_", ":"},
+    },
+    {
+        {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
+        {"Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"},
+        {"A", "S", "D", "F", "G", "H", "J", "K", "L", "."},
+        {"Z", "X", "C", "V", "B", "N", "M", "-", "_", ":"},
+    },
+    {
+        {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
+        {"!", "@", "#", "$", "%", "^", "&", "*", "(", ")"},
+        {"-", "_", "=", "+", "[", "]", "{", "}", ";", ":"},
+        {"/", "\\", ",", ".", "?", "~", "'", "\"", "<", ">"},
+    },
+};
+constexpr const char* const osk_actions[osk_action_cols] = {"Shift", "Sym",   "Space", "Paste",
+                                                            "Copy",  "Clear", "Back",  "Done"};
+
+int osk_cols_for_row(int row) { return row == osk_row_count - 1 ? osk_action_cols : osk_char_cols; }
+
+Rml::String sanitize_single_line(const Rml::String& in) {
+    Rml::String out;
+    out.reserve(in.size());
+    for (char c : in)
+        if (c != '\r' && c != '\n')
+            out.push_back(c);
+    return out;
+}
 
 // Modifier bits (a bit per HID usage 224-231) for each modifier: left and right.
 constexpr uint32_t ctrl_bits = 0x11, shift_bits = 0x22, alt_bits = 0x44, super_bits = 0x88;
@@ -322,6 +360,7 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
     body_element_ = by_id("page-body");
     rail_element_ = by_id("rail-pages");
     popup_element_ = by_id("popup");
+    osk_element_ = by_id("osk");
     sheet_element_ = by_id("sheet");
     page_element_ = by_id("page");
     details_element_ = by_id("details");
@@ -340,8 +379,9 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
     port_hud_text_.element = port_hud_element_;
     toast_text_.element = by_id("toast-text");
     if (!hud_element_ || !port_hud_element_ || !toast_row_element_ || !toast_element_ || !toast_text_.element ||
-        !body_element_ || !rail_element_ || !popup_element_ || !sheet_element_ || !page_element_ || !details_element_ ||
-        !undo_element_ || !reset_element_ || !title_.element || !lede_.element || !status_.element || !hints_.element)
+        !body_element_ || !rail_element_ || !popup_element_ || !osk_element_ || !sheet_element_ || !page_element_ ||
+        !details_element_ || !undo_element_ || !reset_element_ || !title_.element || !lede_.element ||
+        !status_.element || !hints_.element)
         return SL_ERROR_OUT_OF_MEMORY;
 
     // The brand, the version and the footer's buttons, which do not change.
@@ -397,6 +437,7 @@ void Overlay::set_visible(bool visible) {
         // Leave nothing half done: a field's text as it was, the list closed, no drag.
         if (editing())
             end_edit(false);
+        close_osk();
         close_popup();
         end_drag();
         visible_ = false;
@@ -464,8 +505,11 @@ int Overlay::handle_event(const sl_ui_event& event) {
     case SL_UI_EVENT_TEXT: {
         if (!visible_ || !event.text)
             return 0;
-        if (editing() && context_)
+        if (editing() && context_) {
             context_->ProcessTextInput(Rml::String(event.text));
+            if (osk_open_)
+                osk_dirty_ = true;
+        }
         return 1;
     }
     case SL_UI_EVENT_MOUSE_MOVE: {
@@ -518,6 +562,38 @@ int Overlay::handle_event(const sl_ui_event& event) {
             return 0;
         device_ = Device::gamepad;
         if (editing()) {
+            if (osk_open_) {
+                switch (event.code) {
+                case SL_INPUT_GAMEPAD_DPAD_UP: osk_move(-1, 0); break;
+                case SL_INPUT_GAMEPAD_DPAD_DOWN: osk_move(1, 0); break;
+                case SL_INPUT_GAMEPAD_DPAD_LEFT: osk_move(0, -1); break;
+                case SL_INPUT_GAMEPAD_DPAD_RIGHT: osk_move(0, 1); break;
+                case SL_INPUT_GAMEPAD_SOUTH: osk_press(); break;
+                case SL_INPUT_GAMEPAD_EAST: end_edit(false); break;
+                case SL_INPUT_GAMEPAD_WEST: osk_backspace(); break;
+                case SL_INPUT_GAMEPAD_NORTH:
+                    osk_layer_ = static_cast<uint8_t>((osk_layer_ + 1) % 3);
+                    osk_dirty_ = true;
+                    break;
+                case SL_INPUT_GAMEPAD_LEFT_SHOULDER:
+                    if (context_) {
+                        context_->ProcessKeyDown(Rml::Input::KI_LEFT, 0);
+                        context_->ProcessKeyUp(Rml::Input::KI_LEFT, 0);
+                        osk_dirty_ = true;
+                    }
+                    break;
+                case SL_INPUT_GAMEPAD_RIGHT_SHOULDER:
+                    if (context_) {
+                        context_->ProcessKeyDown(Rml::Input::KI_RIGHT, 0);
+                        context_->ProcessKeyUp(Rml::Input::KI_RIGHT, 0);
+                        osk_dirty_ = true;
+                    }
+                    break;
+                case SL_INPUT_GAMEPAD_START: end_edit(true); break;
+                default: break;
+                }
+                return 1;
+            }
             if (event.code == SL_INPUT_GAMEPAD_EAST || event.code == SL_INPUT_GAMEPAD_SOUTH)
                 end_edit(event.code == SL_INPUT_GAMEPAD_SOUTH);
             return 1;
@@ -561,7 +637,16 @@ void Overlay::gamepad_axis(uint32_t axis, float value) {
         if (!(stick_held_ & bit) && travel > stick_press) {
             stick_held_ |= bit;
             device_ = Device::gamepad;
-            if (!editing())
+            if (osk_open_) {
+                if (nav_to == Nav::up)
+                    osk_move(-1, 0);
+                else if (nav_to == Nav::down)
+                    osk_move(1, 0);
+                else if (nav_to == Nav::left)
+                    osk_move(0, -1);
+                else if (nav_to == Nav::right)
+                    osk_move(0, 1);
+            } else if (!editing())
                 nav(nav_to);
         } else if ((stick_held_ & bit) && travel < stick_release) {
             stick_held_ &= static_cast<uint8_t>(~bit);
@@ -592,11 +677,41 @@ int Overlay::key(uint32_t usage, bool down) {
             const KI k = rml_key(usage);
             if (k != Rml::Input::KI_UNKNOWN)
                 context_->ProcessKeyDown(k, modifiers());
+            if (osk_open_)
+                osk_dirty_ = true;
         }
         return 1;
     }
     if (!down)
         return 0;
+    if ((modifiers_ & (ctrl_bits | super_bits)) && (usage == hid_c || usage == hid_v)) {
+        if (focus_index_ >= 0 && static_cast<uint32_t>(focus_index_) < body_.stop_count()) {
+            const Stop& stop = body_.stops()[focus_index_];
+            const bool is_field = stop.kind == StopKind::field ||
+                                  (stop.kind == StopKind::setting && setting_is_field(sl_setting{stop.setting}));
+            if (is_field) {
+                Rml::Element* input = field_element(stop);
+                auto* control = input ? rmlui_dynamic_cast<Rml::ElementFormControl*>(input) : nullptr;
+                if (control && usage == hid_c) {
+                    system_.copy(control->GetValue().c_str());
+                    toast("Copied");
+                    return 1;
+                }
+                if (control && usage == hid_v && !locked_stop(focus_index_)) {
+                    Rml::String clip;
+                    system_.GetClipboardText(clip);
+                    const Rml::String clean = sanitize_single_line(clip);
+                    if (!clean.empty()) {
+                        begin_edit(input);
+                        control->SetValue(clean);
+                        end_edit(true);
+                        toast("Pasted");
+                    }
+                    return 1;
+                }
+            }
+        }
+    }
     switch (usage) {
     case hid_up: nav(Nav::up); break;
     case hid_down: nav(Nav::down); break;
@@ -835,7 +950,7 @@ void Overlay::drag_to() {
 void Overlay::update_want_mouse() {
     const bool over = mouse_known_ && mouse_x_ >= sheet_box_[0] && mouse_y_ >= sheet_box_[1] &&
                       mouse_x_ < sheet_box_[0] + sheet_box_[2] && mouse_y_ < sheet_box_[1] + sheet_box_[3];
-    want_mouse_ = visible_ && (over || popup_row_[0] || drag_row_[0]);
+    want_mouse_ = visible_ && (over || popup_row_[0] || drag_row_[0] || osk_open_);
 }
 
 // The left button down: RmlUi's click, then the overlay's: the stop clicked takes the focus, and the nearest
@@ -856,6 +971,22 @@ void Overlay::click() {
         }
         close_popup();
         return;
+    }
+    if (osk_open_) {
+        for (Rml::Element* e = context_->GetHoverElement(); e && e != document_; e = e->GetParentNode()) {
+            if (const char* pos = attribute(e, "data-osk", scratch)) {
+                int r = 0, c = 0;
+                if (std::sscanf(pos, "%d:%d", &r, &c) == 2 && r >= 0 && r < osk_row_count && c >= 0 &&
+                    c < osk_cols_for_row(r)) {
+                    osk_row_ = r;
+                    osk_col_ = c;
+                    osk_press();
+                    return;
+                }
+            }
+            if (e == osk_element_)
+                return;
+        }
     }
 
     context_->ProcessMouseButtonDown(0, modifiers());
@@ -912,6 +1043,15 @@ void Overlay::click() {
 
 Rml::Element* Overlay::edited() { return editing() && document_ ? document_->GetElementById(editing_) : nullptr; }
 
+Rml::Element* Overlay::field_element(const Stop& stop) {
+    char id[sizeof Stop::value + 4];
+    if (stop.kind == StopKind::field)
+        std::snprintf(id, sizeof id, "%s", stop.value);
+    else
+        std::snprintf(id, sizeof id, "in-%s", stop.id);
+    return document_ ? document_->GetElementById(id) : nullptr;
+}
+
 void Overlay::begin_edit(Rml::Element* input) {
     auto* control = rmlui_dynamic_cast<Rml::ElementFormControl*>(input);
     const Rml::String& id = input->GetId();
@@ -956,17 +1096,179 @@ void Overlay::end_edit(bool commit) {
         control->SetValue(edit_start_); // Escape, or text that is not a value of the setting
     if (context_ && context_->GetFocusElement() == input)
         input->Blur();
+    close_osk();
 }
 
 void Overlay::focus_field(const Stop& stop) {
-    char id[sizeof Stop::value + 4];
-    if (stop.kind == StopKind::field)
-        std::snprintf(id, sizeof id, "%s", stop.value);
-    else
-        std::snprintf(id, sizeof id, "in-%s", stop.id);
-    Rml::Element* input = document_ ? document_->GetElementById(id) : nullptr;
-    if (input && input->Focus(true))
+    Rml::Element* input = field_element(stop);
+    if (input && input->Focus(true)) {
         begin_edit(input);
+        if (device_ == Device::gamepad)
+            open_osk();
+    }
+}
+
+// ---- Controller on-screen keyboard (#osk) ----
+
+void Overlay::open_osk() {
+    if (!osk_element_)
+        return;
+    if (context_) {
+        context_->ProcessKeyDown(Rml::Input::KI_END, 0);
+        context_->ProcessKeyUp(Rml::Input::KI_END, 0);
+    }
+    osk_open_ = true;
+    osk_dirty_ = true;
+    osk_layer_ = 0;
+    osk_row_ = 1;
+    osk_col_ = 0;
+    osk_element_->SetClass("hidden", false);
+    write_osk();
+    update_want_mouse();
+}
+
+void Overlay::close_osk() {
+    if (!osk_open_)
+        return;
+    osk_open_ = false;
+    osk_dirty_ = false;
+    if (osk_element_)
+        osk_element_->SetClass("hidden", true);
+    update_want_mouse();
+}
+
+void Overlay::osk_move(int dr, int dc) {
+    if (!osk_open_)
+        return;
+    if (dr != 0) {
+        const int prev_cols = osk_cols_for_row(osk_row_);
+        osk_row_ = (osk_row_ + dr + osk_row_count) % osk_row_count;
+        const int next_cols = osk_cols_for_row(osk_row_);
+        if (prev_cols != next_cols)
+            osk_col_ = (osk_col_ * next_cols) / prev_cols;
+    }
+    if (dc != 0) {
+        const int cols = osk_cols_for_row(osk_row_);
+        osk_col_ = (osk_col_ + dc + cols) % cols;
+    }
+    osk_dirty_ = true;
+}
+
+void Overlay::osk_backspace() {
+    if (!editing() || !context_)
+        return;
+    context_->ProcessKeyDown(Rml::Input::KI_BACK, 0);
+    context_->ProcessKeyUp(Rml::Input::KI_BACK, 0);
+    osk_dirty_ = true;
+}
+
+void Overlay::osk_paste() {
+    if (!editing() || !context_)
+        return;
+    Rml::String clip;
+    system_.GetClipboardText(clip);
+    const Rml::String clean = sanitize_single_line(clip);
+    if (!clean.empty())
+        context_->ProcessTextInput(clean);
+    osk_dirty_ = true;
+}
+
+void Overlay::osk_press() {
+    if (!osk_open_ || !editing() || !context_)
+        return;
+    if (osk_row_ < osk_row_count - 1) {
+        const char* ch = osk_rows[osk_layer_][osk_row_][osk_col_];
+        context_->ProcessTextInput(Rml::String(ch));
+        osk_dirty_ = true;
+        return;
+    }
+    switch (osk_col_) {
+    case 0: // Shift
+        osk_layer_ = osk_layer_ == 1 ? 0 : 1;
+        osk_dirty_ = true;
+        break;
+    case 1: // Sym
+        osk_layer_ = osk_layer_ == 2 ? 0 : 2;
+        osk_dirty_ = true;
+        break;
+    case 2: // Space
+        context_->ProcessTextInput(Rml::String(" "));
+        osk_dirty_ = true;
+        break;
+    case 3: // Paste
+        osk_paste();
+        break;
+    case 4: // Copy
+        if (Rml::Element* input = edited())
+            if (auto* control = rmlui_dynamic_cast<Rml::ElementFormControl*>(input)) {
+                system_.copy(control->GetValue().c_str());
+                toast("Copied");
+            }
+        break;
+    case 5: // Clear
+        if (Rml::Element* input = edited())
+            if (auto* control = rmlui_dynamic_cast<Rml::ElementFormControl*>(input))
+                control->SetValue("");
+        osk_dirty_ = true;
+        break;
+    case 6: // Back
+        osk_backspace();
+        break;
+    case 7: // Done
+        end_edit(true);
+        break;
+    default: break;
+    }
+}
+
+void Overlay::write_osk() {
+    if (!osk_element_)
+        return;
+    osk_dirty_ = false;
+    Rml::String val;
+    if (Rml::Element* input = edited())
+        if (auto* control = rmlui_dynamic_cast<Rml::ElementFormControl*>(input))
+            val = control->GetValue();
+
+    Rml::String markup;
+    markup.reserve(3072);
+    const char* mode = osk_layer_ == 1 ? "ABC" : osk_layer_ == 2 ? "#+=" : "abc";
+    markup += "<div class=\"osk-head\"><div class=\"osk-val\">";
+    scratch_.clear();
+    if (append_escaped(scratch_, val.c_str()))
+        markup.append(scratch_.c_str(), scratch_.size());
+    markup += "<span class=\"osk-caret\"></span></div><span class=\"osk-mode\">";
+    markup += mode;
+    markup += "</span></div>";
+
+    char head[128];
+    for (int r = 0; r < osk_row_count; ++r) {
+        markup += "<div class=\"osk-row\">";
+        const int cols = osk_cols_for_row(r);
+        for (int c = 0; c < cols; ++c) {
+            const bool focused = r == osk_row_ && c == osk_col_;
+            const bool action = r == osk_row_count - 1;
+            const bool done = action && c == osk_action_cols - 1;
+            std::snprintf(head, sizeof head, "<div class=\"osk-key%s%s%s\" id=\"osk-%d-%d\" data-osk=\"%d:%d\">",
+                          action ? " act" : "", done ? " done" : "", focused ? " focus" : "", r, c, r, c);
+            markup += head;
+            const char* label = action ? osk_actions[c] : osk_rows[osk_layer_][r][c];
+            scratch_.clear();
+            if (append_escaped(scratch_, label))
+                markup.append(scratch_.c_str(), scratch_.size());
+            markup += "</div>";
+        }
+        markup += "</div>";
+    }
+    markup += "<div class=\"osk-hints\">"
+              "<span class=\"hint\"><span class=\"kbd\">D-pad</span> Move</span>"
+              "<span class=\"hint\"><span class=\"kbd\">A</span> Type</span>"
+              "<span class=\"hint\"><span class=\"kbd\">X</span> Backspace</span>"
+              "<span class=\"hint\"><span class=\"kbd\">Y</span> Mode</span>"
+              "<span class=\"hint\"><span class=\"kbd\">Start</span> Done</span>"
+              "<span class=\"hint\"><span class=\"kbd\">B</span> Cancel</span>"
+              "</div>";
+    osk_element_->SetInnerRML(markup);
 }
 
 // ---- The select's list ----
@@ -1260,6 +1562,12 @@ bool Overlay::build() {
             close_popup();
         else if (popup_dirty_)
             write_popup();
+    }
+    if (osk_open_) {
+        if (!editing())
+            close_osk();
+        else if (osk_dirty_)
+            write_osk();
     }
     if (scroll_focus_) {
         scroll_focus_ = false;
@@ -1743,14 +2051,18 @@ bool Overlay::write_sheet(Page& page) {
                           face[2]);
         std::snprintf(hints, sizeof hints,
                       "<span class=\"hint\"><span class=\"kbd\">D-pad</span> Move</span>"
-                      "<span class=\"hint\"><span class=\"kbd\">%s</span> Choose</span>"
+                      "<span class=\"hint\"><span class=\"kbd\">%s</span> %s</span>"
                       "<span class=\"hint\"><span class=\"kbd\">%s</span> Back</span>%s%s",
-                      face[0], face[1], undo_hint, page_hint);
+                      face[0], (focused && focused->kind == StopKind::field) ? "Edit" : "Choose", face[1], undo_hint,
+                      page_hint);
     } else if (port_modal) {
+        const bool on_field = focused && focused->kind == StopKind::field;
         std::snprintf(hints, sizeof hints,
                       "<span class=\"hint\"><span class=\"kbd\">&#x2191;&#x2193;</span> Move</span>"
-                      "<span class=\"hint\"><span class=\"kbd\">Enter</span> Choose</span>"
-                      "<span class=\"hint\"><span class=\"kbd\">Esc</span> Back</span>");
+                      "<span class=\"hint\"><span class=\"kbd\">Enter</span> %s</span>%s"
+                      "<span class=\"hint\"><span class=\"kbd\">Esc</span> Back</span>",
+                      on_field ? "Edit" : "Choose",
+                      on_field ? "<span class=\"hint\"><span class=\"kbd\">Ctrl+C/V</span> Copy/Paste</span>" : "");
     } else {
         std::snprintf(
             hints, sizeof hints,
@@ -2120,6 +2432,20 @@ sl_result Overlay::set_hud(const char* rml) {
         return SL_ERROR_INVALID_ARGUMENT;
     if (!port_hud_rml_.assign(std::string_view(rml, length)))
         return SL_ERROR_OUT_OF_MEMORY;
+    return SL_OK;
+}
+
+sl_result Overlay::set_clipboard(const char* text) {
+    system_.copy(text);
+    return SL_OK;
+}
+
+sl_result Overlay::get_clipboard(char* out, size_t capacity) {
+    if (!out || capacity == 0)
+        return SL_ERROR_INVALID_ARGUMENT;
+    Rml::String text;
+    system_.GetClipboardText(text);
+    std::snprintf(out, capacity, "%s", text.c_str());
     return SL_OK;
 }
 

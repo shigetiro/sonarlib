@@ -255,6 +255,48 @@ input.field selection { background-color: var(--accent-soft); color: var(--fg); 
 #popup .opt.on { color: var(--accent); }
 #popup .opt.focus { background-color: var(--raise-2); color: var(--fg); }
 
+/* Controller on-screen keyboard, opened when editing a field with a gamepad. */
+#osk {
+    position: absolute; z-index: 12; left: 50%; bottom: 22dp; width: 640dp; margin-left: -320dp;
+    padding: 12dp 14dp 14dp; border-radius: var(--radius-box); border: 1dp var(--accent);
+    background-color: var(--sheet); backdrop-filter: blur(22dp) saturate(1.3);
+    box-shadow: #00000099 0 18dp 50dp;
+}
+#osk.hidden { display: none; }
+#osk .osk-head {
+    display: flex; flex-direction: row; align-items: center; gap: 10dp;
+    margin-bottom: 10dp; padding: 7dp 12dp; border-radius: 9dp;
+    background-color: var(--well); border: 1dp var(--line);
+}
+#osk .osk-val {
+    flex: 1 1 0; min-width: 0; font-family: "JetBrains Mono"; font-size: 14dp; color: var(--fg);
+    white-space: nowrap; overflow: hidden;
+}
+#osk .osk-caret {
+    display: inline-block; width: 2dp; height: 15dp; vertical-align: middle;
+    background-color: var(--accent); margin-left: 1dp;
+}
+#osk .osk-mode {
+    flex: 0 0 auto; font-family: "JetBrains Mono"; font-size: 11dp; font-weight: 600;
+    padding: 2dp 7dp; border-radius: 5dp; background-color: var(--accent-soft); color: var(--accent);
+}
+#osk .osk-row { display: flex; flex-direction: row; gap: 6dp; margin-top: 6dp; }
+#osk .osk-key {
+    flex: 1 1 0; padding: 7dp 0; text-align: center; border-radius: 8dp; cursor: pointer;
+    border: 1dp var(--line); background-color: var(--raise); color: var(--fg);
+    font-family: "JetBrains Mono"; font-size: 14dp; white-space: nowrap;
+}
+#osk .osk-key:hover { background-color: var(--raise-2); }
+#osk .osk-key.act { font-family: Figtree; font-size: 12dp; font-weight: 600; color: var(--fg-2); }
+#osk .osk-key.done { background-color: var(--accent-soft); border-color: var(--accent); color: var(--fg); }
+#osk .osk-key.focus {
+    background-color: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: bold;
+}
+#osk .osk-hints {
+    display: flex; flex-direction: row; flex-wrap: wrap; gap: 12dp; justify-content: center;
+    margin-top: 10dp; font-size: 11dp; color: var(--fg-3);
+}
+
 /* ---- Buttons ---- */
 
 /* inline-block, not inline-flex: RmlUi gives a flex box's bare text no width. */
@@ -393,7 +435,7 @@ table.t tr.focus td { background-color: var(--raise-2); }
    scrim. The HUD shows only while the sheet is closed. */
 
 body.closed { decorator: none; }
-.closed #sheet, .closed #popup { display: none; }
+.closed #sheet, .closed #popup, .closed #osk { display: none; }
 
 #hud {
     position: absolute;
@@ -466,6 +508,7 @@ body.plain { --sheet: #11101cdb; decorator: none; }
 .plain #hud { backdrop-filter: none; background-color: #0a0a10e0; }
 .plain #toast { box-shadow: none; animation: none; }
 .plain #sheet { overflow: visible; backdrop-filter: none; box-shadow: none; animation: none; }
+.plain #osk { backdrop-filter: none; box-shadow: none; background-color: #11101cf0; }
 .plain #page { animation: none; }
 .plain .rows, .plain .tile { overflow: visible; }
 .plain #brand .mark, .plain .seg .opt.on, .plain .slider .fill { decorator: none; }

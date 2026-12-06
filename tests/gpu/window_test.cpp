@@ -2498,6 +2498,99 @@ TEST_CASE("gpu window: a lowered sub-rectangle copy does not bleed pixels outsid
     sl_texture_release(scene.copied);
 }
 
+TEST_CASE("gpu window: a multisampled lowered sub-rectangle copy does not bleed pixels outside its source") {
+    Library lib;
+    Library::start_render_at(640, 480);
+    // Same widescreen + 2x supersampling layout with 4x MSAA: fractional sub-view edges must clear every subsample
+    // and never resolve exterior alpha into the copied shadow map border.
+    const sl_window window = virtual_window(2116, 1083);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.video.widescreen"), 1), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(sl_settings_find("sonar.video.supersampling"), 2), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.msaa"), "4x"), SL_OK);
+    const CopyScene scene = copy_scene();
+    sl_texture_desc target_desc{};
+    target_desc.width = 256;
+    target_desc.height = 256;
+    target_desc.format = SL_TEXTURE_RGBA8;
+    target_desc.flags = SL_TEXTURE_COPY_TARGET;
+    const sl_texture shadow = sl_texture_create(&target_desc);
+    REQUIRE(shadow.id != 0);
+
+    sl_material_desc blend_desc{};
+    blend_desc.blend = SL_BLEND_ALPHA;
+    blend_desc.flags = SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE;
+    const sl_material alpha_mat = sl_material_create(&blend_desc);
+    REQUIRE(alpha_mat.id != 0);
+
+    for (int i = 0; i < 2; ++i) {
+        REQUIRE(sl_window_frame_begin(window) != 0);
+        sl_frame* frame = sl_frame_begin();
+        REQUIRE(frame != nullptr);
+        sl_view_desc clear_all = view({0.0f, 0.0f, 0.0f, 1.0f});
+        clear_all.anchor = SL_ANCHOR_STRETCH;
+        REQUIRE(sl_frame_view(frame, &clear_all).id != 0);
+
+        sl_view_desc sub{};
+        sub.target = SL_TARGET_MAIN;
+        sub.camera.view = sl_mat34_identity();
+        sub.camera.projection = sl_mat44_identity();
+        sub.viewport = {0.0f, 0.0f, 256.0f, 256.0f, 0.0f, 1.0f};
+        sub.scissor = {0, 0, 256, 256};
+        sub.anchor = SL_ANCHOR_CENTER;
+        sub.flags = SL_VIEW_SHADOW_MAP | SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+        sub.clear_color = {0.0f, 0.0f, 0.0f, 0.0f};
+        sub.clear_depth = 1.0f;
+        const sl_view sub_view = sl_frame_view(frame, &sub);
+        REQUIRE(sub_view.id != 0);
+
+        sl_copy_desc copy{};
+        copy.view = sub_view;
+        copy.source = {0, 0, 256, 256};
+        copy.texture = shadow;
+        copy.format = SL_COPY_RA4;
+        copy.flags = SL_COPY_FLAG_INTENSITY | SL_COPY_FLAG_CLEAR_COLOR | SL_COPY_FLAG_CLEAR_DEPTH;
+        copy.clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
+        copy.clear_depth = 1.0f;
+        REQUIRE_EQ(sl_frame_copy(frame, &copy), SL_OK);
+
+        sl_view_desc show = view({0.0f, 1.0f, 0.0f, 1.0f});
+        show.anchor = SL_ANCHOR_STRETCH;
+        const sl_view show_view = sl_frame_view(frame, &show);
+        REQUIRE(show_view.id != 0);
+        sl_texture_binding binding{};
+        binding.texture = shadow;
+        binding.sampler.min_filter = binding.sampler.mag_filter = SL_FILTER_NEAREST;
+        binding.sampler.wrap_u = binding.sampler.wrap_v = SL_WRAP_CLAMP;
+        sl_draw_desc draw{};
+        draw.mesh = scene.whole;
+        draw.material = alpha_mat;
+        draw.color = {1.0f, 1.0f, 1.0f, 1.0f};
+        draw.textures = &binding;
+        draw.texture_count = 1;
+        REQUIRE_EQ(sl_frame_draw(frame, show_view, &draw), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    }
+
+    const sl_target_layout layout = target_layout();
+    CHECK_EQ(layout.scale, 5u);
+    CHECK_EQ(layout.drawn_width, 4232u);
+    CHECK_EQ(layout.drawn_height, 2166u);
+    const std::vector<uint8_t> pixels = target_pixels();
+    uint64_t darkened = 0;
+    for (uint32_t y = 0; y < layout.drawn_height; ++y)
+        for (uint32_t x = 0; x < layout.drawn_width; ++x) {
+            const uint8_t* p = pixels.data() + (size_t{y} * layout.target_width + x) * 4;
+            darkened += (p[1] != 255);
+        }
+    CHECK_EQ(darkened, uint64_t{0});
+    sl_material_release(alpha_mat);
+    sl_texture_release(shadow);
+    sl_texture_release(scene.copied);
+}
+
 TEST_CASE("gpu window: a fixed draw scale at a followed window's box keeps the box and the 2D layer") {
     Library lib;
     Library::start_render_at(640, 480);

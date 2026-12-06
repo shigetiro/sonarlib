@@ -2500,7 +2500,7 @@ void FragmentLowering::read_prelit(const F3& eye) {
     const Value key = g_.cast(g_.uniform_load(0, g_.cu(shadow_key_row)), f32);
     const F3 toward = parts(key);
     const Value cosine = dot3(normal, toward);
-    const Value facing = g_.clamp(g_.mul(cosine, g_.cf(4.0f)), zero, one);
+    const Value facing = g_.clamp(g_.mul(g_.sub(cosine, g_.cf(0.08f)), g_.cf(4.0f)), zero, one);
     const Value frag = position();
     const Value visibility = shadow_visibility(g_, eye, normal, frag, variant_.shadows);
     const Value taken = g_.mul(g_.extract(key, 3), facing);
@@ -2525,7 +2525,8 @@ Value FragmentLowering::facing_visibility(Value visibility) {
         const Value term = g_.mul(face[k], toward);
         cosine = k == 0 ? term : g_.add(cosine, term);
     }
-    const Value four = g_.mul(cosine, g_.cf(4.0f));
+    const Value shifted = g_.sub(cosine, g_.cf(0.08f));
+    const Value four = g_.mul(shifted, g_.cf(4.0f));
     const Value facing = g_.clamp(four, zero, one);
     const Value shadowed = g_.sub(one, visibility);
     return g_.sub(one, g_.mul(facing, shadowed));

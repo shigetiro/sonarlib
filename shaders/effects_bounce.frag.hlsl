@@ -35,8 +35,8 @@ SamplerState color_sampler : register(s1, space2);
 Texture2D<float4> surroundings : register(t2, space2);
 SamplerState surroundings_sampler : register(s2, space2);
 
-static const int slices = 6;
-static const int steps = 4;
+static const int slices = 8;
+static const int steps = 3;
 static const float pi = 3.14159265;
 
 float w_at(int2 q) { return depth_w_texture.Load(int3(q, 0)).r; }
@@ -81,22 +81,22 @@ float3 side(int2 q, int2 axis, float3 c, float w) {
 
 float3 decode_srgb(float3 c) { return pow(max(saturate(c), 0.0), 2.2); }
 
-// Smooth hemispherical face average from one tile of the 6-face probe atlas (5 taps spanning the face interior).
+// Smooth hemispherical face average from one tile of the 6-face probe atlas (4x4 uniform interior taps so moving
+// lights never flash when crossing probe pixels).
 float3 sample_face_irradiance(uint face) {
-    static const float2 uv_pts[5] = {
-        float2(0.50, 0.50), float2(0.26, 0.26), float2(0.74, 0.26), float2(0.26, 0.74), float2(0.74, 0.74),
-    };
-    static const float weights[5] = {2.0, 1.0, 1.0, 1.0, 1.0};
+    static const float pts[4] = {0.14, 0.38, 0.62, 0.86};
     const float fx = float(face % 3u);
     const float fy = float(face / 3u);
     float3 sum = float3(0.0, 0.0, 0.0);
     float total = 0.0;
-    [unroll] for (int i = 0; i < 5; ++i) {
-        const float2 uv = float2((fx + uv_pts[i].x) / 3.0, (fy + uv_pts[i].y) * 0.5);
-        const float4 s = surroundings.SampleLevel(surroundings_sampler, uv, 0.0);
-        if (s.a > 0.0) {
-            sum += decode_srgb(s.rgb) * weights[i];
-            total += weights[i];
+    [unroll] for (int y = 0; y < 4; ++y) {
+        [unroll] for (int x = 0; x < 4; ++x) {
+            const float2 uv = float2((fx + pts[x]) / 3.0, (fy + pts[y]) * 0.5);
+            const float4 s = surroundings.SampleLevel(surroundings_sampler, uv, 0.0);
+            if (s.a > 0.0) {
+                sum += decode_srgb(s.rgb);
+                total += 1.0;
+            }
         }
     }
     return total > 0.0 ? sum / total : float3(0.0, 0.0, 0.0);
@@ -115,8 +115,9 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     if (dot(n, c0) > 0.0)
         n = -n;
 
-    // 1. Screen-space colored diffuse bounce (SSGI) over a generous local reach (~4.4x AO radius).
-    const float bounce_screen = min(radius * 4.4, float(high.y - low.y + 1) * 0.28);
+    // 1. Screen-space colored diffuse bounce (SSGI) over a local reach (~4.0x AO radius, capped to 22% viewport height)
+    // reading the prefiltered half-res scene color so specular edges do not shimmer or flicker.
+    const float bounce_screen = min(radius * 4.0, float(high.y - low.y + 1) * 0.22);
     const float half_radius = max(bounce_screen / max(ratio.y, 1.0e-4), 4.0);
     const float bounce_world = bounce_screen * w / max(abs(focal.y), 1.0e-4);
     const float min_s = 1.6 / half_radius;
@@ -152,20 +153,24 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 if (ndotl <= 0.0)
                     continue;
                 const float fall = pow(saturate(1.0 - dist / bounce_world), 1.25);
-                const float3 rad = decode_srgb(color_texture.SampleLevel(color_sampler, sp * color_texel, 0.0).rgb);
-                const float luma = dot(rad, float3(0.2126, 0.7152, 0.0722));
-                // Emphasize bright lit and emissive bounce sources (sunlit floors, neon strips, holograms, lava).
-                const float boost = 1.0 + 1.15 * smoothstep(0.20, 0.80, luma);
-                ssgi_sum += rad * (ndotl * fall * boost);
+                const float3 raw_rad =
+                    decode_srgb(color_texture.SampleLevel(color_sampler, (float2(sq) + 0.5) * color_texel, 0.0).rgb);
+                // Soft-compress extreme emitters so a single neon strip or highlight cannot flash or blow out nearby
+                // geometry, while preserving strong colored bounce from bright surfaces.
+                const float luma = dot(raw_rad, float3(0.2126, 0.7152, 0.0722));
+                const float3 rad = raw_rad / (1.0 + 0.15 * luma);
+                ssgi_sum += rad * (ndotl * fall);
             }
         }
     }
-    // Hemisphere normalization scaled for rich, natural, clearly perceptible map color bounce.
-    float3 ssgi = ssgi_sum * (5.2 / float(slices * steps * 2));
+    // Hemisphere normalization with soft compression for grounded, non-overexposed local color bleed.
+    float3 ssgi = ssgi_sum * (7.2 / float(slices * steps * 2));
+    ssgi = ssgi / (1.0 + 0.45 * ssgi);
     const float ssgi_luma = dot(ssgi, float3(0.2126, 0.7152, 0.0722));
-    ssgi = max(lerp(float3(ssgi_luma, ssgi_luma, ssgi_luma), ssgi, 1.32), 0.0);
+    ssgi = max(lerp(float3(ssgi_luma, ssgi_luma, ssgi_luma), ssgi, 1.30), 0.0);
 
-    // 2. 360-degree live probe directional environment bounce (cosine-lobe Valve ambient cube across all 6 faces).
+    // 2. Gentle 360-degree live probe directional environment bounce (cosine-lobe ambient cube across all 6 faces),
+    // compressed so bright outdoor/indoor probes subtly tint shadows without washing out already-lit scenes.
     float3 env_bounce = float3(0.0, 0.0, 0.0);
     if (probe_side > 0.5) {
         const float3 nw = normalize(float3(dot(world_x.xyz, n), dot(world_y.xyz, n), dot(world_z.xyz, n)));
@@ -178,10 +183,12 @@ float4 main(FullscreenVertex v) : SV_Target0 {
         float3 axis[6];
         [unroll] for (uint f = 0u; f < 6u; ++f) axis[f] = (1.5 * faces[f] + 0.5 * (face_sum - faces[f ^ 1u])) * 0.25;
         const float3 w3 = nw * nw;
-        const float3 hemi = w3.x * axis[nw.x >= 0.0 ? 0u : 1u] + w3.y * axis[nw.y >= 0.0 ? 2u : 3u] +
-                            w3.z * axis[nw.z >= 0.0 ? 4u : 5u];
+        float3 hemi = w3.x * axis[nw.x >= 0.0 ? 0u : 1u] + w3.y * axis[nw.y >= 0.0 ? 2u : 3u] +
+                      w3.z * axis[nw.z >= 0.0 ? 4u : 5u];
         const float hemi_luma = dot(hemi, float3(0.2126, 0.7152, 0.0722));
-        env_bounce = max(lerp(float3(hemi_luma, hemi_luma, hemi_luma), hemi, 1.25), 0.0) * 0.36;
+        hemi = hemi / (1.0 + 0.65 * hemi_luma);
+        const float comp_luma = dot(hemi, float3(0.2126, 0.7152, 0.0722));
+        env_bounce = max(lerp(float3(comp_luma, comp_luma, comp_luma), hemi, 1.22), 0.0) * 0.12;
     }
 
     const float far_fade = far_w > 0.0 ? smoothstep(far_w, fade * far_w, w) : 1.0;

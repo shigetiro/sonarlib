@@ -8,6 +8,7 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     copy.frag.hlsl
     effects_bounce.frag.hlsl
     effects_bounce_blur.frag.hlsl
+    effects_bounce_temporal.frag.hlsl
     effects_bounce_upsample.frag.hlsl
     effects_bright.frag.hlsl
     effects_composite.frag.hlsl

@@ -3634,3 +3634,41 @@ TEST_CASE("classes: SRC_ALPHA+ONE indirect-warped water is classified as reflect
     classes_want(classes_want_lights, false);
     classes_want(classes_want_reflections, false);
 }
+
+TEST_CASE("classes: compact moving companion near a character promotes to casting character") {
+    Scene scene("classes_companion_character");
+    classes_want(classes_want_shadows, true);
+    const sl_mesh body = make_mesh(cube_desc());
+    const float small_verts[8][3] = {
+        {-0.15f, -0.15f, -0.15f}, {0.15f, -0.15f, -0.15f}, {-0.15f, 0.15f, -0.15f}, {0.15f, 0.15f, -0.15f},
+        {-0.15f, -0.15f, 0.15f},  {0.15f, -0.15f, 0.15f},  {-0.15f, 0.15f, 0.15f},  {0.15f, 0.15f, 0.15f},
+    };
+    sl_mesh_desc small_desc = cube_desc();
+    small_desc.vertices = small_verts;
+    const sl_mesh mag = make_mesh(small_desc);
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+
+    for (uint32_t tick = 0; tick <= 1; ++tick) {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        const sl_xform char_xf[1] = {r.place(xid(800), 0.0f, 0.0f, -10.0f)};
+        sl_draw_desc ch = draw_of(body, opaque, char_xf, 1);
+        ch.cls = SL_DRAW_CLASS_CHARACTER;
+        r.draw_at(0, w, ch);
+        // Hovering unlit companion right beside the character's shoulder.
+        const sl_xform mag_xf[1] = {r.place(xid(801), 0.5f, 0.4f + 0.05f * static_cast<float>(tick), -10.0f)};
+        r.draw_at(1, w, draw_of(mag, opaque, mag_xf, 1));
+        // Distant moving world object stays world.
+        const sl_xform far_xf[1] = {r.place(xid(802), 20.0f + 0.1f * static_cast<float>(tick), 0.0f, -10.0f)};
+        r.draw_at(2, w, draw_of(mag, opaque, far_xf, 1));
+        r.submit();
+        if (tick == 0)
+            continue;
+        REQUIRE(r.f->classes.size() >= size_t{3});
+        CHECK_EQ(r.f->classes[0].cls, SL_DRAW_CLASS_CHARACTER);
+        CHECK_EQ(r.f->classes[1].cls, SL_DRAW_CLASS_CHARACTER);
+        CHECK((r.f->classes[1].flags & SL_DRAW_CASTS_SHADOWS) != 0);
+        CHECK_EQ(r.f->classes[2].cls, SL_DRAW_CLASS_WORLD);
+    }
+    classes_want(classes_want_shadows, false);
+}

@@ -1037,6 +1037,15 @@ struct CasterBox {
     float low[3], high[3];
 };
 
+// A compact non-static opaque world draw (such as an unskinned floating companion, mag, or held accessory) that may
+// belong to a nearby casting character and should be promoted to SL_DRAW_CLASS_CHARACTER so both shadow maps and ray
+// shadows keep its shadow continuous under overhangs and across motion pauses.
+struct CompanionCandidate {
+    uint32_t draw;
+    float at[3];
+    float half;
+};
+
 // A flat draw of the world that stops rays (DrawClass::occludes), for finding the layers laid on others
 // (DrawClass::layer): its transform's matrix, null for none, its thin axis and level, its box's center and half sides
 // across that axis, in its mesh's units, and whether its material tests alpha, a cut-out.
@@ -1172,10 +1181,11 @@ struct Classes::State {
     HashMap<uint64_t, TextureMotion> texture_motions;
     HashMap<uint64_t, TextureCycle> texture_cycles;
     HashMap<uint64_t, ViewMotion> view_motions;
-    HashMap<uint64_t, uint32_t> places;  // the frame's draws counted by their mesh, range, material and transform
-    Vector<uint64_t> owners;             // the frame's owners of draws with joints or transforms, sorted
-    Vector<CasterBox> caster_boxes;      // the frame's, while shadows are wanted
-    Vector<FlatOccluder> flats;          // the frame's, while the scene of rays is kept
+    HashMap<uint64_t, uint32_t> places; // the frame's draws counted by their mesh, range, material and transform
+    Vector<uint64_t> owners;            // the frame's owners of draws with joints or transforms, sorted
+    Vector<CasterBox> caster_boxes;     // the frame's, while shadows are wanted
+    Vector<CompanionCandidate> companion_candidates; // compact non-static world draws near characters
+    Vector<FlatOccluder> flats;                      // the frame's, while the scene of rays is kept
     Vector<uint32_t> ground_shades;      // the frame's dark ground effects (owned_ground), while shadows are wanted
     Vector<uint64_t> keys;               // a sweep's
     Vector<uint32_t> unnamed;            // the frame's first textures without a name
@@ -1478,6 +1488,7 @@ void Classes::classify(Frame& f, Resources& r) {
     else if (f.shadow_casters.capacity())
         f.shadow_casters.reset();
     s.caster_boxes.clear();
+    s.companion_candidates.clear();
     s.flats.clear();
     s.ground_shades.clear();
     uint32_t unshaped_lights = 0;
@@ -1862,18 +1873,18 @@ void Classes::classify(Frame& f, Resources& r) {
                 sky_shell = dx * dx + dy * dy + dz * dz < radius * radius;
             }
         }
-        // Background airborne sky traffic (prelit moving world geometry floating well above the camera deck, such as
-        // distant flying ships in a city sky chasm) should not splash chopped-up flickering shadows through hollow
-        // building facades onto awnings and doors below.
+        // Background airborne sky traffic (prelit moving world geometry floating above the camera deck, such as flying
+        // ships in a city sky chasm) should not splash chopped-up flickering shadows through hollow building facades
+        // onto awnings, walls, and doors below.
         bool airborne_traffic = false;
         if (cls == SL_DRAW_CLASS_WORLD && !(flags & SL_DRAW_LIT) && ever && !held && shape.ok && world_meter_ > 0.0f) {
             const float scale = xf ? largest_scale(xf->world) : 1.0f;
-            const float radius = shape.largest * scale;
+            const float half = 0.5f * shape.largest * scale;
             float cy = shape.center[1];
             if (xf)
                 cy = xf->world.m[1][0] * shape.center[0] + xf->world.m[1][1] * shape.center[1] +
                      xf->world.m[1][2] * shape.center[2] + xf->world.m[1][3];
-            airborne_traffic = cy - radius > s.view_camera[size_t{v} * 3 + 1] + 6.0f * world_meter_;
+            airborne_traffic = cy - half > s.view_camera[size_t{v} * 3 + 1] + 2.5f * world_meter_;
         }
         // A character casts, and of the world what the game lights or moves. A prelit part of the world, whose
         // material lights no channel, has its shade in its colors: it would cast on the world its maker shaded already.
@@ -1884,7 +1895,7 @@ void Classes::classify(Frame& f, Resources& r) {
             flags |= SL_DRAW_CASTS_SHADOWS;
         // A prelit part of the world stops the added lights all the same: its maker shaded none of them.
         bool occludes = solid && !sky_shell && !blended && !no_depth_write;
-        if (solid || cls == SL_DRAW_CLASS_WATER)
+        if ((solid && !sky_shell) || cls == SL_DRAW_CLASS_WATER)
             flags |= SL_DRAW_RECEIVES_SHADOWS;
         // Its textures' means (lights.hpp, TextureMean), the colors they show or, as a light, their glows': each
         // texture reads the color its bright texels add, at full alpha, so that a glow sprite lights with its core's
@@ -2149,6 +2160,19 @@ void Classes::classify(Frame& f, Resources& r) {
                                                          i,
                                                          {at[0] - half, at[1] - half, at[2] - half},
                                                          {at[0] + half, at[1] + half, at[2] + half}});
+        } else if (shadows && cls == SL_DRAW_CLASS_WORLD && !sky_shell && !airborne_traffic && !blended &&
+                   !no_depth_write && !flat && rule_index == UINT32_MAX && !(flags & SL_DRAW_STATIC) && shape.ok &&
+                   lights_view(view)) {
+            float at[3] = {shape.center[0], shape.center[1], shape.center[2]};
+            if (xf) {
+                const auto& m = xf->world.m;
+                for (int k = 0; k < 3; ++k)
+                    at[k] = m[k][0] * shape.center[0] + m[k][1] * shape.center[1] + m[k][2] * shape.center[2] + m[k][3];
+            }
+            const float half = 0.5f * shape.largest * (xf ? largest_scale(xf->world) : 1.0f);
+            if (half > 0.0f && std::isfinite(half) && (world_meter_ <= 0.0f || half <= 0.75f * world_meter_) &&
+                std::isfinite(at[0]) && std::isfinite(at[1]) && std::isfinite(at[2]))
+                (void)s.companion_candidates.push_back(CompanionCandidate{i, {at[0], at[1], at[2]}, half});
         }
 
         // While the GPU sink draws shadows, a blob shadow is hidden, but for one that shows a bright color: a glow
@@ -2350,6 +2374,36 @@ void Classes::classify(Frame& f, Resources& r) {
                              0.5f * (box.low[2] + box.high[2])},
                             0.5f * std::sqrt(side2),
                             box.owner});
+        }
+    }
+    // Promote compact non-static opaque world draws hovering right next to a casting character (such as a floating
+    // companion/mag or held accessory with no skeleton joints) to SL_DRAW_CLASS_CHARACTER so both shadow maps and ray
+    // shadows cast its shadow consistently even under forest canopies or during motion pauses.
+    if (shadows && !f.shadow_casters.empty() && !s.companion_candidates.empty()) {
+        const size_t base_casters = f.shadow_casters.size();
+        for (const CompanionCandidate& cc : s.companion_candidates) {
+            bool attached = false;
+            for (size_t c = 0; c < base_casters; ++c) {
+                const FrameCaster& caster = f.shadow_casters[c];
+                if (world_meter_ <= 0.0f && cc.half > 0.6f * caster.radius)
+                    continue;
+                const float reach = caster.radius + (world_meter_ > 0.0f ? 1.5f * world_meter_ : 1.5f * caster.radius);
+                const float dx = cc.at[0] - caster.center[0];
+                const float dy = cc.at[1] - caster.center[1];
+                const float dz = cc.at[2] - caster.center[2];
+                if (dx * dx + dy * dy + dz * dz <= reach * reach) {
+                    attached = true;
+                    break;
+                }
+            }
+            if (!attached)
+                continue;
+            DrawClass& out = f.classes[cc.draw];
+            out.cls = SL_DRAW_CLASS_CHARACTER;
+            out.flags |= SL_DRAW_CASTS_SHADOWS;
+            out.occludes = 1;
+            if (g_hidden.load(std::memory_order_relaxed) >> SL_DRAW_CLASS_CHARACTER & 1u)
+                f.draw_ok[cc.draw] = 0;
         }
     }
     // The dark ground effects whose owner draws a character are its blob shadows, hidden: the innermost owner each was

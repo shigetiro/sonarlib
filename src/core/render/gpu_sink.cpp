@@ -10378,10 +10378,26 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, const 
                               : static_cast<float>(map_row(copied, map, ly1));
         const gpu::Rect covered = covered_pixels({fx0, fy0, fx1 - fx0, fy1 - fy0, 0.0f, 1.0f},
                                                  {0, 0, static_cast<int32_t>(dw), static_cast<int32_t>(dh)});
-        const int32_t px0 = std::clamp(covered.x, 0, static_cast<int32_t>(dw) - 1);
-        const int32_t py0 = std::clamp(covered.y, 0, static_cast<int32_t>(dh) - 1);
-        const int32_t px1 = std::max(px0, covered.x + covered.width - 1);
-        const int32_t py1 = std::max(py0, covered.y + covered.height - 1);
+        int32_t px0 = std::clamp(covered.x, 0, static_cast<int32_t>(dw) - 1);
+        int32_t py0 = std::clamp(covered.y, 0, static_cast<int32_t>(dh) - 1);
+        int32_t px1 = std::max(px0, covered.x + covered.width - 1);
+        int32_t py1 = std::max(py0, covered.y + covered.height - 1);
+        // Under MSAA, a border pixel straddling a fractional source edge resolves exterior subsamples into its color;
+        // keep the sample clamp to pixels fully inside the source rectangle when non-empty.
+        if (samples_ > 1) {
+            const int32_t in_x0 = std::max(px0, static_cast<int32_t>(std::ceil(fx0)));
+            const int32_t in_y0 = std::max(py0, static_cast<int32_t>(std::ceil(fy0)));
+            const int32_t in_x1 = std::min(px1, static_cast<int32_t>(std::floor(fx1)) - 1);
+            const int32_t in_y1 = std::min(py1, static_cast<int32_t>(std::floor(fy1)) - 1);
+            if (in_x0 <= in_x1) {
+                px0 = in_x0;
+                px1 = in_x1;
+            }
+            if (in_y0 <= in_y1) {
+                py0 = in_y0;
+                py1 = in_y1;
+            }
+        }
         u.clamp_min[0] = static_cast<float>(px0) + 0.5f;
         u.clamp_min[1] = static_cast<float>(py0) + 0.5f;
         u.clamp_max[0] = static_cast<float>(px1) + 0.5f;
@@ -12231,7 +12247,11 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     const gpu::Rect cleared = clear && !loaded ? covered_pixels(vp, records.area.scissor) : gpu::Rect{};
     if (cleared.width > 0 && cleared.height > 0) {
         device_->set_scissor(pass, cleared);
-        device_->set_viewport(pass, {vp.x, vp.y, vp.width, vp.height, 0.0f, 1.0f});
+        // Use the integer cleared pixel bounds as the viewport so MSAA never leaves fractional-edge subsamples
+        // uncleared along a sub-view's border.
+        device_->set_viewport(pass,
+                              {static_cast<float>(cleared.x), static_cast<float>(cleared.y),
+                               static_cast<float>(cleared.width), static_cast<float>(cleared.height), 0.0f, 1.0f});
         draw_clear(cmd, pass, clear, view.clear_depth, view.clear_color);
         device_->set_scissor(pass, records.area.scissor);
     }

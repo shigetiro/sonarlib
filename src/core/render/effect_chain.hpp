@@ -73,6 +73,7 @@ class EffectChain {
                                                      "effects_upsample.frag",
                                                      "effects_bounce.frag",
                                                      "effects_bounce_blur.frag",
+                                                     "effects_bounce_temporal.frag",
                                                      "effects_bounce_upsample.frag",
                                                      "effects_composite.frag",
                                                      "effects_occlusion_composite.frag"};
@@ -187,6 +188,7 @@ class EffectChain {
         stage_upsample,
         stage_bounce,
         stage_bounce_blur,
+        stage_bounce_temporal,
         stage_bounce_upsample,
         stage_composite,
         stage_occlusion_composite,
@@ -247,6 +249,7 @@ class EffectChain {
     gpu::GraphicsPipeline* upsample_ = nullptr;
     gpu::GraphicsPipeline* bounce_ = nullptr;
     gpu::GraphicsPipeline* bounce_blur_ = nullptr;
+    gpu::GraphicsPipeline* bounce_temporal_ = nullptr;
     gpu::GraphicsPipeline* bounce_upsample_ = nullptr;
     // The composites, for made_for's attachments: bloom alone's (0), occlusion's multiply (1), bounce's add (2).
     struct Composite {
@@ -267,6 +270,8 @@ class EffectChain {
     gpu::Texture* occlusion_kept_[2] = {};
     uint32_t occlusion_width_ = 0, occlusion_height_ = 0;
     gpu::Texture* bounce_half_[2] = {};
+    gpu::Texture* bounce_kept_[2] = {};
+    gpu::Texture* bounce_color_ = nullptr;
     gpu::Texture* bounce_full_ = nullptr;
     uint32_t bounce_width_ = 0, bounce_height_ = 0;
     bool bounce_failed_ = false;
@@ -282,6 +287,7 @@ class EffectChain {
         float w_unit = 0.0f;
     };
     KeptOcclusion kept_;
+    KeptOcclusion bounce_kept_state_;
     History history_;
     uint32_t history_width_ = 0, history_height_ = 0;
     bool bloom_failed_ = false, occlusion_failed_ = false, history_failed_ = false; // logged, for their sizes

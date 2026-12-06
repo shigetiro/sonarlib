@@ -270,6 +270,7 @@ input.field selection { background-color: var(--accent-soft); color: var(--fg); 
 .btn.primary { background-color: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
 .btn.danger { color: var(--bad); }
 .btn.off { opacity: 0.4; cursor: default; }
+.btn.hidden { display: none; }
 .btn.small { padding: 2dp 8dp; font-size: 12dp; border-radius: 7dp; }
 .btn.small .icon { font-size: 12dp; margin-right: 5dp; }
 .btns { display: flex; flex-direction: row; flex-wrap: wrap; gap: 8dp; align-items: center; }

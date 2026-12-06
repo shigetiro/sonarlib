@@ -616,6 +616,62 @@ TEST_CASE("with os, a transfer's callback runs in interrupt context, the channel
     CHECK(g_si.transfer_in_interrupt);
 }
 
+TEST_CASE("SI answers keyboard probes, 0xFF resets, checksummed responses and retrace polling") {
+    Library library;
+    REQUIRE(library.started);
+    Runtime runtime;
+    REQUIRE(runtime.running);
+    g_si = SiSeen{};
+
+    struct FakeKeys {
+        uint8_t held[3] = {0x10, 0x20, 0x00};
+        int polls = 0;
+    };
+    static FakeKeys fake;
+    fake = FakeKeys{};
+    sl_dolphin_sdk_keyboard kb{};
+    kb.layout = 1;
+    kb.user = &fake;
+    kb.read_keys = [](void* user, uint8_t out[3]) -> int {
+        const auto* f = static_cast<const FakeKeys*>(user);
+        std::memcpy(out, f->held, 3);
+        return 1;
+    };
+    CHECK_EQ(sl_dolphin_sdk_set_keyboard(4, &kb), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_dolphin_sdk_set_keyboard(3, &kb), SL_OK);
+    CHECK_EQ(SIProbe(3), 0x08210000u);
+    CHECK_EQ(SIGetStatus(3), 0u);
+
+    uint8_t out[1] = {0xFF};
+    uint8_t in[3] = {};
+    CHECK_EQ(SITransfer(3, out, 1, in, 3, on_transfer, 0), 1);
+    CHECK_EQ(g_si.transfer_status, 0u);
+    CHECK_EQ(in[0], uint8_t{0x08});
+    CHECK_EQ(in[1], uint8_t{0x21});
+    CHECK_EQ(in[2], uint8_t{0x00});
+
+    uint32_t resp[2] = {};
+    REQUIRE_EQ(SIGetResponse(3, resp), 1);
+    CHECK_EQ((resp[1] >> 24) & 0xFFu, 0x10u);
+    CHECK_EQ((resp[1] >> 16) & 0xFFu, 0x20u);
+    CHECK_EQ((resp[1] >> 8) & 0xFFu, 0x00u);
+    const uint8_t expected_csum = static_cast<uint8_t>((resp[0] >> 24) ^ (resp[0] >> 16) ^ (resp[0] >> 8) ^ resp[0] ^
+                                                       (resp[1] >> 24) ^ (resp[1] >> 16) ^ (resp[1] >> 8));
+    CHECK_EQ(resp[1] & 0xFFu, static_cast<uint32_t>(expected_csum));
+
+    static int poll_hits = 0;
+    poll_hits = 0;
+    const auto poll_cb = [](int16_t, void*) { ++poll_hits; };
+    CHECK_EQ(SIRegisterPollingHandler(poll_cb), 1);
+    CHECK_EQ(SIEnablePolling(0x80000000u >> 3), 0x10u);
+    VIInit();
+    VIWaitForRetrace();
+    CHECK(poll_hits >= 1);
+
+    CHECK_EQ(sl_dolphin_sdk_set_keyboard(3, nullptr), SL_OK);
+    CHECK_EQ(SIProbe(3), 0x08u);
+}
+
 // ---- EXI and GBA
 
 TEST_CASE("EXI finds no device on any channel and never begins a transfer") {

@@ -64,7 +64,7 @@ bool valid(const sl_ninja_screen_state& s) {
            s.blend_destination <= 7 && s.logic_op <= 15 && s.depth_test <= 1 && s.depth_compare <= SL_GX_ALWAYS &&
            s.depth_write <= 1 && s.early_depth <= 1 && s.cull <= SL_GX_CULL_ALL && s.alpha_compare[0] <= SL_GX_ALWAYS &&
            s.alpha_compare[1] <= SL_GX_ALWAYS && s.alpha_op <= SL_GX_AOP_XNOR && anchor_taken(s.anchor) &&
-           s.kind <= SL_NINJA_SCREEN_BACKDROP_HELD && s.text <= 1 && s.unordered <= 1 &&
+           s.kind <= SL_NINJA_SCREEN_BACKDROP_BLENDED && s.text <= 1 && s.unordered <= 1 &&
            sonar::ninja::valid_swap(s.swapped, s.ras_swap, s.texture_swap) && s.tev_mode <= SL_NINJA_TEV_PASSCLR &&
            (s.ui_scale == 0 || (s.ui_scale >= 50 && s.ui_scale <= 150));
 }

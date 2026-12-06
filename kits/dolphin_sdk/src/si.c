@@ -6,16 +6,21 @@
    SDK's arithmetic, and polling handlers are kept and never called, as no device polls. */
 #include "internal.h"
 
-#include <sonar/os.h>
+#include <sonar/base/sized.h>
 #include <sonar/kit/pad/pad.h>
+#include <sonar/os.h>
+#include <sonar/runtime.h>
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #define SI_MAX_CHAN 4
 #define SI_MAX_POLLING_HANDLERS 4
 #define SI_ERROR_NO_RESPONSE 0x08u
 #define SI_GC_CONTROLLER 0x09000000u
+#define SI_GC_KEYBOARD_BASE 0x08200000u
+#define SI_INTERRUPT_PI_SI 20
 
 typedef void (*SITypeCallback)(int32_t chan, uint32_t type);
 /* SICallback: void (*)(s32 chan, u32 status, OSContext* context) */
@@ -53,9 +58,15 @@ int SIUnregisterPollingHandler(SIPollingHandler handler);
 static uint32_t commands[SI_MAX_CHAN];
 static uint32_t poll_mask;
 static SIPollingHandler polling_handlers[SI_MAX_POLLING_HANDLERS];
-/* Each channel's transfer whose callback has yet to run. */
+/* Each channel's transfer whose callback has yet to run, and its completion status. */
 static SITransferCallback pending[SI_MAX_CHAN];
+static uint32_t pending_status[SI_MAX_CHAN];
 static sl_os_irq transfer_irq;
+/* Optional GameCube ASCII keyboard attached per channel (sl_dolphin_sdk_set_keyboard). */
+static sl_dolphin_sdk_keyboard keyboards[SI_MAX_CHAN];
+static int keyboard_attached[SI_MAX_CHAN];
+static uint8_t keyboard_counter[SI_MAX_CHAN];
+static int retrace_registered;
 
 static int valid_chan(int32_t chan) { return chan >= 0 && chan < SI_MAX_CHAN; }
 
@@ -64,7 +75,69 @@ static int connected(int32_t chan) {
     return valid_chan(chan) && (sl_pad_read(status) & (SL_PAD_CHAN0_BIT >> chan)) != 0;
 }
 
-uint32_t SIProbe(int32_t chan) { return connected(chan) ? SI_GC_CONTROLLER : SI_ERROR_NO_RESPONSE; }
+static uint8_t keyboard_layout(int32_t chan) {
+    return keyboards[chan].layout ? (uint8_t)(keyboards[chan].layout & 0xFu) : 1u;
+}
+
+static int keyboard_active(int32_t chan) {
+    return valid_chan(chan) && keyboard_attached[chan] && keyboards[chan].read_keys != NULL && !connected(chan);
+}
+
+static void si_retrace_poll(void* user, uint64_t retrace) {
+    int i;
+    int chan;
+    int any_keyboard = 0;
+    (void)user;
+    (void)retrace;
+    if (poll_mask == 0)
+        return;
+    for (chan = 0; chan < SI_MAX_CHAN; ++chan) {
+        if ((poll_mask & (0x80u >> chan)) != 0 && keyboard_active(chan)) {
+            any_keyboard = 1;
+            break;
+        }
+    }
+    if (!any_keyboard)
+        return;
+    for (i = 0; i < SI_MAX_POLLING_HANDLERS; ++i) {
+        SIPollingHandler handler = polling_handlers[i];
+        if (handler != NULL)
+            handler(SI_INTERRUPT_PI_SI, NULL);
+    }
+}
+
+static void ensure_retrace_poll(void) {
+    if (!retrace_registered && sl_runtime_is_running() && !sl_os_is_irq_active()) {
+        if (sl_retrace_add_callback(si_retrace_poll, NULL) == SL_OK)
+            retrace_registered = 1;
+    }
+}
+
+sl_result sl_dolphin_sdk_set_keyboard(int32_t chan, const sl_dolphin_sdk_keyboard* keyboard) {
+    sl_dolphin_sdk_keyboard scratch;
+    if (!valid_chan(chan))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (keyboard != NULL) {
+        if (!(keyboard = SL_SIZED_READ(sl_dolphin_sdk_keyboard, keyboard, &scratch)) || keyboard->read_keys == NULL)
+            return SL_ERROR_INVALID_ARGUMENT;
+        keyboards[chan] = *keyboard;
+        keyboard_counter[chan] = 0;
+        keyboard_attached[chan] = 1;
+    } else {
+        keyboard_attached[chan] = 0;
+        memset(&keyboards[chan], 0, sizeof keyboards[chan]);
+        keyboard_counter[chan] = 0;
+    }
+    return SL_OK;
+}
+
+uint32_t SIProbe(int32_t chan) {
+    if (connected(chan))
+        return SI_GC_CONTROLLER;
+    if (keyboard_active(chan))
+        return SI_GC_KEYBOARD_BASE | ((uint32_t)keyboard_layout(chan) << 16);
+    return SI_ERROR_NO_RESPONSE;
+}
 
 uint32_t SIGetTypeAsync(int32_t chan, SITypeCallback callback) {
     const uint32_t type = SIProbe(chan);
@@ -77,12 +150,23 @@ uint32_t SIGetTypeAsync(int32_t chan, SITypeCallback callback) {
 }
 
 int SIGetResponse(int32_t chan, void* data) {
-    (void)chan;
-    (void)data;
-    return 0;
+    uint8_t keys[3] = {0, 0, 0};
+    uint32_t* resp;
+    uint32_t w0;
+    uint8_t csum;
+    if (data == NULL || !keyboard_active(chan))
+        return 0;
+    if (!keyboards[chan].read_keys(keyboards[chan].user, keys))
+        return 0;
+    resp = (uint32_t*)data;
+    w0 = ((uint32_t)(keyboard_counter[chan]++ & 0xFu)) << 16;
+    csum = (uint8_t)((w0 >> 24) ^ (w0 >> 16) ^ (w0 >> 8) ^ w0 ^ keys[0] ^ keys[1] ^ keys[2]);
+    resp[0] = w0;
+    resp[1] = ((uint32_t)keys[0] << 24) | ((uint32_t)keys[1] << 16) | ((uint32_t)keys[2] << 8) | csum;
+    return 1;
 }
 
-uint32_t SIGetStatus(int32_t chan) { return connected(chan) ? 0u : SI_ERROR_NO_RESPONSE; }
+uint32_t SIGetStatus(int32_t chan) { return (connected(chan) || keyboard_active(chan)) ? 0u : SI_ERROR_NO_RESPONSE; }
 
 void SISetCommand(int32_t chan, uint32_t command) {
     if (valid_chan(chan))
@@ -95,12 +179,15 @@ static void transfers_done(void* user) {
     (void)user;
     for (chan = 0; chan < SI_MAX_CHAN; ++chan) {
         SITransferCallback callback;
+        uint32_t status;
         const int disabled = sl_os_irq_disable();
         callback = pending[chan];
+        status = pending_status[chan];
         pending[chan] = NULL;
+        pending_status[chan] = SI_ERROR_NO_RESPONSE;
         sl_os_irq_restore(disabled);
         if (callback != NULL)
-            callback(chan, SI_ERROR_NO_RESPONSE, NULL);
+            callback(chan, status, NULL);
     }
 }
 
@@ -128,10 +215,7 @@ static void raise_transfers_done(void) {
 int SITransfer(int32_t chan, void* output, uint32_t output_bytes, void* input, uint32_t input_bytes,
                SITransferCallback callback, int64_t time) {
     int disabled;
-    (void)output;
-    (void)output_bytes;
-    (void)input;
-    (void)input_bytes;
+    uint32_t status = SI_ERROR_NO_RESPONSE;
     (void)time;
     if (!valid_chan(chan))
         return 0;
@@ -140,7 +224,20 @@ int SITransfer(int32_t chan, void* output, uint32_t output_bytes, void* input, u
         sl_os_irq_restore(disabled);
         return 0;
     }
+    if (keyboard_active(chan)) {
+        const uint8_t cmd = (output != NULL && output_bytes >= 1) ? ((const uint8_t*)output)[0] : 0u;
+        if (input != NULL && input_bytes > 0)
+            memset(input, 0, input_bytes);
+        if ((cmd == 0xFFu || cmd == 0x00u) && input != NULL && input_bytes >= 3) {
+            uint8_t* in = (uint8_t*)input;
+            in[0] = 0x08u;
+            in[1] = (uint8_t)(0x20u | keyboard_layout(chan));
+            in[2] = 0x00u;
+        }
+        status = 0u;
+    }
     pending[chan] = callback;
+    pending_status[chan] = status;
     sl_os_irq_restore(disabled);
     if (callback != NULL)
         raise_transfers_done();
@@ -163,6 +260,7 @@ uint32_t SIEnablePolling(uint32_t poll) {
     poll_mask |= poll;
     poll = poll_mask;
     sl_os_irq_restore(disabled);
+    ensure_retrace_poll();
     return poll;
 }
 
@@ -175,6 +273,7 @@ uint32_t SIDisablePolling(uint32_t poll) {
     poll_mask &= ~poll;
     poll = poll_mask;
     sl_os_irq_restore(disabled);
+    ensure_retrace_poll();
     return poll;
 }
 
@@ -197,6 +296,8 @@ int SIRegisterPollingHandler(SIPollingHandler handler) {
         }
     }
     sl_os_irq_restore(disabled);
+    if (result)
+        ensure_retrace_poll();
     return result;
 }
 
@@ -212,17 +313,27 @@ int SIUnregisterPollingHandler(SIPollingHandler handler) {
         }
     }
     sl_os_irq_restore(disabled);
+    if (result)
+        ensure_retrace_poll();
     return result;
 }
 
 void sl_dsdk_si_shutdown(void) {
     int i;
+    if (retrace_registered) {
+        (void)sl_retrace_remove_callback(si_retrace_poll, NULL);
+        retrace_registered = 0;
+    }
     if (transfer_irq.id != 0 && sl_os_is_started())
         sl_os_irq_destroy(transfer_irq);
     transfer_irq.id = 0;
     for (i = 0; i < SI_MAX_CHAN; ++i) {
         commands[i] = 0;
         pending[i] = NULL;
+        pending_status[i] = SI_ERROR_NO_RESPONSE;
+        keyboard_attached[i] = 0;
+        memset(&keyboards[i], 0, sizeof keyboards[i]);
+        keyboard_counter[i] = 0;
     }
     for (i = 0; i < SI_MAX_POLLING_HANDLERS; ++i)
         polling_handlers[i] = NULL;

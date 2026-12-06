@@ -15,8 +15,9 @@
 namespace sonar::ninja {
 
 // How a backdrop fills the display's columns past the frame's sides: as drawn, copied a frame's width over, mirrored
-// about each side, or its edges on the sides swept to the display's.
-enum class Reach : uint8_t { as_drawn, repeated, mirrored, held };
+// about each side, its edges on the sides swept to the display's, or mirrored with smooth cosine falloff on alpha
+// (feathered) or RGB (blended).
+enum class Reach : uint8_t { as_drawn, repeated, mirrored, held, feathered, blended };
 
 // A backdrop draw's reach: GX's clip x over w of an eye position, (x_scale x + x_offset) over 1 through an orthographic
 // projection and (x_scale x + x_offset z) over -z through a perspective one, its column through the viewport's x and
@@ -55,7 +56,11 @@ uint32_t backdrop_bound(const Backdrop& b, bool lines, uint32_t n);
 //   its winding kept, and an even one moved, where it shows;
 // - held: of triangles, each edge on the draw's leftmost or rightmost column, within a column of it, where the draw
 //   reaches that side of the frame, swept to the display's side as two triangles of its two vertices' colours and
-//   coordinates, their winding the triangle's; lines add nothing.
+//   coordinates, their winding the triangle's; lines add nothing;
+// - feathered: mirrored about the frame's sides and split across smooth cosine fade bands where vertex alpha falls
+//   from 1 at the frame's side to 0 past the fade width; triangles wholly beyond the fade width are omitted;
+// - blended: mirrored and split the same way with vertex RGB falling from 1 to 0 while keeping alpha, and primitives
+//   beyond the fade width kept dark so opaque backdrops cover the display cleanly.
 // The added vertices are the triangle's or line's but for the eye's x. A primitive with a vertex behind the eye adds
 // nothing.
 uint32_t backdrop_extend(const Backdrop& b, bool lines, const sl_ninja_screen_vertex* in, uint32_t n,

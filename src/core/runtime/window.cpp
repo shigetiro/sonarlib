@@ -283,14 +283,15 @@ constexpr uint32_t preset_original = 0;
 constexpr uint32_t preset_standard = 1;
 constexpr uint32_t preset_custom = preset_count - 1;
 // The settings a level sets, and only these. Every level sets the first preset_shared_count: the picture's quality,
-// filtering, lighting, shadows, reflections, post effects, and the shape and frame blending that original takes back
-// to the console's. Original alone also resets UI scale, smooth cutouts, texture packs and draw distance back to the
-// console's, leaving user preferences for packs, HUD size and draw distance intact across the other levels.
+// draw distance, filtering, lighting, shadows, reflections, post effects, and the shape and frame blending that
+// original takes back to the console's. Original alone also resets UI scale and texture packs back to the console's,
+// leaving user preferences for packs and HUD size intact across the other levels.
 constexpr const char* preset_members[] = {
     video_key::render_scale,
     video_key::dynamic_resolution,
     video_key::supersampling,
     video_key::msaa,
+    video_key::smooth_cutouts,
     video_key::antialiasing,
     video_key::upscale,
     video_key::sharpen,
@@ -300,7 +301,9 @@ constexpr const char* preset_members[] = {
     video_key::lod_bias,
     video_key::widescreen,
     video_key::interpolation,
+    video_key::smooth_motion,
     video_key::smooth_text,
+    video_key::draw_distance,
     video_key::bloom,
     video_key::ambient_occlusion,
     video_key::bounce_lighting,
@@ -311,11 +314,9 @@ constexpr const char* preset_members[] = {
     video_key::reflections,
     // original's alone
     video_key::ui_scale,
-    video_key::smooth_cutouts,
     video_key::texture_packs,
-    video_key::draw_distance,
 };
-constexpr uint32_t preset_shared_count = 22;
+constexpr uint32_t preset_shared_count = 25;
 constexpr uint32_t preset_member_count = std::size(preset_members);
 static_assert(preset_member_count <= 32); // WindowSystem::preset_overrode_'s bits
 // Whether a level sets its member m.
@@ -333,6 +334,7 @@ constexpr PresetChange preset_original_changes[] = {
     {video_key::dynamic_resolution, 0, nullptr},
     {video_key::supersampling, 1, nullptr},
     {video_key::msaa, 0, "off"},
+    {video_key::smooth_cutouts, 0, nullptr},
     {video_key::antialiasing, 0, "off"},
     {video_key::upscale, 0, "bilinear"},
     {video_key::sharpen, 0, "off"},
@@ -341,7 +343,9 @@ constexpr PresetChange preset_original_changes[] = {
     {video_key::lod_bias, 0, nullptr},
     {video_key::widescreen, 0, nullptr},
     {video_key::interpolation, 0, nullptr},
+    {video_key::smooth_motion, 0, nullptr},
     {video_key::smooth_text, 0, nullptr},
+    {video_key::draw_distance, 0, "game"},
     {video_key::bloom, 0, "off"},
     {video_key::ambient_occlusion, 0, nullptr},
     {video_key::bounce_lighting, 0, nullptr},
@@ -351,23 +355,27 @@ constexpr PresetChange preset_original_changes[] = {
     {video_key::shadows, 0, "off"},
     {video_key::reflections, 0, "off"},
     {video_key::ui_scale, game_ui_scale, nullptr},
-    {video_key::smooth_cutouts, 0, nullptr},
     {video_key::texture_packs, 0, nullptr},
-    {video_key::draw_distance, 0, "game"},
 };
 constexpr PresetChange preset_performance_changes[] = {
     {video_key::dynamic_resolution, 1, nullptr},
+    {video_key::antialiasing, 0, "smaa"},
     {video_key::mipmaps, 1, nullptr},
     {video_key::anisotropy, 0, "4x"},
+    {video_key::smooth_text, 1, nullptr},
+    {video_key::draw_distance, 0, "far_plane"},
+    {video_key::pixel_lighting, 1, nullptr},
+    {video_key::shadows, 0, "low"},
 };
 constexpr PresetChange preset_enhanced_changes[] = {
-    {video_key::msaa, 0, "4x"},
+    {video_key::msaa, 0, "2x"},
+    {video_key::smooth_cutouts, 1, nullptr},
     {video_key::mipmaps, 1, nullptr},
     {video_key::anisotropy, 0, "8x"},
     {video_key::smooth_text, 1, nullptr},
+    {video_key::draw_distance, 0, "far_plane"},
     {video_key::bloom, 0, "faint"},
     {video_key::ambient_occlusion, 1, nullptr},
-    {video_key::bounce_lighting, 1, nullptr},
     {video_key::pixel_lighting, 1, nullptr},
     {video_key::made_normals, 1, nullptr},
     {video_key::added_lights, 1, nullptr},
@@ -376,10 +384,12 @@ constexpr PresetChange preset_enhanced_changes[] = {
 };
 constexpr PresetChange preset_ultra_changes[] = {
     {video_key::msaa, 0, "4x"},
+    {video_key::smooth_cutouts, 1, nullptr},
     {video_key::antialiasing, 0, "smaa"},
     {video_key::mipmaps, 1, nullptr},
     {video_key::anisotropy, 0, "16x"},
     {video_key::smooth_text, 1, nullptr},
+    {video_key::draw_distance, 0, "far_plane"},
     {video_key::bloom, 0, "subtle"},
     {video_key::ambient_occlusion, 1, nullptr},
     {video_key::bounce_lighting, 1, nullptr},
@@ -391,10 +401,12 @@ constexpr PresetChange preset_ultra_changes[] = {
 };
 constexpr PresetChange preset_rays_changes[] = {
     {video_key::msaa, 0, "4x"},
+    {video_key::smooth_cutouts, 1, nullptr},
     {video_key::antialiasing, 0, "smaa"},
     {video_key::mipmaps, 1, nullptr},
     {video_key::anisotropy, 0, "16x"},
     {video_key::smooth_text, 1, nullptr},
+    {video_key::draw_distance, 0, "far_plane"},
     {video_key::bloom, 0, "subtle"},
     {video_key::ambient_occlusion, 1, nullptr},
     {video_key::bounce_lighting, 1, nullptr},
@@ -817,11 +829,12 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
     desc.label = "Preset";
     desc.help = "Sets the picture's quality and effects together: original as the console shows the game, at its "
                 "resolution and shape with nothing added; standard the clean widescreen picture at the window's size; "
-                "performance adding dynamic resolution and texture filtering; enhanced adding 4x MSAA, dynamic "
-                "lighting, bounce lighting, medium shadows, screen reflections, bloom and ambient occlusion; ultra "
-                "stepping up to SMAA, 16x anisotropy, high shadows and planar reflections; ray traced enabling "
-                "ray-traced shadows and reflections; custom is "
-                "any other mix. Texture packs, UI scale and draw distance stay as set except on original";
+                "performance adding dynamic resolution, far draw distance, SMAA, smooth text, 4x anisotropy, per-pixel "
+                "lighting and low shadows; enhanced stepping up to 2x MSAA, 8x anisotropy, full dynamic lighting, "
+                "medium shadows, screen reflections, faint bloom and ambient occlusion; ultra enabling 4x MSAA, SMAA, "
+                "16x anisotropy, bounce lighting, high shadows, planar reflections and subtle bloom; ray traced "
+                "enabling ray-traced shadows and reflections; custom is any other mix. Texture packs and UI scale stay "
+                "as set except on original";
     desc.choices = preset_names;
     desc.choice_labels = preset_labels;
     desc.choice_count = preset_count;

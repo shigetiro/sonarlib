@@ -896,8 +896,9 @@ TEST_CASE("kit ninja screen: a backdrop is a stretched 2D view at the frame's he
     sl_ninja_screen_state s = base_state();
     s.anchor = SL_ANCHOR_LEFT; // not read
     s.ui_scale = 80;           // nor this
-    const uint8_t kinds[4] = {SL_NINJA_SCREEN_BACKDROP, SL_NINJA_SCREEN_BACKDROP_REPEATED,
-                              SL_NINJA_SCREEN_BACKDROP_MIRRORED, SL_NINJA_SCREEN_BACKDROP_HELD};
+    const uint8_t kinds[6] = {SL_NINJA_SCREEN_BACKDROP,           SL_NINJA_SCREEN_BACKDROP_REPEATED,
+                              SL_NINJA_SCREEN_BACKDROP_MIRRORED,  SL_NINJA_SCREEN_BACKDROP_HELD,
+                              SL_NINJA_SCREEN_BACKDROP_FEATHERED, SL_NINJA_SCREEN_BACKDROP_BLENDED};
     for (const uint8_t kind : kinds) {
         s.kind = kind;
         draw_quad(f, s, quad(0, 0, 640, 480)); // the whole frame, which a fill would be: no added columns, no copies
@@ -912,9 +913,9 @@ TEST_CASE("kit ninja screen: a backdrop is a stretched 2D view at the frame's he
     REQUIRE_EQ(r.draw_count, 1u); // the kinds' draws join one run
     CHECK_EQ(static_cast<int>(r.draws[0].desc.anchor), SL_ANCHOR_CENTER);
     CHECK_EQ(static_cast<int>(r.draws[0].desc.cls), SL_DRAW_CLASS_HUD);
-    REQUIRE_EQ(r.frame_meshes[0].vertex_count, 24u);
+    REQUIRE_EQ(r.frame_meshes[0].vertex_count, 36u);
     const sl_ninja_screen_vertex* v = mesh_vertices(r, 0);
-    for (uint32_t k = 0; k < 4; ++k)
+    for (uint32_t k = 0; k < 6; ++k)
         check_box(box_of(v, 6 * k, 6), 0, 0, 640, 480);
     CHECK_EQ(problems(), 0u);
 }
@@ -1133,6 +1134,80 @@ TEST_CASE("kit ninja screen: a held backdrop sweeps its edges on the frame's sid
     triangles(quad(-8, 0, 100, 100), in);
     REQUIRE_EQ(sonar::ninja::backdrop_extend(b, false, in, 6, out), 6u);
     check_box(box_of(out, 0, 6), -160, 0, -8, 100);
+}
+
+TEST_CASE("kit ninja screen: feathered and blended backdrops mirror across wings with smooth cosine falloff") {
+    sl_ninja_screen_vertex in[6];
+    Quad q = quad(0, 0, 640, 480);
+    for (sl_ninja_screen_vertex& v : q.v) {
+        v.color[0] = 200;
+        v.color[1] = 160;
+        v.color[2] = 120;
+        v.color[3] = 240;
+    }
+    triangles(q, in);
+
+    // 2.0 frames wide: columns -320 to 960 (320-column wings, beyond the 200-column cosine fade width).
+    const Backdrop feathered = backdrop(SL_NINJA_SCREEN_BACKDROP_FEATHERED, 2.0);
+    REQUIRE(feathered.reach == Reach::feathered);
+    const uint32_t fbound = sonar::ninja::backdrop_bound(feathered, false, 6);
+    REQUIRE(fbound > 0u);
+    sl_ninja_screen_vertex fout[1024];
+    REQUIRE(fbound <= 1024u);
+    const uint32_t fcount = sonar::ninja::backdrop_extend(feathered, false, in, 6, fout);
+    REQUIRE(fcount > 0u);
+    REQUIRE(fcount <= fbound);
+    CHECK_EQ(fcount % 3u, 0u);
+    // Feathered omits primitives past the 200-column fade region; vertices at seams keep exact alpha and RGB, and
+    // outer vertices at 200 columns fade to alpha 0 while keeping RGB unchanged.
+    bool saw_seam = false, saw_outer = false;
+    for (uint32_t i = 0; i < fcount; i += 3) {
+        CHECK((turn(fout + i) > 0.0) == (turn(in) > 0.0));
+        for (uint32_t j = 0; j < 3; ++j) {
+            const sl_ninja_screen_vertex& v = fout[i + j];
+            CHECK(v.position[0] >= -200.1f);
+            CHECK(v.position[0] <= 840.1f);
+            CHECK_EQ(v.color[0], 200);
+            CHECK_EQ(v.color[1], 160);
+            CHECK_EQ(v.color[2], 120);
+            if (v.position[0] > -0.1f && v.position[0] < 0.1f) {
+                CHECK_EQ(v.color[3], 240);
+                saw_seam = true;
+            }
+            if (v.position[0] < -199.9f || v.position[0] > 839.9f) {
+                CHECK_EQ(v.color[3], 0);
+                saw_outer = true;
+            }
+        }
+    }
+    CHECK(saw_seam);
+    CHECK(saw_outer);
+
+    // Blended keeps alpha untouched and vignettes RGB smoothly to 0, covering past the fade region to the display edge.
+    const Backdrop blended = backdrop(SL_NINJA_SCREEN_BACKDROP_BLENDED, 2.0);
+    REQUIRE(blended.reach == Reach::blended);
+    const uint32_t bbound = sonar::ninja::backdrop_bound(blended, false, 6);
+    REQUIRE(bbound <= 1024u);
+    const uint32_t bcount = sonar::ninja::backdrop_extend(blended, false, in, 6, fout);
+    REQUIRE(bcount > 0u);
+    REQUIRE(bcount <= bbound);
+    bool saw_dark_outer = false;
+    for (uint32_t i = 0; i < bcount; ++i) {
+        const sl_ninja_screen_vertex& v = fout[i];
+        CHECK_EQ(v.color[3], 240);
+        if (v.position[0] > -0.1f && v.position[0] < 0.1f) {
+            CHECK_EQ(v.color[0], 200);
+            CHECK_EQ(v.color[1], 160);
+            CHECK_EQ(v.color[2], 120);
+        }
+        if (v.position[0] < -200.1f || v.position[0] > 840.1f) {
+            CHECK_EQ(v.color[0], 0);
+            CHECK_EQ(v.color[1], 0);
+            CHECK_EQ(v.color[2], 0);
+            saw_dark_outer = true;
+        }
+    }
+    CHECK(saw_dark_outer);
 }
 
 TEST_CASE("kit ninja screen: a text mark gives its draws SL_DRAW_TEXT, in runs of their own") {
@@ -1502,7 +1577,7 @@ TEST_CASE("kit ninja screen: arguments out of range are refused and nothing is t
              SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.ui_scale = 49; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.ui_scale = 151; }), SL_ERROR_INVALID_ARGUMENT);
-    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.kind = 8; }), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.kind = 10; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.text = 2; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.swapped = 2; }), SL_ERROR_INVALID_ARGUMENT);
     CHECK_EQ(out_of_range([](sl_ninja_screen_state& t) { t.swapped = 1, t.ras_swap[2] = 4; }),

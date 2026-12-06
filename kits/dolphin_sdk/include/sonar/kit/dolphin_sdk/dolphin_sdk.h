@@ -55,6 +55,21 @@ typedef struct sl_dolphin_sdk_dsp {
     int (*mail_from_dsp)(void* user, uint32_t* mail);
 } sl_dolphin_sdk_dsp;
 
+/** A GameCube ASCII keyboard attached to an SI channel (0 to 3). When attached to a channel with no controller,
+    SIProbe and SIGetTypeAsync report 0x08200000 | (layout << 16), SITransfer answers command 0xFF with the device
+    identification bytes, SIGetStatus returns 0, SIGetResponse builds the hardware's 8-byte checksummed response from
+    up to three GameCube scan codes read_keys returns, and SIRegisterPollingHandler callbacks fire on each retrace
+    while polling is enabled. */
+typedef struct sl_dolphin_sdk_keyboard {
+    uint32_t struct_size SL_SIZE_INIT(sl_dolphin_sdk_keyboard); /**< in C: SL_SIZE(sl_dolphin_sdk_keyboard) */
+    void* user;                                                 /**< passed to read_keys */
+    uint8_t layout;                                             /**< 1 US, 2 JP; 0 defaults to 1 (US) */
+    uint8_t reserved[3];                                        /**< 0 */
+    /** Reads up to three currently held GC keyboard scan codes into keys[0..2] (0 for unused slots). Returns nonzero
+        while the keyboard is connected, 0 to report no device. Called in interrupt context or on the game thread. */
+    int (*read_keys)(void* user, uint8_t keys[3]);
+} sl_dolphin_sdk_keyboard;
+
 /** Keeps the desc for the SDK's init functions; NULL takes every default, and so does a zero or NULL field. Call it
     once before the game's OSInit; without it the init functions use the defaults. The disc string is kept by
     pointer and copied by DVDInit, so it must stay valid until then. SL_ERROR_ALREADY_INITIALIZED when called twice
@@ -85,6 +100,11 @@ sl_result sl_dolphin_sdk_get_aram(void** data, uint32_t* size);
     Returns SL_OK, or SL_ERROR_INVALID_ARGUMENT for a channel or device past 2. Main thread, before the game's first
     EXIGetType, or a game thread. */
 sl_result sl_dolphin_sdk_set_exi_type(int32_t chan, uint32_t dev, const uint32_t* type);
+/** Attaches a GameCube ASCII keyboard to SI channel chan (0 to 3), or removes it when keyboard is NULL. The table is
+    copied; user and read_keys must stay valid until replaced or sl_dolphin_sdk_shutdown. Returns SL_OK, or
+    SL_ERROR_INVALID_ARGUMENT for a channel past 3, an unsized struct, or a NULL read_keys callback. Main thread before
+    the game starts, or a game thread. */
+sl_result sl_dolphin_sdk_set_keyboard(int32_t chan, const sl_dolphin_sdk_keyboard* keyboard);
 /** The start of another program of the disc at path, such as a game's launcher or browser, which the game's own code
     made by reading the program's image and jumping into it. A port is the one program it was built from and runs no
     image of the disc, so this logs a warning that names the program and boots the disc again, as the console did when

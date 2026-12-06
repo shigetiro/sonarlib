@@ -87,8 +87,12 @@
      the mirror about the next, for a picture that does not repeat; SL_NINJA_SCREEN_BACKDROP_HELD sweeps each edge
      on the draw's leftmost or rightmost column, within a column of it, where the draw reaches that side of the
      frame, out to the display's side, its coordinates half a column inside the edge, for a plate whose edge's colour
-     fills the sides. Lines are repeated and mirrored, never swept. The state's anchor, ui_scale and offsets are not
-     read.
+     fills the sides; SL_NINJA_SCREEN_BACKDROP_FEATHERED mirrors each primitive about the frame's sides, subdivided
+     across the fade width so its alpha falls smoothly by a cosine curve from 1 at the frame's side to 0 outward, for
+     blended or additive layers; SL_NINJA_SCREEN_BACKDROP_BLENDED mirrors each primitive the same way with its colour
+     channels falling smoothly by that cosine curve to 0 outward while keeping its alpha, for opaque artwork whose
+     wings vignette into darkness without stretching or repeating centre detail. Lines are repeated, mirrored,
+     feathered and blended, never swept. The state's anchor, ui_scale and offsets are not read.
    - text: the draw is a font's glyphs, and carries SL_DRAW_TEXT, which a sink may draw text by (frame.h).
    - unordered: the draw is one of a list the game rebuilds each tick in an order of its own (above), drawn in a run
      that pairs with none.
@@ -157,7 +161,11 @@ typedef enum sl_ninja_screen_kind {
     /** As SL_NINJA_SCREEN_BACKDROP, each triangle mirrored about each of the frame's sides, where the display shows */
     SL_NINJA_SCREEN_BACKDROP_MIRRORED = 6,
     /** As SL_NINJA_SCREEN_BACKDROP, the draw's edges on the frame's sides swept to the display's */
-    SL_NINJA_SCREEN_BACKDROP_HELD = 7
+    SL_NINJA_SCREEN_BACKDROP_HELD = 7,
+    /** As SL_NINJA_SCREEN_BACKDROP_MIRRORED, subdivided across the wings with vertex alpha feathered smoothly to 0 */
+    SL_NINJA_SCREEN_BACKDROP_FEATHERED = 8,
+    /** As SL_NINJA_SCREEN_BACKDROP_MIRRORED, subdivided across the wings with vertex RGB blended smoothly to 0 */
+    SL_NINJA_SCREEN_BACKDROP_BLENDED = 9
 } sl_ninja_screen_kind;
 
 /** A vertex as the game hands it to GX: position, RGBA8 color and texture coordinate. */
@@ -270,8 +278,8 @@ SL_API void sl_ninja_screen_destroy(sl_ninja_screen* screen);
 /** Draws count vertices of primitive in the state, as GXBegin and the vertices after it drew them. SL_OK when taken
     into a run, and when it draws nothing (counted in empty). SL_ERROR_INVALID_ARGUMENT for a NULL screen, frame, state
     or vertices, an unsized state, a state field out of GX's range, an anchor core does not take (its column past
-    SL_ANCHOR_STRETCH, bits other than its rows', or both rows), a kind past SL_NINJA_SCREEN_BACKDROP_HELD, a text mark
-    past 1, a ui_scale neither 0 nor 50 to 150, an unknown primitive, more than 65535 vertices, or a count the
+    SL_ANCHOR_STRETCH, bits other than its rows', or both rows), a kind past SL_NINJA_SCREEN_BACKDROP_BLENDED, a text
+   mark past 1, a ui_scale neither 0 nor 50 to 150, an unknown primitive, more than 65535 vertices, or a count the
     primitive does not take: quads in fours, triangles in threes and lines in twos, none of them 0. A strip or fan of
     fewer than three vertices or a line strip of fewer than two draws nothing, as on GX. SL_ERROR_BUSY, counted in
     refused, when core refuses the open run this draw closes; the draw is taken all the same. SL_ERROR_OUT_OF_MEMORY,

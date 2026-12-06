@@ -15,6 +15,166 @@ namespace {
 
 // The copies a side, at most: a display 33 frames wide is filled; the columns past it are not.
 constexpr int max_copies = 16;
+// Smooth cosine fade across the wings for feathered and blended backdrops: 5/16 of the frame width (200 columns on a
+// 640-column frame), subdivided into 8 bands so the cosine curve has no visible faceting and fades to zero before
+// mirrored center logos or text can repeat on ultrawide displays.
+constexpr double fade_fraction = 0.3125;
+constexpr int fade_bands = 8;
+constexpr double pi = 3.14159265358979323846;
+
+// Smooth cosine falloff weight in [0, 1] for a column outside [0, width].
+double fade_weight(double column, double width, double fade) {
+    const double d = column < 0.0 ? -column : column > width ? column - width : 0.0;
+    if (d <= 0.0)
+        return 1.0;
+    if (d >= fade)
+        return 0.0;
+    return 0.5 * (1.0 + std::cos(pi * (d / fade)));
+}
+
+// Modulates a vertex's alpha (feathered) or RGB (blended) by weight w in [0, 1].
+void apply_fade(sl_ninja_screen_vertex& v, Reach reach, double w) {
+    if (reach == Reach::feathered) {
+        v.color[3] = static_cast<uint8_t>(v.color[3] * w + 0.5);
+    } else if (reach == Reach::blended) {
+        for (int c = 0; c < 3; ++c)
+            v.color[c] = static_cast<uint8_t>(v.color[c] * w + 0.5);
+    }
+}
+
+// Signed eye-space distance from vertex position p to the vertical plane at frame column `col`:
+// positive for columns > col, zero on the column plane, exact under both ortho and perspective.
+double column_plane(const Backdrop& b, const float p[3], double col) {
+    const double x_clip = 2.0 * (col - b.viewport_x) / b.viewport_width - 1.0;
+    if (b.perspective)
+        return b.x_scale * p[0] + (b.x_offset + x_clip) * p[2];
+    return b.x_scale * p[0] + b.x_offset - x_clip;
+}
+
+sl_ninja_screen_vertex lerp_vertex(const sl_ninja_screen_vertex& a, const sl_ninja_screen_vertex& b, double t) {
+    sl_ninja_screen_vertex o = a;
+    for (int i = 0; i < 3; ++i)
+        o.position[i] = static_cast<float>(a.position[i] + (double{b.position[i]} - a.position[i]) * t);
+    for (int i = 0; i < 4; ++i)
+        o.color[i] = static_cast<uint8_t>(a.color[i] + (static_cast<double>(b.color[i]) - a.color[i]) * t + 0.5);
+    for (int i = 0; i < 2; ++i)
+        o.uv[i] = static_cast<float>(a.uv[i] + (double{b.uv[i]} - a.uv[i]) * t);
+    return o;
+}
+
+// Clips a convex polygon (at most 5 vertices) to one side of the vertical plane at column `col`:
+// keep_ge true keeps column >= col, false keeps column <= col. Returns vertex count (0..5).
+int clip_polygon_column(const Backdrop& b, const sl_ninja_screen_vertex* in, int count, double col, bool keep_ge,
+                        sl_ninja_screen_vertex* out) {
+    if (count < 3)
+        return 0;
+    double d[5];
+    for (int i = 0; i < count; ++i) {
+        const double s = column_plane(b, in[i].position, col);
+        d[i] = keep_ge ? s : -s;
+    }
+    int n = 0;
+    for (int i = 0; i < count; ++i) {
+        const int j = (i + 1) % count;
+        const bool in_i = d[i] >= 0.0;
+        const bool in_j = d[j] >= 0.0;
+        if (in_i)
+            out[n++] = in[i];
+        if (in_i != in_j) {
+            const double denom = d[i] - d[j];
+            const double t = denom != 0.0 ? std::clamp(d[i] / denom, 0.0, 1.0) : 0.0;
+            out[n++] = lerp_vertex(in[i], in[j], t);
+        }
+    }
+    return n;
+}
+
+// Clips a line segment (a, b) to [lo, hi] in frame columns; writes clipped endpoints and returns true if non-empty.
+bool clip_line_band(const Backdrop& b, sl_ninja_screen_vertex a, sl_ninja_screen_vertex bv, double lo, double hi,
+                    sl_ninja_screen_vertex out[2]) {
+    const auto clip_half = [&](double col, bool keep_ge) -> bool {
+        double da = column_plane(b, a.position, col);
+        double db = column_plane(b, bv.position, col);
+        if (!keep_ge) {
+            da = -da;
+            db = -db;
+        }
+        if (da < 0.0 && db < 0.0)
+            return false;
+        if (da < 0.0) {
+            const double t = std::clamp(da / (da - db), 0.0, 1.0);
+            a = lerp_vertex(a, bv, t);
+        } else if (db < 0.0) {
+            const double t = std::clamp(da / (da - db), 0.0, 1.0);
+            bv = lerp_vertex(a, bv, t);
+        }
+        return true;
+    };
+    if (!clip_half(lo, true) || !clip_half(hi, false))
+        return false;
+    out[0] = a;
+    out[1] = bv;
+    return true;
+}
+
+// Emits a mirrored triangle or line subdivided across [band_lo, band_hi] fade bands in copy k == -1 or k == 1.
+uint32_t emit_faded_primitive(const Backdrop& b, bool lines, const sl_ninja_screen_vertex* prim, double lo, double hi,
+                              int k, sl_ninja_screen_vertex* out) {
+    const double fade = b.width * fade_fraction;
+    const double step = fade / fade_bands;
+    const int total_bands = b.reach == Reach::blended ? fade_bands + 1 : fade_bands;
+    uint32_t added = 0;
+    for (int band = 0; band < total_bands; ++band) {
+        double band_lo = 0.0, band_hi = 0.0;
+        if (k < 0) {
+            if (band < fade_bands) {
+                band_hi = -band * step;
+                band_lo = -(band + 1) * step;
+            } else {
+                band_hi = -fade;
+                band_lo = -b.width;
+            }
+        } else {
+            if (band < fade_bands) {
+                band_lo = b.width + band * step;
+                band_hi = b.width + (band + 1) * step;
+            } else {
+                band_lo = b.width + fade;
+                band_hi = 2.0 * b.width;
+            }
+        }
+        if (band_hi <= lo || band_lo >= hi || band_hi <= b.low || band_lo >= b.high)
+            continue;
+        if (lines) {
+            sl_ninja_screen_vertex seg[2];
+            if (!clip_line_band(b, prim[0], prim[1], band_lo, band_hi, seg))
+                continue;
+            for (int j = 0; j < 2; ++j) {
+                double col = 0.0;
+                if (backdrop_column(b, seg[j].position, col))
+                    apply_fade(seg[j], b.reach, fade_weight(col, b.width, fade));
+                out[added++] = seg[j];
+            }
+        } else {
+            sl_ninja_screen_vertex tmp[5], poly[5];
+            const int n1 = clip_polygon_column(b, prim, 3, band_lo, true, tmp);
+            const int n2 = clip_polygon_column(b, tmp, n1, band_hi, false, poly);
+            if (n2 < 3)
+                continue;
+            for (int j = 0; j < n2; ++j) {
+                double col = 0.0;
+                if (backdrop_column(b, poly[j].position, col))
+                    apply_fade(poly[j], b.reach, fade_weight(col, b.width, fade));
+            }
+            for (int j = 1; j + 1 < n2; ++j) {
+                out[added++] = poly[0];
+                out[added++] = poly[j];
+                out[added++] = poly[j + 1];
+            }
+        }
+    }
+    return added;
+}
 
 // Twice the signed area of the triangle a, b, c in the eye's x and y.
 double area_of(const sl_ninja_screen_vertex& a, const sl_ninja_screen_vertex& b, const sl_ninja_screen_vertex& c) {
@@ -38,6 +198,8 @@ Backdrop backdrop_of(uint32_t kind, bool orthographic, const sl_mat44& projectio
     case SL_NINJA_SCREEN_BACKDROP_REPEATED: reach = Reach::repeated; break;
     case SL_NINJA_SCREEN_BACKDROP_MIRRORED: reach = Reach::mirrored; break;
     case SL_NINJA_SCREEN_BACKDROP_HELD: reach = Reach::held; break;
+    case SL_NINJA_SCREEN_BACKDROP_FEATHERED: reach = Reach::feathered; break;
+    case SL_NINJA_SCREEN_BACKDROP_BLENDED: reach = Reach::blended; break;
     default: return b;
     }
     // GX's x of the type's six values: m[0][0] x + m[0][3] at w 1 orthographic, m[0][0] x + m[0][2] z at w -z not.
@@ -88,6 +250,26 @@ uint32_t backdrop_bound(const Backdrop& b, bool lines, uint32_t n) {
     case Reach::held: return lines ? 0 : n / 3 * 18; // three edges a triangle, six vertices an edge
     case Reach::repeated:
     case Reach::mirrored: break;
+    case Reach::feathered:
+    case Reach::blended: {
+        int first = 0, last = 0;
+        copies_of(b, first, last);
+        const uint32_t per = lines ? 2u : 3u;
+        const uint32_t prims = n / per;
+        const uint32_t bands = static_cast<uint32_t>(b.reach == Reach::blended ? fade_bands + 1 : fade_bands);
+        // Each band clips a triangle to at most a pentagon (3 triangles = 9 vertices), or a line to 2 vertices.
+        const uint32_t per_band = lines ? 2u : 9u;
+        uint32_t bound = 0;
+        for (int k = first; k <= last; ++k) {
+            if (k == 0)
+                continue;
+            if (k == -1 || k == 1)
+                bound += prims * bands * per_band;
+            else if (b.reach == Reach::blended)
+                bound += prims * per;
+        }
+        return bound;
+    }
     }
     int first = 0, last = 0;
     copies_of(b, first, last);
@@ -98,14 +280,18 @@ uint32_t backdrop_bound(const Backdrop& b, bool lines, uint32_t n) {
 uint32_t backdrop_extend(const Backdrop& b, bool lines, const sl_ninja_screen_vertex* in, uint32_t n,
                          sl_ninja_screen_vertex* out) {
     uint32_t added = 0;
-    if (b.reach == Reach::repeated || b.reach == Reach::mirrored) {
+    if (b.reach == Reach::repeated || b.reach == Reach::mirrored || b.reach == Reach::feathered ||
+        b.reach == Reach::blended) {
         const uint32_t per = lines ? 2 : 3;
+        const bool is_faded = b.reach == Reach::feathered || b.reach == Reach::blended;
         int first = 0, last = 0;
         copies_of(b, first, last);
         for (int k = first; k <= last; ++k) {
             if (k == 0)
                 continue;
-            const bool mirror = b.reach == Reach::mirrored && (k & 1) != 0;
+            if (b.reach == Reach::feathered && (k < -1 || k > 1))
+                continue;
+            const bool mirror = (b.reach != Reach::repeated) && (k & 1) != 0;
             const double side = (k + 1) * b.width, over = k * b.width;
             for (uint32_t i = 0; i + per <= n; i += per) {
                 // The primitive's columns, and their least and greatest.
@@ -120,14 +306,26 @@ uint32_t backdrop_extend(const Backdrop& b, bool lines, const sl_ninja_screen_ve
                 const double from = mirror ? side - hi : lo + over, to = mirror ? side - lo : hi + over;
                 if (!shown || !(to > b.low && from < b.high))
                     continue;
-                sl_ninja_screen_vertex* o = out + added;
+                sl_ninja_screen_vertex copy[3];
                 for (uint32_t j = 0; j < per; ++j) {
-                    o[j] = in[i + j];
-                    o[j].position[0] = backdrop_eye_x(b, in[i + j].position, mirror ? side - f[j] : f[j] + over);
+                    copy[j] = in[i + j];
+                    copy[j].position[0] = backdrop_eye_x(b, in[i + j].position, mirror ? side - f[j] : f[j] + over);
                 }
                 if (mirror && !lines)
-                    std::swap(o[1], o[2]);
-                added += per;
+                    std::swap(copy[1], copy[2]);
+                if (is_faded) {
+                    if (k == -1 || k == 1) {
+                        added += emit_faded_primitive(b, lines, copy, from, to, k, out + added);
+                    } else { // Reach::blended past the fade width: emit dark copy to keep opaque coverage
+                        for (uint32_t j = 0; j < per; ++j) {
+                            apply_fade(copy[j], b.reach, 0.0);
+                            out[added++] = copy[j];
+                        }
+                    }
+                } else {
+                    for (uint32_t j = 0; j < per; ++j)
+                        out[added++] = copy[j];
+                }
             }
         }
         return added;

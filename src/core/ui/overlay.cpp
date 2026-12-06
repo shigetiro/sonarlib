@@ -673,6 +673,9 @@ int Overlay::key(uint32_t usage, bool down) {
         } else if (usage == hid_tab) {
             end_edit(true);
             move_focus((modifiers_ & shift_bits) ? -1 : 1);
+        } else if (!osk_open_ && (usage == hid_up || usage == hid_down)) {
+            end_edit(true);
+            move_focus(usage == hid_up ? -1 : 1);
         } else {
             const KI k = rml_key(usage);
             if (k != Rml::Input::KI_UNKNOWN)

@@ -254,6 +254,12 @@ SL_DEV_API sl_result sl_render_set_bloom(sl_bloom bloom);
    a change of samples does (sl_render_set_shader_wait). A device that samples neither the depth nor, multisampled, a
    resolved copy of it draws none, logged once. */
 SL_DEV_API sl_result sl_render_set_ambient_occlusion(int on);
+/* Map bounce lighting, on or off: screen-space colored diffuse bounce (SSGI) combined with directional hemispherical
+   irradiance from the live 360-degree environment probe, bilaterally blurred by depth and added to shaded surfaces in
+   linear light. Off at sl_render_init; goldens hold it off while they run. SL_ERROR_BUSY while the target follows a
+   window, whose sonar.video.bounce_lighting sets it; SL_ERROR_UNSUPPORTED on the null sink; SL_ERROR_NOT_INITIALIZED
+   while stopped. Main thread. */
+SL_DEV_API sl_result sl_render_set_bounce_lighting(int on);
 
 /* sl_render_set_lighting's flags. */
 #define SL_LIGHTING_PER_PIXEL 0x1u    /* the game's lights summed at each pixel */

@@ -85,6 +85,30 @@ struct TemporalUniforms {
 };
 static_assert(sizeof(TemporalUniforms) == 112);
 
+// effects_bounce.frag's Bounce.
+struct BounceUniforms {
+    float world_x[4];
+    float world_y[4];
+    float world_z[4];
+    float origin[2];
+    float ratio[2];
+    float center[2];
+    float focal[2];
+    float color_texel[2];
+    float w_unit;
+    float z_scale;
+    float radius;
+    float far_w;
+    float fade;
+    float strength;
+    int32_t low[2];
+    int32_t high[2];
+    int32_t half_high[2];
+    float probe_side;
+    float pad0;
+};
+static_assert(sizeof(BounceUniforms) == 144);
+
 // effects_composite.frag's Composite.
 struct CompositeUniforms {
     float origin[2];
@@ -176,9 +200,10 @@ KeptWUniforms kept_w_uniforms(const gpu::Rect& region, uint32_t lw, uint32_t lh,
 EffectChain::~EffectChain() {
     release_textures();
     release_history();
-    for (gpu::GraphicsPipeline* p : {bright_, tent_, tent_add_, kept_w_, occlusion_depth_, occlusion_, occlusion_blur_,
-                                     occlusion_temporal_, upsample_, composites_[0].pipeline, composites_[1].pipeline,
-                                     march_, rays_, surround_pipeline_, probe_pack_pipeline_})
+    for (gpu::GraphicsPipeline* p :
+         {bright_, tent_, tent_add_, kept_w_, occlusion_depth_, occlusion_, occlusion_blur_, occlusion_temporal_,
+          upsample_, bounce_, bounce_blur_, bounce_upsample_, composites_[0].pipeline, composites_[1].pipeline,
+          composites_[2].pipeline, march_, rays_, surround_pipeline_, probe_pack_pipeline_})
         device_.release(p);
     device_.release(march_shader_);
     device_.release(rays_shader_);
@@ -236,6 +261,9 @@ gpu::GraphicsPipeline* EffectChain::pipeline(Stage stage, gpu::Format format, bo
                                             "effects occlusion blur",
                                             "effects occlusion temporal",
                                             "effects upsample",
+                                            "effects bounce",
+                                            "effects bounce blur",
+                                            "effects bounce upsample",
                                             "effects composite",
                                             "effects occlusion composite"};
     static_assert(std::size(names) == stage_count);
@@ -264,6 +292,13 @@ void EffectChain::release_bloom() {
     bloom_failed_ = false;
 }
 
+void EffectChain::release_w_half() {
+    device_.release(w_half_);
+    w_half_ = nullptr;
+    w_half_width_ = w_half_height_ = 0;
+    w_half_failed_ = false;
+}
+
 void EffectChain::release_occlusion() {
     for (gpu::Texture*& t : occlusion_half_) {
         device_.release(t);
@@ -276,15 +311,26 @@ void EffectChain::release_occlusion() {
     kept_ = {};
     device_.release(occlusion_full_);
     occlusion_full_ = nullptr;
-    device_.release(w_half_);
-    w_half_ = nullptr;
     occlusion_width_ = occlusion_height_ = 0;
     occlusion_failed_ = false;
+}
+
+void EffectChain::release_bounce() {
+    for (gpu::Texture*& t : bounce_half_) {
+        device_.release(t);
+        t = nullptr;
+    }
+    device_.release(bounce_full_);
+    bounce_full_ = nullptr;
+    bounce_width_ = bounce_height_ = 0;
+    bounce_failed_ = false;
 }
 
 void EffectChain::release_textures() {
     release_bloom();
     release_occlusion();
+    release_bounce();
+    release_w_half();
 }
 
 void EffectChain::release_history() {
@@ -591,22 +637,39 @@ bool EffectChain::bloom_textures(uint32_t width, uint32_t height) {
     return false;
 }
 
+bool EffectChain::w_half_textures(uint32_t width, uint32_t height) {
+    if (w_half_width_ == width && w_half_height_ == height)
+        return !w_half_failed_;
+    release_w_half();
+    w_half_width_ = width;
+    w_half_height_ = height;
+    const uint32_t w = level_side(width), h = level_side(height);
+    bool made =
+        occlusion_depth_ ||
+        (occlusion_depth_ = pipeline(fragment_shaders_[stage_occlusion_depth] ? stage_occlusion_depth : stage_kept_w,
+                                     w_cover_format, false));
+    made = made && (w_half_ = create_target(device_, w_cover_format, w, h, "effects occlusion w")) != nullptr;
+    if (made)
+        return true;
+    device_.release(w_half_);
+    w_half_ = nullptr;
+    w_half_failed_ = true;
+    return false;
+}
+
 bool EffectChain::occlusion_textures(uint32_t width, uint32_t height) {
+    if (!w_half_textures(width, height))
+        return false;
     if (occlusion_width_ == width && occlusion_height_ == height)
         return !occlusion_failed_;
     release_occlusion();
     occlusion_width_ = width;
     occlusion_height_ = height;
     const uint32_t w = level_side(width), h = level_side(height);
-    bool made =
-        (occlusion_ || (occlusion_ = pipeline(stage_occlusion, half_format, false))) &&
-        (upsample_ || (upsample_ = pipeline(stage_upsample, full_format, false))) &&
-        (occlusion_depth_ ||
-         (occlusion_depth_ = pipeline(fragment_shaders_[stage_occlusion_depth] ? stage_occlusion_depth : stage_kept_w,
-                                      w_cover_format, false))) &&
-        (occlusion_blur_ || (occlusion_blur_ = pipeline(stage_occlusion_blur, half_format, false))) &&
-        (occlusion_temporal_ || (occlusion_temporal_ = pipeline(stage_occlusion_temporal, half_format, false)));
-    made = made && (w_half_ = create_target(device_, w_cover_format, w, h, "effects occlusion w")) != nullptr;
+    bool made = (occlusion_ || (occlusion_ = pipeline(stage_occlusion, half_format, false))) &&
+                (upsample_ || (upsample_ = pipeline(stage_upsample, full_format, false))) &&
+                (occlusion_blur_ || (occlusion_blur_ = pipeline(stage_occlusion_blur, half_format, false))) &&
+                (occlusion_temporal_ || (occlusion_temporal_ = pipeline(stage_occlusion_temporal, half_format, false)));
     for (gpu::Texture*& t : occlusion_half_)
         made = made && (t = create_target(device_, half_format, w, h, "effects occlusion")) != nullptr;
     for (gpu::Texture*& t : occlusion_kept_)
@@ -624,10 +687,36 @@ bool EffectChain::occlusion_textures(uint32_t width, uint32_t height) {
     }
     device_.release(occlusion_full_);
     occlusion_full_ = nullptr;
-    device_.release(w_half_);
-    w_half_ = nullptr;
     occlusion_failed_ = true; // at this size
     fail("the GPU sink's effects cannot make ambient occlusion's textures or pipelines: it is not drawn", logged_);
+    return false;
+}
+
+bool EffectChain::bounce_textures(uint32_t width, uint32_t height) {
+    if (!w_half_textures(width, height))
+        return false;
+    if (bounce_width_ == width && bounce_height_ == height)
+        return !bounce_failed_;
+    release_bounce();
+    bounce_width_ = width;
+    bounce_height_ = height;
+    const uint32_t w = level_side(width), h = level_side(height);
+    bool made = (bounce_ || (bounce_ = pipeline(stage_bounce, bloom_format, false))) &&
+                (bounce_blur_ || (bounce_blur_ = pipeline(stage_bounce_blur, bloom_format, false))) &&
+                (bounce_upsample_ || (bounce_upsample_ = pipeline(stage_bounce_upsample, full_format, false)));
+    for (gpu::Texture*& t : bounce_half_)
+        made = made && (t = create_target(device_, bloom_format, w, h, "effects bounce")) != nullptr;
+    made = made && (bounce_full_ = create_target(device_, full_format, width, height, "effects bounce full"));
+    if (made)
+        return true;
+    for (gpu::Texture*& t : bounce_half_) {
+        device_.release(t);
+        t = nullptr;
+    }
+    device_.release(bounce_full_);
+    bounce_full_ = nullptr;
+    bounce_failed_ = true;
+    fail("the GPU sink's effects cannot make bounce lighting's textures or pipelines: it is not drawn", logged_);
     return false;
 }
 
@@ -662,19 +751,25 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         release_bloom();
     if (!effects.occlusion)
         release_occlusion();
-    if (!effects.history)
+    if (!effects.bounce)
+        release_bounce();
+    if (!effects.occlusion && !effects.bounce)
+        release_w_half();
+    if (!effects.history && !effects.bounce)
         release_history();
     const gpu::Rect& region = scene.region;
     if (!ready_ || !effects.on() || !target.color || region.width <= 0 || region.height <= 0)
         return false;
     const DepthToW to = depth_to_w(scene.projection, scene.viewport.min_depth, scene.viewport.max_depth);
-    if (effects.occlusion && !target.depth)
+    if ((effects.occlusion || effects.bounce) && !target.depth)
         fail("the GPU cannot sample the GPU sink's depth, or resolve it as a color when multisampled: ambient "
-             "occlusion is not drawn",
+             "occlusion and bounce lighting are not drawn",
              depth_logged_);
     const bool bloom = bloom_on && bloom_textures(target.width, target.height);
     const bool occlusion = effects.occlusion && target.depth && to.valid && scene.viewport.height != 0.0f &&
                            occlusion_textures(target.width, target.height);
+    const bool bounce = effects.bounce && target.depth && to.valid && scene.viewport.height != 0.0f &&
+                        bounce_textures(target.width, target.height);
     if (!occlusion)
         kept_.valid = false;
     if (effects.history && !target.depth)
@@ -683,7 +778,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
              depth_logged_);
     const bool history = effects.history && target.depth && to.valid && scene.viewport.width != 0.0f &&
                          scene.viewport.height != 0.0f && history_textures(target.width, target.height);
-    if (!bloom && !occlusion && !history)
+    if (!bloom && !occlusion && !bounce && !history)
         return false;
 
     // The first level's part: half the region, at most most_level on its longer side.
@@ -785,7 +880,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         drawn_.strength = strength / static_cast<float>(levels);
     }
 
-    if (occlusion) {
+    if (occlusion || bounce) {
         const sl_effects_tuning& t = effects.tuning;
         const gpu::Viewport& vp = scene.viewport;
         const sl_mat44& p = scene.projection;
@@ -807,7 +902,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         u.p22 = to.p22;
         u.min_depth = to.min_depth;
         u.depth_scale = to.scale;
-        // The w kept with the occlusion in rg16_float, in 4096ths of the far distance, which keep their ratios.
+        // The w kept with the occlusion and bounce in half-float, in 4096ths of the far distance.
         u.w_unit = to.far > 0.0f ? 4096.0f / to.far : 1.0f;
         u.z_scale = 1.0f / std::fabs(to.p32);
         u.radius = t.occlusion_radius * std::fabs(vp.height);
@@ -817,80 +912,145 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         u.high[1] = region.y + region.height - 1;
         u.half_high[0] = static_cast<int32_t>(lw) - 1;
         u.half_high[1] = static_cast<int32_t>(lh) - 1;
-        // The occlusion the last present kept, blended in where the view continues.
-        double clip[4][4];
-        clip_from_world(p, scene.view, clip);
-        TemporalUniforms tu{};
-        const bool keep =
-            kept_.valid && scene.continues &&
-            reproject_rows(kept_.clip_from_world, kept_.to_texel, scene.view, u.center, u.focal, to.p32, tu.reproject);
-        // The half-size w, which the estimator reads at every tap: each texel's nearest surface and the share of the
-        // texel it covers; where the GPU cannot gather, the pixel under its center, as the kept scene's.
+        // Shared half-res w and coverage texture, computed once for both AO and bounce lighting.
         const gpu::TextureSamplerBinding w_in[] = {{target.depth, point_}};
         const KeptWUniforms ku = kept_w_uniforms(region, lw, lh, to);
         const bool gathers = fragment_shaders_[stage_occlusion_depth] != nullptr;
         if (!record(cmd, {w_half_, top_left(lw, lh), false, occlusion_depth_, w_in, 1,
                           gathers ? static_cast<const void*>(&u) : &ku, gathers ? sizeof u : sizeof ku}))
             return false;
-        const gpu::TextureSamplerBinding estimate_in[] = {{w_half_, point_}};
-        if (!record(cmd, {occlusion_half_[0], top_left(lw, lh), false, occlusion_, estimate_in, 1, &u, sizeof u}))
-            return false;
-        // The blurs, across into the second texture and down back into the first, keep to the half-size part.
-        u.low[0] = u.low[1] = 0;
-        u.high[0] = static_cast<int32_t>(lw) - 1;
-        u.high[1] = static_cast<int32_t>(lh) - 1;
-        for (uint32_t pass = 0; pass < 2; ++pass) {
-            u.step[0] = pass == 0 ? 1 : 0;
-            u.step[1] = pass == 0 ? 0 : 1;
-            const gpu::TextureSamplerBinding blur_in[] = {{occlusion_half_[pass], point_}};
-            if (!record(cmd, {occlusion_half_[pass ^ 1], top_left(lw, lh), false, occlusion_blur_, blur_in, 1, &u,
-                              sizeof u}))
+        const OcclusionUniforms u_base = u;
+
+        if (occlusion) {
+            // The occlusion the last present kept, blended in where the view continues.
+            double clip[4][4];
+            clip_from_world(p, scene.view, clip);
+            TemporalUniforms tu{};
+            const bool keep = kept_.valid && scene.continues &&
+                              reproject_rows(kept_.clip_from_world, kept_.to_texel, scene.view, u.center, u.focal,
+                                             to.p32, tu.reproject);
+            const gpu::TextureSamplerBinding estimate_in[] = {{w_half_, point_}};
+            if (!record(cmd, {occlusion_half_[0], top_left(lw, lh), false, occlusion_, estimate_in, 1, &u, sizeof u}))
                 return false;
+            // The blurs, across into the second texture and down back into the first, keep to the half-size part.
+            u.low[0] = u.low[1] = 0;
+            u.high[0] = static_cast<int32_t>(lw) - 1;
+            u.high[1] = static_cast<int32_t>(lh) - 1;
+            for (uint32_t pass = 0; pass < 2; ++pass) {
+                u.step[0] = pass == 0 ? 1 : 0;
+                u.step[1] = pass == 0 ? 0 : 1;
+                const gpu::TextureSamplerBinding blur_in[] = {{occlusion_half_[pass], point_}};
+                if (!record(cmd, {occlusion_half_[pass ^ 1], top_left(lw, lh), false, occlusion_blur_, blur_in, 1, &u,
+                                  sizeof u}))
+                    return false;
+            }
+            // The blend with the kept occlusion, into the texture the last present did not write; with none kept, this
+            // present's alone, which the next one blends with.
+            std::memcpy(tu.origin, u.origin, sizeof tu.origin);
+            std::memcpy(tu.ratio, u.ratio, sizeof tu.ratio);
+            tu.low[0] = region.x;
+            tu.low[1] = region.y;
+            tu.high[0] = region.x + region.width - 1;
+            tu.high[1] = region.y + region.height - 1;
+            std::memcpy(tu.half_high, u.half_high, sizeof tu.half_high);
+            std::memcpy(tu.history_high, kept_.high, sizeof tu.history_high);
+            tu.w_unit = u.w_unit;
+            tu.history_unit = kept_.w_unit;
+            tu.keep = keep ? occlusion_keep : 0.0f;
+            const uint32_t into = keep ? kept_.index ^ 1u : 0u;
+            const gpu::TextureSamplerBinding temporal_in[] = {{occlusion_half_[0], point_},
+                                                              {occlusion_kept_[into ^ 1u], point_}};
+            kept_.valid = false;
+            if (!record(cmd, {occlusion_kept_[into], top_left(lw, lh), false, occlusion_temporal_, temporal_in, 2, &tu,
+                              sizeof tu}))
+                return false;
+            // Kept with its camera, and its clip's x / w and y / w to its texels: the pixel by the viewport, then the
+            // texel whose footprint's center that is.
+            const double sx = u.ratio[0], sy = u.ratio[1];
+            kept_.valid = true;
+            kept_.index = into;
+            std::memcpy(kept_.clip_from_world, clip, sizeof clip);
+            kept_.to_texel[0] = 0.5 * vp.width / sx;
+            kept_.to_texel[1] = (vp.x + 0.5 * vp.width - fx) / sx - 0.5;
+            kept_.to_texel[2] = -0.5 * vp.height / sy;
+            kept_.to_texel[3] = (vp.y + 0.5 * vp.height - fy) / sy - 0.5;
+            std::memcpy(kept_.high, u.half_high, sizeof kept_.high);
+            kept_.w_unit = u.w_unit;
+            // The upsample, over the region at the target's size: half-size texels a pixel. Without a cover, its slot
+            // holds the depth, which it does not read.
+            u.ratio[0] = static_cast<float>(lw) / static_cast<float>(rw);
+            u.ratio[1] = static_cast<float>(lh) / static_cast<float>(rh);
+            u.mode = target.cover ? 1u : 0u;
+            const gpu::TextureSamplerBinding upsample_in[] = {{target.depth, point_},
+                                                              {occlusion_kept_[into], point_},
+                                                              {target.cover ? target.cover : target.depth, point_},
+                                                              {target.color, point_}};
+            if (!record(cmd, {occlusion_full_, region, false, upsample_, upsample_in, 4, &u, sizeof u}))
+                return false;
+            drawn_.occlusion = true;
         }
-        // The blend with the kept occlusion, into the texture the last present did not write; with none kept, this
-        // present's alone, which the next one blends with.
-        std::memcpy(tu.origin, u.origin, sizeof tu.origin);
-        std::memcpy(tu.ratio, u.ratio, sizeof tu.ratio);
-        tu.low[0] = region.x;
-        tu.low[1] = region.y;
-        tu.high[0] = region.x + region.width - 1;
-        tu.high[1] = region.y + region.height - 1;
-        std::memcpy(tu.half_high, u.half_high, sizeof tu.half_high);
-        std::memcpy(tu.history_high, kept_.high, sizeof tu.history_high);
-        tu.w_unit = u.w_unit;
-        tu.history_unit = kept_.w_unit;
-        tu.keep = keep ? occlusion_keep : 0.0f;
-        const uint32_t into = keep ? kept_.index ^ 1u : 0u;
-        const gpu::TextureSamplerBinding temporal_in[] = {{occlusion_half_[0], point_},
-                                                          {occlusion_kept_[into ^ 1u], point_}};
-        kept_.valid = false;
-        if (!record(cmd, {occlusion_kept_[into], top_left(lw, lh), false, occlusion_temporal_, temporal_in, 2, &tu,
-                          sizeof tu}))
-            return false;
-        // Kept with its camera, and its clip's x / w and y / w to its texels: the pixel by the viewport, then the
-        // texel whose footprint's center that is.
-        const double sx = u.ratio[0], sy = u.ratio[1];
-        kept_.valid = true;
-        kept_.index = into;
-        std::memcpy(kept_.clip_from_world, clip, sizeof clip);
-        kept_.to_texel[0] = 0.5 * vp.width / sx;
-        kept_.to_texel[1] = (vp.x + 0.5 * vp.width - fx) / sx - 0.5;
-        kept_.to_texel[2] = -0.5 * vp.height / sy;
-        kept_.to_texel[3] = (vp.y + 0.5 * vp.height - fy) / sy - 0.5;
-        std::memcpy(kept_.high, u.half_high, sizeof kept_.high);
-        kept_.w_unit = u.w_unit;
-        // The upsample, over the region at the target's size: half-size texels a pixel. Without a cover, its slot
-        // holds the depth, which it does not read.
-        u.ratio[0] = static_cast<float>(lw) / static_cast<float>(rw);
-        u.ratio[1] = static_cast<float>(lh) / static_cast<float>(rh);
-        u.mode = target.cover ? 1u : 0u;
-        const gpu::TextureSamplerBinding upsample_in[] = {{target.depth, point_},
-                                                          {occlusion_kept_[into], point_},
-                                                          {target.cover ? target.cover : target.depth, point_},
-                                                          {target.color, point_}};
-        if (!record(cmd, {occlusion_full_, region, false, upsample_, upsample_in, 4, &u, sizeof u}))
-            return false;
-        drawn_.occlusion = true;
+
+        if (bounce) {
+            const gpu::TextureDesc& color_desc = device_.texture_desc(target.color);
+            const float z_sign = to.p32 < 0.0f ? -1.0f : 1.0f;
+            const sl_mat34& vm = scene.view;
+            BounceUniforms bu{};
+            bu.world_x[0] = vm.m[0][0];
+            bu.world_x[1] = vm.m[1][0];
+            bu.world_x[2] = vm.m[2][0] * z_sign;
+            bu.world_y[0] = vm.m[0][1];
+            bu.world_y[1] = vm.m[1][1];
+            bu.world_y[2] = vm.m[2][1] * z_sign;
+            bu.world_z[0] = vm.m[0][2];
+            bu.world_z[1] = vm.m[1][2];
+            bu.world_z[2] = vm.m[2][2] * z_sign;
+            std::memcpy(bu.origin, u_base.origin, sizeof bu.origin);
+            std::memcpy(bu.ratio, u_base.ratio, sizeof bu.ratio);
+            std::memcpy(bu.center, u_base.center, sizeof bu.center);
+            std::memcpy(bu.focal, u_base.focal, sizeof bu.focal);
+            bu.color_texel[0] = 1.0f / static_cast<float>(std::max(color_desc.width, 1u));
+            bu.color_texel[1] = 1.0f / static_cast<float>(std::max(color_desc.height, 1u));
+            bu.w_unit = u_base.w_unit;
+            bu.z_scale = u_base.z_scale;
+            bu.radius = u_base.radius;
+            bu.far_w = scene.world_meter > 0.0f && u_base.far > 0.0f ? std::min(u_base.far, 55.0f * scene.world_meter)
+                                                                     : u_base.far;
+            bu.fade = 0.55f;
+            bu.strength = 1.0f;
+            std::memcpy(bu.low, u_base.low, sizeof bu.low);
+            std::memcpy(bu.high, u_base.high, sizeof bu.high);
+            std::memcpy(bu.half_high, u_base.half_high, sizeof bu.half_high);
+            gpu::Texture* const around = surroundings();
+            bu.probe_side = around ? static_cast<float>(surround_side) : 0.0f;
+            const gpu::TextureSamplerBinding est_in[] = {
+                {w_half_, point_}, {target.color, linear_}, {around ? around : target.color, linear_}};
+            if (!record(cmd, {bounce_half_[0], top_left(lw, lh), false, bounce_, est_in, 3, &bu, sizeof bu}))
+                return false;
+            // Separable bilateral depth-plane blur across and down.
+            OcclusionUniforms ub = u_base;
+            ub.low[0] = ub.low[1] = 0;
+            ub.high[0] = static_cast<int32_t>(lw) - 1;
+            ub.high[1] = static_cast<int32_t>(lh) - 1;
+            for (uint32_t pass = 0; pass < 2; ++pass) {
+                ub.step[0] = pass == 0 ? 1 : 0;
+                ub.step[1] = pass == 0 ? 0 : 1;
+                const gpu::TextureSamplerBinding blur_in[] = {{bounce_half_[pass], point_}};
+                if (!record(cmd, {bounce_half_[pass ^ 1], top_left(lw, lh), false, bounce_blur_, blur_in, 1, &ub,
+                                  sizeof ub}))
+                    return false;
+            }
+            // Depth-aware plane-preserving upsample and linear-space albedo modulation.
+            ub.ratio[0] = static_cast<float>(lw) / static_cast<float>(rw);
+            ub.ratio[1] = static_cast<float>(lh) / static_cast<float>(rh);
+            ub.mode = target.cover ? 1u : 0u;
+            const gpu::TextureSamplerBinding up_in[] = {{target.depth, point_},
+                                                        {bounce_half_[0], point_},
+                                                        {target.cover ? target.cover : target.depth, point_},
+                                                        {target.color, point_}};
+            if (!record(cmd, {bounce_full_, region, false, bounce_upsample_, up_in, 4, &ub, sizeof ub}))
+                return false;
+            drawn_.bounce = true;
+        }
     }
     drawn_.region = region;
     drawn_.level_width = lw;
@@ -899,7 +1059,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
 }
 
 bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const Attachments& a) {
-    if (!drawn_.bloom && !drawn_.occlusion)
+    if (!drawn_.bloom && !drawn_.occlusion && !drawn_.bounce)
         return false; // nothing to composite, the kept scene alone or nothing
     const auto ensure = [&](uint32_t which) -> gpu::GraphicsPipeline* {
         Composite& made = composites_[which];
@@ -908,16 +1068,18 @@ bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, cons
                 return nullptr;
             device_.release(made.pipeline);
             const bool is_occlusion = which == 1;
+            const bool is_bounce = which == 2;
             gpu::GraphicsPipelineDesc d{};
             d.vertex = vertex_shader_;
-            d.fragment = fragment_shaders_[is_occlusion ? stage_occlusion_composite : stage_composite];
+            d.fragment = fragment_shaders_[(is_occlusion || is_bounce) ? stage_occlusion_composite : stage_composite];
             d.rasterizer.cull = gpu::CullMode::none;
-            // Occlusion multiplies per-channel (dst * ao_rgb); bloom uses soft screen add (dst + glow * (1 - dst)) so
-            // saturated highlights glow vividly without hard-clipping bright surfaces to flat white; alpha kept.
+            // Occlusion multiplies per-channel (dst * ao_rgb); bounce adds the linear-space delta (dst + delta_rgb);
+            // bloom uses soft screen add (dst + glow * (1 - dst)); alpha kept.
             gpu::ColorTarget& c = d.color_targets[0];
             c.format = a.color;
             c.blend = true;
-            c.src_color = is_occlusion ? gpu::BlendFactor::zero : gpu::BlendFactor::one_minus_dst_color;
+            c.src_color = is_occlusion ? gpu::BlendFactor::zero
+                                       : (is_bounce ? gpu::BlendFactor::one : gpu::BlendFactor::one_minus_dst_color);
             c.dst_color = is_occlusion ? gpu::BlendFactor::src_color : gpu::BlendFactor::one;
             c.color_op = gpu::BlendOp::add;
             c.src_alpha = gpu::BlendFactor::zero;
@@ -931,7 +1093,8 @@ bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, cons
                 }
             d.depth_format = a.depth;
             d.samples = a.samples;
-            d.debug_name = is_occlusion ? "effects occlusion composite" : "effects composite";
+            d.debug_name = is_occlusion ? "effects occlusion composite"
+                                        : (is_bounce ? "effects bounce composite" : "effects composite");
             made.pipeline = device_.create_pipeline(d);
             made.made_for = a;
             made.failed = made.pipeline == nullptr;
@@ -953,6 +1116,18 @@ bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, cons
                                         static_cast<float>(r.height), 0.0f, 1.0f});
             device_.set_scissor(pass, r);
             device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, occlusion_in, 1);
+            device_.draw(pass, 3, 1, 0, 0);
+            drew = true;
+        }
+    }
+    if (drawn_.bounce) {
+        if (gpu::GraphicsPipeline* p = ensure(2)) {
+            const gpu::TextureSamplerBinding bounce_in[] = {{bounce_full_, point_}};
+            device_.bind_pipeline(pass, p);
+            device_.set_viewport(pass, {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.width),
+                                        static_cast<float>(r.height), 0.0f, 1.0f});
+            device_.set_scissor(pass, r);
+            device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, bounce_in, 1);
             device_.draw(pass, 3, 1, 0, 0);
             drew = true;
         }

@@ -12,16 +12,16 @@ namespace {
 // ---- Picture ----
 constexpr const char* quality[] = {"sonar.video.preset", "sonar.video.render_scale", "sonar.video.dynamic_resolution",
                                    "sonar.video.supersampling"};
-constexpr const char* edges[] = {"sonar.video.antialiasing", "sonar.video.msaa",    "sonar.video.smooth_cutouts",
-                                 "sonar.video.upscale",      "sonar.video.sharpen", "sonar.video.sharpness"};
-constexpr const char* textures[] = {"sonar.video.texture_packs", "sonar.video.mipmaps", "sonar.video.anisotropy",
-                                    "sonar.video.lod_bias", "sonar.video.smooth_text"};
-constexpr const char* light[] = {"sonar.video.bloom",          "sonar.video.ambient_occlusion",
-                                 "sonar.video.pixel_lighting", "sonar.video.made_normals",
-                                 "sonar.video.added_lights",   "sonar.video.shadows",
-                                 "sonar.video.reflections"};
-constexpr const char* distance[] = {"sonar.video.draw_distance"};
-constexpr const char* materials[] = {"sonar.video.specialized_shaders", "sonar.video.exact_materials"};
+constexpr const char* edges[] = {"sonar.video.msaa",    "sonar.video.smooth_cutouts", "sonar.video.antialiasing",
+                                 "sonar.video.upscale", "sonar.video.sharpen",        "sonar.video.sharpness"};
+constexpr const char* lighting[] = {"sonar.video.pixel_lighting", "sonar.video.made_normals",
+                                    "sonar.video.added_lights", "sonar.video.bounce_lighting", "sonar.video.bloom"};
+constexpr const char* shadows_reflections[] = {"sonar.video.shadows", "sonar.video.reflections",
+                                               "sonar.video.ambient_occlusion"};
+constexpr const char* textures_distance[] = {"sonar.video.draw_distance", "sonar.video.texture_packs",
+                                             "sonar.video.mipmaps",       "sonar.video.anisotropy",
+                                             "sonar.video.lod_bias",      "sonar.video.smooth_text"};
+constexpr const char* compatibility[] = {"sonar.video.specialized_shaders", "sonar.video.exact_materials"};
 
 // ---- Display ----
 constexpr const char* window[] = {"sonar.video.mode", "sonar.video.widescreen", "sonar.video.ui_scale"};
@@ -43,9 +43,11 @@ constexpr LayoutSection section(const char* title, const char* const (&keys)[N])
     return LayoutSection{title, keys, static_cast<uint32_t>(N)};
 }
 
-constexpr LayoutSection picture[] = {section("Quality", quality),   section("Edges and scaling", edges),
-                                     section("Textures", textures), section("Light", light),
-                                     section("Distance", distance), section("Materials", materials)};
+constexpr LayoutSection picture[] = {
+    section("Quality & resolution", quality),          section("Anti-aliasing & scaling", edges),
+    section("Lighting & atmosphere", lighting),        section("Shadows & reflections", shadows_reflections),
+    section("Textures & distance", textures_distance), section("Compatibility", compatibility),
+};
 constexpr LayoutSection display[] = {section("Window", window), section("Timing", timing), section("Overlay", overlay)};
 constexpr LayoutSection audio_input[] = {section("Sound", sound), section("Controllers", controllers)};
 constexpr LayoutSection console[] = {section("System menu", system_menu)};
@@ -56,7 +58,7 @@ constexpr LayoutPage page(const char* title, const char* lede, const char* icon,
 }
 
 constexpr LayoutPage pages[] = {
-    page("Picture", "Resolution, edges, textures and light.", "&#xE0F6;", picture),              // image
+    page("Picture", "Presets, resolution, lighting, shadows, reflections and textures.", "&#xE0F6;", picture), // image
     page("Display", "The window and the frames' timing.", "&#xE11D;", display),                  // monitor
     page("Audio and input", "Sound and controllers.", "&#xE1AB;", audio_input),                  // volume-2
     page("Console", "The console's own settings, as the game reads them.", "&#xE0DF;", console), // gamepad-2

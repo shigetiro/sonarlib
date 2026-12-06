@@ -8244,6 +8244,37 @@ TEST_CASE("gpu render: below the render scale the effects keep to the drawn regi
     CHECK_EQ(stats.occlusion_presents, 2u);
 }
 
+TEST_CASE("gpu render: bounce lighting adds indirect light near bright surfaces and leaves black sky untouched") {
+    Library lib;
+    const EffectScene scene;
+    // A floor meeting a bright wall, with clear black sky above: bounce off is the baseline.
+    scene.present(0.45f, true, false);
+    const std::vector<uint8_t> off = target_pixels();
+
+    REQUIRE_EQ(sl_render_set_bounce_lighting(1), SL_OK);
+    scene.present(0.45f, true, false);
+    const std::vector<uint8_t> on = target_pixels();
+    CHECK(every_byte(on, off, true));
+    // Shaded geometry receives clearly perceptible indirect bounce, while black sky/void stays untouched.
+    int peak = 0;
+    for (size_t i = 0; i < on.size(); i += 4) {
+        if (off[i] == 0 && off[i + 1] == 0 && off[i + 2] == 0) {
+            CHECK_EQ(on[i], 0u);
+            CHECK_EQ(on[i + 1], 0u);
+            CHECK_EQ(on[i + 2], 0u);
+        } else {
+            for (size_t c = 0; c < 3; ++c)
+                peak = std::max(peak, int{on[i + c]} - int{off[i + c]});
+        }
+    }
+    CHECK(peak >= 4);
+
+    // Turning bounce back off returns bit-for-bit to the baseline.
+    REQUIRE_EQ(sl_render_set_bounce_lighting(0), SL_OK);
+    scene.present(0.45f, true, false);
+    CHECK(target_pixels() == off);
+}
+
 TEST_CASE("gpu render: the sink's features are the backend's it made, and mark the video settings they gate") {
     // Registered before the renderer starts, so its start marks them, as a window's bind does.
     Library lib;

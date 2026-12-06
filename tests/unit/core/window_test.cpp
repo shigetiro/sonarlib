@@ -3511,10 +3511,11 @@ TEST_CASE("window: the reflections setting") {
     present_frame(window);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.reflections, SL_REFLECTIONS_PLANAR);
-    // Presets tier reflections: off for original/standard/performance, screen for enhanced/ultra, rays for rays.
+    // Presets tier reflections: off for original/standard/performance, screen for enhanced, planar for ultra, rays for
+    // rays.
     const sl_setting preset = sl_settings_find("sonar.video.preset");
     REQUIRE(preset.id != 0);
-    const int64_t want_reflections[] = {0, 0, 0, 2, 2, 3};
+    const int64_t want_reflections[] = {0, 0, 0, 2, 1, 3};
     for (uint32_t level = 0; level < 6; ++level) {
         REQUIRE_EQ(sl_settings_set_choice(preset, level), SL_OK);
         CHECK_EQ(target(reflections), want_reflections[level]);
@@ -3648,15 +3649,15 @@ struct PresetValues {
     const char* anisotropy;
     int64_t lod_bias, widescreen, interpolation, smooth_text;
     const char* bloom;
-    int64_t ambient_occlusion, pixel_lighting, made_normals, added_lights;
+    int64_t ambient_occlusion, bounce_lighting, pixel_lighting, made_normals, added_lights;
     const char* shadows;
     const char* reflections;
 };
-constexpr PresetValues preset_standard{0, 0, 1, "off", "off", "bilinear", "off", 87, 0,     "off", 0,
-                                       1, 1, 0, "off", 0,     0,          0,     0,  "off", "off"};
+constexpr PresetValues preset_standard{0, 0, 1, "off", "off", "bilinear", "off", 87, 0, "off", 0,
+                                       1, 1, 0, "off", 0,     0,          0,     0,  0, "off", "off"};
 // The console's: its resolution, 4:3, no frames blended, all effects off.
-constexpr PresetValues preset_original{1, 0, 1, "off", "off", "bilinear", "off", 87, 0,     "off", 0,
-                                       0, 0, 0, "off", 0,     0,          0,     0,  "off", "off"};
+constexpr PresetValues preset_original{1, 0, 1, "off", "off", "bilinear", "off", 87, 0, "off", 0,
+                                       0, 0, 0, "off", 0,     0,          0,     0,  0, "off", "off"};
 // The settings original alone sets, and the text of each one's console value.
 constexpr const char* original_alone[][2] = {
     {"sonar.video.ui_scale", "100"},
@@ -3704,6 +3705,7 @@ void check_preset_values(const PresetValues& v) {
     CHECK_EQ(target_text("sonar.video.smooth_text"), std::to_string(v.smooth_text));
     CHECK_EQ(target_text("sonar.video.bloom"), std::string(v.bloom));
     CHECK_EQ(target_text("sonar.video.ambient_occlusion"), std::to_string(v.ambient_occlusion));
+    CHECK_EQ(target_text("sonar.video.bounce_lighting"), std::to_string(v.bounce_lighting));
     CHECK_EQ(target_text("sonar.video.pixel_lighting"), std::to_string(v.pixel_lighting));
     CHECK_EQ(target_text("sonar.video.made_normals"), std::to_string(v.made_normals));
     CHECK_EQ(target_text("sonar.video.added_lights"), std::to_string(v.added_lights));
@@ -3784,6 +3786,7 @@ TEST_CASE("window: the preset") {
     enhanced.smooth_text = 1;
     enhanced.bloom = "faint";
     enhanced.ambient_occlusion = 1;
+    enhanced.bounce_lighting = 1;
     enhanced.pixel_lighting = 1;
     enhanced.made_normals = 1;
     enhanced.added_lights = 1;
@@ -3794,6 +3797,7 @@ TEST_CASE("window: the preset") {
     ultra.anisotropy = "16x";
     ultra.bloom = "subtle";
     ultra.shadows = "high";
+    ultra.reflections = "planar";
     PresetValues rays = ultra;
     rays.shadows = "rays";
     rays.reflections = "rays";
@@ -3860,6 +3864,7 @@ TEST_CASE("window: the preset") {
     REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.antialiasing"), "smaa"), SL_OK);
     REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.bloom"), "subtle"), SL_OK);
     REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.shadows"), "high"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.reflections"), "planar"), SL_OK);
     present_frame(window);
     CHECK_EQ(sl_settings_get_choice(preset), 4u); // ultra's values, set by hand
     // Choosing custom changes nothing, and reads custom only while the settings match no level.

@@ -100,9 +100,10 @@ class PlaneChooser {
 bool mirror_matrix(const ReflectPlane& plane, const sl_mat44& clip_from_world, float (&out)[4][4]);
 
 // The clip-to-clip matrix for face `face` (0..5: +X, -X, +Y, -Y, +Z, -Z, matching surround.hlsli) of the live
-// environment probe centered at `camera`, with a 90-degree frustum from `near_plane` to `far_plane` and X negated so
-// its determinant is negative, matching the mirrored pipelines' reversed triangle culling. False when clip_from_world
-// cannot be inverted or the result is not finite.
+// environment probe centered at `camera`, with a 90-degree frustum from `near_plane` to `far_plane`. Because
+// surround.hlsli's (right, up, forward) basis is left-handed (right x up = +forward), triangle winding is reversed
+// relative to a normal right-handed camera, matching the mirrored pipelines' reversed triangle culling directly. False
+// when clip_from_world cannot be inverted or the result is not finite.
 bool probe_matrix(uint32_t face, const double (&camera)[3], double near_plane, double far_plane,
                   const sl_mat44& clip_from_world, float (&out)[4][4]);
 

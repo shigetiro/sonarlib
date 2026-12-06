@@ -144,6 +144,7 @@ constexpr const char* anisotropy = "sonar.video.anisotropy";
 constexpr const char* lod_bias = "sonar.video.lod_bias";
 constexpr const char* bloom = "sonar.video.bloom";
 constexpr const char* ambient_occlusion = "sonar.video.ambient_occlusion";
+constexpr const char* bounce_lighting = "sonar.video.bounce_lighting";
 constexpr const char* pixel_lighting = "sonar.video.pixel_lighting";
 constexpr const char* made_normals = "sonar.video.made_normals";
 constexpr const char* added_lights = "sonar.video.added_lights";
@@ -302,6 +303,7 @@ constexpr const char* preset_members[] = {
     video_key::smooth_text,
     video_key::bloom,
     video_key::ambient_occlusion,
+    video_key::bounce_lighting,
     video_key::pixel_lighting,
     video_key::made_normals,
     video_key::added_lights,
@@ -313,7 +315,7 @@ constexpr const char* preset_members[] = {
     video_key::texture_packs,
     video_key::draw_distance,
 };
-constexpr uint32_t preset_shared_count = 21;
+constexpr uint32_t preset_shared_count = 22;
 constexpr uint32_t preset_member_count = std::size(preset_members);
 static_assert(preset_member_count <= 32); // WindowSystem::preset_overrode_'s bits
 // Whether a level sets its member m.
@@ -342,6 +344,7 @@ constexpr PresetChange preset_original_changes[] = {
     {video_key::smooth_text, 0, nullptr},
     {video_key::bloom, 0, "off"},
     {video_key::ambient_occlusion, 0, nullptr},
+    {video_key::bounce_lighting, 0, nullptr},
     {video_key::pixel_lighting, 0, nullptr},
     {video_key::made_normals, 0, nullptr},
     {video_key::added_lights, 0, nullptr},
@@ -364,6 +367,7 @@ constexpr PresetChange preset_enhanced_changes[] = {
     {video_key::smooth_text, 1, nullptr},
     {video_key::bloom, 0, "faint"},
     {video_key::ambient_occlusion, 1, nullptr},
+    {video_key::bounce_lighting, 1, nullptr},
     {video_key::pixel_lighting, 1, nullptr},
     {video_key::made_normals, 1, nullptr},
     {video_key::added_lights, 1, nullptr},
@@ -378,11 +382,12 @@ constexpr PresetChange preset_ultra_changes[] = {
     {video_key::smooth_text, 1, nullptr},
     {video_key::bloom, 0, "subtle"},
     {video_key::ambient_occlusion, 1, nullptr},
+    {video_key::bounce_lighting, 1, nullptr},
     {video_key::pixel_lighting, 1, nullptr},
     {video_key::made_normals, 1, nullptr},
     {video_key::added_lights, 1, nullptr},
     {video_key::shadows, 0, "high"},
-    {video_key::reflections, 0, "screen"},
+    {video_key::reflections, 0, "planar"},
 };
 constexpr PresetChange preset_rays_changes[] = {
     {video_key::msaa, 0, "4x"},
@@ -392,6 +397,7 @@ constexpr PresetChange preset_rays_changes[] = {
     {video_key::smooth_text, 1, nullptr},
     {video_key::bloom, 0, "subtle"},
     {video_key::ambient_occlusion, 1, nullptr},
+    {video_key::bounce_lighting, 1, nullptr},
     {video_key::pixel_lighting, 1, nullptr},
     {video_key::made_normals, 1, nullptr},
     {video_key::added_lights, 1, nullptr},
@@ -732,6 +738,15 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
         if (result != SL_OK)
             return result;
     }
+    if (!sl_settings_find(video_key::bounce_lighting).id) {
+        const sl_result result =
+            register_bool(video_key::bounce_lighting, "Bounce lighting",
+                          "Bounces indirect colored light from sunlit floors, glowing panels, lava and the surrounding "
+                          "room onto nearby walls, overhangs and characters",
+                          false, {.cost = cost_moderate});
+        if (result != SL_OK)
+            return result;
+    }
     if (!sl_settings_find(video_key::pixel_lighting).id) {
         const sl_result result =
             register_bool(video_key::pixel_lighting, "Per-pixel lighting",
@@ -803,8 +818,9 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
     desc.help = "Sets the picture's quality and effects together: original as the console shows the game, at its "
                 "resolution and shape with nothing added; standard the clean widescreen picture at the window's size; "
                 "performance adding dynamic resolution and texture filtering; enhanced adding 4x MSAA, dynamic "
-                "lighting, medium shadows, screen reflections, bloom and ambient occlusion; ultra stepping up to SMAA, "
-                "16x anisotropy and high shadows; ray traced enabling ray-traced shadows and reflections; custom is "
+                "lighting, bounce lighting, medium shadows, screen reflections, bloom and ambient occlusion; ultra "
+                "stepping up to SMAA, 16x anisotropy, high shadows and planar reflections; ray traced enabling "
+                "ray-traced shadows and reflections; custom is "
                 "any other mix. Texture packs, UI scale and draw distance stay as set except on original";
     desc.choices = preset_names;
     desc.choice_labels = preset_labels;
@@ -2096,6 +2112,7 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::lod_bias)) ||
              same(setting, sl_settings_find(video_key::bloom)) ||
              same(setting, sl_settings_find(video_key::ambient_occlusion)) ||
+             same(setting, sl_settings_find(video_key::bounce_lighting)) ||
              same(setting, sl_settings_find(video_key::pixel_lighting)) ||
              same(setting, sl_settings_find(video_key::made_normals)) ||
              same(setting, sl_settings_find(video_key::added_lights)) ||
@@ -2274,6 +2291,8 @@ void WindowSystem::apply_video_picture() {
     bloom_ = bloom_levels[read_choice(sl_settings_find(video_key::bloom), bloom_names, bloom_count)];
     const sl_setting occlusion = sl_settings_find(video_key::ambient_occlusion);
     occlusion_ = occlusion.id && sl_settings_get_bool(occlusion) != 0;
+    const sl_setting bounce = sl_settings_find(video_key::bounce_lighting);
+    bounce_ = bounce.id && sl_settings_get_bool(bounce) != 0;
     const sl_setting pixel_lighting = sl_settings_find(video_key::pixel_lighting);
     lighting_ = pixel_lighting.id && sl_settings_get_bool(pixel_lighting) != 0 ? SL_LIGHTING_PER_PIXEL : 0u;
     const sl_setting made_normals = sl_settings_find(video_key::made_normals);
@@ -2375,6 +2394,7 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.lod_bias = lod_bias_;
         followed_.bloom = bloom_;
         followed_.occlusion = occlusion_;
+        followed_.bounce = bounce_;
         followed_.lighting = lighting_;
         followed_.shadows = shadows_;
         followed_.reflections = reflections_;

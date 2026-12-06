@@ -1006,6 +1006,12 @@ struct TextureMotion {
     uint8_t moved;
 };
 
+struct TextureCycle {
+    uint32_t tex0;
+    uint32_t swaps;
+    uint64_t seen;
+};
+
 struct ViewMotion {
     float camera[3];
     uint64_t seen;
@@ -1164,6 +1170,7 @@ struct Classes::State {
     uint64_t frame = 0; // frames classed since classes were wanted, from 1
     HashMap<uint64_t, Motion> motions;
     HashMap<uint64_t, TextureMotion> texture_motions;
+    HashMap<uint64_t, TextureCycle> texture_cycles;
     HashMap<uint64_t, ViewMotion> view_motions;
     HashMap<uint64_t, uint32_t> places;  // the frame's draws counted by their mesh, range, material and transform
     Vector<uint64_t> owners;             // the frame's owners of draws with joints or transforms, sorted
@@ -1668,6 +1675,23 @@ void Classes::classify(Frame& f, Resources& r) {
         }
         const bool scrolled = scrolled_coords != 0;
 
+        // Flipbook texture cycling on stationary geometry (e.g. animated water frames on Episode 1 rivers and pools).
+        bool cycled = false;
+        const uint32_t bound_tex0 = d.textures && d.texture_count ? d.textures[0].texture.id : 0u;
+        if (!own && bound_tex0 != 0 && !moved) {
+            const auto entry = s.texture_cycles.try_emplace(key, TextureCycle{bound_tex0, 0u, frame});
+            if (entry.value) {
+                TextureCycle& tc = *entry.value;
+                if (!entry.inserted && tc.seen != frame) {
+                    if (tc.tex0 != bound_tex0 && tc.swaps < 16u)
+                        ++tc.swaps;
+                    tc.tex0 = bound_tex0;
+                    tc.seen = frame;
+                }
+                cycled = tc.swaps >= 2u;
+            }
+        }
+
         uint32_t cls = SL_DRAW_CLASS_UNKNOWN;
         ClassReason reason = ClassReason::none;
         uint32_t rule_index = UINT32_MAX;
@@ -1770,7 +1794,8 @@ void Classes::classify(Frame& f, Resources& r) {
                 (color_src == SL_BLEND_FACTOR_DST_ALPHA || color_src == SL_BLEND_FACTOR_INV_DST_ALPHA ||
                  color_dst == SL_BLEND_FACTOR_DST_ALPHA || color_dst == SL_BLEND_FACTOR_INV_DST_ALPHA);
             const uint64_t owner = xf ? owner_prefix(xf->id) : 0;
-            if (scroll_water && blended && scrolled && !moved)
+            if ((scroll_water && blended && scrolled && !moved) ||
+                (cycled && !own && flat && level && !additive && !moved))
                 cls = SL_DRAW_CLASS_WATER, reason = ClassReason::scrolling;
             else if (warped && !own)
                 cls = SL_DRAW_CLASS_WATER, reason = ClassReason::warped;
@@ -1799,8 +1824,9 @@ void Classes::classify(Frame& f, Resources& r) {
         // states no indirect lookups (scroll_water), and so is one its stages warp as water (warped): a kit that draws
         // a map from its format knows the draw is the map's, not that its maker meant water, and what the game does
         // with it each tick says so. A scrolling glow, which adds, stays world.
-        if (cls == SL_DRAW_CLASS_WORLD && reason == ClassReason::kit && scroll_water && blended && !additive &&
-            scrolled && !moved)
+        if (cls == SL_DRAW_CLASS_WORLD && reason == ClassReason::kit &&
+            ((scroll_water && blended && !additive && scrolled && !moved) ||
+             (cycled && !own && flat && level && !additive && !moved)))
             cls = SL_DRAW_CLASS_WATER, reason = ClassReason::scrolling;
         else if (cls == SL_DRAW_CLASS_WORLD && reason == ClassReason::kit && warped)
             cls = SL_DRAW_CLASS_WATER, reason = ClassReason::warped;
@@ -1812,15 +1838,52 @@ void Classes::classify(Frame& f, Resources& r) {
                 if (material->combiner.lighting[c].lit || material->combiner.lighting[c + 2].lit)
                     flags |= SL_DRAW_LIT;
         const bool solid = cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER;
+        // A giant unfogged shell enclosing the camera (such as a static starfield or sky dome that writes depth) is
+        // sky backdrop rather than a solid shadow caster or prelit occluder that would block overhead ships/sunlight.
+        bool sky_shell = false;
+        if (cls == SL_DRAW_CLASS_WORLD && shape.ok && material && material->has_combiner &&
+            material->combiner.fog == SL_FOG_NONE) {
+            const float scale = xf ? largest_scale(xf->world) : 1.0f;
+            const float radius = shape.largest * scale;
+            if (radius >= 1200.0f) {
+                float cx = shape.center[0], cy = shape.center[1], cz = shape.center[2];
+                if (xf) {
+                    const float x =
+                        xf->world.m[0][0] * cx + xf->world.m[0][1] * cy + xf->world.m[0][2] * cz + xf->world.m[0][3];
+                    const float y =
+                        xf->world.m[1][0] * cx + xf->world.m[1][1] * cy + xf->world.m[1][2] * cz + xf->world.m[1][3];
+                    const float z =
+                        xf->world.m[2][0] * cx + xf->world.m[2][1] * cy + xf->world.m[2][2] * cz + xf->world.m[2][3];
+                    cx = x, cy = y, cz = z;
+                }
+                const float dx = cx - s.view_camera[size_t{v} * 3 + 0];
+                const float dy = cy - s.view_camera[size_t{v} * 3 + 1];
+                const float dz = cz - s.view_camera[size_t{v} * 3 + 2];
+                sky_shell = dx * dx + dy * dy + dz * dz < radius * radius;
+            }
+        }
+        // Background airborne sky traffic (prelit moving world geometry floating well above the camera deck, such as
+        // distant flying ships in a city sky chasm) should not splash chopped-up flickering shadows through hollow
+        // building facades onto awnings and doors below.
+        bool airborne_traffic = false;
+        if (cls == SL_DRAW_CLASS_WORLD && !(flags & SL_DRAW_LIT) && ever && !held && shape.ok && world_meter_ > 0.0f) {
+            const float scale = xf ? largest_scale(xf->world) : 1.0f;
+            const float radius = shape.largest * scale;
+            float cy = shape.center[1];
+            if (xf)
+                cy = xf->world.m[1][0] * shape.center[0] + xf->world.m[1][1] * shape.center[1] +
+                     xf->world.m[1][2] * shape.center[2] + xf->world.m[1][3];
+            airborne_traffic = cy - radius > s.view_camera[size_t{v} * 3 + 1] + 6.0f * world_meter_;
+        }
         // A character casts, and of the world what the game lights or moves. A prelit part of the world, whose
         // material lights no channel, has its shade in its colors: it would cast on the world its maker shaded already.
         // One the game has moved through the world, a ship that flies or a door that slides, its maker could not shade
         // into the world under it: not one it holds before the camera, nor at a cut, where what holds is not known.
-        if (solid && !blended && !no_depth_write &&
+        if (solid && !sky_shell && !airborne_traffic && !blended && !no_depth_write &&
             (cls == SL_DRAW_CLASS_CHARACTER || (flags & SL_DRAW_LIT) || (ever && !held)))
             flags |= SL_DRAW_CASTS_SHADOWS;
         // A prelit part of the world stops the added lights all the same: its maker shaded none of them.
-        bool occludes = solid && !blended && !no_depth_write;
+        bool occludes = solid && !sky_shell && !blended && !no_depth_write;
         if (solid || cls == SL_DRAW_CLASS_WATER)
             flags |= SL_DRAW_RECEIVES_SHADOWS;
         // Its textures' means (lights.hpp, TextureMean), the colors they show or, as a light, their glows': each
@@ -1998,12 +2061,12 @@ void Classes::classify(Frame& f, Resources& r) {
             for (int k = 0; k < 3; ++k)
                 out.shine[1 + k] = byte(f0[k]);
         } else if ((lights || (reflections && (flags & SL_DRAW_REFLECTIVE))) && cls == SL_DRAW_CLASS_WATER) {
-            // Liquids take crisp water specular (roughness 0.09, IOR 1.33 f0 0.02) so sun and combat lights sparkle
+            // Liquids take crisp water specular (roughness 0.055, IOR 1.33 f0 0.02) so sun and combat lights sparkle
             // across animated ripples on lakes, rivers, and waterfalls alike.
             const auto byte = [](float x) {
                 return static_cast<uint8_t>(std::lround(std::clamp(x, 1.0f / 255.0f, 1.0f) * 255.0f));
             };
-            out.shine[0] = byte(0.09f);
+            out.shine[0] = byte(0.055f);
             for (int k = 0; k < 3; ++k)
                 out.shine[1 + k] = byte(reflect_f0);
         }
@@ -2441,6 +2504,7 @@ void Classes::classify(Frame& f, Resources& r) {
     if (frame % sweep_every == 0) {
         sweep(s.motions, s.keys, frame);
         sweep(s.texture_motions, s.keys, frame);
+        sweep(s.texture_cycles, s.keys, frame);
         sweep(s.view_motions, s.keys, frame);
     }
 }

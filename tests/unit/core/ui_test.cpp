@@ -1490,12 +1490,12 @@ TEST_CASE("sonarlib's settings pages follow the layout") {
 
     // Picture opens first: its sections in the layout's order, its rows in their sections in that order.
     CHECK_EQ(Library::text("page-title"), "Picture");
-    const View quality = Library::find("l0-0"), edges = Library::find("l0-1"), light = Library::find("l0-3");
+    const View quality = Library::find("l0-0"), edges = Library::find("l0-1"), light = Library::find("l0-2");
     REQUIRE(quality.height > 0);
     CHECK(Library::text("l0-0").find("Quality") != std::string::npos);
-    CHECK(Library::text("l0-1").find("Edges and scaling") != std::string::npos);
-    CHECK(!Library::has("l0-2")); // Textures: its one key hidden
-    CHECK(Library::text("l0-3").find("Light") != std::string::npos);
+    CHECK(Library::text("l0-1").find("Anti-aliasing") != std::string::npos);
+    CHECK(Library::text("l0-2").find("Lighting") != std::string::npos);
+    CHECK(!Library::has("l0-4")); // Textures & distance: its one key hidden
     CHECK(quality.y < edges.y);
     CHECK(edges.y < light.y);
     const View scale_row = Library::find(Library::row(scale).c_str()),

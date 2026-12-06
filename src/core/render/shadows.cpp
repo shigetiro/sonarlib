@@ -394,11 +394,13 @@ bool fit_cascades(const sl_mat34& view, const sl_mat44& projection, const double
         c.depth[1] = z + radius;
     }
     // Without depth clamping, casters toward the light from a slice are clipped, so its depth reaches further; cap the
-    // extension per cascade so near cascades keep crisp depth precision even with far_plane draw distances.
+    // extension per cascade so near cascades keep crisp depth precision even with far_plane draw distances, while
+    // reaching high enough (at least 2500 world units) to enclose overhead roofs, towers, and flying ships without
+    // clamping them together at z = 0.
     if (!depth_clamp) {
         const double max_more = 2.0 * out.cascades[count - 1].radius;
         for (uint32_t i = 0; i < count; ++i) {
-            const double local_more = std::max(8.0 * out.cascades[i].radius, 250.0);
+            const double local_more = std::max(16.0 * out.cascades[i].radius, 2500.0);
             out.cascades[i].depth[0] -= std::min(max_more, local_more);
         }
     }

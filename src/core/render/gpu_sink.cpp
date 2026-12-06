@@ -3372,6 +3372,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // The effects (set_effects) and what draws them; the chain is null when it could not be made. Holding
     // draw_mutex_.
     Effects effects_;
+    std::atomic<bool> effects_bounce_{false};
     EffectChain* effects_chain_ = nullptr;
     // Ends the main pass at the effect point, draws the effects, and begins it again with their composite drawn.
     // Null when it cannot begin again, logged.
@@ -5690,11 +5691,24 @@ void GpuSink::set_texture_detail(const TextureDetail& detail) {
 
 void GpuSink::set_effects(const Effects& effects) {
     const std::lock_guard<std::mutex> drawing(draw_mutex_);
+    const bool bounce_changed = effects.bounce != effects_.bounce;
     effects_ = effects;
-    classes_want(classes_want_effects, effects.bloom != SL_BLOOM_OFF || effects.occlusion);
+    effects_bounce_.store(effects.bounce, std::memory_order_relaxed);
+    classes_want(classes_want_effects, effects.bloom != SL_BLOOM_OFF || effects.occlusion || effects.bounce);
     // The device defers each release until the GPU is done with it.
     if (!effects.on() && effects_chain_)
         effects_chain_->release_textures();
+    if (bounce_changed) {
+        if (!effects.bounce && !reflections_) {
+            if (effects_chain_)
+                effects_chain_->release_history();
+            surround_ = {};
+            release_probe();
+        }
+        const std::lock_guard<ChangeLock> lock(change_lock_);
+        for (PreparedDraws& prepared : prepared_)
+            prepared.serial = 0;
+    }
 }
 
 bool GpuSink::can_sample(sl_texture_format format) const {
@@ -6279,10 +6293,11 @@ void GpuSink::use_reflections(uint32_t mode) {
     // The targets go as their mode turns off, and are made at the first present that draws them: the kept scene's,
     // which either mode marches off the mirror's plane, and the mirror's for planar reflections.
     if (!mode) {
-        if (effects_chain_)
+        if (effects_chain_ && !effects_.bounce)
             effects_chain_->release_history();
         screen_kept_ = screen_history_ = {};
-        surround_ = {};
+        if (!effects_.bounce)
+            surround_ = {};
         surround_pending_ = false;
     }
     if (mode != SL_REFLECTIONS_PLANAR) {
@@ -6293,7 +6308,8 @@ void GpuSink::use_reflections(uint32_t mode) {
     }
     if (!mode) {
         release_surfaces();
-        release_probe();
+        if (!effects_.bounce)
+            release_probe();
     }
     // Only native shaders draw them, so they want the classes while specialized shaders are on.
     classes_want(classes_want_reflections, specialized_ && mode != 0);
@@ -8757,9 +8773,10 @@ void GpuSink::classified(const Frame& frame) {
     std::shared_lock<ChangeLock> lock(change_lock_);
     // Reflections, shadows, and lighting on or chosen for the next present: claim pipelines before it draws.
     const uint32_t reflecting = reflections_ ? reflections_ : reflections_chosen_;
+    const bool probing = reflecting != 0 || effects_bounce_.load(std::memory_order_relaxed);
     const uint32_t lighting = lighting_ | lighting_chosen_;
     const uint32_t shadow_level = shadow_level_ ? shadow_level_ : shadows_chosen_;
-    if (!((lighting & SL_LIGHTING_ADDED) || shadow_level || reflecting) || !specialized_ ||
+    if (!((lighting & SL_LIGHTING_ADDED) || shadow_level || probing) || !specialized_ ||
         frame.classes.size() < frame.draw_count)
         return;
     // The specialized pipelines of the draws that receive the added lights or shadows, the casters', those drawn in
@@ -8781,9 +8798,11 @@ void GpuSink::classified(const Frame& frame) {
         const uint32_t shadows = receives_shadows(frame, i, mesh, material, shadow_level);
         const bool caster = casts(frame, i, mesh, material, shadow_level);
         const bool blocker = !caster && blocks(frame, i, mesh, material, shadow_level);
-        // An unseen draw is never drawn in the mirror or blending it in (PreparedBatch::unseen).
+        // An unseen draw is never drawn in the planar mirror or blending it in (PreparedBatch::unseen); draws kept
+        // behind or beside the camera (unseen == 1, not light-only 2) still render into the 360-degree probe.
         const bool seen = !frame.unseen[i];
-        const bool mirror = reflecting && seen && mirrored(frame, i, mesh, material, true);
+        const bool probe_seen = frame.unseen[i] <= 1;
+        const bool mirror = probing && probe_seen && mirrored(frame, i, mesh, material, true);
         const bool reflective = reflecting && seen && (frame.classes[i].flags & SL_DRAW_REFLECTIVE);
         if (!lights && !shadows && !caster && !blocker && !mirror && !reflective)
             continue;
@@ -9373,7 +9392,9 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
     const bool shadowed = shadow_level_ && (shadow_level_ != shadow_rays || rays_traced()) && target == 0 &&
                           v < frame.view_count && lights_view(frame.views[v]);
     // And whether they are drawn in the mirror, or blend it in: reflections are on and it is a view of the world.
-    const bool reflecting = reflections_ && target == 0 && v < frame.view_count && lights_view(frame.views[v]);
+    const bool world_view = target == 0 && v < frame.view_count && lights_view(frame.views[v]);
+    const bool reflecting = reflections_ && world_view;
+    const bool probing = (reflections_ || effects_bounce_.load(std::memory_order_relaxed)) && world_view;
     // And whether its batches can be the HUD's, which the main pass draws at the effect point (effects.hpp,
     // hud_at_point): the frame is classed, and it is a view of the main target marked none of SL_VIEW_OVER_SCENE,
     // SL_VIEW_2D and SL_VIEW_SHADOW_MAP. A batch's draws are all the HUD's or none (frame.hpp, batch).
@@ -9555,14 +9576,14 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             }
             batch->surface = last_surface;
         }
-        if (reflecting && !unseen && mirrored(frame, order[head], mesh, material, true)) {
+        if (probing && frame.unseen[order[head]] <= 1 && mirrored(frame, order[head], mesh, material, true)) {
             const uint32_t mirror = mirror_own(d, mesh, material);
             const PipelineKey key = mirrored_key(passes[0].key, mirror);
             if (!(key == last_mirror_key)) {
                 last_mirror_key = key;
                 last_mirror = find_pipeline(key);
             }
-            batch->mirrors = !frame.classes[order[head]].plane;
+            batch->mirrors = reflecting && !unseen && !frame.classes[order[head]].plane;
             batch->probe = true;
             batch->mirrored = last_mirror;
             batch->mirror_normals = (mirror & own_made_normals) != 0;
@@ -10539,8 +10560,8 @@ void GpuSink::fit_target() {
     uint32_t next_scale = pending_scale_ ? pending_scale_ : scale_;
     uint32_t next_display = pending_display_ ? pending_display_ : display_width_;
     uint32_t next_samples = pending_samples_ ? pending_samples_ : asked_samples_;
-    // The cover is drawn while the occlusion is on.
-    const bool next_covers = effects_.occlusion && effects_chain_ != nullptr;
+    // The cover is drawn while ambient occlusion or bounce lighting is on.
+    const bool next_covers = (effects_.occlusion || effects_.bounce) && effects_chain_ != nullptr;
     // A scale or display set makes the whole scale's target; with neither the target keeps its size, a box a window
     // followed last included.
     const TargetSize target{target_width_, target_height_};
@@ -10987,7 +11008,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         }
         if (reflections_ == SL_REFLECTIONS_PLANAR)
             draw_reflection(cmd, frame, current, views, prepared, map, recorded, presented);
-        if (reflections_ && recorded)
+        if ((reflections_ || effects_.bounce) && recorded)
             draw_probe(cmd, frame, current, views, prepared, map, recorded);
         // Off the plane, the march through the kept scene and live 6-face probe, at half size, which the reflective
         // draws read.
@@ -11204,8 +11225,12 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
         apply_columns(projection, column_place(SL_ANCHOR_CENTER));
     // The occlusion the last present kept is blended in where the view continues it.
     const bool continues = m.frame.view_history && m.frame.view_history[v];
-    const EffectChain::Scene scene{covered_pixels(area.viewport, area.scissor), area.viewport, projection,
-                                   view.camera.view, continues};
+    const EffectChain::Scene scene{covered_pixels(area.viewport, area.scissor),
+                                   area.viewport,
+                                   projection,
+                                   view.camera.view,
+                                   continues,
+                                   world_meter_};
     // The depth it reads: the main depth at one sample, else its resolved color; neither, no occlusion.
     gpu::Texture* const depth =
         samples_ > 1 ? (depth_colors_ ? depth_color_ : nullptr) : (depth_sampled_ ? depth_ : nullptr);

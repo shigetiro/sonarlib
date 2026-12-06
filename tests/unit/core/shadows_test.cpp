@@ -304,7 +304,7 @@ TEST_CASE("the cascades") {
         CascadeFit unclamped;
         REQUIRE(sonar::render::fit_cascades(view, p, toward, 4, 4096, false, 0.0, unclamped));
         for (uint32_t i = 0; i < 4; ++i) {
-            const double pull = std::min(2.0 * fit.cascades[3].radius, std::max(8.0 * fit.cascades[i].radius, 250.0));
+            const double pull = std::min(2.0 * fit.cascades[3].radius, std::max(16.0 * fit.cascades[i].radius, 2500.0));
             CHECK_EQ(unclamped.cascades[i].depth[1], fit.cascades[i].depth[1]);
             CHECK_NEAR(unclamped.cascades[i].depth[0], fit.cascades[i].depth[0] - pull, 1e-9);
         }
@@ -768,8 +768,9 @@ TEST_CASE("shadows: far_plane keeps cascade 0 depth precision, 1.5-texel bias, a
     CascadeFit fit;
     REQUIRE(sonar::render::fit_cascades(view, far_proj, toward, 4, 4096, false, 120.0, fit));
     const double c0_span = fit.cascades[0].depth[1] - fit.cascades[0].depth[0];
-    CHECK(c0_span < 2000.0);
-    CHECK(c0_span < 0.05 * (fit.cascades[3].depth[1] - fit.cascades[3].depth[0]));
+    CHECK(c0_span > 2500.0);
+    CHECK(c0_span < 4000.0);
+    CHECK(c0_span < 0.08 * (fit.cascades[3].depth[1] - fit.cascades[3].depth[0]));
     sonar::render::ShadowUniforms block;
     sonar::render::receiver_uniforms(fit, view, far_proj, 4096, prelit(0.5f), block);
     for (uint32_t i = 0; i < 4; ++i) {

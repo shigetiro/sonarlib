@@ -205,6 +205,7 @@ class WindowSystem {
         int32_t lod_bias;         // sonar.video.lod_bias, in hundredths of a level, -200 to 200
         sl_bloom bloom;           // sonar.video.bloom, read by its chosen name
         bool occlusion;           // sonar.video.ambient_occlusion
+        bool bounce;              // sonar.video.bounce_lighting
         // SL_LIGHTING_* flags: SL_LIGHTING_PER_PIXEL from sonar.video.pixel_lighting, SL_LIGHTING_ADDED from
         // sonar.video.added_lights, SL_LIGHTING_MADE_NORMALS from sonar.video.made_normals
         uint32_t lighting;
@@ -250,19 +251,23 @@ class WindowSystem {
         }
         return bound_.id != 0;
     }
-    // followed() for sonar.video.bloom and ambient_occlusion alone, read the same way.
-    bool followed_effects(sl_bloom* bloom, bool* occlusion) const {
+    // followed() for sonar.video.bloom, ambient_occlusion and bounce_lighting alone, read the same way.
+    bool followed_effects(sl_bloom* bloom, bool* occlusion, bool* bounce = nullptr) const {
         if (following_) {
             *bloom = followed_.bloom;
             *occlusion = followed_.occlusion;
+            if (bounce)
+                *bounce = followed_.bounce;
         }
         return following_;
     }
-    // The bound window's sonar.video.bloom and ambient_occlusion as its bind read them, as bound_texture_detail.
-    bool bound_effects(sl_bloom* bloom, bool* occlusion) const {
+    // The bound window's sonar.video.bloom, ambient_occlusion and bounce_lighting as its bind read them.
+    bool bound_effects(sl_bloom* bloom, bool* occlusion, bool* bounce = nullptr) const {
         if (bound_.id) {
             *bloom = bloom_;
             *occlusion = occlusion_;
+            if (bounce)
+                *bounce = bounce_;
         }
         return bound_.id != 0;
     }
@@ -487,6 +492,7 @@ class WindowSystem {
     int32_t lod_bias_ = 0;                            // sonar.video.lod_bias
     sl_bloom bloom_ = SL_BLOOM_OFF;                   // sonar.video.bloom
     bool occlusion_ = false;                          // sonar.video.ambient_occlusion
+    bool bounce_ = false;                             // sonar.video.bounce_lighting
     uint32_t lighting_ = 0;                           // the lighting settings, as Followed has them
     sl_shadows shadows_ = SL_SHADOWS_OFF;             // sonar.video.shadows
     sl_reflections reflections_ = SL_REFLECTIONS_OFF; // sonar.video.reflections

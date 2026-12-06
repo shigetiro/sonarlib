@@ -71,6 +71,9 @@ class EffectChain {
                                                      "effects_occlusion_blur.frag",
                                                      "effects_occlusion_temporal.frag",
                                                      "effects_upsample.frag",
+                                                     "effects_bounce.frag",
+                                                     "effects_bounce_blur.frag",
+                                                     "effects_bounce_upsample.frag",
                                                      "effects_composite.frag",
                                                      "effects_occlusion_composite.frag"};
 
@@ -92,11 +95,12 @@ class EffectChain {
     };
     // The scene view, as the sink drew it.
     struct Scene {
-        gpu::Rect region;       // its pixels in the target
-        gpu::Viewport viewport; // mapped
-        sl_mat44 projection;    // widened for the display
-        sl_mat34 view;          // its eye from the world
-        bool continues;         // the view the last present showed, with no cut: the occlusion it kept is blended in
+        gpu::Rect region;         // its pixels in the target
+        gpu::Viewport viewport;   // mapped
+        sl_mat44 projection;      // widened for the display
+        sl_mat34 view;            // its eye from the world
+        bool continues;           // the view the last present showed, with no cut: the occlusion it kept is blended in
+        float world_meter = 0.0f; // world units per meter (0 when unset), caps distant sky/backdrop bounce fade
     };
     // Records the passes before the composite in cmd, outside any pass, and keeps what the composite draws. False
     // when it draws nothing: both effects off or undrawable, or the scene's pixels empty.
@@ -104,6 +108,7 @@ class EffectChain {
     // What draw() drew last.
     bool drew_bloom() const { return drawn_.bloom; }
     bool drew_occlusion() const { return drawn_.occlusion; }
+    bool drew_bounce() const { return drawn_.bounce; }
     bool drew_history() const { return drawn_.history; }
 
     // The scene kept for the next present's reflections, as draw() left it when drew_history().
@@ -180,6 +185,9 @@ class EffectChain {
         stage_occlusion_blur,
         stage_occlusion_temporal,
         stage_upsample,
+        stage_bounce,
+        stage_bounce_blur,
+        stage_bounce_upsample,
         stage_composite,
         stage_occlusion_composite,
         stage_count
@@ -199,7 +207,7 @@ class EffectChain {
     };
     // What the composite draws, as draw() left it.
     struct Drawn {
-        bool bloom = false, occlusion = false, history = false;
+        bool bloom = false, occlusion = false, bounce = false, history = false;
         float strength = 0.0f;
         gpu::Rect region{};
         uint32_t level_width = 0, level_height = 0; // the first level's part drawn
@@ -208,10 +216,14 @@ class EffectChain {
     gpu::GraphicsPipeline* pipeline(Stage stage, gpu::Format format, bool add);
     // The textures for a target of width x height, made or made again; false, logged, when they cannot be.
     bool bloom_textures(uint32_t width, uint32_t height);
+    bool w_half_textures(uint32_t width, uint32_t height);
     bool occlusion_textures(uint32_t width, uint32_t height);
+    bool bounce_textures(uint32_t width, uint32_t height);
     bool history_textures(uint32_t width, uint32_t height);
     void release_bloom();
+    void release_w_half();
     void release_occlusion();
+    void release_bounce();
     bool record(gpu::CommandBuffer* cmd, const Pass& pass);
     void fail(const char* message, bool& logged);
 
@@ -233,22 +245,31 @@ class EffectChain {
     gpu::GraphicsPipeline* occlusion_blur_ = nullptr;
     gpu::GraphicsPipeline* occlusion_temporal_ = nullptr;
     gpu::GraphicsPipeline* upsample_ = nullptr;
-    // The composites, for made_for's attachments: bloom alone's, then the occlusion's.
+    gpu::GraphicsPipeline* bounce_ = nullptr;
+    gpu::GraphicsPipeline* bounce_blur_ = nullptr;
+    gpu::GraphicsPipeline* bounce_upsample_ = nullptr;
+    // The composites, for made_for's attachments: bloom alone's (0), occlusion's multiply (1), bounce's add (2).
     struct Composite {
         gpu::GraphicsPipeline* pipeline = nullptr;
         Attachments made_for{};
         bool failed = false; // for made_for
     };
-    Composite composites_[2];
+    Composite composites_[3];
     // The textures, for a target of width_ x height_.
     gpu::Texture* bloom_[levels] = {};
     uint32_t bloom_width_ = 0, bloom_height_ = 0;
     gpu::Texture* w_half_ = nullptr;
+    uint32_t w_half_width_ = 0, w_half_height_ = 0;
+    bool w_half_failed_ = false;
     gpu::Texture* occlusion_half_[2] = {};
     gpu::Texture* occlusion_full_ = nullptr;
     // The occlusion kept over presents, each present's blend into the one the last did not write.
     gpu::Texture* occlusion_kept_[2] = {};
     uint32_t occlusion_width_ = 0, occlusion_height_ = 0;
+    gpu::Texture* bounce_half_[2] = {};
+    gpu::Texture* bounce_full_ = nullptr;
+    uint32_t bounce_width_ = 0, bounce_height_ = 0;
+    bool bounce_failed_ = false;
     // What the last present kept in occlusion_kept_[kept_.index], and where it was drawn from: its scene view's clip
     // from the world, its clip's x / w and y / w to its texels (x = to_texel[0] x/w + to_texel[1], y likewise), its
     // part's last texel and the unit its w is kept in.

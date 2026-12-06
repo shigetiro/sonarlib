@@ -956,7 +956,7 @@ TEST_CASE("water by its material") {
     CHECK(!water_material(Material{}, 0xFFu, 0xFFu));
 }
 
-TEST_CASE("probe matrix maps all six faces to surround_direction with flipped X") {
+TEST_CASE("probe matrix maps all six faces to surround_direction with mirrored winding") {
     using sonar::render::probe_matrix;
     const sl_mat44 clip = perspective(1.0f, 1.0f, 1.0f, 100.0f);
     const double cam[3] = {5.0, -3.0, 2.0};
@@ -967,7 +967,8 @@ TEST_CASE("probe matrix maps all six faces to surround_direction with flipped X"
     CHECK(!probe_matrix(0, cam, 100.0, 100.0, clip, out));
 
     // For each face, a point along surround_direction(face, (s, t)) at forward distance d must project to
-    // ndc_x = -s (flipped X for mirrored culling), ndc_y = -t (top = +1), and depth z = (far*(d-near))/(d*(far-near)).
+    // ndc_x = +s, ndc_y = -t (top = +1), depth z = (far*(d-near))/(d*(far-near)), and a front-facing CCW world
+    // triangle facing the probe center must reverse to CW in probe NDC so entry.mirrored's flipped culling keeps it.
     const auto surround_dir = [](uint32_t face, double s, double t, double (&d)[3]) {
         switch (face) {
         case 0: d[0] = 1.0, d[1] = -t, d[2] = -s; break;
@@ -978,6 +979,18 @@ TEST_CASE("probe matrix maps all six faces to surround_direction with flipped X"
         default: d[0] = -s, d[1] = -t, d[2] = -1.0; break;
         }
     };
+    const auto project = [&](const float (&m)[4][4], const double (&w)[3], double (&ndc)[3], double& pw) {
+        double mc[4] = {};
+        for (int r = 0; r < 4; ++r)
+            mc[r] = clip.m[r][0] * w[0] + clip.m[r][1] * w[1] + clip.m[r][2] * w[2] + clip.m[r][3];
+        double pc[4] = {};
+        for (int r = 0; r < 4; ++r)
+            for (int k = 0; k < 4; ++k)
+                pc[r] += double{m[r][k]} * mc[k];
+        pw = pc[3];
+        for (int k = 0; k < 3; ++k)
+            ndc[k] = pc[k] / pc[3];
+    };
     const double near_p = 1.0, far_p = 100.0;
     for (uint32_t face = 0; face < 6; ++face) {
         REQUIRE(probe_matrix(face, cam, near_p, far_p, clip, out));
@@ -985,20 +998,32 @@ TEST_CASE("probe matrix maps all six faces to surround_direction with flipped X"
         const double s = 0.35, t = -0.45;
         double dir[3];
         surround_dir(face, s, t, dir);
-        const double world[4] = {cam[0] + dir[0] * d_fwd, cam[1] + dir[1] * d_fwd, cam[2] + dir[2] * d_fwd, 1.0};
-        double main_clip[4] = {};
-        for (int r = 0; r < 4; ++r)
-            for (int k = 0; k < 4; ++k)
-                main_clip[r] += double{clip.m[r][k]} * world[k];
-        double probe_clip[4] = {};
-        for (int r = 0; r < 4; ++r)
-            for (int k = 0; k < 4; ++k)
-                probe_clip[r] += double{out[r][k]} * main_clip[k];
-        CHECK_NEAR(probe_clip[3], d_fwd, 1e-4);
-        CHECK_NEAR(probe_clip[0] / probe_clip[3], -s, 1e-4);
-        CHECK_NEAR(probe_clip[1] / probe_clip[3], -t, 1e-4);
+        const double world[3] = {cam[0] + dir[0] * d_fwd, cam[1] + dir[1] * d_fwd, cam[2] + dir[2] * d_fwd};
+        double ndc[3], pw = 0.0;
+        project(out, world, ndc, pw);
+        CHECK_NEAR(pw, d_fwd, 1e-4);
+        CHECK_NEAR(ndc[0], s, 1e-4);
+        CHECK_NEAR(ndc[1], -t, 1e-4);
         const double expected_z = (far_p * (d_fwd - near_p)) / (d_fwd * (far_p - near_p));
-        CHECK_NEAR(probe_clip[2] / probe_clip[3], expected_z, 1e-4);
+        CHECK_NEAR(ndc[2], expected_z, 1e-4);
+
+        // Front-facing triangle centered in front of the face: normal points toward `cam` (-forward).
+        // With right_cam = up x forward = -r_surround, (v0, v0 + right_cam, v0 + up) has CCW normal toward cam.
+        double f[3], p_r[3], p_u[3];
+        surround_dir(face, 0.0, 0.0, f);
+        surround_dir(face, 1.0, 0.0, p_r);
+        surround_dir(face, 0.0, -1.0, p_u);
+        const double r_sur[3] = {p_r[0] - f[0], p_r[1] - f[1], p_r[2] - f[2]};
+        const double u_sur[3] = {p_u[0] - f[0], p_u[1] - f[1], p_u[2] - f[2]};
+        const double v0[3] = {cam[0] + f[0] * d_fwd, cam[1] + f[1] * d_fwd, cam[2] + f[2] * d_fwd};
+        const double v1[3] = {v0[0] - r_sur[0], v0[1] - r_sur[1], v0[2] - r_sur[2]}; // camera-right
+        const double v2[3] = {v0[0] + u_sur[0], v0[1] + u_sur[1], v0[2] + u_sur[2]}; // camera-up
+        double q0[3], q1[3], q2[3], w0, w1, w2;
+        project(out, v0, q0, w0);
+        project(out, v1, q1, w1);
+        project(out, v2, q2, w2);
+        const double area2 = (q1[0] - q0[0]) * (q2[1] - q0[1]) - (q1[1] - q0[1]) * (q2[0] - q0[0]);
+        CHECK(area2 < 0.0); // CW in probe NDC => kept by entry.mirrored's flipped culling
     }
 }
 

@@ -533,8 +533,9 @@ bool probe_matrix(uint32_t face, const double (&camera)[3], double near_plane, d
             c[r][k] = clip_from_world.m[r][k];
     if (!invert4(c, inverse))
         return false;
-    // Right-handed (forward, right, up) matching surround.hlsli's surround_direction(face, st); row 0 uses -right so
-    // det(C_face) < 0 and entry.mirrored's flipped culling draws front faces.
+    // Left-handed (right, up, forward) matching surround.hlsli's surround_direction(face, st): b.r x b.u = +b.f,
+    // opposite a standard right-handed camera (right x up = -forward), so triangle winding is reversed in clip space
+    // and entry.mirrored's flipped culling draws front faces directly without flipping X in effects_probe_pack.frag.
     struct Basis {
         double f[3], r[3], u[3];
     };
@@ -551,12 +552,12 @@ bool probe_matrix(uint32_t face, const double (&camera)[3], double near_plane, d
     const double z_bias = -near_plane * z_scale;
     double cf[4][4] = {};
     for (int k = 0; k < 3; ++k) {
-        cf[0][k] = -b.r[k];
+        cf[0][k] = b.r[k];
         cf[1][k] = b.u[k];
         cf[2][k] = z_scale * b.f[k];
         cf[3][k] = b.f[k];
     }
-    cf[0][3] = dot3(b.r, camera);
+    cf[0][3] = -dot3(b.r, camera);
     cf[1][3] = -dot3(b.u, camera);
     const double fc = dot3(b.f, camera);
     cf[2][3] = -z_scale * fc + z_bias;

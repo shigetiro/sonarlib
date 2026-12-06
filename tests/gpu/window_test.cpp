@@ -2669,6 +2669,46 @@ TEST_CASE("gpu window: the overlay's effects blur and darken the image, and off 
     CHECK(Pixels(window, width, height) == on);
 }
 
+TEST_CASE("gpu window: picture settings menu renders every organized section cleanly") {
+    Library lib;
+    Library::start_render();
+    constexpr uint32_t width = 1280, height = 720;
+    const sl_window window = virtual_window(width, height);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    REQUIRE_EQ(sl_ui_init(nullptr), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    sl_ui_frame_desc ui{};
+    ui.width = width;
+    ui.height = height;
+    ui.window = window;
+    ui.delta_seconds = 1.0f;
+    const auto pump = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            render_red();
+            REQUIRE_EQ(sl_ui_frame(&ui), SL_OK);
+            present(window);
+        }
+    };
+    pump(6);
+    sonar::ui::ElementView sheet{};
+    REQUIRE(sonar::ui_find_element("sheet", sheet));
+    CHECK(sheet.width > 400.0f);
+    CHECK(sheet.height > 300.0f);
+    // Navigate down through the Picture page so the lower sections (Lighting, Shadows & reflections, Textures &
+    // distance, Compatibility) scroll cleanly into view.
+    for (int i = 0; i < 16; ++i) {
+        sl_ui_event ev{};
+        ev.type = SL_UI_EVENT_KEY;
+        ev.code = 0x51; // USB HID Down Arrow
+        ev.down = 1;
+        (void)sl_ui_handle_event(&ev);
+        pump(2);
+    }
+    sonar::ui::ElementView after{};
+    REQUIRE(sonar::ui_find_element("sheet", after));
+    CHECK(after.width > 400.0f);
+}
+
 TEST_CASE("gpu window: the HUD draws over the image in its corner, and the sink times presents while it shows") {
     Library lib;
     Library::start_render();

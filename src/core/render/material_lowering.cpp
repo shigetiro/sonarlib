@@ -1488,7 +1488,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
         normalize_nonzero(kh);
         const Value knl = unit(dot3(normal, kl));
         const Value knh = unit(dot3(normal, kh)), kvh = unit(dot3(to_eye, kh));
-        const Value ksphere = g_.min(g_.add(a, g_.cf(0.005f)), one);
+        const Value ksphere = g_.min(g_.add(a, g_.cf(0.012f)), one);
         const Value ksphere2 = g_.mul(ksphere, ksphere);
         const Value klobe = g_.add(g_.mul(g_.mul(knh, knh), g_.sub(ksphere2, one)), one);
         const Value kdist = g_.div(ksphere2, g_.mul(klobe, klobe));
@@ -2072,7 +2072,7 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         const Value inv_nd = g.neg(g.div(d_len2, nd_safe));
         const Value dz_du = g.mul(inv_nd, g.div(nu, u_len2));
         const Value dz_dv = g.mul(inv_nd, g.div(nv, v_len2));
-        const Value max_dd = g.mul(texel_depth, g.cf(8.0f));
+        const Value max_dd = g.mul(texel_depth, g.cf(2.0f));
         const Value margin = g.mul(g.cf(static_cast<float>(blocker_margin * blocker_scale)), texel_depth);
         return MapPoint{dot_point(r_u, p),
                         dot_point(r_v, p),
@@ -2096,15 +2096,17 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         const Value oy = g.mul(g.sel(odd, g.extract(r, 3), g.extract(r, 1)), radius);
         const Value du = g.sub(g.mul(ox, cs), g.mul(oy, sn)), dv = g.add(g.mul(ox, sn), g.mul(oy, cs));
         const Value u_tap = g.add(m.u, du), v_tap = g.add(m.v, dv);
-        const Value dd = g.clamp(g.add(g.mul(m.dz_du, du), g.mul(m.dz_dv, dv)), g.neg(m.max_dd), m.max_dd);
-        const Value tap_depth = g.add(ref_depth, dd);
-        const Value c_open = g.sample_compare(shadow_texture_slot, g.construct({u_tap, v_tap, m.layer}), tap_depth);
+        // Compare the shadow map at the normal-biased receiver depth directly so grazing vertical doors and recessed
+        // frames never push tap_depth behind themselves and self-shadow. Apply the tightly clamped receiver-plane
+        // gradient only to the blocker comparison so intervening roofs/ceilings block cleanly at grazing angles.
+        const Value c_open = g.sample_compare(shadow_texture_slot, g.construct({u_tap, v_tap, m.layer}), ref_depth);
         if (!check_blocker) {
             return c_open;
         }
+        const Value dd = g.clamp(g.add(g.mul(m.dz_du, du), g.mul(m.dz_dv, dv)), g.neg(m.max_dd), m.max_dd);
         const Value inside =
             g.land(g.land(g.ge(u_tap, zero), g.le(u_tap, one)), g.land(g.ge(v_tap, zero), g.le(v_tap, one)));
-        const Value b_depth = g.sub(tap_depth, m.margin);
+        const Value b_depth = g.sub(g.add(ref_depth, dd), m.margin);
         const Value b_open = g.sample_compare(blocker_texture_slot, g.construct({u_tap, v_tap, m.layer}), b_depth);
         const Value blocked_out = g.sel(g.land(drawn, inside), g.sub(one, b_open), zero);
         // Because a blocker texel is written only where a caster stands in front of it, open caster texels and blocked
@@ -2571,7 +2573,7 @@ Value FragmentLowering::relieve_detail(Value color) {
 }
 
 Value FragmentLowering::specular(Value color) {
-    if (variant_.reflects == reflects_blended && variant_.reflect_rough == 0) {
+    if (variant_.reflects != reflects_none && variant_.reflect_rough == 0) {
         return color; // Applied directly on the water surface inside reflected() so opacity doesn't dim wave glints.
     }
     return lighting_ ? lighting_->add_specular(color, floats_) : color;
@@ -3567,7 +3569,7 @@ F3 FragmentLowering::water_wave_tilt(const F3& eye, const F3& face, bool compute
         const Value phase = g_.sub(g_.mul(dot_uv, g_.cf(w.k)), g_.mul(time, g_.cf(w.omega)));
         const Value vis_raw = g_.sub(g_.div(g_.cf(w.length), four_px), g_.cf(0.5f));
         const Value vis = g_.clamp(vis_raw, zero, one);
-        const Value w_slope = g_.mul(g_.cos(phase), g_.mul(vis, g_.cf(0.095f)));
+        const Value w_slope = g_.mul(g_.cos(phase), g_.mul(vis, g_.cf(0.145f)));
         const Value dgx = g_.mul(w_slope, ux);
         const Value dgz = g_.mul(w_slope, uz);
         gx = g_.add(gx, dgx);
@@ -3576,7 +3578,7 @@ F3 FragmentLowering::water_wave_tilt(const F3& eye, const F3& face, bool compute
 
     // Procedural dual-scale warped wave-ridge caustics on horizontal/sloped water (0 on glass mirrors and waterfalls).
     if (compute_caustic) {
-        const Value cvis_raw = g_.sub(g_.div(g_.cf(0.45f), four_px), g_.cf(0.5f));
+        const Value cvis_raw = g_.sub(g_.div(g_.cf(1.65f), four_px), g_.cf(0.5f));
         const Value cvis = g_.clamp(cvis_raw, zero, one);
         const Value cu = g_.mul(u, g_.cf(2.4f));
         const Value cv = g_.mul(v, g_.cf(2.4f));
@@ -3588,17 +3590,19 @@ F3 FragmentLowering::water_wave_tilt(const F3& eye, const F3& face, bool compute
         const Value s1 = g_.sin(g_.add(wu, g_.mul(ct, g_.cf(0.45f))));
         const Value c1 = g_.cos(g_.sub(wv, g_.mul(ct, g_.cf(0.35f))));
         const Value a1 = g_.abs(g_.add(s1, c1));
-        const Value b1 = g_.sub(one, g_.clamp(g_.mul(a1, g_.cf(0.52f)), zero, one));
-        const Value r1 = g_.mul(g_.mul(b1, b1), b1);
+        const Value b1 = g_.sub(one, g_.clamp(g_.mul(a1, g_.cf(0.62f)), zero, one));
+        const Value b1_2 = g_.mul(b1, b1);
+        const Value r1 = g_.mul(b1_2, b1_2);
         const Value u2 = g_.sub(g_.mul(wu, g_.cf(1.23783f)), g_.mul(wv, g_.cf(0.93279f)));
         const Value v2 = g_.add(g_.mul(wu, g_.cf(0.93279f)), g_.mul(wv, g_.cf(1.23783f)));
         const Value s2 = g_.sin(g_.sub(u2, g_.mul(ct, g_.cf(0.65f))));
         const Value c2 = g_.cos(g_.add(v2, g_.mul(ct, g_.cf(0.55f))));
         const Value a2 = g_.abs(g_.add(s2, c2));
-        const Value b2 = g_.sub(one, g_.clamp(g_.mul(a2, g_.cf(0.52f)), zero, one));
-        const Value r2 = g_.mul(g_.mul(b2, b2), b2);
-        const Value r12 = g_.mul(g_.mul(r1, r2), g_.cf(0.55f));
-        const Value r_sum = g_.add(g_.mul(r1, g_.cf(0.25f)), g_.mul(r2, g_.cf(0.20f)));
+        const Value b2 = g_.sub(one, g_.clamp(g_.mul(a2, g_.cf(0.62f)), zero, one));
+        const Value b2_2 = g_.mul(b2, b2);
+        const Value r2 = g_.mul(b2_2, b2_2);
+        const Value r12 = g_.mul(g_.mul(r1, r2), g_.cf(0.85f));
+        const Value r_sum = g_.add(g_.mul(r1, g_.cf(0.42f)), g_.mul(r2, g_.cf(0.34f)));
         const Value net = g_.add(r12, r_sum);
         water_caustic_ = g_.mul(g_.mul(active, is_flat), g_.mul(cvis, net));
         has_water_caustic_ = true;
@@ -3638,7 +3642,7 @@ F3 FragmentLowering::water_wave_tilt(const F3& eye, const F3& face, bool compute
         bool paint_found = false;
         const F3 paint_n = relief(face, eye, paint_found);
         if (paint_found) {
-            const Value paint_w = g_.mul(active, g_.cf(0.45f));
+            const Value paint_w = g_.mul(active, g_.cf(0.55f));
             for (uint32_t c = 0; c < 3; ++c) {
                 const Value dt = g_.sub(paint_n[c], face[c]);
                 tilt[c] = g_.add(tilt[c], g_.mul(dt, paint_w));
@@ -3946,17 +3950,26 @@ Value FragmentLowering::reflected(Value color) {
         m[k] = g_.add(g_.mul(mirror_part, mirror_lin), g_.mul(march_part, march_lin));
     }
     Value caustic_boost = one;
+    Value caustic_add = zero;
+    Value water_depth_tint = one;
     if (has_water_caustic_) {
-        Value c_weight = g_.cf(1.15f);
+        Value c_weight = g_.cf(1.45f);
+        Value c_shimmer = g_.cf(0.08f);
         if (has_prelit_) {
             const Value key_s = g_.extract(prelit_key_, 3);
-            const Value base_w = g_.add(g_.cf(0.65f), g_.mul(key_s, g_.cf(1.15f)));
+            const Value base_w = g_.add(g_.cf(0.75f), g_.mul(key_s, g_.cf(1.45f)));
             c_weight = g_.mul(base_w, prelit_seen_);
+            c_shimmer = g_.mul(g_.add(g_.cf(0.04f), g_.mul(key_s, g_.cf(0.11f))), prelit_seen_);
         }
         caustic_boost = g_.add(one, g_.mul(water_caustic_, c_weight));
+        caustic_add = g_.mul(water_caustic_, c_shimmer);
+        // Beer-Lambert optical path deepening at grazing angles while looking straight down reveals the sunlit bed.
+        const Value is_water = g_.sel(g_.gt(g_.shr(word(reflect_shine_word), g_.cu(16)), g_.cu(0)), one, zero);
+        const Value depth_curve = g_.add(g_.cf(0.68f), g_.mul(nv, g_.cf(0.32f)));
+        water_depth_tint = g_.add(one, g_.mul(g_.sub(depth_curve, one), is_water));
     }
     const bool surface_glint =
-        variant_.reflects == reflects_blended && !rough && lighting_ && lighting_->has_added_lights();
+        variant_.reflects != reflects_none && !rough && lighting_ && lighting_->has_added_lights();
     F3 glint{};
     Value glint_max = zero;
     if (surface_glint) {
@@ -3975,7 +3988,8 @@ Value FragmentLowering::reflected(Value color) {
         const Value alpha = g_.sub(one, g_.mul(g_.sub(one, a), keep));
         const Value inverse = g_.div(one, g_.max(alpha, g_.cf(1e-6f)));
         for (uint32_t k = 0; k < 3; ++k) {
-            const Value c_lin = g_.mul(to_linear(g_.extract(color, k)), caustic_boost);
+            const Value base_lin = g_.mul(to_linear(g_.extract(color, k)), water_depth_tint);
+            const Value c_lin = g_.add(g_.mul(base_lin, caustic_boost), caustic_add);
             const Value kept_share = g_.mul(a, g_.sub(one, share_rgb[k]));
             Value sum_lin = g_.add(g_.mul(c_lin, kept_share), g_.mul(m[k], share_rgb[k]));
             if (surface_glint) {
@@ -3987,8 +4001,12 @@ Value FragmentLowering::reflected(Value color) {
         out[3] = alpha;
     } else {
         for (uint32_t k = 0; k < 3; ++k) {
-            const Value c_lin = g_.mul(to_linear(g_.extract(color, k)), caustic_boost);
-            const Value blended = g_.add(g_.mul(c_lin, g_.sub(one, share_rgb[k])), g_.mul(m[k], share_rgb[k]));
+            const Value base_lin = g_.mul(to_linear(g_.extract(color, k)), water_depth_tint);
+            const Value c_lin = g_.add(g_.mul(base_lin, caustic_boost), caustic_add);
+            Value blended = g_.add(g_.mul(c_lin, g_.sub(one, share_rgb[k])), g_.mul(m[k], share_rgb[k]));
+            if (surface_glint) {
+                blended = g_.add(blended, glint[k]);
+            }
             out[k] = g_.min(to_srgb(blended), one);
         }
         out[3] = g_.extract(color, 3);
@@ -4061,8 +4079,10 @@ void FragmentLowering::finish(Value color, Value z) {
             const Value frag_z = g_.extract(frag, 2);
             const Value zero = g_.cf(0.0f);
             // mode < 0: prelit pre-pass (keep all fragments); mode == 0: blocker pass (discard where z <= caster);
-            // mode > 0: sunlit world caster (discard where prelit blocker < z - mode).
-            const Value ref = g_.sel(g_.gt(mode, zero), g_.sub(frag_z, mode), frag_z);
+            // mode > 0: sunlit world caster (discard where prelit blocker < z - mode; floor ref at 1e-5 so if both
+            // an enclosing roof and a high overhead caster clamp to z = 0, the overhead caster is still blocked).
+            const Value sunlit_ref = g_.max(g_.sub(frag_z, mode), g_.cf(1.0e-5f));
+            const Value ref = g_.sel(g_.gt(mode, zero), sunlit_ref, frag_z);
             const Value cmp = g_.sample_compare(shadow_texture_slot, at, ref);
             const Value drop_blocker = g_.gt(cmp, g_.cf(0.999f));
             const Value drop_sunlit = g_.lt(cmp, g_.cf(0.001f));

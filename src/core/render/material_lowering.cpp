@@ -1137,7 +1137,8 @@ class ChannelLighting {
     // (PlacedLight::kind), which channel_color adds to the color parts of the lit channels and, where scale_unlit, of
     // a channel that lights nothing; and their specular light, which add_specular adds to the fragment's color. At
     // SL_SHADOWS_RAYS (rays), each light's light by whether it is seen there (light_seen).
-    void add_lights(Value view, bool scale_unlit, const F3& normal, const F3& ray_normal, bool rays, bool key_specular);
+    void add_lights(Value view, bool scale_unlit, const F3& normal, const F3& ray_normal, bool rays, bool key_specular,
+                    bool backlit = false);
     // color, the fragment's color parts, 0 to 255 or in floats 0 to 1, with the added lights' specular light on top in
     // linear light, as pso-rewritten's lights give it, the console's own lights giving none: a fixed light's by
     // baked_visibility where channel 0 lights nothing, as the lamp's light is in its colors already. The color as it
@@ -1163,10 +1164,11 @@ class ChannelLighting {
     Value key_row() const { return key_row_; }
     bool has_shine_f0() const { return has_shine_f0_; }
     const F3& shine_f0() const { return shine_f0_; }
-    // The map's paint's relief in its baked light (FragmentLowering::relieve), 0.4 to 1.6: from here on it scales the
-    // colors of the channels that light nothing, which are their maker's baked light, under the added lights' light.
-    void relieve(Value relief) {
+    // The map's paint's relief in its baked light (FragmentLowering::relieve), 0.4 to 1.6, and its micro-cavity
+    // (0.72 to 1.28): relief scales baked light under the added lights, while cavity attenuates specular in crevices.
+    void relieve(Value relief, Value cavity) {
         relief_ = relief;
+        cavity_ = cavity;
         relieved_ = true;
     }
     // How far the added lights took channel 0's color past its clamp at 255 (1 in floats): the sum over the clamped
@@ -1267,7 +1269,7 @@ class ChannelLighting {
     F3 specular_fixed_{}, specular_moving_{}, specular_key_{}, shine_f0_{};
     Value specular_seen_{};
     bool has_specular_seen_ = false;
-    Value visibility_{}, stand_in_{}, ambient_{}, relief_{}, key_visibility_{}, key_row_{};
+    Value visibility_{}, stand_in_{}, ambient_{}, relief_{}, cavity_{}, key_visibility_{}, key_row_{};
     bool added_on_ = false, scale_unlit_ = false, shadowed_ = false, relieved_ = false, has_key_visibility_ = false,
          has_key_specular_ = false, has_shine_f0_ = false;
     F3 past_{};
@@ -1279,7 +1281,7 @@ class ChannelLighting {
 };
 
 void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal, const F3& ray_normal, bool rays,
-                                 bool key_specular) {
+                                 bool key_specular, bool backlit) {
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
     const Value h4 = g_.mul(g_.load(1, view), g_.cu(4));
     const auto row = [this](Value at) { return g_.cast(g_.load(1, at, 4), f32); };
@@ -1360,7 +1362,13 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const Value spread = g_.add(one, g_.mul(g_.cf(8.0f), x2));
     const Value falloff = g_.div(g_.mul(window, window), spread);
     const Value near = g_.gt(d2, zero);
-    const Value diffuse = g_.sel(near, g_.max(zero, g_.mul(dot3(d, normal), g_.rsqrt(d2))), one);
+    const Value ndl = g_.mul(dot3(d, normal), g_.rsqrt(g_.max(d2, g_.cf(1e-12f))));
+    Value lit_cos = g_.max(zero, ndl);
+    if (backlit) {
+        const Value back = g_.mul(g_.max(zero, g_.neg(ndl)), g_.cf(0.32f));
+        lit_cos = g_.max(lit_cos, back);
+    }
+    const Value diffuse = g_.sel(near, lit_cos, one);
     Value lit = falloff;
     if (rays) {
         const Value reaches = g_.gt(falloff, zero);
@@ -1468,6 +1476,11 @@ Value ChannelLighting::add_specular(Value color, bool floats) {
         lit_color = lit_color || (special_.channels[j] & 1) != 0;
     }
     const Value levels = g_.cf(255.0f);
+    Value spec_cavity = g_.cf(1.0f);
+    if (relieved_) {
+        const Value clamped = g_.clamp(cavity_, g_.cf(0.5f), g_.cf(1.0f));
+        spec_cavity = g_.mul(clamped, clamped);
+    }
     std::array<Value, 3> parts{};
     for (uint32_t k = 0; k < 3; ++k) {
         const Value part = g_.extract(color, k);
@@ -1484,6 +1497,9 @@ Value ChannelLighting::add_specular(Value color, bool floats) {
                 key = g_.mul(key, specular_seen_);
             }
             light = g_.add(light, key);
+        }
+        if (relieved_) {
+            light = g_.mul(light, spec_cavity);
         }
         const Value unit = floats ? part : g_.div(g_.to(part, f32), levels);
         const Value total = encode(g_.add(decode(unit), light));
@@ -1702,6 +1718,8 @@ constexpr uint32_t reflect_eye_row = shadow_uniform_rows + offsetof(ReflectUnifo
                    reflect_plane_row = shadow_uniform_rows + offsetof(ReflectUniforms, plane) / 16,
                    reflect_mirror_row = shadow_uniform_rows + offsetof(ReflectUniforms, mirror) / 16,
                    reflect_trace_row = shadow_uniform_rows + offsetof(ReflectUniforms, trace) / 16,
+                   reflect_world_row = shadow_uniform_rows + offsetof(ReflectUniforms, world) / 16,
+                   reflect_wave_row = shadow_uniform_rows + offsetof(ReflectUniforms, wave) / 16,
                    reflect_uniform_rows = shadow_uniform_rows + sizeof(ReflectUniforms) / 16;
 static_assert(march_result_slot == reflect_texture_slot + 1);
 
@@ -2008,33 +2026,62 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         return MapPoint{dot_point(row(base), p), dot_point(row(g.add(base, g.cu(1))), p),
                         dot_point(row(g.add(base, g.cu(2))), p), g.to(c, f32), pick(radii, c)};
     };
-    // Tap k of the disc, turned, at a point of a map.
-    const auto tap = [&](const MapPoint& m, Value k) {
+    // Tap k of the disc, turned, at a point of a map, with a caller-specified radius and reference depth.
+    const auto tap_at = [&](const MapPoint& m, Value k, Value radius, Value ref_depth) {
         const Value r = row(g.add(g.cu(shadow_disc_row), g.shr(k, g.cu(1))));
         const Value odd = g.ne(g.band(k, g.cu(1)), g.cu(0));
-        const Value ox = g.mul(g.sel(odd, g.extract(r, 2), g.extract(r, 0)), m.radius);
-        const Value oy = g.mul(g.sel(odd, g.extract(r, 3), g.extract(r, 1)), m.radius);
+        const Value ox = g.mul(g.sel(odd, g.extract(r, 2), g.extract(r, 0)), radius);
+        const Value oy = g.mul(g.sel(odd, g.extract(r, 3), g.extract(r, 1)), radius);
         const Value du = g.sub(g.mul(ox, cs), g.mul(oy, sn)), dv = g.add(g.mul(ox, sn), g.mul(oy, cs));
-        return g.sample_compare(shadow_texture_slot, g.construct({g.add(m.u, du), g.add(m.v, dv), m.layer}), m.depth);
+        return g.sample_compare(shadow_texture_slot, g.construct({g.add(m.u, du), g.add(m.v, dv), m.layer}), ref_depth);
     };
-    const auto outer = [&](const MapPoint& m) {
-        Value sum = tap(m, g.cu(0));
+    const auto outer_at = [&](const MapPoint& m, Value radius, Value ref_depth) {
+        Value sum = tap_at(m, g.cu(0), radius, ref_depth);
         for (uint32_t k = 1; k < 4; ++k) {
-            sum = g.add(sum, tap(m, g.cu(k)));
+            sum = g.add(sum, tap_at(m, g.cu(k), radius, ref_depth));
         }
         return sum;
     };
+    const auto outer = [&](const MapPoint& m) { return outer_at(m, m.radius, m.depth); };
     const MapPoint here = map_point(cascade);
-    const Value sum4 = outer(here);
-    Value visibility = g.mul(sum4, quarter);
+    const Value depth_row = row(g.add(g.mul(cascade, g.cu(3)), g.cu(2)));
+    Value depth_slope2 = g.mul(g.extract(depth_row, 0), g.extract(depth_row, 0));
+    for (uint32_t k = 1; k < 3; ++k) {
+        depth_slope2 = g.add(depth_slope2, g.mul(g.extract(depth_row, k), g.extract(depth_row, k)));
+    }
+    const Value depth_per_eye = g.sqrt(depth_slope2);
+    Value visibility;
     if (level >= 2) {
-        // The 12 inner taps, where the 4 outer ones do not agree.
+        // PCSS-style contact hardening (portable across every GPU via hardware depth-compare probes): test the 4 outer
+        // disc taps across the maximum penumbra radius (1.45x); only on edge pixels that straddle a shadow boundary,
+        // probe blocker distance at two offsets toward the light to scale the 16-tap PCF radius from crisp contact
+        // (0.42x) to naturally soft overhead penumbras (1.45x).
+        const Value wide_radius = g.mul(here.radius, g.cf(1.45f));
+        const Value sum4 = outer_at(here, wide_radius, here.depth);
         const Value agree = g.lor(g.le(sum4, zero), g.ge(sum4, g.cf(4.0f)));
-        const Value i = g.loop_begin(g.sel(agree, g.cu(0), g.cu(shadow_disc_taps - 4)));
-        const Value inner = g.loop_carry(zero);
-        g.loop_next(inner, g.add(inner, tap(here, g.add(i, g.cu(4)))));
+        const Value texel_depth = g.mul(pick(texels, cascade), depth_per_eye);
+        const Value d_near = g.mul(texel_depth, g.cf(6.0f));
+        const Value d_far = g.mul(texel_depth, g.cf(24.0f));
+        g.loop_begin(g.sel(agree, g.cu(0), g.cu(1)));
+        const Value scaled_radius = g.loop_carry(here.radius);
+        {
+            const Value close_open = outer_at(here, wide_radius, g.sub(here.depth, d_near));
+            const Value far_open = outer_at(here, wide_radius, g.sub(here.depth, d_far));
+            const Value blocked = g.max(g.sub(g.cf(4.0f), sum4), g.cf(1.0e-4f));
+            const Value not_close = g.max(g.sub(g.cf(4.0f), close_open), zero);
+            const Value is_far = g.max(g.sub(g.cf(4.0f), far_open), zero);
+            const Value farness = g.clamp(g.div(g.mul(g.cf(0.5f), g.add(not_close, is_far)), blocked), zero, one);
+            const Value scale = g.add(g.cf(0.42f), g.mul(g.cf(1.03f), farness));
+            g.loop_next(scaled_radius, g.mul(here.radius, scale));
+        }
         g.loop_end();
-        visibility = g.sel(agree, visibility, g.mul(g.add(sum4, inner), g.cf(1.0f / shadow_disc_taps)));
+        const Value j = g.loop_begin(g.sel(agree, g.cu(0), g.cu(shadow_disc_taps)));
+        const Value pcss_sum = g.loop_carry(zero);
+        g.loop_next(pcss_sum, g.add(pcss_sum, tap_at(here, j, scaled_radius, here.depth)));
+        g.loop_end();
+        visibility = g.sel(agree, g.mul(sum4, quarter), g.mul(pcss_sum, g.cf(1.0f / shadow_disc_taps)));
+    } else {
+        visibility = g.mul(outer(here), quarter);
     }
     // Over a cascade's last tenth, toward the next cascade's, or toward 1 over the last's.
     const Value from = pick(blends, cascade), end = pick(ends, cascade);
@@ -2061,11 +2108,6 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     {
         const Value inside =
             g.land(g.land(g.ge(here.u, zero), g.le(here.u, one)), g.land(g.ge(here.v, zero), g.le(here.v, one)));
-        const Value depth_row = row(g.add(g.mul(cascade, g.cu(3)), g.cu(2)));
-        Value slope = g.mul(g.extract(depth_row, 0), g.extract(depth_row, 0));
-        for (uint32_t k = 1; k < 3; ++k) {
-            slope = g.add(slope, g.mul(g.extract(depth_row, k), g.extract(depth_row, k)));
-        }
         // Widen the blocker margin on walls and slopes grazing the key light so a surface does not self-block against
         // its own half-resolution blocker texels across the filter corners when a high caster passes overhead.
         const Value key_row = row(g.cu(shadow_key_row));
@@ -2076,7 +2118,7 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         const Value slope_scale = g.div(one, g.clamp(cos_nl, g.cf(0.2f), one));
         const Value margin =
             g.mul(g.mul(g.mul(g.cf(static_cast<float>(blocker_margin * blocker_scale)), pick(texels, cascade)),
-                        g.sqrt(slope)),
+                        depth_per_eye),
                   slope_scale);
         const Value depth = g.sub(here.depth, margin);
         Value open = g.sample_compare(blocker_texture_slot, g.construct({here.u, here.v, here.layer}), depth);
@@ -2262,10 +2304,14 @@ class FragmentLowering {
     // and where its reflection takes its paint's relief (reflect_reliefs()), the relief's tilt of its normal, the share
     // of it the reflection takes (reflect_relief_share), and the relief's widening of its roughness (relief_widest),
     // the lights' relief where they took it, else its face's.
+    // Procedural world-space animated wave normal perturbation in eye space for SL_DRAW_CLASS_WATER (sharp reflective
+    // liquids with high 16 bits of reflect_shine_word set and ReflectUniforms::wave.y > 0); returns 0 for mirrors or
+    // scenes without world_meter so non-water draws remain bit-identical.
+    F3 water_wave_tilt(const F3& eye, const F3& face);
     void read_reflection();
-    F3 reflect_eye_{}, reflect_face_{}, reflect_tilt_{};
+    F3 reflect_eye_{}, reflect_face_{}, reflect_tilt_{}, water_tilt_{};
     Value reflect_widening_{};
-    bool reflect_relieved_ = false;
+    bool reflect_relieved_ = false, has_water_tilt_ = false;
     // A reflects variant's color with the mirror's share (ShaderVariant::reflects).
     Value reflected(Value color);
     // A reflects variant's share of the mirror, 0 to 1: how far it is on the plane of the block's plane row, times
@@ -2662,12 +2708,33 @@ void FragmentLowering::read_row() {
     F3 smooth{}, detailed{};
     if (added) {
         smooth = lit_by_face(variant_) ? face_normal(g_, lighting_->eye_position) : lighting_->eye_normal;
-        detailed =
-            reliefs(special_, variant_) ? relief(smooth, lighting_->eye_position, relieved_, &relief_cavity_) : smooth;
+        const bool water_waves = variant_.reflects != reflects_none && variant_.reflect_rough == 0;
+        if (water_waves) {
+            water_tilt_ = water_wave_tilt(lighting_->eye_position, smooth);
+            has_water_tilt_ = true;
+            F3 sum{};
+            for (uint32_t k = 0; k < 3; ++k) {
+                sum[k] = g_.add(smooth[k], water_tilt_[k]);
+            }
+            Value len2 = g_.mul(sum[0], sum[0]);
+            for (uint32_t k = 1; k < 3; ++k) {
+                const Value sq = g_.mul(sum[k], sum[k]);
+                len2 = g_.add(len2, sq);
+            }
+            const Value inv = g_.rsqrt(g_.max(len2, g_.cf(1e-20f)));
+            for (uint32_t k = 0; k < 3; ++k) {
+                detailed[k] = g_.mul(sum[k], inv);
+            }
+        } else {
+            detailed = reliefs(special_, variant_) ? relief(smooth, lighting_->eye_position, relieved_, &relief_cavity_)
+                                                   : smooth;
+        }
         relief_smooth_ = smooth;
         relief_detailed_ = detailed;
+        const bool backlit = ((constant(special_alpha_test) >> 24) != 0 || (constant(special_flags) & 2) != 0) &&
+                             !variant_.blended && !water_waves;
         lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_),
-                              detailed, smooth, ray_receiver(variant_), variant_.relief);
+                              detailed, smooth, ray_receiver(variant_), variant_.relief || water_waves, backlit);
     }
     if (prelit) {
         // Lit per pixel by the added lights alone: the key light is none of its channels'.
@@ -2762,7 +2829,7 @@ void FragmentLowering::relieve(const F3& smooth, const F3& detailed, Value view)
     // None where the view's header has no up.
     const Value up_squared = dot3(up, up);
     const Value has_up = g_.gt(up_squared, g_.cf(0.5f));
-    lighting_->relieve(g_.sel(has_up, mixed, one));
+    lighting_->relieve(g_.sel(has_up, mixed, one), relief_cavity_);
 }
 
 Value FragmentLowering::pixel_channel(uint32_t j, uint32_t location) {
@@ -3295,6 +3362,118 @@ void FragmentLowering::run() {
     finish(g_.construct(out), writes_depth ? g_.div(g_.to(z, f32), g_.cf(16777215.0f)) : g_.extract(position(), 2));
 }
 
+F3 FragmentLowering::water_wave_tilt(const F3& eye, const F3& face) {
+    // One builder call a statement where two would be arguments of a third, as in read_prelit.
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const auto urow = [this](uint32_t r) { return g_.cast(g_.uniform_load(0, g_.cu(r)), f32); };
+    const Value wave = urow(reflect_wave_row);
+    const Value time = g_.extract(wave, 0);
+    const Value inv_m = g_.extract(wave, 1);
+    const Value amp = g_.extract(wave, 2);
+    const Value high = g_.shr(word(reflect_shine_word), g_.cu(16));
+    const Value water_flag = g_.mul(g_.to(high, f32), g_.cf(1.0f / 65535.0f));
+    const Value enabled = g_.land(g_.gt(inv_m, zero), g_.gt(water_flag, zero));
+    const Value active = g_.sel(enabled, g_.mul(water_flag, amp), zero);
+
+    Value wrows[3];
+    F3 wp{}, wn{};
+    for (uint32_t r = 0; r < 3; ++r) {
+        wrows[r] = urow(reflect_world_row + r);
+        const Value a0 = g_.mul(g_.extract(wrows[r], 0), eye[0]);
+        const Value a1 = g_.mul(g_.extract(wrows[r], 1), eye[1]);
+        const Value a2 = g_.mul(g_.extract(wrows[r], 2), eye[2]);
+        const Value sum01 = g_.add(a0, a1);
+        const Value sum23 = g_.add(a2, g_.extract(wrows[r], 3));
+        wp[r] = g_.mul(g_.add(sum01, sum23), inv_m);
+        const Value n0 = g_.mul(g_.extract(wrows[r], 0), face[0]);
+        const Value n1 = g_.mul(g_.extract(wrows[r], 1), face[1]);
+        const Value n2 = g_.mul(g_.extract(wrows[r], 2), face[2]);
+        wn[r] = g_.add(g_.add(n0, n1), n2);
+    }
+    Value wn_len2 = g_.mul(wn[0], wn[0]);
+    for (uint32_t k = 1; k < 3; ++k) {
+        const Value sq = g_.mul(wn[k], wn[k]);
+        wn_len2 = g_.add(wn_len2, sq);
+    }
+    const Value wn_inv = g_.rsqrt(g_.max(wn_len2, g_.cf(1e-20f)));
+    for (uint32_t k = 0; k < 3; ++k) {
+        wn[k] = g_.mul(wn[k], wn_inv);
+    }
+
+    // Horizontal water (lakes, rivers, pools) evaluates ripples in (x, z); steep/vertical surfaces (waterfalls, rapids)
+    // flow downward along world y so any liquid geometry animates naturally without per-game rules.
+    const Value abs_y = g_.abs(wn[1]);
+    const Value is_flat = g_.clamp(g_.mul(g_.sub(abs_y, g_.cf(0.35f)), g_.cf(1.0f / 0.35f)), zero, one);
+    const Value inv_flat = g_.sub(one, is_flat);
+    const Value u_vert = g_.add(wp[0], wp[2]);
+    const Value v_flow = g_.mul(time, g_.cf(2.2f));
+    const Value v_vert = g_.add(g_.mul(wp[1], g_.cf(0.45f)), v_flow);
+    const Value u = g_.add(g_.mul(wp[0], is_flat), g_.mul(u_vert, inv_flat));
+    const Value v = g_.add(g_.mul(wp[2], is_flat), g_.mul(v_vert, inv_flat));
+
+    Value eye_d2 = g_.mul(eye[0], eye[0]);
+    for (uint32_t k = 1; k < 3; ++k) {
+        const Value sq = g_.mul(eye[k], eye[k]);
+        eye_d2 = g_.add(eye_d2, sq);
+    }
+    const Value dist_m = g_.mul(g_.sqrt(eye_d2), inv_m);
+    const Value att_broad = g_.div(one, g_.add(one, g_.mul(dist_m, g_.cf(0.018f))));
+    const Value att_fine = g_.div(one, g_.add(one, g_.mul(dist_m, g_.cf(0.075f))));
+
+    // Four non-aligned traveling wave trains (analytical tangent derivatives, ~2.1m down to ~0.42m wavelengths).
+    struct Wave {
+        float kx, kz, speed, weight, ux, uz;
+        bool fine;
+    };
+    static constexpr Wave waves[4] = {
+        {2.7f, 1.3f, 1.35f, 0.045f, 0.9010f, 0.4338f, false},
+        {-2.1f, 4.1f, 1.95f, 0.038f, -0.4559f, 0.8900f, false},
+        {6.8f, -5.4f, 2.85f, 0.028f, 0.7831f, -0.6219f, true},
+        {-9.5f, -11.3f, 4.10f, 0.020f, -0.6436f, -0.7654f, true},
+    };
+    Value gx = zero, gz = zero;
+    for (const Wave& w : waves) {
+        const Value pu = g_.mul(u, g_.cf(w.kx));
+        const Value pv = g_.mul(v, g_.cf(w.kz));
+        const Value pt = g_.mul(time, g_.cf(w.speed));
+        const Value phase = g_.add(g_.add(pu, pv), pt);
+        const Value slope = g_.mul(g_.cos(phase), g_.mul(g_.cf(w.weight), w.fine ? att_fine : att_broad));
+        const Value dgx = g_.mul(slope, g_.cf(w.ux));
+        const Value dgz = g_.mul(slope, g_.cf(w.uz));
+        gx = g_.add(gx, dgx);
+        gz = g_.add(gz, dgz);
+    }
+
+    // Project the 2D wave gradient onto the world tangent plane (continuous across flat, sloped, and vertical liquids).
+    const Value neg_gx = g_.neg(gx), neg_gz = g_.neg(gz);
+    const Value vx = g_.mul(neg_gx, wn[2]);
+    const Value vz = g_.mul(gx, wn[0]);
+    const F3 raw{
+        g_.add(g_.mul(neg_gx, is_flat), g_.mul(vx, inv_flat)),
+        g_.mul(neg_gz, inv_flat),
+        g_.add(g_.mul(neg_gz, is_flat), g_.mul(vz, inv_flat)),
+    };
+    const Value proj0 = g_.mul(raw[0], wn[0]);
+    const Value proj1 = g_.mul(raw[1], wn[1]);
+    const Value proj2 = g_.mul(raw[2], wn[2]);
+    const Value proj = g_.add(g_.add(proj0, proj1), proj2);
+    F3 dw{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        const Value along = g_.mul(wn[k], proj);
+        dw[k] = g_.mul(g_.sub(raw[k], along), active);
+    }
+
+    // Transform world perturbation back to eye space via the 3x3 transpose of world_from_eye.
+    F3 tilt{};
+    for (uint32_t c = 0; c < 3; ++c) {
+        const Value t0 = g_.mul(g_.extract(wrows[0], c), dw[0]);
+        const Value t1 = g_.mul(g_.extract(wrows[1], c), dw[1]);
+        const Value t2 = g_.mul(g_.extract(wrows[2], c), dw[2]);
+        tilt[c] = g_.add(g_.add(t0, t1), t2);
+    }
+    return tilt;
+}
+
 void FragmentLowering::read_reflection() {
     reflect_eye_ = eye_from_clip(reflect_eye_row);
     reflect_face_ = face_normal(g_, reflect_eye_);
@@ -3322,6 +3501,28 @@ void FragmentLowering::read_reflection() {
         for (uint32_t k = 0; k < 3; ++k) {
             reflect_face_[k] = g_.sel(ok, g_.mul(smooth[k], scale), reflect_face_[k]);
         }
+    }
+    if (variant_.reflect_rough == 0) {
+        // Sharp liquids (SL_DRAW_CLASS_WATER) apply animated world-space wave normals to reflections and Fresnel;
+        // glass mirrors (high 16 bits of reflect_shine_word == 0) receive zero tilt and remain perfectly flat.
+        const F3 tilt = has_water_tilt_ ? water_tilt_ : water_wave_tilt(reflect_eye_, reflect_face_);
+        F3 normal{};
+        for (uint32_t k = 0; k < 3; ++k) {
+            normal[k] = g_.add(reflect_face_[k], tilt[k]);
+        }
+        Value len2 = g_.mul(normal[0], normal[0]);
+        for (uint32_t k = 1; k < 3; ++k) {
+            const Value sq = g_.mul(normal[k], normal[k]);
+            len2 = g_.add(len2, sq);
+        }
+        const Value inv = g_.rsqrt(g_.max(len2, g_.cf(1e-20f)));
+        for (uint32_t k = 0; k < 3; ++k) {
+            const Value unit = g_.mul(normal[k], inv);
+            reflect_tilt_[k] = g_.sub(unit, reflect_face_[k]);
+        }
+        reflect_widening_ = g_.cf(0.0f);
+        reflect_relieved_ = true;
+        return;
     }
     if (!reflect_reliefs(special_, variant_)) {
         return;
@@ -3495,8 +3696,17 @@ Value FragmentLowering::reflected(Value color) {
     // mirror, along the eye's right and along its way to the point, by at most a 64th of the target each way.
     std::array<Value, 2> relief_move{};
     if (reflect_relieved_) {
-        const Value near = g_.min(one, g_.div(g_.cf(reflect_relief_near), g_.max(distance, one)));
-        const Value move = g_.mul(near, g_.cf(reflect_relief_move));
+        Value move;
+        if (!rough) {
+            const Value wave = row(reflect_wave_row);
+            const Value inv_m = g_.extract(wave, 1);
+            const Value dist_m = g_.mul(distance, inv_m);
+            const Value near_w = g_.min(one, g_.div(g_.cf(8.0f), g_.max(dist_m, g_.cf(0.5f))));
+            move = g_.mul(near_w, g_.cf(0.16f));
+        } else {
+            const Value near = g_.min(one, g_.div(g_.cf(reflect_relief_near), g_.max(distance, one)));
+            move = g_.mul(near, g_.cf(reflect_relief_move));
+        }
         relief_move[0] = g_.mul(reflect_tilt_[0], move);
         const Value along = g_.mul(dot3(reflect_tilt_, eye), inverse_distance);
         relief_move[1] = g_.neg(g_.mul(along, move));
@@ -3537,7 +3747,10 @@ Value FragmentLowering::reflected(Value color) {
     const Value cover = mix(one, screen_share);
     const Value mirror_part = g_.div(on, g_.max(cover, g_.cf(1e-6f)));
     const Value march_part = g_.sub(one, mirror_part);
-    const Value mirror_weight = g_.mul(g_.extract(mirror, 2), cover);
+    Value mirror_weight = g_.mul(g_.extract(mirror, 2), cover);
+    if (relieved_) {
+        mirror_weight = g_.mul(mirror_weight, g_.clamp(relief_cavity_, g_.cf(0.55f), one));
+    }
     const Value share = g_.clamp(g_.mul(fresnel, mirror_weight), zero, one);
     F3 share_rgb{};
     for (uint32_t k = 0; k < 3; ++k) {

@@ -537,6 +537,15 @@ bool window_reflections_rays_chosen();
 // a change the next frame_begin applies: the GPU sink lists the planes of the frames the game records before that
 // present (classes_want_reflections_chosen) and claims the pipelines that present draws them by. Any thread.
 uint32_t window_reflections_chosen();
+// The shadows level (sl_shadows) and lighting flags (SL_LIGHTING_*) chosen for the next frame_begin, as
+// window_reflections_chosen: lets the game thread classify casters, hidden blob shadows, and dynamic lights and claim
+// their pipelines on the frame that turns a preset or setting on live. Any thread.
+uint32_t window_shadows_chosen();
+uint32_t window_lighting_chosen();
+bool window_mipmaps_chosen();
+uint32_t window_anisotropy_chosen();
+uint32_t window_msaa_chosen();
+bool window_smooth_cutouts_chosen();
 // False while window is bound with sonar.video.interpolation off; true with no window system. Main thread.
 bool window_interpolates(sl_window window);
 // True while window presents each frame once: it does not interpolate and the overlay is hidden. Main thread.

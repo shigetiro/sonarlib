@@ -2170,6 +2170,9 @@ sl_result Renderer::submit(Frame* frame) {
 }
 
 void Renderer::settle_texture_packs() {
+    // Take any pending window mipmaps/anisotropy change first so levels pre-staged for a live toggle settle before
+    // this present draws.
+    take_display_texture_detail();
     // The stand-ins staged so far: packs' replacements, and with generated mipmaps the levels made.
     if (texture_pack_generation() == 0 && !detail_applied_.mipmaps)
         return;

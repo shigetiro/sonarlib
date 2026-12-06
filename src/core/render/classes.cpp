@@ -1441,8 +1441,10 @@ void Classes::classify(Frame& f, Resources& r) {
     const uint32_t generation = g_generation.load(std::memory_order_relaxed);
     frames_.fetch_add(1, std::memory_order_relaxed);
     s.unshaped = 0;
-    const bool lights = (g_wanted.load(std::memory_order_relaxed) & classes_want_lights) != 0;
-    const bool shadows = (g_wanted.load(std::memory_order_relaxed) & classes_want_shadows) != 0;
+    const bool lights =
+        (g_wanted.load(std::memory_order_relaxed) & (classes_want_lights | classes_want_lights_chosen)) != 0;
+    const bool shadows =
+        (g_wanted.load(std::memory_order_relaxed) & (classes_want_shadows | classes_want_shadows_chosen)) != 0;
     const bool rays = (g_wanted.load(std::memory_order_relaxed) & classes_want_rays) != 0;
     uint64_t blobs_hidden = 0;
     const bool reflections =
@@ -1858,7 +1860,7 @@ void Classes::classify(Frame& f, Resources& r) {
         // has from its kept data (Mesh::data), whenever it was made.
         float maker = 0.0f, gloss = 0.0f, stood = 0.0f;
         uint8_t rough = 0;
-        if (copied == 0 && cls == SL_DRAW_CLASS_WATER && flat && level) {
+        if (copied == 0 && cls == SL_DRAW_CLASS_WATER && shape.ok) {
             gloss = 1.0f;
         } else if (copied == 0 && (cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER) && shape.ok &&
                    material && !blended && !no_depth_write) {
@@ -1922,12 +1924,13 @@ void Classes::classify(Frame& f, Resources& r) {
         out.cls = static_cast<uint8_t>(cls);
         out.reason = static_cast<uint8_t>(reason);
         out.rough = (flags & SL_DRAW_REFLECTIVE) ? rough : uint8_t{0};
-        // A plane to mirror, for a reflective draw that is a flat floor, or flat and sharp, a mirror a rule file marks
-        // at any angle. Any other reflective draw, a glossy wall, a ceiling, a pillar or a draw with no shape that a
-        // rule file marks, reads the screen.
-        out.plane =
-            (flags & SL_DRAW_REFLECTIVE) && cls != SL_DRAW_CLASS_CHARACTER && flat && (underfoot || out.rough == 0) ? 1
-                                                                                                                    : 0;
+        // A plane to mirror, for a reflective draw that is a flat floor, flat level water, or a flat sharp mirror
+        // marked by a rule file at any angle. Sloped/vertical water (rivers, waterfalls), glossy walls, ceilings, and
+        // pillars use screen-space/probe/ray reflections instead of taking over the mirror plane.
+        out.plane = (flags & SL_DRAW_REFLECTIVE) && cls != SL_DRAW_CLASS_CHARACTER && flat &&
+                            (underfoot || (out.rough == 0 && (cls != SL_DRAW_CLASS_WATER || level)))
+                        ? 1
+                        : 0;
         out.rule = rule_index == UINT32_MAX ? 0 : rule_index + 1;
 
         // The color it shows, from its textures' means (lights.hpp, shown_light): 0 without a material, or when a
@@ -1987,6 +1990,15 @@ void Classes::classify(Frame& f, Resources& r) {
             out.shine[0] = byte(roughness);
             for (int k = 0; k < 3; ++k)
                 out.shine[1 + k] = byte(f0[k]);
+        } else if ((lights || (reflections && (flags & SL_DRAW_REFLECTIVE))) && cls == SL_DRAW_CLASS_WATER) {
+            // Liquids take crisp water specular (roughness 0.09, IOR 1.33 f0 0.02) so sun and combat lights sparkle
+            // across animated ripples on lakes, rivers, and waterfalls alike.
+            const auto byte = [](float x) {
+                return static_cast<uint8_t>(std::lround(std::clamp(x, 1.0f / 255.0f, 1.0f) * 255.0f));
+            };
+            out.shine[0] = byte(0.09f);
+            for (int k = 0; k < 3; ++k)
+                out.shine[1 + k] = byte(reflect_f0);
         }
         // Its Fresnel reflectance, water's or a dielectric's, and its strength: a draw a rule file marks reflective
         // takes all of the share, as water does; a glossy floor its paint's gloss; one that stands the share that

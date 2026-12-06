@@ -3511,3 +3511,42 @@ TEST_CASE("classes: static mesh instances stay static when slots permute or cull
     }
     classes_want(classes_want_shadows, false);
 }
+
+TEST_CASE("classes: shaped water reflects whether level or vertical, with liquid shine") {
+    Scene scene("classes_water_universal");
+    classes_want(classes_want_reflections, true);
+    const sl_mesh flat = make_mesh(square_desc(flat_square_vertices));
+    const sl_mesh upright = make_mesh(square_desc(upright_square_vertices));
+    const sl_material alpha = make_material(SL_BLEND_ALPHA);
+
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    const sl_xform xf0[1] = {r.place(xid(600), 0.0f)};
+    sl_draw_desc lake = draw_of(flat, alpha, xf0, 1);
+    lake.cls = SL_DRAW_CLASS_WATER;
+    r.draw_at(0, w, lake);
+
+    const sl_xform xf1[1] = {r.place(xid(601), 5.0f)};
+    sl_draw_desc waterfall = draw_of(upright, alpha, xf1, 1);
+    waterfall.cls = SL_DRAW_CLASS_WATER;
+    r.draw_at(1, w, waterfall);
+    r.submit();
+
+    REQUIRE(r.f->classes.size() >= size_t{2});
+    // Level flat water reflects and participates in planar mirror selection.
+    CHECK_EQ(r.f->classes[0].cls, SL_DRAW_CLASS_WATER);
+    CHECK((r.f->classes[0].flags & SL_DRAW_REFLECTIVE) != 0);
+    CHECK_EQ(r.f->classes[0].plane, uint8_t{1});
+    CHECK(r.f->classes[0].shine[0] > 0u);
+    CHECK(r.f->classes[0].shine[0] < 40u);
+    CHECK(r.f->classes[0].shine[1] > 0u);
+    // Vertical/sloped water (waterfalls, sloped rivers) also reflects via screen/probe/rays without claiming a flat
+    // horizontal mirror plane, and carries the same liquid shine.
+    CHECK_EQ(r.f->classes[1].cls, SL_DRAW_CLASS_WATER);
+    CHECK((r.f->classes[1].flags & SL_DRAW_REFLECTIVE) != 0);
+    CHECK_EQ(r.f->classes[1].plane, uint8_t{0});
+    CHECK(r.f->classes[1].shine[0] > 0u);
+    CHECK(r.f->classes[1].shine[0] < 40u);
+    CHECK(r.f->classes[1].shine[1] > 0u);
+    classes_want(classes_want_reflections, false);
+}

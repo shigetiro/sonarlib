@@ -367,6 +367,11 @@ bool settings_chosen(std::string_view key, std::string_view name) {
     return state().settings.chosen(key, name);
 }
 
+bool settings_chosen_bool(std::string_view key, bool fallback) {
+    std::lock_guard lock(state().mutex);
+    return state().settings.chosen_bool(key, fallback);
+}
+
 bool settings_tick_values(bool all, uint32_t& since, SettingsValueFn fn, void* user) {
     std::lock_guard lock(state().mutex);
     const Settings& settings = state().settings;

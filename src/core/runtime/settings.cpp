@@ -839,6 +839,26 @@ bool Settings::chosen(std::string_view key, std::string_view name) const {
     return slot->has_file && slot->file.type == toml::Type::string && slot->file.string.view() == name;
 }
 
+bool Settings::chosen_bool(std::string_view key, bool fallback) const {
+    const Slot* slot = slots_.get(find_any(key));
+    if (!slot)
+        return fallback;
+    if (slot->registered())
+        return slot->type == SL_SETTING_BOOL ? slot->player_target().i != 0 : fallback;
+    if (slot->has_override) {
+        toml::Entry value;
+        toml::Error error;
+        if (toml::parse_value(slot->override_text.view(), value, error))
+            return value.type == toml::Type::boolean ? value.boolean : fallback;
+        if (slot->override_text.view() == "true")
+            return true;
+        if (slot->override_text.view() == "false")
+            return false;
+        return fallback;
+    }
+    return slot->has_file && slot->file.type == toml::Type::boolean ? slot->file.boolean : fallback;
+}
+
 bool Settings::current_text(uint32_t id, String& out) const {
     const Slot* slot = registered_slot(id);
     if (!slot)

@@ -776,7 +776,8 @@ uint32_t place_hit_lights(const PlacedLight* lights, uint32_t light_count, const
 }
 
 void reflect_uniforms(const ReflectPlane* plane, bool marched, const sl_mat34& view, const sl_mat44& projection,
-                      uint32_t width, uint32_t height, float strength, ReflectUniforms& out) {
+                      uint32_t width, uint32_t height, float strength, ReflectUniforms& out, float wave_time,
+                      float inv_meter) {
     std::memset(&out, 0, sizeof out);
     // The world from the eye, W = [Rw | tw], the view inverted.
     double world[4][4];
@@ -806,6 +807,12 @@ void reflect_uniforms(const ReflectPlane* plane, bool marched, const sl_mat34& v
     out.mirror[1] = 1.0f / static_cast<float>(height);
     out.mirror[2] = strength;
     out.trace[0] = marched ? 1.0f : 0.0f;
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c)
+            out.world[r][c] = static_cast<float>(world[r][c]);
+    out.wave[0] = wave_time;
+    out.wave[1] = inv_meter > 0.0f && std::isfinite(inv_meter) ? inv_meter : 0.0f;
+    out.wave[2] = out.wave[1] > 0.0f ? 1.0f : 0.0f;
 }
 
 } // namespace sonar::render

@@ -1071,6 +1071,42 @@ uint32_t window_reflections_chosen() {
     return SL_REFLECTIONS_OFF;
 }
 
+uint32_t window_shadows_chosen() {
+    for (uint32_t i = 1; i < shadows_count; ++i)
+        if (settings_chosen(video_key::shadows, shadows_names[i]))
+            return shadows_levels[i];
+    return SL_SHADOWS_OFF;
+}
+
+uint32_t window_lighting_chosen() {
+    uint32_t flags = 0;
+    if (settings_chosen_bool(video_key::pixel_lighting))
+        flags |= SL_LIGHTING_PER_PIXEL;
+    if (settings_chosen_bool(video_key::made_normals))
+        flags |= SL_LIGHTING_MADE_NORMALS;
+    if (settings_chosen_bool(video_key::added_lights))
+        flags |= SL_LIGHTING_ADDED;
+    return flags;
+}
+
+bool window_mipmaps_chosen() { return settings_chosen_bool(video_key::mipmaps); }
+
+uint32_t window_anisotropy_chosen() {
+    for (uint32_t i = 1; i < anisotropy_count; ++i)
+        if (settings_chosen(video_key::anisotropy, anisotropy_names[i]))
+            return anisotropy_samples[i];
+    return 0;
+}
+
+uint32_t window_msaa_chosen() {
+    for (uint32_t i = 1; i < msaa_count; ++i)
+        if (settings_chosen(video_key::msaa, msaa_names[i]))
+            return msaa_samples[i];
+    return 1;
+}
+
+bool window_smooth_cutouts_chosen() { return settings_chosen_bool(video_key::smooth_cutouts, true); }
+
 bool window_display(WindowDisplay* out) {
     const uint64_t display = g_display.load(std::memory_order_acquire);
     if (!(display & display_set))

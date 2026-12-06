@@ -80,6 +80,11 @@ constexpr uint32_t classes_want_reflections_chosen = 128;
 // The GPU sink draws bloom or ambient occlusion (sl_render_set_bloom, sl_render_set_ambient_occlusion), which the HUD's
 // draws are kept out of (effects.hpp, hud_at_point).
 constexpr uint32_t classes_want_effects = 256;
+// The player chose shadows or added lights, which the GPU sink takes at its next present (window_shadows_chosen /
+// window_added_lights_chosen): frames recorded before that present classify casters, blob shadows, and dynamic lights
+// so the present that turns them on (and keeps history for screen reflections) draws as a start's does.
+constexpr uint32_t classes_want_shadows_chosen = 512;
+constexpr uint32_t classes_want_lights_chosen = 1024;
 
 // Sets or clears one of the bits that want classes.
 void classes_want(uint32_t bit, bool on);

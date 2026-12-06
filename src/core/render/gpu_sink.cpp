@@ -2208,27 +2208,30 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // main target takes it (specialized_key()). A reflective surface's first pass has its blend of the mirror in
     // own_reflects while reflections are on (reflects()), added where its pipeline is looked up.
     uint32_t own_pipeline(const sl_draw_desc& d, const MeshMirror& mesh, const MaterialMirror& material,
-                          bool receives = false, uint32_t shadows = 0, bool edges = false) const {
+                          bool receives = false, uint32_t shadows = 0, bool edges = false,
+                          uint32_t lighting = UINT32_MAX, bool coverage = false) const {
         if (!specialized_ || material.specialization == 0)
             return 0;
+        const uint32_t lit_flags = lighting == UINT32_MAX ? lighting_ : lighting;
         uint32_t own = material.specialization | (floats_ ? own_floats : 0u) | (edges ? own_edges : 0u);
         if (receives) {
             // A material that lights a channel keeps the console's lighting at its vertices, unless per-pixel lighting
             // or shadows light it at each pixel: the added lights add to it at each pixel either way.
             own |= own_added_lights;
-            if (!material.lit || (lighting_ & SL_LIGHTING_PER_PIXEL) || shadows)
+            if (!material.lit || (lit_flags & SL_LIGHTING_PER_PIXEL) || shadows)
                 own |= own_pixel_lighting;
-            if (reads_made_normals(mesh) && mesh.normals)
+            if (reads_made_normals(mesh, lit_flags) && mesh.normals)
                 own |= own_made_normals;
-        } else if (((lighting_ & SL_LIGHTING_PER_PIXEL) || shadows) && material.lit) {
+        } else if (((lit_flags & SL_LIGHTING_PER_PIXEL) || shadows) && material.lit) {
             own |= own_pixel_lighting;
-            if (reads_made_normals(mesh) && mesh.normals)
+            if (reads_made_normals(mesh, lit_flags) && mesh.normals)
                 own |= own_made_normals;
         }
         own |= shadows << own_shadows_shift;
         if (smooth_text_ && (d.flags & SL_DRAW_TEXT) && !first_texture_replaced(d))
             own |= own_smooth_text;
-        if (smooth_cutouts_ && samples_ > 1 && material.cutout && mesh.layout.primitive != SL_PRIMITIVE_PARTICLES)
+        if ((coverage || (smooth_cutouts_ && samples_ > 1)) && material.cutout &&
+            mesh.layout.primitive != SL_PRIMITIVE_PARTICLES)
             own |= own_coverage;
         for (uint32_t t = 0; t < d.texture_count; ++t)
             if (std::fabs(texture_bias(d.textures[t].sampler.lod_bias)) > implicit_bias_limit)
@@ -2246,16 +2249,19 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     float texture_bias(float game) const { return detail_bias(game, detail_.lod_bias); }
     // Whether a draw of the mesh lit at each pixel takes made normals while they are made: a triangle mesh without
     // a normal of its own.
-    bool reads_made_normals(const MeshMirror& mesh) const {
-        return (lighting_ & SL_LIGHTING_MADE_NORMALS) && mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES &&
+    bool reads_made_normals(const MeshMirror& mesh, uint32_t lighting = UINT32_MAX) const {
+        const uint32_t lit_flags = lighting == UINT32_MAX ? lighting_ : lighting;
+        return (lit_flags & SL_LIGHTING_MADE_NORMALS) && mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES &&
                mesh.layout.normal_format == no_vector && mesh.layout.weights != key_terms;
     }
     // Whether frame's draw i receives the added lights, once its classes are made: lighting_ adds them, its view
     // bins them (lights_view), and it is of the world, a character or water, in a material that lights a channel,
     // or a triangle mesh in one that lights none whose stages read a channel. A mesh without a normal, its own or
     // made, takes its faces' (material_lowering.cpp, face_normal). Particles never do.
-    bool receives_lights(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material) const {
-        if (!(lighting_ & SL_LIGHTING_ADDED) || i >= frame.classes.size() || material.specialization == 0 ||
+    bool receives_lights(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material,
+                         uint32_t lighting = UINT32_MAX) const {
+        const uint32_t lit_flags = lighting == UINT32_MAX ? lighting_ : lighting;
+        if (!(lit_flags & SL_LIGHTING_ADDED) || i >= frame.classes.size() || material.specialization == 0 ||
             mesh.layout.primitive == SL_PRIMITIVE_PARTICLES)
             return false;
         const uint32_t view = frame.draws[i].view.id - 1;
@@ -2285,9 +2291,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // whose material lights a channel has the lit flag too, and the key light's share of its lighting is shadowed. One
     // whose material lights none, a prelit one, has its color darkened: its material covers what is behind it (covers),
     // and its clip rows are its view's, as a caster's are (casts), since its eye position is made from them.
-    uint32_t receives_shadows(const Frame& frame, uint32_t i, const MeshMirror& mesh,
-                              const MaterialMirror& material) const {
-        if (!shadow_level_ || i >= frame.classes.size() || material.specialization == 0 ||
+    uint32_t receives_shadows(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material,
+                              uint32_t level = UINT32_MAX) const {
+        const uint32_t sl = level == UINT32_MAX ? shadow_level_ : level;
+        if (!sl || i >= frame.classes.size() || material.specialization == 0 ||
             mesh.layout.primitive == SL_PRIMITIVE_PARTICLES || !(frame.classes[i].flags & SL_DRAW_RECEIVES_SHADOWS))
             return 0;
         const sl_resolved_draw& d = frame.draws[i];
@@ -2295,20 +2302,21 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         if (view >= frame.view_count || !lights_view(frame.views[view]))
             return 0;
         if (material.lit)
-            return (frame.classes[i].flags & SL_DRAW_LIT) ? shadow_level_ : 0;
+            return (frame.classes[i].flags & SL_DRAW_LIT) ? sl : 0;
         return covers(material) && (anchor_column(raw(frame.views[view].anchor)) != SL_ANCHOR_STRETCH ||
                                     anchor_column(raw(d.desc.anchor)) == SL_ANCHOR_CENTER)
-                   ? shadow_level_
+                   ? sl
                    : 0;
     }
     // Whether frame's draw i casts, once its classes are made: shadows are on, its flags have casts_shadows, its view
     // is of the world, and its specialized material draws no particles and neither writes its own depth nor offsets it,
     // so its clip rows are its view's: in a stretched view, one anchored at the center.
-    bool casts(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material) const {
-        if (!shadow_level_ || shadow_level_ == shadow_rays || i >= frame.classes.size() ||
-            material.specialization == 0 || mesh.layout.primitive == SL_PRIMITIVE_PARTICLES ||
-            material.depth_offset != 0.0f || material.combiner_shader == combiner_writes_depth ||
-            !(frame.classes[i].flags & SL_DRAW_CASTS_SHADOWS))
+    bool casts(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material,
+               uint32_t level = UINT32_MAX) const {
+        const uint32_t sl = level == UINT32_MAX ? shadow_level_ : level;
+        if (!sl || sl == shadow_rays || i >= frame.classes.size() || material.specialization == 0 ||
+            mesh.layout.primitive == SL_PRIMITIVE_PARTICLES || material.depth_offset != 0.0f ||
+            material.combiner_shader == combiner_writes_depth || !(frame.classes[i].flags & SL_DRAW_CASTS_SHADOWS))
             return false;
         const sl_resolved_draw& d = frame.draws[i];
         const uint32_t view = d.view.id - 1;
@@ -2318,12 +2326,13 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     // Whether frame's draw i is drawn into the blocker map, once its classes are made: as a caster would be, but a draw
     // of the world that occludes and casts nothing, prelit (DrawClass::occludes, shadows.hpp blocker_scale).
-    bool blocks(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material) const {
-        if (!shadow_level_ || shadow_level_ == shadow_rays || i >= frame.classes.size() ||
-            material.specialization == 0 || mesh.layout.primitive == SL_PRIMITIVE_PARTICLES ||
-            material.depth_offset != 0.0f || material.combiner_shader == combiner_writes_depth ||
-            !frame.classes[i].occludes || frame.classes[i].cls != SL_DRAW_CLASS_WORLD ||
-            (frame.classes[i].flags & SL_DRAW_CASTS_SHADOWS))
+    bool blocks(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material,
+                uint32_t level = UINT32_MAX) const {
+        const uint32_t sl = level == UINT32_MAX ? shadow_level_ : level;
+        if (!sl || sl == shadow_rays || i >= frame.classes.size() || material.specialization == 0 ||
+            mesh.layout.primitive == SL_PRIMITIVE_PARTICLES || material.depth_offset != 0.0f ||
+            material.combiner_shader == combiner_writes_depth || !frame.classes[i].occludes ||
+            frame.classes[i].cls != SL_DRAW_CLASS_WORLD || (frame.classes[i].flags & SL_DRAW_CASTS_SHADOWS))
             return false;
         const sl_resolved_draw& d = frame.draws[i];
         const uint32_t view = d.view.id - 1;
@@ -2348,8 +2357,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     // A draw's own pipeline in the mirror: unshadowed, without the added lights or the edges' moves, and without
     // coverage, as the mirror has one sample.
-    uint32_t mirror_own(const sl_draw_desc& d, const MeshMirror& mesh, const MaterialMirror& material) const {
-        return own_pipeline(d, mesh, material) &
+    uint32_t mirror_own(const sl_draw_desc& d, const MeshMirror& mesh, const MaterialMirror& material,
+                        uint32_t lighting = UINT32_MAX) const {
+        return own_pipeline(d, mesh, material, false, 0, false, lighting) &
                ~(own_coverage | own_shadows | own_added_lights | own_edges | own_reflects);
     }
     // The reflect mode of frame's draw i while reflections are on, its callers' check (reflect_mode()): the blend of
@@ -3446,7 +3456,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // thread queues every texture again at a new one. Written by the main thread holding change_lock_ alone; any
     // thread.
     std::atomic<uint64_t> levels_serial_{0};
-    uint64_t levels_turned_on_ = 0; // main thread
+    std::atomic<uint64_t> levels_turned_on_{0}; // main thread increments; game thread reads next serial when chosen
     // Game thread: the textures to give levels at the next submits (stage_levels); the serial and the pack
     // generation every alive texture was queued at; whether replacements stopped being drawn since
     // (textures_unreplaced); and whether a failure was logged.
@@ -3850,6 +3860,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // go to, which the receivers' fragment programs read at storage slot 1. Main thread. The buffer is made as the
     // lights turn on and kept while they are: a present whose lights cannot be written gives each view the empty
     // header.
+    float world_meter_ = 0.0f; // sl_render_desc.world_meter, at init; 0 when unset
     struct AddedLights {
         Vector<PlacedLight> placed;
         uint32_t owners = 0; // the owner tags of the frame placed (sl_frame::light_owner_count)
@@ -3899,6 +3910,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Game thread: the reflections the player chose as the submit ran (window_reflections_chosen), which the next
     // present takes; classified claims their pipelines for the frame, so that present draws them as a start's does.
     uint32_t reflections_chosen_ = 0;
+    uint32_t shadows_chosen_ = 0;
+    uint32_t lighting_chosen_ = 0;
+    bool coverage_chosen_ = false;
     struct Mirror {
         gpu::Texture* color = nullptr;
         gpu::Texture* depth = nullptr;
@@ -3914,6 +3928,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         // the seconds since then the chooser has yet to fade by (PlaneChooser::choose).
         uint64_t shown_ns = UINT64_MAX;
         double seconds = 0.0;
+        double wave_seconds = 0.0; // wrapped game time in seconds for procedural water waves
         // The present's first view of the world's eye from the world: the views with it reflect, by the mirror and
         // the kept scene, and its planes are chosen from; a view of another world, a map's or a portrait's, does not.
         sl_mat34 eye{};
@@ -4031,6 +4046,8 @@ GpuSink::~GpuSink() {
     classes_want(classes_want_rays, false);
     classes_want(classes_want_reflections, false);
     classes_want(classes_want_reflections_chosen, false);
+    classes_want(classes_want_shadows_chosen, false);
+    classes_want(classes_want_lights_chosen, false);
     classes_want(classes_want_effects, false);
     // The writer finishes a write it runs, so the list written at the end is the last.
     list_writer_.stop();
@@ -4179,6 +4196,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     ceiling_ = draw_scale_floor * scale_;
     draw_scale_ = drawn_scale_ = ceiling_;
     added_.stop = ray_light_stop_meters * desc.world_meter;
+    world_meter_ = desc.world_meter;
     store_layout();
     shown_columns_.store(display_width_, std::memory_order_release);
     copy_scale_.store(scale_, std::memory_order_relaxed);
@@ -5232,9 +5250,17 @@ bool GpuSink::record_staged(gpu::CommandBuffer* cmd) {
 bool GpuSink::record_uploads(gpu::CommandBuffer* cmd) {
     const auto bytes = static_cast<uint32_t>(staged_.bytes.size());
     staged_.recorded = staged_.recorded_bytes = 0;
+    const uint64_t levels_serial = levels_serial_.load(std::memory_order_acquire);
+    const uint64_t turned_on = levels_turned_on_.load(std::memory_order_acquire);
     bool levels = false; // made levels wait for their making
-    for (const Replacement& r : staged_.replacements)
-        levels = levels || (r.from && !r.cancelled && r.making == Making::waiting);
+    for (Replacement& r : staged_.replacements) {
+        if (!r.from || r.cancelled || r.making != Making::waiting)
+            continue;
+        if (r.serial == levels_serial)
+            levels = true;
+        else if (r.serial <= turned_on)
+            r.cancelled = true;
+    }
     if (staged_.copies.empty() && !levels) {
         staged_.recorded_bytes = bytes; // the bytes of copies dropped go once it is submitted
         return true;
@@ -5274,7 +5300,7 @@ bool GpuSink::record_uploads(gpu::CommandBuffer* cmd) {
     // the rest made from it once the pass ends. A block-compressed texture's first level is blitted there instead,
     // texel for texel, which decodes it.
     for (Replacement& r : staged_.replacements) {
-        if (!ok || !r.from || r.cancelled || r.making != Making::waiting)
+        if (!ok || !r.from || r.cancelled || r.making != Making::waiting || r.serial != levels_serial)
             continue;
         if (!r.decode)
             ok = device_->copy(pass, {r.from, 0, 0, 0, 0, 0, r.width, r.height, 1}, {r.texture, 0, 0, 0, 0, 0}, false);
@@ -5538,9 +5564,18 @@ void GpuSink::texture_kept(uint32_t id) {
 }
 
 void GpuSink::stage_levels(const Resources& resources) {
-    const uint64_t serial = levels_serial_.load(std::memory_order_acquire);
+    uint64_t serial = levels_serial_.load(std::memory_order_acquire);
+    if (serial == 0 && window_mipmaps_chosen())
+        serial = levels_turned_on_.load(std::memory_order_acquire) + 1;
     if (serial == 0) {
+        if (levels_scanned_ != 0) {
+            const std::lock_guard<std::mutex> lock(staged_.mutex);
+            for (Replacement& r : staged_.replacements)
+                if (r.from && r.making == Making::waiting)
+                    r.cancelled = true;
+        }
         levels_queue_.clear();
+        levels_scanned_ = 0;
         return;
     }
     // Every alive texture that can have them, once levels turn on, the packs change or their replacements stop
@@ -5620,7 +5655,7 @@ void GpuSink::set_texture_detail(const TextureDetail& detail) {
     const bool levels_off = detail_.mipmaps && !detail.mipmaps;
     const uint64_t serial = !detail.mipmaps   ? 0
                             : detail_.mipmaps ? levels_serial_.load(std::memory_order_relaxed)
-                                              : ++levels_turned_on_;
+                                              : levels_turned_on_.fetch_add(1, std::memory_order_acq_rel) + 1;
     // The submit and the preparation running end first; a frame prepared before is prepared again by its present.
     {
         const std::lock_guard<ChangeLock> lock(change_lock_);
@@ -6222,6 +6257,7 @@ void GpuSink::use_shadows(uint32_t level) {
     shadow_.sky = false;
     shadow_.first = {};
     shadow_.radius = {};
+    shadow_.shade_blend = {};
     shadow_.fitted = UINT32_MAX;
     shadow_.marks.clear();
     empty_receiver_uniforms(shadow_.empty);
@@ -7796,7 +7832,8 @@ void GpuSink::reflect_block(const sl_view_desc& view, uint32_t v, const Mapping&
     const bool seen = mirror_.eyed && same_eye(view, mirror_.eye);
     reflect_uniforms(seen && mirror_.drawn ? &mirror_.plane : nullptr, seen && surfaces_.marched, view.camera.view,
                      projection, 2 * std::max(1u, (target_width_ + 1) / 2), 2 * std::max(1u, (target_height_ + 1) / 2),
-                     effects_.tuning.reflection_strength, out.reflect);
+                     effects_.tuning.reflection_strength, out.reflect, static_cast<float>(mirror_.wave_seconds),
+                     world_meter_ > 0.0f ? 1.0f / world_meter_ : 0.0f);
     out.reflect.trace[1] = surfaces_.levels > 1 ? static_cast<float>(surfaces_.levels) : 0.0f;
     out.reflect.trace[3] = mirror_.levels > 1 ? static_cast<float>(mirror_.levels) : 0.0f;
 }
@@ -8559,7 +8596,14 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
     // claims their pipelines, so the present that turns them on mirrors it as a start's first present does, not a frame
     // with none.
     reflections_chosen_ = special_ready_ ? window_reflections_chosen() : 0u;
+    shadows_chosen_ = special_ready_ ? window_shadows_chosen() : 0u;
+    if (shadows_chosen_ == shadow_rays && !rays_capable_)
+        shadows_chosen_ = SL_SHADOWS_MEDIUM;
+    lighting_chosen_ = special_ready_ ? window_lighting_chosen() : 0u;
+    coverage_chosen_ = special_ready_ && window_msaa_chosen() > 1 && window_smooth_cutouts_chosen();
     classes_want(classes_want_reflections_chosen, reflections_chosen_ != 0);
+    classes_want(classes_want_shadows_chosen, shadows_chosen_ != 0);
+    classes_want(classes_want_lights_chosen, (lighting_chosen_ & SL_LIGHTING_ADDED) != 0);
     feed_rays(resources);
     feed_hits();
     checks_.submitted(frame, resources);
@@ -8581,24 +8625,38 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
     // mostly share theirs.
     const bool stand_ins = any_stand_in_.load(std::memory_order_acquire);
     const uint64_t levels_serial = levels_serial_.load(std::memory_order_relaxed);
+    const uint64_t levels_chosen =
+        levels_serial ? levels_serial
+                      : (window_mipmaps_chosen() ? levels_turned_on_.load(std::memory_order_acquire) + 1 : 0);
+    const uint32_t aniso_chosen = window_anisotropy_chosen();
     SamplerKey last_key;
-    uint32_t last_kind = stand_in_none;
+    uint32_t last_kind = stand_in_none, last_chosen_kind = stand_in_none;
     bool have_key = false;
     const auto claim_samplers = [&](const TextureMirror& t, const sl_sampler_desc& desc) {
         const SamplerKey key = sampler_key(desc);
-        uint32_t kind = stand_ins ? stand_in(t) : uint32_t{stand_in_none};
-        if (kind == stand_in_none && levels_serial && t.levels_serial == levels_serial)
-            kind = stand_in_levels;
-        if (kind == stand_in_levels && desc.min_filter == SL_FILTER_NEAREST)
-            kind = stand_in_none;
-        if (have_key && kind == last_kind && key == last_key)
+        const uint32_t base_kind = stand_ins ? stand_in(t) : uint32_t{stand_in_none};
+        auto resolve_kind = [&](uint64_t serial) {
+            uint32_t k = base_kind;
+            if (k == stand_in_none && serial && t.levels_serial == serial)
+                k = stand_in_levels;
+            if (k == stand_in_levels && desc.min_filter == SL_FILTER_NEAREST)
+                k = stand_in_none;
+            return k;
+        };
+        const uint32_t kind = resolve_kind(levels_serial);
+        const uint32_t chosen_kind = resolve_kind(levels_chosen);
+        if (have_key && kind == last_kind && chosen_kind == last_chosen_kind && key == last_key)
             return;
         have_key = true;
         last_key = key;
         last_kind = kind;
+        last_chosen_kind = chosen_kind;
         claim_sampler(key);
         if (kind != stand_in_none || detail_.anisotropy >= 2)
             if (const SamplerKey detail = detail_key(key, kind, detail_.anisotropy); !(detail == key))
+                claim_sampler(detail);
+        if (chosen_kind != stand_in_none || aniso_chosen >= 2)
+            if (const SamplerKey detail = detail_key(key, chosen_kind, aniso_chosen); !(detail == key))
                 claim_sampler(detail);
     };
     const auto claim = [this](const PipelineKey& key, uint32_t own) {
@@ -8629,7 +8687,8 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         // The 2D layer's draws need one for each format of window it is drawn into.
         const bool layer = frame.views[frame.draws[i].view.id - 1].target == SL_TARGET_LAYER;
         const uint32_t own =
-            own_pipeline(d, mesh, material, false, 0, edges_view(frame.views[frame.draws[i].view.id - 1]));
+            own_pipeline(d, mesh, material, false, 0, edges_view(frame.views[frame.draws[i].view.id - 1]),
+                         lighting_ | lighting_chosen_, coverage_chosen_);
         // A retained mesh made before normals were.
         if ((own & own_pixel_lighting) && !(own & own_made_normals) && mesh.vertex_block && reads_made_normals(mesh))
             ++missing;
@@ -8695,9 +8754,11 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
 
 void GpuSink::classified(const Frame& frame) {
     std::shared_lock<ChangeLock> lock(change_lock_);
-    // Reflections on, or chosen for the next present to turn on: its frame's pipelines are made before it draws it.
+    // Reflections, shadows, and lighting on or chosen for the next present: claim pipelines before it draws.
     const uint32_t reflecting = reflections_ ? reflections_ : reflections_chosen_;
-    if (!((lighting_ & SL_LIGHTING_ADDED) || shadow_level_ || reflecting) || !specialized_ ||
+    const uint32_t lighting = lighting_ | lighting_chosen_;
+    const uint32_t shadow_level = shadow_level_ ? shadow_level_ : shadows_chosen_;
+    if (!((lighting & SL_LIGHTING_ADDED) || shadow_level || reflecting) || !specialized_ ||
         frame.classes.size() < frame.draw_count)
         return;
     // The specialized pipelines of the draws that receive the added lights or shadows, the casters', those drawn in
@@ -8715,10 +8776,10 @@ void GpuSink::classified(const Frame& frame) {
         if (!mesh.vertices)
             continue;
         const MaterialMirror& material = materials_[handle_index(d.material.id)];
-        const bool lights = receives_lights(frame, i, mesh, material);
-        const uint32_t shadows = receives_shadows(frame, i, mesh, material);
-        const bool caster = casts(frame, i, mesh, material);
-        const bool blocker = !caster && blocks(frame, i, mesh, material);
+        const bool lights = receives_lights(frame, i, mesh, material, lighting);
+        const uint32_t shadows = receives_shadows(frame, i, mesh, material, shadow_level);
+        const bool caster = casts(frame, i, mesh, material, shadow_level);
+        const bool blocker = !caster && blocks(frame, i, mesh, material, shadow_level);
         // An unseen draw is never drawn in the mirror or blending it in (PreparedBatch::unseen).
         const bool seen = !frame.unseen[i];
         const bool mirror = reflecting && seen && mirrored(frame, i, mesh, material, true);
@@ -8726,7 +8787,8 @@ void GpuSink::classified(const Frame& frame) {
         if (!lights && !shadows && !caster && !blocker && !mirror && !reflective)
             continue;
         const uint32_t own =
-            own_pipeline(d, mesh, material, lights, shadows, edges_view(frame.views[frame.draws[i].view.id - 1]));
+            own_pipeline(d, mesh, material, lights, shadows, edges_view(frame.views[frame.draws[i].view.id - 1]),
+                         lighting, coverage_chosen_);
         DrawPass passes[2];
         const uint32_t pass_count =
             draw_passes(mesh, material, !material.combiner && draw_texture(d, mesh) != nullptr, passes);
@@ -8754,7 +8816,7 @@ void GpuSink::classified(const Frame& frame) {
             }
         }
         if (mirror) {
-            const PipelineKey key = mirrored_key(passes[0].key, mirror_own(d, mesh, material));
+            const PipelineKey key = mirrored_key(passes[0].key, mirror_own(d, mesh, material, lighting));
             if (!(key == last_mirror)) {
                 last_mirror = key;
                 claim_specialized(key);
@@ -9423,7 +9485,12 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             if (reflects != reflects_none) {
                 const DrawClass& c = frame.classes[order[head]];
                 fs.reflect_strength = c.strength;
-                fs.reflect_shine = reflect_shine(c.f0, reflective_roughness(c.rough, c.plane, c.shine[0]));
+                // Sharp water (rough == 0) encodes wave amplitude 1.0 in the upper 16 bits of reflect_shine; glass
+                // mirrors keep 0 so they remain completely flat while liquids receive animated wave normals.
+                const float rough = c.cls == SL_DRAW_CLASS_WATER && c.rough == 0
+                                        ? 1.0f
+                                        : reflective_roughness(c.rough, c.plane, c.shine[0]);
+                fs.reflect_shine = reflect_shine(c.f0, rough);
             }
             std::memcpy(fs.stages, material.stages, sizeof fs.stages);
             if (!add(out.combiner, fs, uniforms))
@@ -10406,7 +10473,7 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
         mirror_.placed.clear();
     // The game's time this present shows, for the mirror's fade: its pair's ticks' at its alpha, and a 60th of a second
     // a present where no runtime ticked. A time that goes back, a runtime begun again, adds none.
-    if (reflections_ == SL_REFLECTIONS_PLANAR) {
+    if (reflections_) {
         uint64_t shown = current.sim_ns;
         if (shown != UINT64_MAX && previous && previous->sim_ns != UINT64_MAX && previous->sim_ns < shown &&
             frame.alpha < 1.0f)
@@ -10416,7 +10483,14 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
                                : mirror_.shown_ns != UINT64_MAX && shown > mirror_.shown_ns
                                    ? static_cast<double>(shown - mirror_.shown_ns) * 1e-9
                                    : 0.0;
-        mirror_.seconds = std::min(mirror_.seconds + seconds, 2.0 * mirror_fade_seconds);
+        if (reflections_ == SL_REFLECTIONS_PLANAR)
+            mirror_.seconds = std::min(mirror_.seconds + seconds, 2.0 * mirror_fade_seconds);
+        // Derive wave phase directly from absolute simulation time (or frame serial) so toggling reflections live
+        // mid-session produces the exact same wave phase as starting with them enabled.
+        const double abs_seconds = shown != UINT64_MAX
+                                       ? static_cast<double>(shown) * 1e-9
+                                       : (static_cast<double>(current.serial) + std::max(0.0f, frame.alpha)) / 60.0;
+        mirror_.wave_seconds = std::fmod(abs_seconds, 1024.0);
         if (shown != UINT64_MAX)
             mirror_.shown_ns = shown;
     }

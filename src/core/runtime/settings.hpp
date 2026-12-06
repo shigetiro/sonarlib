@@ -107,6 +107,9 @@ class Settings {
     // Whether `name` is the player's choice for the CHOICE setting `key`, registered or not yet: an override, else
     // the file's value, else, once registered, its default. For what must know a choice before it is registered.
     bool chosen(std::string_view key, std::string_view name) const;
+    // The player's target for the BOOL setting `key`, registered or not yet: an override, else the file's value, else
+    // its default (or `fallback` if unregistered without an override or file value).
+    bool chosen_bool(std::string_view key, bool fallback = false) const;
 
   private:
     struct Scalar {
@@ -239,6 +242,8 @@ bool settings_default_number(sl_setting setting, int64_t& i, double& f);
 const char* settings_check_text(std::string_view key, std::string_view text);
 // Settings::chosen on the library's store, under the settings lock. Any thread.
 bool settings_chosen(std::string_view key, std::string_view name);
+// Settings::chosen_bool on the library's store, under the settings lock. Any thread.
+bool settings_chosen_bool(std::string_view key, bool fallback = false);
 // Calls `fn` with the key and value text (Settings::current_text) of TICK settings, under the settings lock: with
 // `all`, every registered one; otherwise those the last apply(TICK) changed and those registered at index `since`
 // or later. Then sets `since` to the registered count, for the next call. `fn` must not call into settings. False

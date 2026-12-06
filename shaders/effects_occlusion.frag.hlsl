@@ -48,8 +48,8 @@
 Texture2D<float4> source_texture : register(t0, space2);
 SamplerState source_sampler : register(s0, space2);
 
-static const int slices = 2;
-static const int steps = 2;
+static const int slices = 3;
+static const int steps = 3;
 static const float pi = 3.14159265;
 static const float half_pi = 1.57079633;
 static const float angle_bias = 0.52359878; // 30 degrees
@@ -174,10 +174,18 @@ float4 estimate(float2 position) {
             const float3 d0 = view_position(pixel_of(t0), w0) - c;
             const float3 d1 = view_position(pixel_of(t1), w1) - c;
             const float l0 = length(d0), l1 = length(d1);
-            const float wt0 = w0 > 0.0 ? saturate(l0 * falloff_mul + falloff_add) * s0.y : 0.0;
-            const float wt1 = w1 > 0.0 ? saturate(l1 * falloff_mul + falloff_add) * s1.y : 0.0;
-            h0c = max(h0c, lerp(low0, dot(d0, view) / max(l0, 1.0e-20), wt0));
-            h1c = max(h1c, lerp(low1, dot(d1, view) / max(l1, 1.0e-20), wt1));
+            const float c0_view = dot(d0, view) / max(l0, 1.0e-20);
+            const float c1_view = dot(d1, view) / max(l1, 1.0e-20);
+            // Thin-occluder compensation: attenuate samples that float well in front of the surface toward the eye
+            // (foreground silhouettes against distant walls) while keeping tight contact creases at full strength.
+            const float thin0 = 1.0 - 0.65 * smoothstep(0.55, 0.95, l0 / max(effect_radius, 1.0e-6)) *
+                                          smoothstep(0.45, 0.85, c0_view);
+            const float thin1 = 1.0 - 0.65 * smoothstep(0.55, 0.95, l1 / max(effect_radius, 1.0e-6)) *
+                                          smoothstep(0.45, 0.85, c1_view);
+            const float wt0 = w0 > 0.0 ? saturate(l0 * falloff_mul + falloff_add) * s0.y * thin0 : 0.0;
+            const float wt1 = w1 > 0.0 ? saturate(l1 * falloff_mul + falloff_add) * s1.y * thin1 : 0.0;
+            h0c = max(h0c, lerp(low0, c0_view, wt0));
+            h1c = max(h1c, lerp(low1, c1_view, wt1));
         }
         projected_length = lerp(projected_length, 1.0, 0.05);
         // The horizons as angles from the view, each then measured from the tangent plane and biased.

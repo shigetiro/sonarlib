@@ -100,7 +100,7 @@ constexpr gpu::Format bloom_format = gpu::Format::rgba16_float;
 constexpr gpu::Format half_format = gpu::Format::rg16_float;
 constexpr gpu::Format w_format = gpu::Format::r32_float;
 constexpr gpu::Format w_cover_format = gpu::Format::rg32_float; // the occlusion's w and the share its surface covers
-constexpr gpu::Format full_format = gpu::Format::r8_unorm;
+constexpr gpu::Format full_format = gpu::Format::rgba8_unorm;
 constexpr uint32_t most_level = 1280;   // the first level's longer side, at most
 constexpr float occlusion_keep = 0.85f; // the kept occlusion's share where the last present saw the surface
 
@@ -886,8 +886,9 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         u.mode = target.cover ? 1u : 0u;
         const gpu::TextureSamplerBinding upsample_in[] = {{target.depth, point_},
                                                           {occlusion_kept_[into], point_},
-                                                          {target.cover ? target.cover : target.depth, point_}};
-        if (!record(cmd, {occlusion_full_, region, false, upsample_, upsample_in, 3, &u, sizeof u}))
+                                                          {target.cover ? target.cover : target.depth, point_},
+                                                          {target.color, point_}};
+        if (!record(cmd, {occlusion_full_, region, false, upsample_, upsample_in, 4, &u, sizeof u}))
             return false;
         drawn_.occlusion = true;
     }
@@ -900,72 +901,87 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
 bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const Attachments& a) {
     if (!drawn_.bloom && !drawn_.occlusion)
         return false; // nothing to composite, the kept scene alone or nothing
-    Composite& made = composites_[drawn_.occlusion ? 1 : 0];
-    if (!made.pipeline || !(made.made_for == a)) {
-        if (made.made_for == a && made.failed)
-            return false;
-        device_.release(made.pipeline);
-        gpu::GraphicsPipelineDesc d{};
-        d.vertex = vertex_shader_;
-        d.fragment = fragment_shaders_[drawn_.occlusion ? stage_occlusion_composite : stage_composite];
-        d.rasterizer.cull = gpu::CullMode::none;
-        // dst + bloom, or dst · occlusion + bloom; the target's alpha kept.
-        gpu::ColorTarget& c = d.color_targets[0];
-        c.format = a.color;
-        c.blend = true;
-        c.src_color = gpu::BlendFactor::one;
-        c.dst_color = drawn_.occlusion ? gpu::BlendFactor::src_alpha : gpu::BlendFactor::one;
-        c.color_op = gpu::BlendOp::add;
-        c.src_alpha = gpu::BlendFactor::zero;
-        c.dst_alpha = gpu::BlendFactor::one;
-        c.alpha_op = gpu::BlendOp::add;
-        d.color_target_count = 1;
-        for (const gpu::Format f : {a.motion, a.depth_color, a.cover})
-            if (f != gpu::Format::invalid) {
-                d.color_targets[d.color_target_count].format = f;
-                d.color_targets[d.color_target_count++].write_mask = gpu::write_none;
+    const auto ensure = [&](uint32_t which) -> gpu::GraphicsPipeline* {
+        Composite& made = composites_[which];
+        if (!made.pipeline || !(made.made_for == a)) {
+            if (made.made_for == a && made.failed)
+                return nullptr;
+            device_.release(made.pipeline);
+            const bool is_occlusion = which == 1;
+            gpu::GraphicsPipelineDesc d{};
+            d.vertex = vertex_shader_;
+            d.fragment = fragment_shaders_[is_occlusion ? stage_occlusion_composite : stage_composite];
+            d.rasterizer.cull = gpu::CullMode::none;
+            // Occlusion multiplies per-channel (dst * ao_rgb); bloom uses soft screen add (dst + glow * (1 - dst)) so
+            // saturated highlights glow vividly without hard-clipping bright surfaces to flat white; alpha kept.
+            gpu::ColorTarget& c = d.color_targets[0];
+            c.format = a.color;
+            c.blend = true;
+            c.src_color = is_occlusion ? gpu::BlendFactor::zero : gpu::BlendFactor::one_minus_dst_color;
+            c.dst_color = is_occlusion ? gpu::BlendFactor::src_color : gpu::BlendFactor::one;
+            c.color_op = gpu::BlendOp::add;
+            c.src_alpha = gpu::BlendFactor::zero;
+            c.dst_alpha = gpu::BlendFactor::one;
+            c.alpha_op = gpu::BlendOp::add;
+            d.color_target_count = 1;
+            for (const gpu::Format f : {a.motion, a.depth_color, a.cover})
+                if (f != gpu::Format::invalid) {
+                    d.color_targets[d.color_target_count].format = f;
+                    d.color_targets[d.color_target_count++].write_mask = gpu::write_none;
+                }
+            d.depth_format = a.depth;
+            d.samples = a.samples;
+            d.debug_name = is_occlusion ? "effects occlusion composite" : "effects composite";
+            made.pipeline = device_.create_pipeline(d);
+            made.made_for = a;
+            made.failed = made.pipeline == nullptr;
+            if (!made.pipeline) {
+                fail("the GPU sink's effects cannot make their composite's pipeline: they are not drawn",
+                     composite_logged_);
+                return nullptr;
             }
-        d.depth_format = a.depth;
-        d.samples = a.samples;
-        d.debug_name = drawn_.occlusion ? "effects occlusion composite" : "effects composite";
-        made.pipeline = device_.create_pipeline(d);
-        made.made_for = a;
-        made.failed = made.pipeline == nullptr;
-        if (!made.pipeline) {
-            fail("the GPU sink's effects cannot make their composite's pipeline: they are not drawn",
-                 composite_logged_);
-            return false;
+        }
+        return made.pipeline;
+    };
+    const gpu::Rect& r = drawn_.region;
+    bool drew = false;
+    if (drawn_.occlusion) {
+        if (gpu::GraphicsPipeline* p = ensure(1)) {
+            const gpu::TextureSamplerBinding occlusion_in[] = {{occlusion_full_, point_}};
+            device_.bind_pipeline(pass, p);
+            device_.set_viewport(pass, {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.width),
+                                        static_cast<float>(r.height), 0.0f, 1.0f});
+            device_.set_scissor(pass, r);
+            device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, occlusion_in, 1);
+            device_.draw(pass, 3, 1, 0, 0);
+            drew = true;
         }
     }
-    const gpu::Rect& r = drawn_.region;
-    CompositeUniforms u{};
-    u.origin[0] = static_cast<float>(r.x);
-    u.origin[1] = static_cast<float>(r.y);
-    u.ratio[0] = static_cast<float>(drawn_.level_width) / static_cast<float>(r.width);
-    u.ratio[1] = static_cast<float>(drawn_.level_height) / static_cast<float>(r.height);
-    u.high[0] = static_cast<float>(drawn_.level_width) - 0.5f;
-    u.high[1] = static_cast<float>(drawn_.level_height) - 0.5f;
     if (drawn_.bloom) {
-        const gpu::TextureDesc& level = device_.texture_desc(bloom_[0]);
-        u.texel[0] = 1.0f / static_cast<float>(level.width);
-        u.texel[1] = 1.0f / static_cast<float>(level.height);
-        u.strength = drawn_.strength;
+        if (gpu::GraphicsPipeline* p = ensure(0)) {
+            CompositeUniforms u{};
+            u.origin[0] = static_cast<float>(r.x);
+            u.origin[1] = static_cast<float>(r.y);
+            u.ratio[0] = static_cast<float>(drawn_.level_width) / static_cast<float>(r.width);
+            u.ratio[1] = static_cast<float>(drawn_.level_height) / static_cast<float>(r.height);
+            u.high[0] = static_cast<float>(drawn_.level_width) - 0.5f;
+            u.high[1] = static_cast<float>(drawn_.level_height) - 0.5f;
+            const gpu::TextureDesc& level = device_.texture_desc(bloom_[0]);
+            u.texel[0] = 1.0f / static_cast<float>(level.width);
+            u.texel[1] = 1.0f / static_cast<float>(level.height);
+            u.strength = drawn_.strength;
+            const gpu::TextureSamplerBinding bloom_in[] = {{bloom_[0], linear_}};
+            device_.bind_pipeline(pass, p);
+            device_.set_viewport(pass, {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.width),
+                                        static_cast<float>(r.height), 0.0f, 1.0f});
+            device_.set_scissor(pass, r);
+            device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, bloom_in, 1);
+            device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &u, sizeof u);
+            device_.draw(pass, 3, 1, 0, 0);
+            drew = true;
+        }
     }
-    // The occlusion's composite without bloom gives the bloom's slot the occlusion, which it does not read.
-    const gpu::TextureSamplerBinding bloom_in[] = {{bloom_[0], linear_}};
-    const gpu::TextureSamplerBinding occlusion_in[] = {{occlusion_full_, point_},
-                                                       {drawn_.bloom ? bloom_[0] : occlusion_full_, linear_}};
-    device_.bind_pipeline(pass, made.pipeline);
-    device_.set_viewport(pass, {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.width),
-                                static_cast<float>(r.height), 0.0f, 1.0f});
-    device_.set_scissor(pass, r);
-    if (drawn_.occlusion)
-        device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, occlusion_in, 2);
-    else
-        device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, bloom_in, 1);
-    device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &u, sizeof u);
-    device_.draw(pass, 3, 1, 0, 0);
-    return true;
+    return drew;
 }
 
 } // namespace sonar::render

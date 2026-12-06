@@ -25,6 +25,20 @@ Texture2D<float4> occlusion_texture : register(t1, space2);
 SamplerState occlusion_sampler : register(s1, space2);
 Texture2D<float4> cover_texture : register(t2, space2);
 SamplerState cover_sampler : register(s2, space2);
+Texture2D<float4> color_texture : register(t3, space2);
+SamplerState color_sampler : register(s3, space2);
+
+// Jimenez et al. (2016) analytic multi-bounce ambient occlusion in linear light: preserves rich color bounce inside
+// crevices on saturated matte surfaces (foliage, rock, fabrics) while matching scalar AO on neutral/dark surfaces.
+float3 multi_bounce_ao(float ao, float3 srgb_color) {
+    const float vis = pow(saturate(ao), 2.2);
+    const float3 albedo = pow(max(saturate(srgb_color), 1.0e-5), 2.2);
+    const float3 a = 2.0404 * albedo - 0.3324;
+    const float3 b = -4.7951 * albedo + 0.6417;
+    const float3 c = 2.7552 * albedo + 0.6903;
+    const float3 mb = saturate(max(vis.xxx, ((vis * a + b) * vis + c) * vis));
+    return pow(max(mb, 1.0e-6), 1.0 / 2.2);
+}
 
 float4 main(FullscreenVertex v) : SV_Target0 {
     const float w = min(w_of(depth_texture.Load(int3(int2(v.position.xy), 0)).r) * w_unit, 65000.0);
@@ -66,5 +80,8 @@ float4 main(FullscreenVertex v) : SV_Target0 {
             ao = lerp(ao, 1.0, saturate(cover.y) * smoothstep(0.1 * reach, 0.3 * reach, w - layer));
         }
     }
-    return float4(ao, ao, ao, 1.0);
+    if (ao >= 0.9999)
+        return float4(1.0, 1.0, 1.0, 1.0);
+    const float3 srgb = color_texture.Load(int3(int2(v.position.xy), 0)).rgb;
+    return float4(multi_bounce_ao(ao, srgb), 1.0);
 }

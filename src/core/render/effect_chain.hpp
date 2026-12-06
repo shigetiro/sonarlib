@@ -144,7 +144,7 @@ class EffectChain {
     bool pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::Texture* color, gpu::Texture* depth,
                          bool depth_sampled, float near_plane, float far_plane, bool finish_cube);
     // The surroundings the last update drew, which march() and march_rays() read; null where there are none.
-    gpu::Texture* surroundings() const { return surround_[surround_at_]; }
+    gpu::Texture* surroundings() const { return surround_valid_ ? surround_[surround_at_] : nullptr; }
     // Records the march (effects_reflect.frag) in cmd, outside any pass, into the top-left width x height of `into`,
     // rgba16_float, cleared to 0 first: for each texel the surface pass covered in depth, its surfaces' eye position
     // and face at that texel of eye and face, through the scene history() keeps, and the surroundings() where the
@@ -281,6 +281,7 @@ class EffectChain {
     // The surroundings' two textures, the last update's at surround_at_, and their update's shader and pipeline.
     gpu::Texture* surround_[2] = {};
     uint32_t surround_at_ = 0;
+    bool surround_valid_ = false;
     gpu::Shader* surround_shader_ = nullptr;
     gpu::GraphicsPipeline* surround_pipeline_ = nullptr;
     bool surround_failed_ = false;

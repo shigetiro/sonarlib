@@ -298,6 +298,7 @@ void EffectChain::release_history() {
         t = nullptr;
     }
     surround_at_ = 0;
+    surround_valid_ = false;
 }
 
 bool EffectChain::surround(gpu::CommandBuffer* cmd, const SurroundUniforms& uniforms) {
@@ -317,7 +318,7 @@ bool EffectChain::surround(gpu::CommandBuffer* cmd, const SurroundUniforms& unif
         surround_failed_ = surround_pipeline_ == nullptr;
     }
     const uint32_t width = 3 * surround_side, height = 2 * surround_side;
-    const uint32_t into = surround_[surround_at_] ? 1 - surround_at_ : surround_at_;
+    const uint32_t into = surround_valid_ ? 1 - surround_at_ : surround_at_;
     if (surround_pipeline_ && !surround_[into])
         surround_[into] = create_target(device_, bloom_format, width, height, "effects surroundings");
     if (!surround_pipeline_ || !surround_[into]) {
@@ -326,12 +327,13 @@ bool EffectChain::surround(gpu::CommandBuffer* cmd, const SurroundUniforms& unif
         return false;
     }
     // The ones before, or the kept color in their place where there are none, which the block then leaves unread.
-    gpu::Texture* const before = into != surround_at_ ? surround_[surround_at_] : history_.color;
+    gpu::Texture* const before = surround_valid_ ? surround_[surround_at_] : history_.color;
     const gpu::TextureSamplerBinding in[] = {{history_.color, linear_}, {history_.w, point_}, {before, linear_}};
     const gpu::Rect rect{0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
     if (!record(cmd, {surround_[into], rect, false, surround_pipeline_, in, 3, &uniforms, sizeof uniforms}))
         return false;
     surround_at_ = into;
+    surround_valid_ = true;
     return true;
 }
 
@@ -353,7 +355,7 @@ bool EffectChain::pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::T
         probe_pack_failed_ = probe_pack_pipeline_ == nullptr;
     }
     const uint32_t width = 3 * surround_side, height = 2 * surround_side;
-    const uint32_t into = surround_[surround_at_] ? 1 - surround_at_ : surround_at_;
+    const uint32_t into = surround_valid_ ? 1 - surround_at_ : surround_at_;
     if (probe_pack_pipeline_ && !surround_[into])
         surround_[into] = create_target(device_, bloom_format, width, height, "effects surroundings");
     if (!probe_pack_pipeline_ || !surround_[into])
@@ -373,8 +375,10 @@ bool EffectChain::pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::T
     // Face 0 cycles the back atlas; faces 1..5 preserve the already-packed tiles.
     if (!record(cmd, {surround_[into], rect, face != 0, probe_pack_pipeline_, in, 2, &u, sizeof u}))
         return false;
-    if (finish_cube)
+    if (finish_cube) {
         surround_at_ = into;
+        surround_valid_ = true;
+    }
     return true;
 }
 

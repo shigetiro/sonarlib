@@ -2379,9 +2379,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const uint32_t rough = frame.classes[i].rough != 0 && frame.classes[i].rough < reflect_rough_steps ? 1u : 0u;
         if (key.blend == SL_BLEND_OPAQUE)
             return reflect_mode(reflects_opaque, rough);
+        const bool water = frame.classes[i].cls == SL_DRAW_CLASS_WATER;
         const sl_blend_equation e = custom_equation(key.blend, key.equation);
         return e.color_op == SL_BLEND_OP_ADD && e.color_src == SL_BLEND_FACTOR_SRC_ALPHA &&
-                       e.color_dst == SL_BLEND_FACTOR_INV_SRC_ALPHA
+                       (e.color_dst == SL_BLEND_FACTOR_INV_SRC_ALPHA || (water && e.color_dst == SL_BLEND_FACTOR_ONE))
                    ? reflect_mode(reflects_blended, rough)
                    : uint32_t{reflects_none};
     }

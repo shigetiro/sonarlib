@@ -298,13 +298,15 @@ TEST_CASE("the cascades") {
         CHECK_NEAR(m[1] - o[1], -c.texel, c.texel * 1e-9);
     }
 
-    // Without depth clamping, each cascade's depth reaches toward the light by the last one's diameter more.
+    // Without depth clamping, each cascade's depth extends toward the light by at most the last one's diameter, capped
+    // per cascade to preserve near-cascade depth precision under far_plane.
     {
         CascadeFit unclamped;
         REQUIRE(sonar::render::fit_cascades(view, p, toward, 4, 4096, false, 0.0, unclamped));
         for (uint32_t i = 0; i < 4; ++i) {
+            const double pull = std::min(2.0 * fit.cascades[3].radius, std::max(8.0 * fit.cascades[i].radius, 250.0));
             CHECK_EQ(unclamped.cascades[i].depth[1], fit.cascades[i].depth[1]);
-            CHECK_NEAR(unclamped.cascades[i].depth[0], fit.cascades[i].depth[0] - 2.0 * fit.cascades[3].radius, 1e-9);
+            CHECK_NEAR(unclamped.cascades[i].depth[0], fit.cascades[i].depth[0] - pull, 1e-9);
         }
     }
 
@@ -359,7 +361,7 @@ TEST_CASE("the cascades") {
             CHECK(block.blends[i] < block.ends[i]);
             if (i + 1 < 4)
                 CHECK_NEAR(block.blends[i], fit.begins[i + 1], 1e-3);
-            CHECK_NEAR(block.texels[i], c.texel, 1e-6);
+            CHECK_NEAR(block.texels[i], 1.5 * c.texel, 1e-6);
             // With no filter radius given, 1.5 texels in the map's u and v.
             CHECK_NEAR(block.radii[i], 1.5 * c.texel / (2.0 * c.half), 1e-9);
             // A prelit receiver has no eye position in its record: its fragment makes it from its clip x, y and w.
@@ -420,8 +422,9 @@ TEST_CASE("the cascades") {
             sonar::render::receiver_uniforms(fit, view, p, 4096, soft, block);
             for (uint32_t i = 0; i < 4; ++i) {
                 const Cascade& c = fit.cascades[i];
-                CHECK_NEAR(block.radii[i], std::max(1.5 * c.texel, soft.penumbra) / (2.0 * c.half), 1e-9);
-                CHECK_NEAR(block.texels[i], std::max(c.texel, soft.penumbra), 1e-6);
+                const double penumbra = std::max(1.5 * c.texel, soft.penumbra);
+                CHECK_NEAR(block.radii[i], penumbra / (2.0 * c.half), 1e-9);
+                CHECK_NEAR(block.texels[i], penumbra, 1e-6);
             }
             CHECK(block.radii[0] > 1.5 * fit.cascades[0].texel / (2.0 * fit.cascades[0].half) * 1.01);
             CHECK_NEAR(block.radii[3], 1.5 * fit.cascades[3].texel / (2.0 * fit.cascades[3].half), 1e-9);
@@ -750,5 +753,26 @@ TEST_CASE("shadows: key light direction hysteresis and shade blending stay stabl
         CHECK(mid > 0.55f && mid < 0.65f);
         CHECK_NEAR(sonar::render::blend_shade(blend, 0.8f, 10.0, false), 0.8f, 1e-6);
         CHECK_NEAR(sonar::render::blend_shade(blend, 0.2f, 11.0, true), 0.2f, 1e-6);
+    }
+}
+
+TEST_CASE("shadows: far_plane keeps cascade 0 depth precision, 1.5-texel bias, and full-res blocker") {
+    // Regression guard: under far_plane (far = 30000) without depth_clamp, extending Cascade 0 by 2 * last.radius
+    // crushed its depth precision (~43k units) and caused curved character self-shadowing strobing at shadows=high.
+    // Blocker must also stay 1:1 with the shadow map so roof edges cannot bleed overhead shadows indoors.
+    CHECK_EQ(sonar::render::blocker_scale, 1u);
+    const double at[3] = {0.0, 20.0, 80.0};
+    const sl_mat34 view = camera(at, 0.0, -0.15);
+    const sl_mat44 far_proj = perspective(1.0f, 16.0f / 9.0f, 1.0f, 30000.0f);
+    const double toward[3] = {0.3, 0.9, 0.31622776601683794};
+    CascadeFit fit;
+    REQUIRE(sonar::render::fit_cascades(view, far_proj, toward, 4, 4096, false, 120.0, fit));
+    const double c0_span = fit.cascades[0].depth[1] - fit.cascades[0].depth[0];
+    CHECK(c0_span < 2000.0);
+    CHECK(c0_span < 0.05 * (fit.cascades[3].depth[1] - fit.cascades[3].depth[0]));
+    sonar::render::ShadowUniforms block;
+    sonar::render::receiver_uniforms(fit, view, far_proj, 4096, prelit(0.5f), block);
+    for (uint32_t i = 0; i < 4; ++i) {
+        CHECK(block.texels[i] >= static_cast<float>(1.5 * fit.cascades[i].texel * fit.eye_scale) - 1e-5f);
     }
 }

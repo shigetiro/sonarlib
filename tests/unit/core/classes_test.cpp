@@ -3550,3 +3550,87 @@ TEST_CASE("classes: shaped water reflects whether level or vertical, with liquid
     CHECK(r.f->classes[1].shine[1] > 0u);
     classes_want(classes_want_reflections, false);
 }
+
+TEST_CASE("classes: moving vivid alpha-blended projectile gives light, pale smoke and static do not") {
+    Scene scene("classes_vivid_projectile_light");
+    classes_want(classes_want_lights, true);
+    const sl_mesh quad = make_mesh(square_desc(upright_square_vertices));
+    const sl_material alpha_nodw = make_material(SL_BLEND_ALPHA, SL_MATERIAL_NO_DEPTH_WRITE);
+    const uint8_t vivid_green[4] = {4, 187, 25, 255};
+    const uint8_t pale_smoke[4] = {200, 195, 190, 255};
+    const sl_texture t_bolt = make_texels(vivid_green, 1);
+    const sl_texture t_smoke = make_texels(pale_smoke, 1);
+    const sl_texture_binding b_bolt[1] = {binding(t_bolt)};
+    const sl_texture_binding b_smoke[1] = {binding(t_smoke)};
+
+    for (uint32_t tick = 0; tick <= 1; ++tick) {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        // 0: moving vivid green projectile (photon bullet)
+        const sl_xform xf0[1] = {r.place(xid(700), 2.0f * static_cast<float>(tick), 1.0f, 0.0f)};
+        sl_draw_desc bolt = draw_of(quad, alpha_nodw, xf0, 1);
+        bolt.textures = b_bolt;
+        bolt.texture_count = 1;
+        r.draw_at(0, w, bolt);
+        // 1: moving pale grey smoke
+        const sl_xform xf1[1] = {r.place(xid(701), 2.0f * static_cast<float>(tick), 1.0f, 5.0f)};
+        sl_draw_desc smoke = draw_of(quad, alpha_nodw, xf1, 1);
+        smoke.textures = b_smoke;
+        smoke.texture_count = 1;
+        r.draw_at(1, w, smoke);
+        // 2: static vivid green banner/panel
+        const sl_xform xf2[1] = {r.place(xid(702), 0.0f, 1.0f, 10.0f)};
+        sl_draw_desc still = draw_of(quad, alpha_nodw, xf2, 1);
+        still.textures = b_bolt;
+        still.texture_count = 1;
+        r.draw_at(2, w, still);
+        r.submit();
+        if (tick == 0)
+            continue;
+        REQUIRE(r.f->classes.size() >= size_t{3});
+        CHECK_EQ(r.f->classes[0].cls, SL_DRAW_CLASS_EFFECT);
+        CHECK((r.f->classes[0].flags & SL_DRAW_GIVES_LIGHT) != 0);
+        CHECK_EQ(r.f->classes[1].cls, SL_DRAW_CLASS_EFFECT);
+        CHECK_EQ(r.f->classes[1].flags & SL_DRAW_GIVES_LIGHT, 0u);
+        CHECK_EQ(r.f->classes[2].flags & SL_DRAW_GIVES_LIGHT, 0u);
+        REQUIRE_EQ(r.f->given_lights.size(), size_t{1});
+        CHECK(r.f->given_lights[0].color[1] > 0.1f);
+    }
+    classes_want(classes_want_lights, false);
+}
+
+TEST_CASE("classes: SRC_ALPHA+ONE indirect-warped water is classified as reflective water, not world glow") {
+    Scene scene("classes_additive_warped_water");
+    classes_want(classes_want_reflections, true);
+    classes_want(classes_want_lights, true);
+    const sl_mesh flat = make_mesh(square_desc(flat_square_vertices));
+    const sl_material water_mat =
+        two_texture_material(Reads::ripple, SL_BLEND_ADD, SL_MATERIAL_NO_DEPTH_WRITE | SL_MATERIAL_INDIRECT_STATED);
+    const uint8_t paint[4] = {120, 160, 140, 255}, map[4] = {64, 64, 64, 255};
+    const sl_texture t0 = make_texels(paint, 1), t1 = make_texels(map, 1);
+    const sl_texture_binding textures[2] = {binding(t0), binding(t1)};
+
+    for (uint32_t tick = 0; tick <= 1; ++tick) {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        const sl_xform xf[1] = {r.place(xid(710), 0.0f)};
+        const sl_xform scroll[1] = {r.place(xid(711), 0.25f * static_cast<float>(tick), 0.0f, 0.0f, SL_XFORM_LERP)};
+        sl_draw_desc d = draw_of(flat, water_mat, xf, 1);
+        d.cls = SL_DRAW_CLASS_WORLD;
+        d.textures = textures;
+        d.texture_count = 2;
+        d.texture_xforms = scroll;
+        d.texture_xform_count = 1;
+        r.draw_at(0, w, d);
+        r.submit();
+        if (tick == 0)
+            continue;
+        REQUIRE(r.f->classes.size() >= size_t{1});
+        CHECK_EQ(r.f->classes[0].cls, SL_DRAW_CLASS_WATER);
+        CHECK_EQ(r.f->classes[0].reason, static_cast<uint8_t>(R::warped));
+        CHECK((r.f->classes[0].flags & SL_DRAW_REFLECTIVE) != 0);
+        CHECK_EQ(r.f->classes[0].flags & SL_DRAW_GIVES_LIGHT, 0u);
+    }
+    classes_want(classes_want_lights, false);
+    classes_want(classes_want_reflections, false);
+}

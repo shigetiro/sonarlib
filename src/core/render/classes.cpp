@@ -1744,9 +1744,16 @@ void Classes::classify(Frame& f, Resources& r) {
                     copied |= 1u << t;
             }
         }
+        const bool alpha_add =
+            material && (material->blend == SL_BLEND_ADD ||
+                         (material->blend == SL_BLEND_CUSTOM && material->blend_equation.color_op == SL_BLEND_OP_ADD &&
+                          material->blend_equation.color_src == SL_BLEND_FACTOR_SRC_ALPHA &&
+                          material->blend_equation.color_dst == SL_BLEND_FACTOR_ONE));
         // Water by what its stages read, opaque or blended (water_material): a ripple's warp of a scrolled texture or
-        // of the frame, standing still, not adding.
-        const bool warped = material && !moved && !additive && water_material(*material, scrolled_coords, copied);
+        // of the frame, standing still (including SRC_ALPHA+ONE additive liquid ripple layers, whose indirect warp
+        // proves they are liquid surfaces rather than light glows).
+        const bool warped =
+            material && !moved && (!additive || alpha_add) && water_material(*material, scrolled_coords, copied);
         // A material whose kit states the game's indirect lookups (SL_MATERIAL_INDIRECT_STATED) is water by them
         // alone: a texture the game scrolls under it is a layer of the map, not water by itself. Without the
         // statement, a scroll is all a draw shows of its water.
@@ -2098,6 +2105,23 @@ void Classes::classify(Frame& f, Resources& r) {
             !(shown_luminance(shown(false, shape_ras)) > 0.5f))
             (void)s.ground_shades.push_back(i);
 
+        // Actively moving, unlit, depth-non-writing alpha-blended effects whose color is bright and vividly saturated
+        // (energy bolts, photon bullets, blaster shots, fireballs) also emit dynamic light; pale smoke, mist, dust,
+        // water spray, and dark debris stay unlit.
+        if (cls == SL_DRAW_CLASS_EFFECT && blended && !additive && !(flags & SL_DRAW_LIT) && no_depth_write && moved &&
+            !(flags & SL_DRAW_GIVES_LIGHT) &&
+            (rule_index == UINT32_MAX || !(s.rules.rules[rule_index].remove & SL_DRAW_GIVES_LIGHT))) {
+            const uint32_t c_glow = shown(true, shape_ras);
+            if (c_glow != 0) {
+                const uint32_t r8 = c_glow >> 16 & 255u, g8 = c_glow >> 8 & 255u, b8 = c_glow & 255u;
+                const uint32_t hi = std::max({r8, g8, b8});
+                const uint32_t lo = std::min({r8, g8, b8});
+                if (hi >= 140u && (hi - lo) * 2u >= hi) {
+                    flags |= SL_DRAW_GIVES_LIGHT;
+                    out.flags = flags;
+                }
+            }
+        }
         // Its light, at its box's center, its color the rule's or the one it shows.
         if (!lights || !(flags & SL_DRAW_GIVES_LIGHT) || cls == SL_DRAW_CLASS_HUD)
             continue;
@@ -2188,7 +2212,10 @@ void Classes::classify(Frame& f, Resources& r) {
             }
             const float area = pieces == &whole ? side * side : pieces[p].area * scale * scale;
             const float cover = coverage_side * reach;
-            const float coverage = std::isfinite(area) ? std::min(area / (cover * cover), 1.0f) : 1.0f;
+            const float area_cov = std::isfinite(area) ? std::min(area / (cover * cover), 1.0f) : 1.0f;
+            // Compact moving effects (projectiles, bolts, sparks) scale by diameter rather than area squared so a
+            // small vivid bolt still visibly illuminates surfaces along its flight path.
+            const float coverage = !fixed && cls == SL_DRAW_CLASS_EFFECT ? std::sqrt(area_cov) : area_cov;
             FrameLight light{i,
                              xf ? d.xforms[0].id - 1 : UINT32_MAX,
                              {pieces[p].center[0], pieces[p].center[1], pieces[p].center[2]},

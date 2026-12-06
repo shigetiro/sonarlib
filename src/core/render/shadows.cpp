@@ -393,11 +393,14 @@ bool fit_cascades(const sl_mat34& view, const sl_mat44& projection, const double
         c.depth[0] = z - radius;
         c.depth[1] = z + radius;
     }
-    // Without depth clamping, casters toward the light from a slice are clipped, so its depth reaches further.
+    // Without depth clamping, casters toward the light from a slice are clipped, so its depth reaches further; cap the
+    // extension per cascade so near cascades keep crisp depth precision even with far_plane draw distances.
     if (!depth_clamp) {
-        const double more = 2.0 * out.cascades[count - 1].radius;
-        for (uint32_t i = 0; i < count; ++i)
-            out.cascades[i].depth[0] -= more;
+        const double max_more = 2.0 * out.cascades[count - 1].radius;
+        for (uint32_t i = 0; i < count; ++i) {
+            const double local_more = std::max(8.0 * out.cascades[i].radius, 250.0);
+            out.cascades[i].depth[0] -= std::min(max_more, local_more);
+        }
     }
     for (uint32_t i = 0; i < count; ++i) {
         Cascade& c = out.cascades[i];
@@ -596,11 +599,11 @@ void receiver_uniforms(const CascadeFit& fit, const sl_mat34& view, const sl_mat
         out.ends[i] = static_cast<float>(fit.splits[i + 1]);
         // The next cascade's slice begins here (fit_cascades).
         out.blends[i] = static_cast<float>(fit.splits[i + 1] - 0.1 * (fit.splits[i + 1] - fit.splits[i]));
-        // The filter's radius in the world, at least 1.5 texels; and a point moved along its normal by as much, so
-        // that a surface the light grazes does not shadow itself across the filter.
+        // The filter's radius in the world, at least 1.5 texels; and a point moved along its normal by at least
+        // 1.5 texels (matching the minimum filter radius) so a curved surface does not self-shadow at high map sizes.
         const double penumbra = std::max(1.5 * c.texel, shade.penumbra);
         out.radii[i] = static_cast<float>(penumbra / (2.0 * c.half));
-        out.texels[i] = static_cast<float>(std::max(c.texel, shade.penumbra) * fit.eye_scale);
+        out.texels[i] = static_cast<float>(penumbra * fit.eye_scale);
     }
     // Past the count, the far: a point is past a cascade's end only past the view's far.
     for (uint32_t i = fit.count; i < max_cascades; ++i)

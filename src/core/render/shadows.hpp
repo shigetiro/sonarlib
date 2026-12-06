@@ -98,14 +98,14 @@ double shadow_throw(const KeyCandidate& key, const KeyReach& reach, bool sky, do
 double shadow_penumbra(double radius, bool sky, uint32_t size);
 
 // The blocker map (gpu_sink.cpp, draw_shadows): after the cascades, the world that occludes but does not cast, a
-// prelit floor, wall or ceiling, drawn once more in each cascade's projection into a layer of its own, a
-// blocker_scale-th of the maps' side a side, both faces, keeping a fragment only beyond the nearest caster in the
-// cascade's map: so each layer holds the nearest such surface past the nearest caster. A receiver past it in its
-// cascade's layer by more than blocker_margin of its texels is lit where the maps shadow it, as the world in between
-// keeps the caster's light from it: a lit panel the game parks inside a ceiling or under a floor casts nothing through
-// them, and a character's shadow on the floor stays.
-constexpr uint32_t blocker_scale = 2;
-constexpr double blocker_margin = 3.0;
+// prelit floor, wall or ceiling, drawn once more in each cascade's projection into a layer of its own at full
+// resolution (blocker_scale = 1) matching the shadow map texel-for-texel, both faces, keeping a fragment only beyond
+// the nearest caster in the cascade's map: so each layer holds the nearest such surface past the nearest caster. Each
+// shadowed tap checks the blocker map at its own coordinates along the receiver's tangent plane with a tight margin
+// (blocker_margin texels), so solid roofs and overhangs block overhead casters cleanly while open-air floors, steps,
+// curbs, walls, and characters never suffer half-resolution bleed or binary cutouts.
+constexpr uint32_t blocker_scale = 1;
+constexpr double blocker_margin = 2.0;
 // The blocker map's rule at SL_SHADOWS_RAYS (ray_visibility): a ray from a receiver toward the key light that meets a
 // caster is darkened by it only where the caster is no farther along it than the nearest occluder, caster or not, by
 // this share of that occluder's distance: a prelit floor, wall or ceiling met first keeps the caster's light from the

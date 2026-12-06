@@ -982,6 +982,24 @@ struct Motion {
     uint8_t since;  // classed frames since it last moved, held at moving_frames
 };
 
+// A retained mesh's world translation and multiplicity on a frame (for named transforms), to distinguish a
+// slot/ordinal reorder or culling shift of static instances from a transform genuinely moving.
+struct MeshPlace {
+    uint32_t mesh;
+    uint32_t count;
+    float t[3];
+};
+
+uint32_t mesh_place_count(const Vector<MeshPlace>& list, uint32_t mesh, const float (&t)[3]) {
+    const MeshPlace* at =
+        std::lower_bound(list.begin(), list.end(), mesh, [](const MeshPlace& p, uint32_t m) { return p.mesh < m; });
+    uint32_t total = 0;
+    for (; at != list.end() && at->mesh == mesh; ++at)
+        if (!differs(t, at->t, 3, moved_distance))
+            total += at->count;
+    return total;
+}
+
 struct TextureMotion {
     float m[12];
     uint64_t seen;
@@ -1147,26 +1165,29 @@ struct Classes::State {
     HashMap<uint64_t, Motion> motions;
     HashMap<uint64_t, TextureMotion> texture_motions;
     HashMap<uint64_t, ViewMotion> view_motions;
-    HashMap<uint64_t, uint32_t> places; // the frame's draws counted by their mesh, range, material and transform
-    Vector<uint64_t> owners;            // the frame's owners of draws with joints or transforms, sorted
-    Vector<CasterBox> caster_boxes;     // the frame's, while shadows are wanted
-    Vector<FlatOccluder> flats;         // the frame's, while the scene of rays is kept
-    Vector<uint32_t> ground_shades;     // the frame's dark ground effects (owned_ground), while shadows are wanted
-    Vector<uint64_t> keys;              // a sweep's
-    Vector<uint32_t> unnamed;           // the frame's first textures without a name
-    Vector<uint8_t> view_moved;         // per view
-    Vector<uint8_t> view_cut;           // per view
-    Vector<float> view_camera;          // per view, 3 floats
-    Vector<uint32_t> shadow_copies;     // copy targets whose latest copy was of a shadow map (SL_VIEW_SHADOW_MAP)
-    Vector<float> glow_corners;         // find_glow_pieces' scratch
-    Vector<FoundPiece> glow_found;      // the same
-    Vector<GlowPiece> frame_pieces;     // a draw's glow pieces, found this frame
-    Vector<uint8_t> console_taken;      // per frame light: its positional light is given
-    Vector<KeptLight> kept_lights;      // the last frame's lights that fade (fade_lights), while lights are wanted
-    Vector<uint8_t> kept_matched;       // fade_lights' scratch
-    Vector<uint8_t> view_fresh;         // per view: its first frame, the first after a cut or the first wanting lights
-    uint64_t lights_frame = 0;          // the last frame that wanted lights
-    uint32_t unshaped = 0;              // the frame's
+    HashMap<uint64_t, uint32_t> places;  // the frame's draws counted by their mesh, range, material and transform
+    Vector<uint64_t> owners;             // the frame's owners of draws with joints or transforms, sorted
+    Vector<CasterBox> caster_boxes;      // the frame's, while shadows are wanted
+    Vector<FlatOccluder> flats;          // the frame's, while the scene of rays is kept
+    Vector<uint32_t> ground_shades;      // the frame's dark ground effects (owned_ground), while shadows are wanted
+    Vector<uint64_t> keys;               // a sweep's
+    Vector<uint32_t> unnamed;            // the frame's first textures without a name
+    Vector<uint8_t> view_moved;          // per view
+    Vector<uint8_t> view_cut;            // per view
+    Vector<float> view_camera;           // per view, 3 floats
+    Vector<uint32_t> shadow_copies;      // copy targets whose latest copy was of a shadow map (SL_VIEW_SHADOW_MAP)
+    Vector<float> glow_corners;          // find_glow_pieces' scratch
+    Vector<FoundPiece> glow_found;       // the same
+    Vector<GlowPiece> frame_pieces;      // a draw's glow pieces, found this frame
+    Vector<uint8_t> console_taken;       // per frame light: its positional light is given
+    Vector<KeptLight> kept_lights;       // the last frame's lights that fade (fade_lights), while lights are wanted
+    Vector<uint8_t> kept_matched;        // fade_lights' scratch
+    Vector<uint8_t> view_fresh;          // per view: its first frame, the first after a cut or the first wanting lights
+    Vector<MeshPlace> mesh_places_prev;  // previous frame's (mesh, t) for named transforms, sorted by mesh
+    Vector<MeshPlace> mesh_places_curr;  // current frame's (mesh, t) for named transforms, sorted by mesh
+    uint64_t mesh_places_prev_frame = 0; // frame whose mesh_places_prev is stored
+    uint64_t lights_frame = 0;           // the last frame that wanted lights
+    uint32_t unshaped = 0;               // the frame's
     // Textures' first names, NUL-terminated, each kept once: by its hash, its offset in name_chars.
     Vector<char> name_chars;
     HashMap<uint64_t, uint32_t> name_index;
@@ -1498,12 +1519,18 @@ void Classes::classify(Frame& f, Resources& r) {
     };
 
     // The owners whose draws have joints or more than one transform: their every draw is a character's.
+    // Also record each retained mesh's world translations for named transforms on this frame so slot/ordinal reorders
+    // when static instances are sorted or culled are not mistaken for object motion.
     s.owners.clear();
+    s.mesh_places_curr.clear();
     for (uint32_t i = 0; i < f.draw_count; ++i) {
         if (!f.draw_ok[i])
             continue;
         const sl_draw_desc& d = f.draws[i].desc;
         const XformRecord* xf = first_xform(d);
+        if (xf && xf->id != 0 && !is_frame_mesh(d.mesh.id))
+            (void)s.mesh_places_curr.push_back(
+                MeshPlace{d.mesh.id, 1u, {xf->world.m[0][3], xf->world.m[1][3], xf->world.m[2][3]}});
         const uint64_t owner = xf ? owner_prefix(xf->id) : 0;
         if (owner == 0)
             continue;
@@ -1513,6 +1540,28 @@ void Classes::classify(Frame& f, Resources& r) {
     }
     std::sort(s.owners.begin(), s.owners.end());
     (void)s.owners.resize(static_cast<size_t>(std::unique(s.owners.begin(), s.owners.end()) - s.owners.begin()));
+    std::sort(s.mesh_places_curr.begin(), s.mesh_places_curr.end(), [](const MeshPlace& a, const MeshPlace& b) {
+        if (a.mesh != b.mesh)
+            return a.mesh < b.mesh;
+        if (a.t[0] != b.t[0])
+            return a.t[0] < b.t[0];
+        if (a.t[1] != b.t[1])
+            return a.t[1] < b.t[1];
+        return a.t[2] < b.t[2];
+    });
+    if (!s.mesh_places_curr.empty()) {
+        size_t out_n = 0;
+        for (size_t k = 0; k < s.mesh_places_curr.size(); ++k) {
+            const MeshPlace& p = s.mesh_places_curr[k];
+            if (out_n > 0 && s.mesh_places_curr[out_n - 1].mesh == p.mesh &&
+                s.mesh_places_curr[out_n - 1].t[0] == p.t[0] && s.mesh_places_curr[out_n - 1].t[1] == p.t[1] &&
+                s.mesh_places_curr[out_n - 1].t[2] == p.t[2])
+                s.mesh_places_curr[out_n - 1].count += p.count;
+            else
+                s.mesh_places_curr[out_n++] = p;
+        }
+        (void)s.mesh_places_curr.resize(out_n);
+    }
 
     s.places.clear();
     for (uint32_t i = 0; i < f.draw_count; ++i) {
@@ -1558,15 +1607,25 @@ void Classes::classify(Frame& f, Resources& r) {
                 const float rel[3] = {t[0] - camera[0], t[1] - camera[1], t[2] - camera[2]};
                 if (m.seen != frame) {
                     // Its jump at a cut is no move: the camera's cut put it at its place anew, as a scene load
-                    // puts the world.
+                    // puts the world. Likewise, if static instances of a retained mesh swap slots or shift ordinals
+                    // when sorted or culled, either t was already occupied by that mesh last frame or none of the
+                    // instances at m.t left it on this frame — neither indicates an object genuinely moving.
                     const bool previous = !entry.inserted && m.seen + 1 == frame;
-                    m.moved = previous && !s.view_cut[v] && differs(t, m.t, 3, moved_distance);
+                    const bool raw_moved = previous && !s.view_cut[v] && differs(t, m.t, 3, moved_distance);
+                    bool shifted = false;
+                    if (raw_moved && xf->id != 0 && !own && s.mesh_places_prev_frame + 1 == frame) {
+                        const uint32_t prev_at_t = mesh_place_count(s.mesh_places_prev, d.mesh.id, t);
+                        const uint32_t prev_at_mt = mesh_place_count(s.mesh_places_prev, d.mesh.id, m.t);
+                        const uint32_t curr_at_mt = mesh_place_count(s.mesh_places_curr, d.mesh.id, m.t);
+                        shifted = prev_at_t > 0 || (prev_at_mt > 0 && curr_at_mt >= prev_at_mt);
+                    }
+                    m.moved = raw_moved && !shifted;
                     m.ever = !entry.inserted && (m.ever || m.moved);
                     m.since = m.moved ? 0 : m.since < moving_frames ? uint8_t(m.since + 1) : moving_frames;
                     // A sky follows the camera: its place from the camera holds from where the count began, not
                     // from the last tick, through ticks in which the camera and it both moved. A still draw holds
                     // from tick to tick under a slow camera, and never moves.
-                    if (!previous || s.view_cut[v] || !holds(m.rel, rel)) {
+                    if (!previous || s.view_cut[v] || shifted || !holds(m.rel, rel)) {
                         m.still = 0;
                         std::memcpy(m.rel, rel, sizeof m.rel);
                     } else if (s.view_moved[v] && m.moved && m.still < UINT16_MAX) {
@@ -2336,6 +2395,9 @@ void Classes::classify(Frame& f, Resources& r) {
         lights_dropped_.fetch_add(count - f.given_lights.size() + untagged_lights, std::memory_order_relaxed);
         lights_unshaped_.fetch_add(unshaped_lights, std::memory_order_relaxed);
     }
+
+    std::swap(s.mesh_places_prev, s.mesh_places_curr);
+    s.mesh_places_prev_frame = frame;
 
     if (frame % sweep_every == 0) {
         sweep(s.motions, s.keys, frame);

@@ -3215,6 +3215,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool motion_vectors_ = false;            // set by init: main-target pipelines then write motion_ too
     bool cover_format_ = false;              // set by init: the GPU draws to and samples cover_format
     gpu::Format depth_format_ = gpu::Format::invalid;
+    gpu::Format shadow_format_ = gpu::Format::invalid;
     uint32_t width_ = 0; // logical
     uint32_t height_ = 0;
     uint32_t display_width_ = 0; // logical, widened to the display's aspect ratio: width_ plus an even number
@@ -4273,6 +4274,14 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         SL_ERROR("render", "the GPU has no depth format the GPU sink can use");
         return SL_ERROR_UNSUPPORTED;
     }
+    // The shadow maps' and blocker map's depth format: 32-bit float preferred so extending each cascade's depth toward
+    // the key light keeps crisp precision while preserving depth order between overhead casters and enclosing roofs.
+    for (gpu::Format f : {gpu::Format::d32_float, gpu::Format::d24_unorm, gpu::Format::d16_unorm})
+        if (device_->supports_format(f, gpu::TextureType::tex2d_array,
+                                     gpu::texture_depth_target | gpu::texture_sampler)) {
+            shadow_format_ = f;
+            break;
+        }
     // The formats made levels can be drawn in, from their first by the device's blits (generate_mipmaps).
     for (gpu::Format f :
          {gpu::Format::rgba8_unorm, gpu::Format::r8_unorm, gpu::Format::rg8_unorm, gpu::Format::b5g6r5_unorm})
@@ -6152,10 +6161,10 @@ void GpuSink::use_shadows(uint32_t level) {
     shadow_.blocker_ready = false;
     shadow_.size = 0;
     shadow_.cascades = 0;
-    if (shadow_cascades(level)) {
+    if (shadow_cascades(level) && shadow_format_ != gpu::Format::invalid) {
         gpu::TextureDesc desc{};
         desc.type = gpu::TextureType::tex2d_array;
-        desc.format = gpu::Format::d16_unorm;
+        desc.format = shadow_format_;
         desc.usage = gpu::texture_depth_target | gpu::texture_sampler;
         desc.width = desc.height = shadow_map_size(level);
         desc.depth_or_layers = shadow_cascades(level);
@@ -6772,8 +6781,12 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                 ray_receiver_uniforms(view.camera.view, projection, toward, sky ? ray_spread_sky : ray_spread_key,
                                       radius * ray_lift_radius, reach.far, shown_shade, shadow_.rays);
         } else {
+            // Extend each cascade's depth toward the key light when the blocker map is active so overhead casters and
+            // solid roofs/ceilings above the view slice keep distinct depths instead of both clamping to 0 and
+            // discarding the roof from the blocker map.
+            const bool fit_clamped = device_->caps().depth_clamp && !shadow_.blocker;
             fitted = fitted && fit_cascades(view.camera.view, projection, toward, shadow_.cascades, shadow_.size,
-                                            device_->caps().depth_clamp, first.split, shadow_.fit);
+                                            fit_clamped, first.split, shadow_.fit);
             if (fitted)
                 receiver_uniforms(shadow_.fit, frame.views[fv].camera.view, projection, shadow_.size, shown_shade,
                                   shadow_.uniforms);
@@ -8230,7 +8243,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
         d.color_targets[d.color_target_count++] = cover_target(
             native ? cover_kind(key, key.specialization ? &specializations_[key.specialization - 1u] : nullptr)
                    : cover_none);
-    d.depth_format = caster ? gpu::Format::d16_unorm : layer ? gpu::Format::invalid : depth_format_;
+    d.depth_format = caster ? shadow_format_ : layer ? gpu::Format::invalid : depth_format_;
     d.samples = main ? samples_ : 1;
     d.debug_name = key.target == blocker_target ? "blocker"
                    : caster                     ? "caster"
@@ -8278,9 +8291,8 @@ void GpuSink::find_features(bool post_made, bool effects_made) {
     uint32_t made = 0;
     if (special_ready_)
         made |= SL_RENDER_FEATURE_NATIVE_MATERIALS | SL_RENDER_FEATURE_ADDED_LIGHTS;
-    // The shadows' maps: a 2D array of 16-bit depth, drawn into and compared by their sampler.
-    if (special_ready_ && device_->supports_format(gpu::Format::d16_unorm, gpu::TextureType::tex2d_array,
-                                                   gpu::texture_depth_target | gpu::texture_sampler))
+    // The shadows' maps: a 2D array of depth, drawn into and compared by their sampler.
+    if (special_ready_ && shadow_format_ != gpu::Format::invalid)
         made |= SL_RENDER_FEATURE_SHADOWS;
     if (supported_samples(8, color_format_) > 1)
         made |= SL_RENDER_FEATURE_MSAA;

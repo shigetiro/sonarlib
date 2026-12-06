@@ -3467,3 +3467,47 @@ TEST_CASE("classes: a camera-centered skybox stays sky despite rounding noise, a
     }
     classes_want(classes_want_shadows | classes_want_reflections, false);
 }
+
+TEST_CASE("classes: static mesh instances stay static when slots permute or cull") {
+    Scene scene("classes_static_slot_shift");
+    classes_want(classes_want_shadows, true);
+    const sl_mesh room = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+
+    // Frame 0: three static rooms of the same retained mesh in slots 0..2, plus a fourth instance that will genuinely
+    // move on frame 4.
+    const float slots[5][4] = {
+        {0.0f, 100.0f, 200.0f, 500.0f}, // frame 0: initial
+        {100.0f, 200.0f, 0.0f, 500.0f}, // frame 1: cyclic permutation across distinct named slots
+        {200.0f, 0.0f, -1.0f, 500.0f},  // frame 2: room at 100 culled; remaining slots shift
+        {100.0f, 200.0f, 0.0f, 500.0f}, // frame 3: room at 100 re-enters in front of slot 0
+        {100.0f, 200.0f, 0.0f, 505.0f}, // frame 4: fourth instance genuinely moves from 500 to 505
+    };
+    for (int f = 0; f < 5; ++f) {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        uint32_t out = 0;
+        for (uint32_t s = 0; s < 3; ++s) {
+            if (slots[f][s] < 0.0f)
+                continue;
+            const sl_xform xf[1] = {r.place(xid(500 + s), slots[f][s])};
+            r.draw_at(out++, w, draw_of(room, opaque, xf, 1));
+        }
+        const sl_xform mover[1] = {r.place(xid(510), slots[f][3])};
+        const uint32_t mover_idx = out++;
+        r.draw_at(mover_idx, w, draw_of(room, opaque, mover, 1));
+        r.submit();
+        for (uint32_t k = 0; k < mover_idx; ++k) {
+            CHECK_EQ(r.f->classes[k].flags & f_static, f_static);
+            CHECK_EQ(r.f->classes[k].flags & f_casts, 0u);
+        }
+        if (f < 4) {
+            CHECK_EQ(r.f->classes[mover_idx].flags & f_static, f_static);
+            CHECK_EQ(r.f->classes[mover_idx].flags & f_casts, 0u);
+        } else {
+            CHECK_EQ(r.f->classes[mover_idx].flags & f_static, 0u);
+            CHECK_EQ(r.f->classes[mover_idx].flags & f_casts, f_casts);
+        }
+    }
+    classes_want(classes_want_shadows, false);
+}

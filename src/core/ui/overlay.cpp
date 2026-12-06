@@ -333,13 +333,15 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
     status_.element = by_id("status");
     hints_.element = by_id("hints");
     hud_element_ = by_id("hud");
+    port_hud_element_ = by_id("port-hud");
     toast_row_element_ = by_id("toast-row");
     toast_element_ = by_id("toast");
     hud_text_.element = hud_element_;
+    port_hud_text_.element = port_hud_element_;
     toast_text_.element = by_id("toast-text");
-    if (!hud_element_ || !toast_row_element_ || !toast_element_ || !toast_text_.element || !body_element_ ||
-        !rail_element_ || !popup_element_ || !sheet_element_ || !page_element_ || !details_element_ || !undo_element_ ||
-        !reset_element_ || !title_.element || !lede_.element || !status_.element || !hints_.element)
+    if (!hud_element_ || !port_hud_element_ || !toast_row_element_ || !toast_element_ || !toast_text_.element ||
+        !body_element_ || !rail_element_ || !popup_element_ || !sheet_element_ || !page_element_ || !details_element_ ||
+        !undo_element_ || !reset_element_ || !title_.element || !lede_.element || !status_.element || !hints_.element)
         return SL_ERROR_OUT_OF_MEMORY;
 
     // The brand, the version and the footer's buttons, which do not change.
@@ -640,10 +642,16 @@ void Overlay::nav(Nav to) {
     case Nav::left: change_focused(-1); break;
     case Nav::right: change_focused(1); break;
     case Nav::accept: accept_focused(); break;
-    case Nav::back:
+    case Nav::back: {
+        Page* page = find(current_id_);
+        if (page && page->kind == Kind::markup && find_control(page->markup, "back") != nullptr) {
+            port_act("back");
+            break;
+        }
         if (!saves_page_.cancel())
             set_visible(false);
         break;
+    }
     case Nav::prev_page:
     case Nav::next_page: {
         int at = -1;
@@ -1068,6 +1076,7 @@ sl_result Overlay::frame(const sl_ui_frame_desc& desc) {
     clock_ += delta;
     // The HUD shows while the sheet is closed, and wants the GPU's time while it shows.
     const bool hud = !visible_ && context_ && sl_settings_get_bool(hud_);
+    const bool port_hud = !visible_ && context_ && !port_hud_rml_.empty();
     if (hud != gpu_wanted_) {
         gpu_wanted_ = hud;
         render_want_gpu_time(hud);
@@ -1103,6 +1112,10 @@ sl_result Overlay::frame(const sl_ui_frame_desc& desc) {
             hud_shown_ = false;
             hud_element_->SetClass("hidden", true);
         }
+        if (port_hud_shown_) {
+            port_hud_shown_ = false;
+            port_hud_element_->SetClass("hidden", true);
+        }
         // Off, the sheet is drawn flat: its stream holds draws alone.
         if (set_plain() && sl_settings_get_bool(effects_))
             restarted_ = true; // the effects back: the sheet opens anew
@@ -1114,8 +1127,8 @@ sl_result Overlay::frame(const sl_ui_frame_desc& desc) {
         sheet_box_[2] = size.x / scale_;
         sheet_box_[3] = size.y / scale_;
         update_want_mouse();
-    } else if (context_ && (hud || toast_until_ > 0)) {
-        draw_closed(desc, hud, delta, result);
+    } else if (context_ && (hud || port_hud || toast_until_ > 0)) {
+        draw_closed(desc, hud, port_hud, delta, result);
     } else {
         draw_ = UiDrawData{};
         kept_ = false;
@@ -1175,9 +1188,9 @@ void Overlay::render_frame(float width, float height, sl_result& result) {
     }
 }
 
-// The sheet closed, with the HUD or a toast: RmlUi is updated and rendered only when what they show changed, or
-// while a toast moves. Between, the frame before's draw data is drawn again, its bakes already drawn.
-void Overlay::draw_closed(const sl_ui_frame_desc& desc, bool hud, double delta, sl_result& result) {
+// The sheet closed, with the HUD, port HUD or a toast: RmlUi is updated and rendered only when what they show changed,
+// or while a toast moves. Between, the frame before's draw data is drawn again, its bakes already drawn.
+void Overlay::draw_closed(const sl_ui_frame_desc& desc, bool hud, bool port_hud, double delta, sl_result& result) {
     bool changed = fit(desc) || !kept_;
     if (!closed_) {
         closed_ = true;
@@ -1190,12 +1203,19 @@ void Overlay::draw_closed(const sl_ui_frame_desc& desc, bool hud, double delta, 
         hud_next_ = 0;
         changed = true;
     }
+    if (port_hud != port_hud_shown_) {
+        port_hud_shown_ = port_hud;
+        port_hud_element_->SetClass("hidden", !port_hud);
+        changed = true;
+    }
     if (hud && clock_ >= hud_next_) {
         char text[512];
         hud_panel_.write(*stats_, window_, text, sizeof text);
         changed = hud_text_.apply(text) || changed;
         hud_next_ = clock_ + Hud::interval_seconds;
     }
+    if (port_hud)
+        changed = port_hud_text_.apply(port_hud_rml_.view()) || changed;
     changed = set_plain() || changed;
     const bool plain = document_->IsClassSet("plain");
     changed = changed || restarted_ || (toast_until_ > 0 && !plain);
@@ -1465,12 +1485,15 @@ bool Overlay::write_body(Page& page, bool opened) {
         classes_page_.write(body_, *classes_);
         break;
     }
-    Stop footer = action_stop(StopKind::button, "undo", nullptr);
-    std::snprintf(footer.id, sizeof footer.id, "undo");
-    body_.extra_stop(footer);
-    footer = action_stop(StopKind::button, "reset", nullptr);
-    std::snprintf(footer.id, sizeof footer.id, "reset");
-    body_.extra_stop(footer);
+    const bool port_modal = compact_ && page.kind == Kind::markup && page.markup.settings.empty();
+    if (!port_modal) {
+        Stop footer = action_stop(StopKind::button, "undo", nullptr);
+        std::snprintf(footer.id, sizeof footer.id, "undo");
+        body_.extra_stop(footer);
+        footer = action_stop(StopKind::button, "reset", nullptr);
+        std::snprintf(footer.id, sizeof footer.id, "reset");
+        body_.extra_stop(footer);
+    }
 
     // The focus: the same stop as before, else the one now in its place.
     const int count = static_cast<int>(body_.stop_count());
@@ -1642,9 +1665,12 @@ bool Overlay::write_sheet(Page& page) {
     }
 
     // The footer.
+    const bool port_modal = compact_ && page.kind == Kind::markup && page.markup.settings.empty();
     const uint32_t changed = snapshot_.changed_count(rules_);
     char text[160];
-    if (changed == 0)
+    if (port_modal)
+        text[0] = '\0';
+    else if (changed == 0)
         std::snprintf(text, sizeof text, "No changes");
     else
         std::snprintf(text, sizeof text, "%u setting%s changed since the overlay opened", changed,
@@ -1653,14 +1679,16 @@ bool Overlay::write_sheet(Page& page) {
 
     bool has_settings = false;
     for_each_setting(page, [&](sl_setting) { has_settings = true; });
-    const bool undo_focus = focused && std::strcmp(focused->id, "undo") == 0;
-    const bool reset_focus = focused && std::strcmp(focused->id, "reset") == 0;
-    std::snprintf(text, sizeof text, "btn%s%s", changed ? "" : " off", undo_focus ? " focus" : "");
+    const bool undo_focus = !port_modal && focused && std::strcmp(focused->id, "undo") == 0;
+    const bool reset_focus = !port_modal && focused && std::strcmp(focused->id, "reset") == 0;
+    std::snprintf(text, sizeof text, "btn%s%s%s", port_modal ? " hidden" : "", changed ? "" : " off",
+                  undo_focus ? " focus" : "");
     if (undo_class_.view() != text) {
         ok = undo_class_.assign(text) && ok;
         undo_element_->SetClassNames(text);
     }
-    std::snprintf(text, sizeof text, "btn%s%s", has_settings ? "" : " off", reset_focus ? " focus" : "");
+    std::snprintf(text, sizeof text, "btn%s%s%s", port_modal ? " hidden" : "", has_settings ? "" : " off",
+                  reset_focus ? " focus" : "");
     if (reset_class_.view() != text) {
         ok = reset_class_.assign(text) && ok;
         reset_element_->SetClassNames(text);
@@ -1709,13 +1737,21 @@ bool Overlay::write_sheet(Page& page) {
                 page_hint, sizeof page_hint,
                 "<span class=\"hint\"><span class=\"kbd\">%s</span><span class=\"kbd\">%s</span> Pages</span>", left,
                 right);
+        char undo_hint[128] = "";
+        if (!port_modal)
+            std::snprintf(undo_hint, sizeof undo_hint, "<span class=\"hint\"><span class=\"kbd\">%s</span> Undo</span>",
+                          face[2]);
         std::snprintf(hints, sizeof hints,
                       "<span class=\"hint\"><span class=\"kbd\">D-pad</span> Move</span>"
                       "<span class=\"hint\"><span class=\"kbd\">%s</span> Choose</span>"
-                      "<span class=\"hint\"><span class=\"kbd\">%s</span> Back</span>"
-                      "<span class=\"hint\"><span class=\"kbd\">%s</span> Undo</span>%s",
-                      face[0], face[1], face[2], page_hint);
-    } else
+                      "<span class=\"hint\"><span class=\"kbd\">%s</span> Back</span>%s%s",
+                      face[0], face[1], undo_hint, page_hint);
+    } else if (port_modal) {
+        std::snprintf(hints, sizeof hints,
+                      "<span class=\"hint\"><span class=\"kbd\">&#x2191;&#x2193;</span> Move</span>"
+                      "<span class=\"hint\"><span class=\"kbd\">Enter</span> Choose</span>"
+                      "<span class=\"hint\"><span class=\"kbd\">Esc</span> Back</span>");
+    } else {
         std::snprintf(
             hints, sizeof hints,
             "<span class=\"hint\"><span class=\"kbd\">&#x2191;&#x2193;</span> Move</span>"
@@ -1723,6 +1759,7 @@ bool Overlay::write_sheet(Page& page) {
             "<span class=\"hint\"><span class=\"kbd\">%s</span> Close</span>",
             pages ? "<span class=\"hint\"><span class=\"kbd\">Q</span><span class=\"kbd\">E</span> Pages</span>" : "",
             close);
+    }
     hints_.apply(hints);
     return ok;
 }
@@ -2068,6 +2105,21 @@ sl_result Overlay::set_stylesheet(const char* rcss) {
         return SL_ERROR_OUT_OF_MEMORY;
     document_->SetStyleSheetContainer(both);
     port_sheet_ = true;
+    return SL_OK;
+}
+
+sl_result Overlay::set_hud(const char* rml) {
+    if (!document_)
+        return SL_ERROR_NOT_INITIALIZED;
+    if (!rml || !rml[0]) {
+        port_hud_rml_.clear();
+        return SL_OK;
+    }
+    const size_t length = std::strlen(rml);
+    if (length > SL_UI_HUD_MAX_LEN)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!port_hud_rml_.assign(std::string_view(rml, length)))
+        return SL_ERROR_OUT_OF_MEMORY;
     return SL_OK;
 }
 

@@ -413,6 +413,16 @@ body.closed { decorator: none; }
 #hud .line { display: block; }
 #hud b { color: var(--fg); font-weight: bold; }
 
+#port-hud {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    overflow: hidden;
+}
+#port-hud.hidden { display: none; }
+
 /* A flex row: RmlUi's inline-block leaves an inline span out of its width. */
 #toast-row { position: absolute; bottom: 28dp; left: 0; right: 0; display: flex; justify-content: center; }
 #toast-row.hidden { display: none; }

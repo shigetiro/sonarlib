@@ -82,6 +82,7 @@ class Overlay {
     sl_result set_setting_rule(const sl_ui_setting_rule& rule);
     sl_result set_theme_token(const char* name, const char* value);
     sl_result set_stylesheet(const char* rcss);
+    sl_result set_hud(const char* rml);
     sl_result add_font(const sl_ui_font_desc& desc);
     sl_result open(const sl_ui_open_desc* desc);
     sl_result add_markup_page(const sl_ui_markup_page_desc& desc, sl_ui_page* out);
@@ -199,7 +200,7 @@ class Overlay {
     bool fit(const sl_ui_frame_desc& desc); // true when the size or density changed
     bool set_plain();                       // the class plain as sonar.ui.effects says; true when it changed
     void render_frame(float width, float height, sl_result& result);
-    void draw_closed(const sl_ui_frame_desc& desc, bool hud, double delta, sl_result& result);
+    void draw_closed(const sl_ui_frame_desc& desc, bool hud, bool port_hud, double delta, sl_result& result);
 
     // Toasts.
     void toast(const char* text, bool warn = false);
@@ -330,18 +331,21 @@ class Overlay {
     // The HUD and the toast.
     Hud hud_panel_;
     Rml::Element* hud_element_ = nullptr;
+    Rml::Element* port_hud_element_ = nullptr;
     Rml::Element* toast_row_element_ = nullptr;
     Rml::Element* toast_element_ = nullptr;
-    Text hud_text_, toast_text_;
-    double clock_ = 0;           // the frames' delta_seconds, summed
-    double pending_ = 0;         // seconds RmlUi's clock is behind, while closed frames keep their draw data
-    double hud_next_ = 0;        // clock_ when the HUD's text is written next
-    double toast_until_ = 0;     // clock_ when the toast showing ends; 0: none shows
-    bool toast_b_ = false;       // its animation's name, flipped for each toast so that it starts anew
-    bool hud_shown_ = false;     // #hud is not hidden
-    bool closed_ = false;        // the body has the class closed
-    bool gpu_wanted_ = false;    // render_want_gpu_time(true) for the HUD
-    char drag_before_[192] = {}; // the dragged slider's notice when the drag began
+    Text hud_text_, port_hud_text_, toast_text_;
+    String port_hud_rml_;
+    double clock_ = 0;            // the frames' delta_seconds, summed
+    double pending_ = 0;          // seconds RmlUi's clock is behind, while closed frames keep their draw data
+    double hud_next_ = 0;         // clock_ when the HUD's text is written next
+    double toast_until_ = 0;      // clock_ when the toast showing ends; 0: none shows
+    bool toast_b_ = false;        // its animation's name, flipped for each toast so that it starts anew
+    bool hud_shown_ = false;      // #hud is not hidden
+    bool port_hud_shown_ = false; // #port-hud is not hidden
+    bool closed_ = false;         // the body has the class closed
+    bool gpu_wanted_ = false;     // render_want_gpu_time(true) for the HUD
+    char drag_before_[192] = {};  // the dragged slider's notice when the drag began
 };
 
 } // namespace sonar::ui

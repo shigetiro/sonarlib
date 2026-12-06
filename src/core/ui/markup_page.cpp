@@ -298,7 +298,13 @@ void sl_ui_write_button(sl_ui_writer* writer, const char* id, const char* label,
     }
     if (!control_row(*w, id, label, StopKind::button, value))
         return;
-    w->markup->format("<span class=\"btn small\"><span class=\"icon\">%s</span></span></div>", icon::chevron_right);
+    if (value && value[0]) {
+        w->markup->raw("<span class=\"btn small\">");
+        w->markup->text(value);
+        w->markup->raw("</span></div>");
+    } else {
+        w->markup->format("<span class=\"btn small\"><span class=\"icon\">%s</span></span></div>", icon::chevron_right);
+    }
 }
 
 void sl_ui_write_toggle(sl_ui_writer* writer, const char* id, const char* label, int on) {

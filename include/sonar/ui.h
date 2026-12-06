@@ -254,10 +254,19 @@ SL_API sl_result sl_ui_set_theme_token(const char* name, const char* value);
     clears it. Parsed in the call: SL_ERROR_INVALID_ARGUMENT, the sheet before kept, for one RmlUi reports a fault
     in, one that would read a file, or one longer than SL_UI_STYLESHEET_MAX_LEN bytes; SL_ERROR_OUT_OF_MEMORY when
     memory runs out. A port's sheet may name the ids sheet, rail, brand, brand-mark, brand-name, page, page-title,
-    page-lede, page-body, details and foot; the classes compact (on `#sheet`), plain (on body, with the effects
-    off), nav, current, navlabel, section, rows, row, focus, locked, tag, btn, toggle, seg, sel, slider, field and
-    cost-*; and what its markup pages write. Anything else is sonarlib's to change. Main thread. */
+    page-lede, page-body, details, foot and port-hud; the classes compact (on `#sheet`), plain (on body, with the
+    effects off), nav, current, navlabel, section, rows, row, focus, locked, tag, btn, toggle, seg, sel, slider, field
+    and cost-*; and what its markup pages write. Anything else is sonarlib's to change. Main thread. */
 SL_API sl_result sl_ui_set_stylesheet(const char* rcss);
+
+/** Longest port HUD markup string, in bytes. */
+#define SL_UI_HUD_MAX_LEN 32768
+
+/** Sets the port's HUD markup shown in `#port-hud` while the overlay sheet is closed; NULL or "" hides it. Styled by
+    the port's stylesheet (sl_ui_set_stylesheet), rendered at the window's native resolution without taking input.
+    Allocates nothing in sl_ui_frame while empty. SL_ERROR_NOT_INITIALIZED while stopped; SL_ERROR_INVALID_ARGUMENT
+    when longer than SL_UI_HUD_MAX_LEN bytes; SL_ERROR_OUT_OF_MEMORY when memory runs out. Main thread. */
+SL_API sl_result sl_ui_set_hud(const char* rml);
 
 /** @name sl_ui_font_desc.flags */
 /** @{ */

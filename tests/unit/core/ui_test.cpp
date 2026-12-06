@@ -3803,4 +3803,24 @@ TEST_CASE("each sonar.ui setting changed live draws the frames a start with it d
     }
 }
 
+TEST_CASE("sl_ui_set_hud shows port HUD while closed and allocates nothing when cleared") {
+    RecordingRenderer renderer;
+    Library library;
+    REQUIRE(sonar::ui_set_renderer(&renderer));
+    CHECK_EQ(sl_ui_set_hud("<div id=\"chat-probe\">Hello</div>"), SL_OK);
+    library.frame();
+    CHECK(Library::has("chat-probe"));
+    CHECK_EQ(Library::text("chat-probe"), "Hello");
+    CHECK(renderer.last_commands > 0u);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame();
+    CHECK(Library::has_class("port-hud", "hidden"));
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    REQUIRE_EQ(sl_ui_set_hud(""), SL_OK);
+    library.frame();
+    CHECK_EQ(renderer.last_commands, 0u);
+    const std::string huge(SL_UI_HUD_MAX_LEN + 1, 'x');
+    CHECK_EQ(sl_ui_set_hud(huge.c_str()), SL_ERROR_INVALID_ARGUMENT);
+}
+
 TEST_CASE("ui.h is valid C") { CHECK_EQ(sl_test_ui_c(), 0); }

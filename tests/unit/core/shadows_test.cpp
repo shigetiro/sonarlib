@@ -644,14 +644,17 @@ TEST_CASE("where a key light throws a caster's shadow") {
 }
 
 TEST_CASE("the shadows' shares") {
-    // A key light of 200 over a mean ambient of 20: 200 / 220 of a prelit receiver's color, none of a lit one's
-    // ambient. A half where no lit draw gives an ambient. A tuning above 0 in its place.
+    // A key light of 200 over a mean ambient of 20: raw 200 / 220 is capped at 0.80 so scenes with minimal console
+    // ambient keep realistic bounce fill; moderate ambient stays exact, none of a lit one's ambient. A half where no
+    // lit draw gives an ambient. A tuning above 0 overrides the automatic share and cap.
     ShadowShade s = sonar::render::shadow_shade(200.0, 60.0, 3, false, 0.0f);
-    CHECK_NEAR(s.prelit, 200.0 / 220.0, 1e-6);
+    CHECK_NEAR(s.prelit, 0.80, 1e-6);
     CHECK_EQ(s.ambient, 0.0f);
+    CHECK_NEAR(sonar::render::shadow_shade(200.0, 300.0, 3, false, 0.0f).prelit, 200.0 / 300.0, 1e-6);
     CHECK_EQ(sonar::render::shadow_shade(200.0, 0.0, 0, false, 0.0f).prelit, 0.5f);
     CHECK_EQ(sonar::render::shadow_shade(0.0, 0.0, 2, false, 0.0f).prelit, 0.5f);
     CHECK_EQ(sonar::render::shadow_shade(200.0, 60.0, 3, false, 0.25f).prelit, 0.25f);
+    CHECK_EQ(sonar::render::shadow_shade(200.0, 0.0, 1, false, 0.95f).prelit, 0.95f);
     // Under the sky, standing in for a level light of 60 over an ambient of 140: the sky's 0.6 of the ambient's
     // share, and 0.6 of a lit receiver's ambient.
     s = sonar::render::shadow_shade(60.0, 140.0, 1, true, 0.0f);

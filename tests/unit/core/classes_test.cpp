@@ -120,7 +120,7 @@ sl_render_stats stats() {
 // render module hashing its frames, for one case; sl_shutdown at its end.
 class Scene {
   public:
-    explicit Scene(const char* name, const char* game_id = "GAFE01") : dir_(name) {
+    explicit Scene(const char* name, const char* game_id = "GAFE01", float world_meter = 0.0f) : dir_(name) {
         unwant();
         sl_init_desc init{};
         init.app_name = "classes-test";
@@ -138,6 +138,7 @@ class Scene {
         REQUIRE_EQ(sl_log_add_sink(&Lines::sink, &lines, &sink_), SL_OK);
         sl_render_desc desc{};
         desc.flags = SL_RENDER_HASH_FRAMES;
+        desc.world_meter = world_meter;
         REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     }
     ~Scene() {
@@ -3669,6 +3670,28 @@ TEST_CASE("classes: compact moving companion near a character promotes to castin
         CHECK_EQ(r.f->classes[1].cls, SL_DRAW_CLASS_CHARACTER);
         CHECK((r.f->classes[1].flags & SL_DRAW_CASTS_SHADOWS) != 0);
         CHECK_EQ(r.f->classes[2].cls, SL_DRAW_CLASS_WORLD);
+    }
+    classes_want(classes_want_shadows, false);
+}
+
+TEST_CASE("classes: overhead moving world objects keep casting shadows") {
+    Scene scene("classes_overhead_ships", "GAFE01", 10.0f);
+    classes_want(classes_want_shadows, true);
+    const sl_mesh ship = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+
+    for (uint32_t tick = 0; tick <= 1; ++tick) {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        // Overhead flying ship moving well above the camera deck (10 meters above camera).
+        const sl_xform ship_xf[1] = {r.place(xid(810), 5.0f * static_cast<float>(tick), 100.0f, -20.0f)};
+        r.draw_at(0, w, draw_of(ship, opaque, ship_xf, 1));
+        r.submit();
+        if (tick == 0)
+            continue;
+        REQUIRE(r.f->classes.size() >= size_t{1});
+        CHECK_EQ(r.f->classes[0].cls, SL_DRAW_CLASS_WORLD);
+        CHECK((r.f->classes[0].flags & SL_DRAW_CASTS_SHADOWS) != 0);
     }
     classes_want(classes_want_shadows, false);
 }

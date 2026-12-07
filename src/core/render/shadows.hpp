@@ -223,8 +223,9 @@ struct ShadowUniforms {
     float texels[4];                // how far each cascade moves a point along its normal, in eye units: its
                                     // texel, or the filter's radius in the world where that is more
     float info[4];  // the count of cascades; the share of a lit receiver's ambient light the shadow takes, for the
-                    // sky (sky_share), 0 for a key light; 0; and 1 where the blocker map was drawn for the view,
-                    // else 0
+                    // sky (sky_share), 0 for a key light; 1 where Pass 0's prelit roof depth was drawn into the upper
+                    // half of the blocker map array (layers count..2*count-1), else 0; and 1 where the post-caster
+                    // blocker map was drawn into layers 0..count-1 for the view, else 0
     float radii[4]; // each cascade's filter radius in its map's u and v: the filter's radius in the world, at least
                     // 1.5 texels
     float disc[shadow_disc_taps / 2][4]; // the 16 offsets of a Poisson disc in u and v, two to a row, within the unit
@@ -328,10 +329,10 @@ struct ShadowShade {
 };
 
 // A frame's shares (ShadowShade's prelit and ambient) from its key light's luminance, or the level light's for the
-// sky (KeyLight::level), and the ambient luminances of the lit draws it lights, summed over lit of them: the light's
-// share of their light, its luminance against their mean ambient's, a half where none are, is a prelit receiver's;
-// under the sky, the sky's share of the ambient's share. tuned (sl_effects_tuning::shadow_prelit) above 0 is the
-// prelit share instead.
+// sky (KeyLight::level), and the ambient-plus-fill luminances of the lit draws it lights, summed over lit of them:
+// the light's share of their light, floored by a physical indirect-bounce ambient share so shadows never crush to
+// pure black even when console ambient is zero; a half where none are. Under the sky, the sky's share of the
+// ambient's share. tuned (sl_effects_tuning::shadow_prelit) above 0 is the prelit share instead.
 ShadowShade shadow_shade(double light, double ambient_sum, uint32_t lit, bool sky, float tuned);
 
 // The block of a fitted view: its eye from world and its projection as its draws have it, with maps size texels a

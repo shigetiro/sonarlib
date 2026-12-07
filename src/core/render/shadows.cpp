@@ -551,7 +551,9 @@ bool caster_matrix(const Cascade& cascade, const sl_mat44& clip_from_world, floa
 }
 
 ShadowShade shadow_shade(double light, double ambient_sum, uint32_t lit, bool sky, float tuned) {
-    const double ambient = lit != 0 ? ambient_sum / lit : 0.0;
+    const double raw_ambient = lit != 0 ? ambient_sum / lit : 0.0;
+    // Even with zero console ambient, indirect sky and ground bounce still illuminate shadowed surfaces.
+    const double ambient = !sky ? std::max(raw_ambient, 0.25 * light) : raw_ambient;
     const double share = lit != 0 && light + ambient > 0.0 ? light / (light + ambient) : 0.5;
     ShadowShade out;
     out.prelit = tuned > 0.0f ? tuned : static_cast<float>(sky ? sky_share * (1.0 - share) : share);

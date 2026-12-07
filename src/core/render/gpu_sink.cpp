@@ -412,9 +412,9 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
                         (key.primitive == SL_PRIMITIVE_TRIANGLES && key.vertex_blend == 0 &&
                          uint32_t{key.joints_offset} + vertex_format_size(SL_VERTEX_UINT8X4) <= key.stride));
     // A caster draws a combiner's triangles, lines or points opaquely into the maps, unlit, without a constant depth;
-    // a blocker the same into the blocker map, both faces; a receiver is a combiner's mesh in the main target.
+    // a blocker or world caster the same via blocker_target (prelit blockers double-sided, world casters keeping their
+    // draw's culling); a receiver is a combiner's mesh in the main target.
     const bool caster = key.target == shadow_target || key.target == blocker_target;
-    extras = extras && (key.target != blocker_target || key.cull == SL_CULL_NONE);
     extras = extras && (!caster || (key.shadows == 0 && key.combiner != 0 && shader != combiner_writes_depth &&
                                     (key.combiner & (combiner_pixel_lit | combiner_added_lights)) == 0 &&
                                     key.primitive != SL_PRIMITIVE_PARTICLES && key.blend == SL_BLEND_OPAQUE &&
@@ -2398,6 +2398,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         key.cull = SL_CULL_NONE;
         return specialized_key(key, own & ~(own_pixel_lighting | own_made_normals | own_added_lights | own_shadows |
                                             own_smooth_text | own_edges | own_coverage));
+    }
+    // A world caster's key: drawn into the shadow map with the sunlit prelit-blocker discard test, preserving the
+    // draw's own culling so single-sided doors and wall panels facing away from the sun do not cast phantom shadows
+    // through hollow walls, while closed 3D objects and double-sided cutouts keep casting solidly.
+    static PipelineKey world_caster_key(PipelineKey key, uint32_t own) {
+        const uint8_t cull = key.cull;
+        key = caster_key(key, own);
+        key.target = blocker_target;
+        key.cull = cull;
+        return key;
     }
     // A blocker's key: a caster's into the blocker map, both of its faces drawn.
     static PipelineKey blocker_key(PipelineKey key, uint32_t own) {
@@ -6221,9 +6231,11 @@ void GpuSink::use_shadows(uint32_t level) {
         desc.mip_levels = 1;
         desc.debug_name = "shadow maps";
         shadow_.maps = device_->create_texture(desc);
-        // The blocker map: a layer a cascade, a blocker_scale-th of the maps' side (shadows.hpp).
+        // The blocker map: two layers per cascade (layers 0..count-1 for post-caster blockers behind the nearest
+        // caster; layers count..2*count-1 for Pass 0 prelit occluder depth read by world casters and roof attenuation).
         gpu::TextureDesc blocker = desc;
         blocker.width = blocker.height = std::max(desc.width / blocker_scale, 1u);
+        blocker.depth_or_layers = 2u * shadow_cascades(level);
         blocker.debug_name = "shadow blocker";
         shadow_.blocker = device_->create_texture(blocker);
         if (shadow_.maps && !shadow_.sampler) {
@@ -6747,8 +6759,9 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
                            : far_light(shadow_.candidates[i], reach)   ? 2
                                                                        : 0;
 
-    // The shares, from the ambient of the draws the light lights that the view shows (sl_frame_unseen): the register
-    // ambient of their lit color channel 0.
+    // The shares, from the ambient and non-key fill lights of the draws the key light lights that the view shows
+    // (sl_frame_unseen): the register ambient of their lit color channel 0 plus half the luminance of any other
+    // enabled console lights on the same draw (hemisphere average diffuse fill).
     double ambient = 0.0;
     uint32_t lit = 0;
     for (uint32_t d = 0; d < current.draw_count; ++d) {
@@ -6761,19 +6774,29 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
             (channel >> 2 & 1u) != SL_CHANNEL_FROM_REGISTER)
             continue;
         bool carries = false;
-        for (uint32_t k = 0; k < desc.light_count && !carries; ++k) {
+        double fill = 0.0;
+        for (uint32_t k = 0; k < desc.light_count; ++k) {
             if (!(channel >> 8 & 1u << k))
                 continue;
             const uint32_t i = desc.lights[k].id - 1;
-            carries = i < current.light_count &&
-                      (shadow_.sky ? std::memcmp(shadow_.candidates[i].color, key.color, sizeof key.color) == 0
-                                   : shadow_.marks[i] == 1);
+            if (i >= current.light_count)
+                continue;
+            const bool is_key = shadow_.sky ? std::memcmp(shadow_.candidates[i].color, key.color, sizeof key.color) == 0
+                                            : shadow_.marks[i] == 1;
+            if (is_key) {
+                carries = true;
+            } else {
+                const float lrgb[3] = {static_cast<float>(current.lights[i].color[0]),
+                                       static_cast<float>(current.lights[i].color[1]),
+                                       static_cast<float>(current.lights[i].color[2])};
+                fill += 0.5 * color_luminance(lrgb);
+            }
         }
         if (!carries)
             continue;
         const uint8_t (&a)[4] = desc.combiner_params->ambient[0];
         const float rgb[3] = {static_cast<float>(a[0]), static_cast<float>(a[1]), static_cast<float>(a[2])};
-        ambient += color_luminance(rgb);
+        ambient += color_luminance(rgb) + fill;
         ++lit;
     }
     shadow_.shade = shadow_shade(color_luminance(key.color), ambient, lit, shadow_.sky, effects_.tuning.shadow_prelit);
@@ -6968,11 +6991,12 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         }
         return drawn;
     };
-    // Pre-pass (Pass 0): where both world casters and prelit blockers exist under a directional key light, render
-    // prelit world occluders into shadow_.blocker first (mode < 0, keeping all fragments) so Pass 1 can discard world
-    // casters hidden from the key light behind solid prelit walls or ceilings, while characters still cast indoors.
-    bool has_world_casters = false, has_blockers = false;
-    for (uint32_t w = 0; w < views && (!has_world_casters || !has_blockers); ++w) {
+    // Pre-pass (Pass 0): where prelit blockers exist under a directional key light, render prelit world occluders into
+    // the upper half of shadow_.blocker (layers count..2*count-1, mode < 0, keeping all fragments) so Pass 1 can
+    // discard world casters hidden behind solid prelit walls or ceilings, and receivers can tell whether a character's
+    // shadow falls indoors under a roof/overhang versus out in direct key light.
+    bool has_blockers = false;
+    for (uint32_t w = 0; w < views && !has_blockers; ++w) {
         const sl_view_desc& view = frame.views[w];
         const ViewRecords& records = r.views[w];
         if (view.target != SL_TARGET_MAIN || !drawable(view) || !lights_view(view) || !records.written ||
@@ -6982,16 +7006,14 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
             const RecordCall& call = r.calls[k];
             const PreparedBatch& entry = prepared.batches[call.batch];
             const uint32_t run = std::max(call.run, 1u);
-            if (call.pass == 0) {
-                if (entry.casts && !entry.sky_casts && entry.caster)
-                    has_world_casters = true;
-                if (entry.blocks && entry.blocker)
-                    has_blockers = true;
+            if (call.pass == 0 && entry.blocks && entry.blocker) {
+                has_blockers = true;
+                break;
             }
             k += run - 1;
         }
     }
-    const bool prelit_prepass = !sky && shadow_.blocker != nullptr && has_world_casters && has_blockers;
+    const bool prelit_prepass = !sky && shadow_.blocker != nullptr && has_blockers;
     if (prelit_prepass && !shadow_.maps_ready) {
         for (uint32_t c = 0; c < shadow_.cascades; ++c) {
             gpu::RenderPassDesc clr{};
@@ -7009,8 +7031,8 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         }
         shadow_.maps_ready = true;
     }
-    if (!prelit_prepass && has_world_casters && shadow_.blocker && !shadow_.blocker_ready) {
-        for (uint32_t c = 0; c < shadow_.cascades; ++c) {
+    if (!prelit_prepass && shadow_.blocker && !shadow_.blocker_ready) {
+        for (uint32_t c = 0; c < 2u * shadow_.cascades; ++c) {
             gpu::RenderPassDesc clr{};
             clr.depth = {shadow_.blocker,
                          gpu::LoadOp::clear,
@@ -7039,7 +7061,7 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                           1.0f,
                           0,
                           false,
-                          c};
+                          c + shadow_.fit.count};
             gpu::RenderPass* pass = device_->begin_render_pass(cmd, desc);
             if (!pass) {
                 prepass_drawn = false;
@@ -7169,9 +7191,12 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         device_->set_viewport(pass, {0.0f, 0.0f, side, side, 0.0f, 1.0f});
         const Cascade& cas = shadow_.fit.cascades[c];
         const double depth_range = std::max(cas.depth[1] - cas.depth[0], 1e-6);
-        const float world_margin =
-            prepass_drawn ? static_cast<float>(blocker_margin * blocker_scale * cas.texel / depth_range) : -1.0f;
-        const BlockerRow caster_row{static_cast<float>(c), {1.0f / side, 1.0f / side}, world_margin};
+        // Tight margin (0.1 texel; Pass 0 already biases prelit occluders deeper via depth_bias) so recessed doors
+        // and indoor props behind a prelit wall/lintel never punch through Pass 0's prelit depth, while sunlit casters
+        // standing on a floor keep clean contact.
+        const float world_margin = prepass_drawn ? static_cast<float>(0.1 * cas.texel / depth_range) : -1.0f;
+        const BlockerRow caster_row{
+            static_cast<float>(c + shadow_.fit.count), {1.0f / side, 1.0f / side}, world_margin};
         device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &caster_row, sizeof caster_row);
         ++uniform_pushes;
         gpu::GraphicsPipeline* bound = nullptr;
@@ -7428,7 +7453,9 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
     }
     if (blocker_cleared)
         shadow_.blocker_ready = true;
-    // Receivers read the blocker map only where its occluders were drawn.
+    // Receivers read the post-caster blocker map (layers 0..count-1) where occluders were drawn, and Pass 0's prelit
+    // roof depth (layers count..2*count-1) where the pre-pass ran.
+    shadow_.uniforms.info[2] = prepass_drawn ? 1.0f : 0.0f;
     shadow_.uniforms.info[3] = blockers != 0 ? 1.0f : 0.0f;
     shadow_casters_.fetch_add(casters, std::memory_order_relaxed);
     shadow_casters_unmade_.fetch_add(unmade, std::memory_order_relaxed);
@@ -8822,7 +8849,7 @@ void GpuSink::classified(const Frame& frame) {
         }
         if (caster && own && pass_count == 1) {
             const bool character = frame.classes[i].cls == SL_DRAW_CLASS_CHARACTER;
-            const PipelineKey key = character ? caster_key(passes[0].key, own) : blocker_key(passes[0].key, own);
+            const PipelineKey key = character ? caster_key(passes[0].key, own) : world_caster_key(passes[0].key, own);
             if (!(key == last_caster)) {
                 last_caster = key;
                 claim_specialized(key);
@@ -9550,7 +9577,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         batch->unseen = unseen;
         if (shadowed && own && pass_count == 1 && casts(frame, order[head], mesh, material)) {
             const bool character = frame.classes[order[head]].cls == SL_DRAW_CLASS_CHARACTER;
-            const PipelineKey key = character ? caster_key(passes[0].key, own) : blocker_key(passes[0].key, own);
+            const PipelineKey key = character ? caster_key(passes[0].key, own) : world_caster_key(passes[0].key, own);
             if (!(key == last_caster_key)) {
                 last_caster_key = key;
                 last_caster = find_pipeline(key);

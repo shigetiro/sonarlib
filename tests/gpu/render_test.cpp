@@ -8435,3 +8435,401 @@ TEST_CASE("gpu render: smoothed text changes only a text draw's pixels, and off 
     CHECK(inside > 0);
     CHECK_EQ(outside, 0u);
 }
+
+namespace {
+
+// Vertex with position, normal, and RGBA color for 3D shadow GPU tests.
+struct ShadowTestVertex {
+    float p[3];
+    float n[3];
+    uint8_t c[4];
+};
+
+const sl_vertex_attribute shadow_test_attrs[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                 {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12},
+                                                 {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 24}};
+
+sl_mesh shadow_test_mesh(const std::vector<ShadowTestVertex>& v) {
+    sl_mesh_desc desc{};
+    desc.vertex_count = static_cast<uint32_t>(v.size());
+    desc.vertex_stride = sizeof(ShadowTestVertex);
+    desc.attributes = shadow_test_attrs;
+    desc.attribute_count = 3;
+    desc.primitive = SL_PRIMITIVE_TRIANGLES;
+    desc.vertices = v.data();
+    const sl_mesh m = sl_mesh_create(&desc);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+void push_quad(std::vector<ShadowTestVertex>& out, Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 n, uint8_t shade) {
+    const ShadowTestVertex va{{a.x, a.y, a.z}, {n.x, n.y, n.z}, {shade, shade, shade, 255}};
+    const ShadowTestVertex vb{{b.x, b.y, b.z}, {n.x, n.y, n.z}, {shade, shade, shade, 255}};
+    const ShadowTestVertex vc{{c.x, c.y, c.z}, {n.x, n.y, n.z}, {shade, shade, shade, 255}};
+    const ShadowTestVertex vd{{d.x, d.y, d.z}, {n.x, n.y, n.z}, {shade, shade, shade, 255}};
+    out.insert(out.end(), {va, vb, vc, va, vc, vd});
+}
+
+sl_mesh shadow_test_box(Vec3 center, Vec3 half, uint8_t shade) {
+    std::vector<ShadowTestVertex> v;
+    const float x0 = center.x - half.x, x1 = center.x + half.x;
+    const float y0 = center.y - half.y, y1 = center.y + half.y;
+    const float z0 = center.z - half.z, z1 = center.z + half.z;
+    push_quad(v, {x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, {x0, y1, z0}, {0, 1, 0}, shade);  // +Y
+    push_quad(v, {x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, {0, -1, 0}, shade); // -Y
+    push_quad(v, {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}, {0, 0, 1}, shade);  // +Z
+    push_quad(v, {x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {0, 0, -1}, shade); // -Z
+    push_quad(v, {x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {1, 0, 0}, shade);  // +X
+    push_quad(v, {x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}, {-1, 0, 0}, shade); // -X
+    return shadow_test_mesh(v);
+}
+
+sl_material shadow_test_material(bool lit, sl_cull cull) {
+    sl_combiner_desc comb{};
+    comb.stage_count = 1;
+    comb.channel_count = 1;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            comb.swap[t][c] = c;
+    comb.stages[0].color = {SL_CC_ZERO, SL_CC_ZERO,    SL_CC_ZERO, SL_CC_RASC, SL_TEV_ADD,
+                            SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    comb.stages[0].alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_RASA, SL_TEV_ADD,
+                            SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    comb.stages[0].texture = SL_COMBINER_NO_TEXTURE;
+    comb.stages[0].channel = SL_COLOR0A0;
+    comb.stages[0].konst_color = SL_KCSEL_K0;
+    comb.stages[0].konst_alpha = SL_KCSEL_K0_A;
+    if (lit) {
+        comb.lighting[0] = {1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                            1, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_SPOT};
+    } else {
+        comb.lighting[0] = {0, SL_CHANNEL_FROM_VERTEX, SL_CHANNEL_FROM_REGISTER,
+                            0, SL_DIFFUSE_NONE,        SL_ATTENUATION_NONE};
+    }
+    comb.lighting[2] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER, 0, SL_DIFFUSE_NONE, SL_ATTENUATION_NONE};
+    sl_material_desc md{};
+    md.cull = cull;
+    md.combiner = &comb;
+    const sl_material m = sl_material_create(&md);
+    REQUIRE(m.id != 0);
+    return m;
+}
+
+sl_combiner_params shadow_test_params(uint8_t amb, uint8_t mat) {
+    sl_combiner_params p{};
+    for (int k = 0; k < 3; ++k) {
+        p.ambient[0][k] = amb;
+        p.material[0][k] = mat;
+    }
+    p.ambient[0][3] = p.material[0][3] = 255;
+    return p;
+}
+
+sl_light shadow_test_key(sl_frame* f, Vec3 toward) {
+    const float len = std::sqrt(toward.x * toward.x + toward.y * toward.y + toward.z * toward.z);
+    const sl_mat34 at =
+        Mat34::from_translation(Vec3{toward.x / len * 1e4f, toward.y / len * 1e4f, toward.z / len * 1e4f});
+    const sl_xform xf = sl_xform_set(f, 0xD00u, &at, 0);
+    REQUIRE(xf.id != 0);
+    const sl_light_desc ld = {
+        .xform = xf, .color = {255, 255, 255, 255}, .angle_attenuation = {1, 0, 0}, .distance_attenuation = {1, 0, 0}};
+    const sl_light l = sl_frame_light(f, &ld);
+    REQUIRE(l.id != 0);
+    return l;
+}
+
+} // namespace
+
+TEST_CASE("gpu render: doors and world casters avoid phantom, grazing self-shadow, and slide-flicker artifacts") {
+    const auto run_recessed = [](bool with_door, sl_shadows shadow_level) {
+        Library lib;
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_lighting(SL_LIGHTING_PER_PIXEL), SL_OK);
+        REQUIRE_EQ(sl_render_set_shadows(shadow_level), SL_OK);
+        const sl_material prelit = shadow_test_material(false, SL_CULL_NONE);
+        const sl_material lit_back = shadow_test_material(true, SL_CULL_BACK);
+        const sl_combiner_params p_prelit = shadow_test_params(0, 255);
+        const sl_combiner_params p_lit = shadow_test_params(40, 220);
+
+        std::vector<ShadowTestVertex> floor_v, wall_v;
+        push_quad(floor_v, {-8, -1.5f, -1}, {8, -1.5f, -1}, {8, -1.5f, -12}, {-8, -1.5f, -12}, {0, 1, 0}, 210);
+        // Solid prelit wall at z = -6 between the sun (from -Z/+Y) and the recessed lit door at z = -5.4.
+        push_quad(wall_v, {-4, -1.5f, -6}, {4, -1.5f, -6}, {4, 3.0f, -6}, {-4, 3.0f, -6}, {0, 0, 1}, 180);
+        const sl_mesh floor_m = shadow_test_mesh(floor_v);
+        const sl_mesh wall_m = shadow_test_mesh(wall_v);
+        const sl_mesh door_m = shadow_test_box({0, 0.0f, -5.4f}, {1.2f, 1.5f, 0.1f}, 220);
+        const sl_mesh anchor_m = shadow_test_box({-7.0f, -1.0f, -8.0f}, {0.3f, 0.3f, 0.3f}, 200);
+
+        for (int tick = 0; tick < 3; ++tick) {
+            sl_frame* f = sl_frame_begin();
+            REQUIRE(f != nullptr);
+            sl_view_desc vd = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0.1f, 0.1f, 0.1f, 1.0f});
+            vd.camera.projection = effects_projection();
+            const sl_view v = sl_frame_view(f, &vd);
+            const sl_light key = shadow_test_key(f, {0.0f, 0.80f, -0.60f});
+            sl_draw_desc d{};
+            d.cls = SL_DRAW_CLASS_WORLD;
+            d.mesh = floor_m;
+            d.material = prelit;
+            d.combiner_params = &p_prelit;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            d.mesh = wall_m;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            d.mesh = anchor_m;
+            d.material = lit_back;
+            d.combiner_params = &p_lit;
+            d.lights = &key;
+            d.light_count = 1;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            if (with_door) {
+                d.mesh = door_m;
+                REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            }
+            REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        }
+        return Pixels().at(32, 50);
+    };
+    const auto check_recessed = [&](sl_shadows level) {
+        const Rgba floor_no_door = run_recessed(false, level);
+        const Rgba floor_with_recessed = run_recessed(true, level);
+        CHECK(near(floor_with_recessed, floor_no_door, 2));
+    };
+    check_recessed(SL_SHADOWS_MEDIUM);
+    {
+        Library probe;
+        if ((sl_render_get_features() & SL_RENDER_FEATURE_RAYS) != 0)
+            check_recessed(SL_SHADOWS_RAYS);
+    }
+
+    // Grazing vertical double-sided lit door (both front-facing and back-viewed inverted normals, SL_CULL_NONE)
+    // sliding open/closed: must stay uniformly lit with no self-shadow blotch or slide flicker.
+    const auto run_grazing = [](sl_shadows shadow_level, float normal_z) {
+        Library lib;
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_lighting(SL_LIGHTING_PER_PIXEL), SL_OK);
+        REQUIRE_EQ(sl_render_set_shadows(shadow_level), SL_OK);
+        const sl_material lit_none = shadow_test_material(true, SL_CULL_NONE);
+        const sl_combiner_params p_lit = shadow_test_params(40, 220);
+
+        std::vector<ShadowTestVertex> door_v;
+        push_quad(door_v, {-2.0f, -1.5f, -4.0f}, {2.0f, -1.5f, -4.0f}, {2.0f, 1.5f, -4.0f}, {-2.0f, 1.5f, -4.0f},
+                  {0, 0, normal_z}, 220);
+        const sl_mesh door_m = shadow_test_mesh(door_v);
+        std::vector<int> samples;
+        const float shifts[4] = {0.0f, 0.09f, 0.18f, 0.27f};
+        for (int tick = 0; tick < 6; ++tick) {
+            sl_frame* f = sl_frame_begin();
+            REQUIRE(f != nullptr);
+            sl_view_desc vd = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0.1f, 0.1f, 0.1f, 1.0f});
+            vd.camera.projection = effects_projection();
+            const sl_view v = sl_frame_view(f, &vd);
+            const sl_light key = shadow_test_key(f, {0.0f, 0.96f, 0.28f * normal_z});
+            const float sx = shifts[tick < 2 ? 0 : tick - 2];
+            const sl_mat34 mat = Mat34::from_translation(Vec3{sx, 0.0f, 0.0f});
+            const sl_xform xf = sl_xform_set(f, 0xD10u, &mat, 0);
+            sl_draw_desc d{};
+            d.cls = SL_DRAW_CLASS_WORLD;
+            d.mesh = door_m;
+            d.material = lit_none;
+            d.combiner_params = &p_lit;
+            d.lights = &key;
+            d.light_count = 1;
+            d.xforms = &xf;
+            d.xform_count = 1;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+            if (tick >= 2)
+                samples.push_back(Pixels().at(32, 32).r);
+        }
+        return samples;
+    };
+    for (const float nz : {1.0f, -1.0f}) {
+        const std::vector<int> off = run_grazing(SL_SHADOWS_OFF, nz);
+        const std::vector<int> med = run_grazing(SL_SHADOWS_MEDIUM, nz);
+        REQUIRE_EQ(off.size(), size_t{4});
+        REQUIRE_EQ(med.size(), size_t{4});
+        for (size_t i = 0; i < 4; ++i)
+            CHECK(std::abs(med[i] - off[i]) <= 2);
+    }
+}
+
+TEST_CASE("gpu render: overhead moving objects cast shadows across steep angled geometry unless blocked by a roof") {
+    const auto run = [](sl_shadows shadow_level, bool with_roof) {
+        sl_render_desc rd{};
+        rd.sink = SL_RENDER_SINK_GPU;
+        rd.world_meter = 10.0f;
+        Library lib(rd);
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_lighting(SL_LIGHTING_PER_PIXEL), SL_OK);
+        REQUIRE_EQ(sl_render_set_shadows(shadow_level), SL_OK);
+        const sl_material prelit = shadow_test_material(false, SL_CULL_NONE);
+        const sl_material ship_mat = shadow_test_material(false, SL_CULL_BACK);
+        const sl_material lit_mat = shadow_test_material(true, SL_CULL_BACK);
+        const sl_combiner_params p_prelit = shadow_test_params(0, 255);
+        const sl_combiner_params p_lit = shadow_test_params(40, 220);
+
+        // Steep 60-degree prelit ramp centered at (0, 0, -5), facing (+Y, +Z) toward both camera and sun.
+        std::vector<ShadowTestVertex> ramp_v, roof_v;
+        push_quad(ramp_v, {-3.0f, -1.732f, -4.0f}, {3.0f, -1.732f, -4.0f}, {3.0f, 1.732f, -6.0f},
+                  {-3.0f, 1.732f, -6.0f}, {0.0f, 0.5f, 0.866f}, 210);
+        // Solid prelit roof hovering between the overhead ship and the ramp along the sun ray.
+        push_quad(roof_v, {-8.0f, 14.25f, 4.0f}, {8.0f, 14.25f, 4.0f}, {8.0f, 14.25f, -6.0f}, {-8.0f, 14.25f, -6.0f},
+                  {0, 1, 0}, 180);
+        const sl_mesh ramp_m = shadow_test_mesh(ramp_v);
+        const sl_mesh roof_m = shadow_test_mesh(roof_v);
+        // Closed 3D ship centered at origin; placed 35 units up along the sun ray (+33.25 in Y, > 3 * world_meter).
+        const sl_mesh ship_m = shadow_test_box({0, 0, 0}, {3.0f, 1.0f, 3.0f}, 180);
+        const sl_mesh anchor_m = shadow_test_box({-7.0f, -1.0f, -8.0f}, {0.3f, 0.3f, 0.3f}, 200);
+
+        for (int tick = 0; tick < 3; ++tick) {
+            sl_frame* f = sl_frame_begin();
+            REQUIRE(f != nullptr);
+            sl_view_desc vd = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0.1f, 0.1f, 0.1f, 1.0f});
+            vd.camera.projection = effects_projection();
+            const sl_view v = sl_frame_view(f, &vd);
+            const sl_light key = shadow_test_key(f, {0.0f, 0.95f, 0.31f});
+            sl_draw_desc d{};
+            d.cls = SL_DRAW_CLASS_WORLD;
+            d.mesh = ramp_m;
+            d.material = prelit;
+            d.combiner_params = &p_prelit;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            if (with_roof) {
+                d.mesh = roof_m;
+                REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            }
+            // Move ship laterally between tick 0 and tick 1 so it classifies as a moving world caster, landing directly
+            // on the sun ray from (0, 0, -5) on ticks 1 and 2.
+            const float sx = tick == 0 ? 1.5f : 0.0f;
+            const sl_mat34 ship_mat34 = Mat34::from_translation(Vec3{sx, 33.25f, 5.85f});
+            const sl_xform ship_xf = sl_xform_set(f, 0xD20u, &ship_mat34, 0);
+            d.mesh = ship_m;
+            d.material = ship_mat;
+            d.xforms = &ship_xf;
+            d.xform_count = 1;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+
+            d.mesh = anchor_m;
+            d.material = lit_mat;
+            d.combiner_params = &p_lit;
+            d.lights = &key;
+            d.light_count = 1;
+            d.xforms = nullptr;
+            d.xform_count = 0;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        }
+        return Pixels().at(32, 32).r;
+    };
+    const int ramp_off = run(SL_SHADOWS_OFF, false);
+    const auto check_level = [&](sl_shadows level) {
+        const int ramp_open = run(level, false);
+        const int ramp_roofed = run(level, true);
+        CHECK(ramp_open < ramp_off - 30);
+        CHECK(std::abs(ramp_roofed - ramp_off) <= 3);
+    };
+    check_level(SL_SHADOWS_MEDIUM);
+    {
+        Library probe;
+        if ((sl_render_get_features() & SL_RENDER_FEATURE_RAYS) != 0)
+            check_level(SL_SHADOWS_RAYS);
+    }
+}
+
+TEST_CASE("gpu render: character shadow intensity scales under roofs, with baked shade, and near local lights") {
+    const auto run = [](sl_shadows shadow_level, uint8_t floor_shade, bool with_char, bool with_roof, bool with_lamp) {
+        Library lib;
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_lighting(SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED), SL_OK);
+        REQUIRE_EQ(sl_render_set_shadows(shadow_level), SL_OK);
+        const sl_material prelit = shadow_test_material(false, SL_CULL_NONE);
+        const sl_material lit_mat = shadow_test_material(true, SL_CULL_BACK);
+        const sl_combiner_params p_prelit = shadow_test_params(0, 255);
+        // Zero console ambient to prove bounce fill keeps shadows nuanced instead of crushing to pitch black.
+        const sl_combiner_params p_lit = shadow_test_params(0, 220);
+
+        std::vector<ShadowTestVertex> floor_v, roof_v;
+        push_quad(floor_v, {-8, -1.5f, -1}, {8, -1.5f, -1}, {8, -1.5f, -12}, {-8, -1.5f, -12}, {0, 1, 0}, floor_shade);
+        push_quad(roof_v, {-6, 4.0f, -1}, {6, 4.0f, -1}, {6, 4.0f, -14}, {-6, 4.0f, -14}, {0, 1, 0}, 180);
+        const sl_mesh floor_m = shadow_test_mesh(floor_v);
+        const sl_mesh roof_m = shadow_test_mesh(roof_v);
+        // Character centered on the sun ray from pixel (32, 48)'s floor point (0, -1.5, -2.91).
+        const sl_mesh char_m = shadow_test_box({0.0f, -0.3f, -3.81f}, {0.8f, 0.9f, 0.8f}, 220);
+        const sl_mesh anchor_m = shadow_test_box({-7.0f, -1.0f, -8.0f}, {0.3f, 0.3f, 0.3f}, 200);
+
+        for (int tick = 0; tick < 3; ++tick) {
+            sl_frame* f = sl_frame_begin();
+            REQUIRE(f != nullptr);
+            sl_view_desc vd = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0.1f, 0.1f, 0.1f, 1.0f});
+            vd.camera.projection = effects_projection();
+            const sl_view v = sl_frame_view(f, &vd);
+            const sl_light key = shadow_test_key(f, {0.0f, 0.80f, -0.60f});
+            if (with_lamp) {
+                sl_scene_light_desc sl{};
+                sl.position = {0.0f, -0.8f, -2.91f};
+                sl.radius = 4.0f;
+                sl.color = {0.75f, 0.75f, 0.75f};
+                REQUIRE_EQ(sl_frame_scene_light(f, v, &sl), SL_OK);
+            }
+            sl_draw_desc d{};
+            d.cls = SL_DRAW_CLASS_WORLD;
+            d.mesh = floor_m;
+            d.material = prelit;
+            d.combiner_params = &p_prelit;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            if (with_roof) {
+                d.mesh = roof_m;
+                REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            }
+            d.mesh = anchor_m;
+            d.material = lit_mat;
+            d.combiner_params = &p_lit;
+            d.lights = &key;
+            d.light_count = 1;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            if (with_char) {
+                d.cls = SL_DRAW_CLASS_CHARACTER;
+                d.mesh = char_m;
+                REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            }
+            REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        }
+        return Pixels().at(32, 48).r;
+    };
+
+    const auto check_intensity = [&](sl_shadows level) {
+        const int lit_bright = run(level, 210, false, false, false);
+        const int shadow_open = run(level, 210, true, false, false);
+        const int shadow_roof = run(level, 210, true, true, false);
+        const int shadow_lamp = run(level, 210, true, false, true);
+        const int lit_dim = run(level, 80, false, false, false);
+        const int shadow_dim = run(level, 80, true, false, false);
+
+        // Open shadow is distinct yet keeps realistic bounce fill instead of crushing to pure black.
+        CHECK(shadow_open < lit_bright - 45);
+        CHECK(shadow_open > lit_bright / 3);
+        // Standing under a prelit roof softens the character's shadow significantly while keeping it grounded.
+        CHECK(shadow_roof > shadow_open + 15);
+        CHECK(shadow_roof < lit_bright - 15);
+        // Nearby local light fills in the key light's shadow naturally.
+        CHECK(shadow_lamp > shadow_open + 20);
+        // Already-dark baked areas soften relative key shadow darkening instead of double-crushing.
+        const double ratio_open = static_cast<double>(shadow_open) / static_cast<double>(lit_bright);
+        const double ratio_dim = static_cast<double>(shadow_dim) / static_cast<double>(lit_dim);
+        CHECK(ratio_dim > ratio_open + 0.05);
+    };
+    check_intensity(SL_SHADOWS_MEDIUM);
+    {
+        Library probe;
+        if ((sl_render_get_features() & SL_RENDER_FEATURE_RAYS) != 0)
+            check_intensity(SL_SHADOWS_RAYS);
+    }
+}

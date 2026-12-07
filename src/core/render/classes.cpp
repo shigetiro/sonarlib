@@ -1873,24 +1873,11 @@ void Classes::classify(Frame& f, Resources& r) {
                 sky_shell = dx * dx + dy * dy + dz * dz < radius * radius;
             }
         }
-        // Background airborne sky traffic (prelit moving world geometry floating above the camera deck, such as flying
-        // ships in a city sky chasm) should not splash chopped-up flickering shadows through hollow building facades
-        // onto awnings, walls, and doors below.
-        bool airborne_traffic = false;
-        if (cls == SL_DRAW_CLASS_WORLD && !(flags & SL_DRAW_LIT) && ever && !held && shape.ok && world_meter_ > 0.0f) {
-            const float scale = xf ? largest_scale(xf->world) : 1.0f;
-            const float half = 0.5f * shape.largest * scale;
-            float cy = shape.center[1];
-            if (xf)
-                cy = xf->world.m[1][0] * shape.center[0] + xf->world.m[1][1] * shape.center[1] +
-                     xf->world.m[1][2] * shape.center[2] + xf->world.m[1][3];
-            airborne_traffic = cy - half > s.view_camera[size_t{v} * 3 + 1] + 2.5f * world_meter_;
-        }
         // A character casts, and of the world what the game lights or moves. A prelit part of the world, whose
         // material lights no channel, has its shade in its colors: it would cast on the world its maker shaded already.
         // One the game has moved through the world, a ship that flies or a door that slides, its maker could not shade
         // into the world under it: not one it holds before the camera, nor at a cut, where what holds is not known.
-        if (solid && !sky_shell && !airborne_traffic && !blended && !no_depth_write &&
+        if (solid && !sky_shell && !blended && !no_depth_write &&
             (cls == SL_DRAW_CLASS_CHARACTER || (flags & SL_DRAW_LIT) || (ever && !held)))
             flags |= SL_DRAW_CASTS_SHADOWS;
         // A prelit part of the world stops the added lights all the same: its maker shaded none of them.
@@ -2160,9 +2147,8 @@ void Classes::classify(Frame& f, Resources& r) {
                                                          i,
                                                          {at[0] - half, at[1] - half, at[2] - half},
                                                          {at[0] + half, at[1] + half, at[2] + half}});
-        } else if (shadows && cls == SL_DRAW_CLASS_WORLD && !sky_shell && !airborne_traffic && !blended &&
-                   !no_depth_write && !flat && rule_index == UINT32_MAX && !(flags & SL_DRAW_STATIC) && shape.ok &&
-                   lights_view(view)) {
+        } else if (shadows && cls == SL_DRAW_CLASS_WORLD && !sky_shell && !blended && !no_depth_write && !flat &&
+                   rule_index == UINT32_MAX && !(flags & SL_DRAW_STATIC) && shape.ok && lights_view(view)) {
             float at[3] = {shape.center[0], shape.center[1], shape.center[2]};
             if (xf) {
                 const auto& m = xf->world.m;

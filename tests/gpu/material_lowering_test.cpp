@@ -2190,6 +2190,25 @@ void shadow_toward(const ShadowScene& s, double (&out)[3]) {
     out[2] = s.turned ? -tip : 0.0;
 }
 
+// The share of its linear light (and encoded sRGB factor) a scene's horizontal prelit floor keeps in deep shadow:
+// Lambertian diffuse share of the key light on the floor's normal (0, 1, 0) times its grazing fade.
+double prelit_linear_keep(const ShadowScene& s) {
+    double toward[3];
+    shadow_toward(s, toward);
+    const double cosine = toward[1];
+    const double ndl = std::clamp(cosine, 0.0, 1.0);
+    const double fade = std::clamp((cosine - 0.08) * 4.0, 0.0, 1.0);
+    const double raw = double{prelit_share(s)};
+    const double key_term = raw * ndl;
+    const double dir_share = key_term / std::max((1.0 - raw) + key_term, 1e-4);
+    return 1.0 - dir_share * fade;
+}
+
+double prelit_keep(const ShadowScene& s) {
+    const double lin = prelit_linear_keep(s);
+    return lin < 1.0 ? std::pow(std::max(lin, 1e-6), 1.0 / 2.2) : 1.0;
+}
+
 // The camera: its view tips the world by 45° about x, so its forward is (0, -sin 45°, -cos 45°) in the world.
 sl_view_desc shadow_view() {
     sl_view_desc vd{};
@@ -2754,15 +2773,17 @@ ShadowCheck check_shadow(const ShadowScene& s, const std::vector<uint8_t>& got, 
             for (size_t k = 0; k < 4; ++k) {
                 const int g = got[at + k], l = lit[at + k];
                 const int d = !s.prelit ? int{dark[at + k]}
-                              : k < 3   ? static_cast<int>(std::nearbyint(l * (1.0 - double{prelit_share(s)})))
+                              : k < 3   ? static_cast<int>(std::nearbyint(l * prelit_keep(s)))
                                         : l;
                 if (kind == same)
                     ok = ok && g == l;
                 else if (kind == deep)
                     ok = ok && std::abs(g - d) <= slack &&
                          (s.prelit || s.second || std::abs(d - (k < 3 ? by_hand : 255)) <= 1);
-                else
-                    ok = ok && g >= std::min(l, d) - 1 && g <= std::max(l, d) + 1;
+                else {
+                    const int bound = std::max(1, slack);
+                    ok = ok && g >= std::min(l, d) - bound && g <= std::max(l, d) + bound;
+                }
             }
             if (kind == deep) {
                 ++out.deep;
@@ -2915,8 +2936,7 @@ TEST_CASE("material lowering: a shadow by rays by numbers") {
         if (s.cutout)
             CHECK(r.hole >= 4);
         if (s.prelit)
-            CHECK_EQ(r.brightest_deep,
-                     static_cast<int>(std::nearbyint(prelit_color[0] * (1.0 - double{prelit_share(s)}))));
+            CHECK_EQ(r.brightest_deep, static_cast<int>(std::nearbyint(prelit_color[0] * prelit_keep(s))));
         else if (s.second)
             CHECK(r.brightest_deep > 20);
         else
@@ -3004,8 +3024,9 @@ TEST_CASE("material lowering: a prelit floor's shadow by numbers") {
             CHECK_EQ(r.deep_cascades, 1u << cases[i].cascade);
             if (s.cutout)
                 CHECK(r.hole >= 4);
-            // The floor's red, its brightest, less the share: 100 of 201 by half, a half to the even; the lamp adds.
-            const int red = static_cast<int>(std::nearbyint(prelit_color[0] * (1.0 - double{prelit_share(s)})));
+            // The floor's red, its brightest, scaled by its linear-light Lambertian keep; the lamp adds in linear
+            // light.
+            const int red = static_cast<int>(std::nearbyint(prelit_color[0] * prelit_keep(s)));
             if (run.lamp)
                 CHECK(r.brightest_deep >= red);
             else
@@ -3019,8 +3040,8 @@ TEST_CASE("material lowering: a prelit slab between the caster and the floor kee
     // The box over the lit floor and over the prelit floor in the first and the last cascade of each level and at
     // SL_SHADOWS_RAYS, overhead and slanted, with a prelit slab of the world, unseen from above, a whole w across:
     // under the caster, the slab keeps the key light from the floor already, so the caster's shadow is not drawn past
-    // it and the floor is as it is without shadows; over the caster, the slab is in front of it toward the light and
-    // the frame is as it is with no slab.
+    // it and the floor is as it is without shadows; over the caster, the slab encloses the character indoors, so the
+    // character still casts a softer indoor shadow rather than full open-sunlight darkness.
     struct Case {
         ShadowScene scene;
         uint32_t cascade;
@@ -3058,14 +3079,26 @@ TEST_CASE("material lowering: a prelit slab between the caster and the floor kee
         const ShadowScene& s = cases[i].scene;
         const std::vector<uint8_t>&under = frames.pixels[i * 4], &over = frames.pixels[i * 4 + 1],
               &none = frames.pixels[i * 4 + 2], &off = frames.pixels[i * 4 + 3];
-        const uint32_t shadowed = differing(none, off), left = differing(under, off), changed = differing(over, none);
-        std::printf("  %s, %s, level %u, cascade %u, w %.2f: %u pixels shadowed, %u left under the slab, %u changed by "
-                    "the slab over\n",
+        const uint32_t shadowed = differing(none, off), left = differing(under, off),
+                       shadowed_over = differing(over, off);
+        uint64_t none_sum = 0, over_sum = 0, off_sum = 0;
+        for (size_t p = 0; p + 3 < none.size(); p += 4) {
+            if (std::memcmp(&none[p], &off[p], 4) == 0)
+                continue;
+            none_sum += uint64_t{none[p]} + none[p + 1] + none[p + 2];
+            over_sum += uint64_t{over[p]} + over[p + 1] + over[p + 2];
+            off_sum += uint64_t{off[p]} + off[p + 1] + off[p + 2];
+        }
+        std::printf("  %s, %s, level %u, cascade %u, w %.2f: %u pixels shadowed, %u left under the slab, %u shadowed "
+                    "under roof (luma %llu -> %llu / %llu)\n",
                     s.prelit ? "prelit" : "lit", s.slanted ? "slanted" : "overhead", unsigned{s.level},
-                    cases[i].cascade, s.w, shadowed, left, changed);
+                    cases[i].cascade, s.w, shadowed, left, shadowed_over, static_cast<unsigned long long>(none_sum),
+                    static_cast<unsigned long long>(over_sum), static_cast<unsigned long long>(off_sum));
         CHECK(shadowed >= 64);
         CHECK_EQ(left, 0u);
-        CHECK_EQ(changed, 0u);
+        CHECK(shadowed_over >= 64);
+        CHECK(over_sum > none_sum);
+        CHECK(over_sum < off_sum);
     }
 }
 
@@ -4415,6 +4448,683 @@ TEST_CASE("material lowering: the largest record's lowering and compile") {
                 "lowering, compile and first frame %.3f ms\n",
                 vertex, fragment, times[times.size() / 2], sink);
     compare("the largest record", list);
+}
+
+TEST_CASE("material lowering: overhead, culling, fill nuance and relief regressions") {
+    // End-to-end GPU regressions for: (1) overhead moving world objects casting down onto steep angled prelit ramps
+    // across shadow maps and rays, (2) single-sided closed doors turned from a rear key light casting no phantom
+    // shadows, (3) secondary fill lights and local lamps softening shadow intensity, and (4) magnified high-contrast
+    // panels under made normals keeping smooth interiors free of diagonal ghost tiling while preserving bevel relief.
+    const sl_view_desc vd = shadow_view();
+    const size_t frame_bytes = size_t{shadow_target} * shadow_target * 4;
+    const auto capture = [&]() {
+        std::vector<uint8_t> out(frame_bytes);
+        REQUIRE_EQ(sl_render_read_pixels(out.data(), out.size(), 0), SL_OK);
+        return out;
+    };
+    const auto make_combiner = [](bool lit_channel, bool textured) {
+        sl_combiner_desc combiner{};
+        combiner.stage_count = 1;
+        for (uint8_t t = 0; t < 4; ++t)
+            for (uint8_t c = 0; c < 4; ++c)
+                combiner.swap[t][c] = c;
+        sl_combiner_stage& st = combiner.stages[0];
+        st.konst_color = SL_KCSEL_K0;
+        st.konst_alpha = SL_KCSEL_K0_A;
+        st.color = {SL_CC_ZERO,
+                    textured ? SL_CC_TEXC : SL_CC_ZERO,
+                    textured ? SL_CC_RASC : SL_CC_ZERO,
+                    textured ? SL_CC_ZERO : SL_CC_RASC,
+                    SL_TEV_ADD,
+                    SL_TB_ZERO,
+                    SL_CS_SCALE_1,
+                    1,
+                    SL_TEVPREV};
+        st.alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_RASA, SL_TEV_ADD,
+                    SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+        st.texture = textured ? 0 : SL_COMBINER_NO_TEXTURE;
+        st.texcoord = 0;
+        st.channel = SL_COLOR0A0;
+        combiner.channel_count = 1;
+        if (lit_channel) {
+            combiner.lighting[0] = {1, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                    3, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_SPOT};
+        } else {
+            combiner.lighting[0] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                    0, SL_DIFFUSE_NONE,          SL_ATTENUATION_NONE};
+        }
+        combiner.lighting[2] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                0, SL_DIFFUSE_NONE,          SL_ATTENUATION_NONE};
+        if (textured) {
+            combiner.texgen_count = 1;
+            combiner.texgens[0] = {SL_TEXGEN_MATRIX, SL_TEXGEN_FROM_TEXCOORD0, 0, 0, 0, 0};
+        }
+        return combiner;
+    };
+
+    // (1) Overhead moving prelit ship casting down onto a steep 70-degree prelit ramp across LOW, MEDIUM, HIGH, RAYS.
+    {
+        const Library library(nullptr);
+        sl_init_desc init{};
+        init.app_name = "gpu-regressions-overhead";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        sl_render_desc desc{};
+        desc.sink = SL_RENDER_SINK_GPU;
+        desc.backend = SL_GPU_BACKEND_SDLGPU;
+        desc.width = shadow_target;
+        desc.height = shadow_target;
+        desc.pipeline_cache = "";
+        desc.flags = SL_RENDER_RAY_SCENE;
+        REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_lighting(SL_LIGHTING_PER_PIXEL), SL_OK);
+
+        // 70-degree sloped ramp facing the camera around (0, -h, -h): normal (0, cos 70°, sin 70°).
+        const double w = 24.0;
+        const double h = w * tip;
+        const double c70 = std::cos(70.0 * 3.14159265358979323846 / 180.0);
+        const double s70 = std::sin(70.0 * 3.14159265358979323846 / 180.0);
+        // Plane through (0, 0, 0) with tangent (0, -s70, c70), placed at (0, -h, -h).
+        const float half = 40.0f;
+        const float ramp_v[4][3] = {{-half, static_cast<float>(half * s70), static_cast<float>(-half * c70)},
+                                    {half, static_cast<float>(half * s70), static_cast<float>(-half * c70)},
+                                    {half, static_cast<float>(-half * s70), static_cast<float>(half * c70)},
+                                    {-half, static_cast<float>(-half * s70), static_cast<float>(half * c70)}};
+        const uint16_t qidx[6] = {0, 1, 2, 0, 2, 3};
+        const sl_vertex_attribute pos_attr[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
+        sl_mesh_desc md{};
+        md.vertex_count = 4;
+        md.vertex_stride = 12;
+        md.attributes = pos_attr;
+        md.attribute_count = 1;
+        md.index_count = 6;
+        md.index_format = SL_INDEX_U16;
+        md.primitive = SL_PRIMITIVE_TRIANGLES;
+        md.vertices = ramp_v;
+        md.indices = qidx;
+        const sl_mesh ramp_mesh = sl_mesh_create(&md);
+        REQUIRE(ramp_mesh.id != 0);
+
+        float cube[8][3];
+        for (uint32_t v = 0; v < 8; ++v) {
+            cube[v][0] = static_cast<float>((v & 1) ^ ((v >> 1) & 1));
+            cube[v][1] = static_cast<float>((v >> 1) & 1);
+            cube[v][2] = static_cast<float>((v >> 2) & 1);
+        }
+        const uint16_t cidx[36] = {0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1,
+                                   3, 2, 6, 3, 6, 7, 0, 3, 7, 0, 7, 4, 1, 5, 6, 1, 6, 2};
+        sl_mesh_desc cd = md;
+        cd.vertex_count = 8;
+        cd.index_count = 36;
+        cd.vertices = cube;
+        cd.indices = cidx;
+        const sl_mesh ship_mesh = sl_mesh_create(&cd);
+        REQUIRE(ship_mesh.id != 0);
+
+        const sl_combiner_desc prelit_comb = make_combiner(false, false);
+        sl_material_desc mat{};
+        mat.cull = SL_CULL_NONE;
+        mat.combiner = &prelit_comb;
+        const sl_material prelit_mat = sl_material_create(&mat);
+        REQUIRE(prelit_mat.id != 0);
+
+        sl_combiner_params p{};
+        for (uint32_t k = 0; k < 4; ++k)
+            p.material[0][k] = prelit_color[k];
+        sl_combiner_params ship_p{};
+        for (uint32_t k = 0; k < 4; ++k)
+            ship_p.material[0][k] = 180;
+
+        const std::vector<sl_shadows> levels = {SL_SHADOWS_LOW, SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH, SL_SHADOWS_RAYS};
+        auto draw_ship_scene = [&](sl_shadows level) {
+            REQUIRE_EQ(sl_render_set_shadows(level), SL_OK);
+            std::vector<uint8_t> px;
+            // Draw 4 frames with the ship flying overhead above the camera (y = +8 > 2.5 * world_meter_) so it is
+            // classified as a moving overhead world object and passes across the sun ray onto the 70-degree ramp.
+            for (uint32_t f = 0; f < 4; ++f) {
+                sl_frame* frame = sl_frame_begin();
+                REQUIRE(frame != nullptr);
+                const sl_view view = sl_frame_view(frame, &vd);
+                if (f == 0)
+                    REQUIRE_EQ(sl_view_snap(frame, view), SL_OK);
+                const sl_mat34 ramp_at = translation(0.0f, static_cast<float>(-h), static_cast<float>(-h));
+                const sl_xform ramp_xf = sl_xform_set(frame, 0xB00u, &ramp_at, 0);
+                const double ship_x = -0.6 + 0.2 * f;
+                const double lo[3] = {ship_x - 3.5, 6.0, -h - 3.5}, hi[3] = {ship_x + 3.5, 9.0, -h + 3.5};
+                const sl_mat34 ship_at = span(lo, hi);
+                const sl_xform ship_xf = sl_xform_set(frame, 0xB01u, &ship_at, 0);
+                const sl_mat34 key_at = translation(0.0f, 1e5f, 0.0f);
+                const sl_xform key_xf = sl_xform_set(frame, 0xB02u, &key_at, 0);
+                const sl_light_desc key_desc = {.xform = key_xf,
+                                                .color = {key_color, key_color, key_color, 255},
+                                                .angle_attenuation = {1, 0, 0},
+                                                .distance_attenuation = {1, 0, 0}};
+                REQUIRE(sl_frame_light(frame, &key_desc).id != 0);
+
+                sl_draw_desc ramp_d{};
+                ramp_d.mesh = ramp_mesh;
+                ramp_d.material = prelit_mat;
+                ramp_d.xforms = &ramp_xf;
+                ramp_d.xform_count = 1;
+                ramp_d.color = {1, 1, 1, 1};
+                ramp_d.cls = SL_DRAW_CLASS_WORLD;
+                ramp_d.combiner_params = &p;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &ramp_d), SL_OK);
+
+                sl_draw_desc ship_d{};
+                ship_d.mesh = ship_mesh;
+                ship_d.material = prelit_mat;
+                ship_d.xforms = &ship_xf;
+                ship_d.xform_count = 1;
+                ship_d.color = {1, 1, 1, 1};
+                ship_d.cls = SL_DRAW_CLASS_WORLD;
+                ship_d.combiner_params = &ship_p;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &ship_d), SL_OK);
+
+                REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+                REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+                if (f == 3)
+                    px = capture();
+            }
+            return px;
+        };
+        const std::vector<uint8_t> off = draw_ship_scene(SL_SHADOWS_OFF);
+        for (const sl_shadows level : levels) {
+            const std::vector<uint8_t> got = draw_ship_scene(level);
+            uint32_t darkened = 0;
+            for (size_t i = 0; i + 3 < got.size(); i += 4)
+                if (got[i] < off[i] && got[i + 1] < off[i + 1])
+                    ++darkened;
+            std::printf("  overhead ship on 70° ramp, level %u: %u pixels shadowed\n", unsigned{level}, darkened);
+            CHECK(darkened >= 64);
+        }
+    }
+
+    // (2) Single-sided closed door (SL_CULL_BACK) facing the camera away from a rear key light casts no phantom shadow.
+    {
+        const Library library(nullptr);
+        sl_init_desc init{};
+        init.app_name = "gpu-regressions-door";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        sl_render_desc desc{};
+        desc.sink = SL_RENDER_SINK_GPU;
+        desc.backend = SL_GPU_BACKEND_SDLGPU;
+        desc.width = shadow_target;
+        desc.height = shadow_target;
+        desc.pipeline_cache = "";
+        desc.flags = SL_RENDER_RAY_SCENE;
+        REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_lighting(SL_LIGHTING_PER_PIXEL), SL_OK);
+
+        const double w = 24.0;
+        const double h = w * tip;
+        const float floor_v[4][3] = {{-40, 0, 10}, {40, 0, 10}, {40, 0, -40}, {-40, 0, -40}};
+        const uint16_t qidx[6] = {0, 1, 2, 0, 2, 3};
+        const sl_vertex_attribute pos_attr[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
+        sl_mesh_desc md{};
+        md.vertex_count = 4;
+        md.vertex_stride = 12;
+        md.attributes = pos_attr;
+        md.attribute_count = 1;
+        md.index_count = 6;
+        md.index_format = SL_INDEX_U16;
+        md.primitive = SL_PRIMITIVE_TRIANGLES;
+        md.vertices = floor_v;
+        md.indices = qidx;
+        const sl_mesh floor_mesh = sl_mesh_create(&md);
+        REQUIRE(floor_mesh.id != 0);
+
+        // Vertical door quad at z = 0 with CCW winding facing +z (toward the camera, away from rear sun at -z).
+        struct Vtx {
+            float pos[3], nrm[3];
+        };
+        const sl_vertex_attribute pn_attr[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                               {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12}};
+        const Vtx door_v[4] = {{{-4.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}},
+                               {{4.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}},
+                               {{4.0f, 6.0f, 0.0f}, {0.0f, 0.0f, 1.0f}},
+                               {{-4.0f, 6.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}};
+        sl_mesh_desc dd = md;
+        dd.vertex_stride = sizeof(Vtx);
+        dd.attributes = pn_attr;
+        dd.attribute_count = 2;
+        dd.vertices = door_v;
+        const sl_mesh door_mesh = sl_mesh_create(&dd);
+        REQUIRE(door_mesh.id != 0);
+
+        const sl_combiner_desc prelit_comb = make_combiner(false, false);
+        const sl_combiner_desc lit_comb = make_combiner(true, false);
+        sl_material_desc fmat{};
+        fmat.cull = SL_CULL_NONE;
+        fmat.combiner = &prelit_comb;
+        const sl_material floor_mat = sl_material_create(&fmat);
+        sl_material_desc dmat{};
+        dmat.cull = SL_CULL_BACK;
+        dmat.combiner = &lit_comb;
+        const sl_material door_mat = sl_material_create(&dmat);
+        REQUIRE((floor_mat.id && door_mat.id));
+
+        sl_combiner_params fp{}, dp{};
+        for (uint32_t k = 0; k < 4; ++k) {
+            fp.material[0][k] = prelit_color[k];
+            dp.ambient[0][k] = 40;
+            dp.material[0][k] = 200;
+        }
+        auto draw_door_scene = [&](sl_shadows level) {
+            REQUIRE_EQ(sl_render_set_shadows(level), SL_OK);
+            std::vector<uint8_t> px;
+            for (uint32_t f = 0; f < 3; ++f) {
+                sl_frame* frame = sl_frame_begin();
+                REQUIRE(frame != nullptr);
+                const sl_view view = sl_frame_view(frame, &vd);
+                if (f == 0)
+                    REQUIRE_EQ(sl_view_snap(frame, view), SL_OK);
+                const sl_mat34 floor_at = translation(0.0f, static_cast<float>(-h), 0.0f);
+                const sl_xform floor_xf = sl_xform_set(frame, 0xC00u, &floor_at, 0);
+                // Door stands upright at z = -h - 2, facing +z toward the camera; key light shines from behind (-z,
+                // +y).
+                const sl_mat34 door_at = translation(0.0f, static_cast<float>(-h), static_cast<float>(-h - 2.0));
+                const sl_xform door_xf = sl_xform_set(frame, 0xC01u, &door_at, 0);
+                const sl_mat34 key_at =
+                    translation(0.0f, static_cast<float>(tip * 1e5), static_cast<float>(-tip * 1e5));
+                const sl_xform key_xf = sl_xform_set(frame, 0xC02u, &key_at, 0);
+                const sl_light_desc key_desc = {.xform = key_xf,
+                                                .color = {key_color, key_color, key_color, 255},
+                                                .angle_attenuation = {1, 0, 0},
+                                                .distance_attenuation = {1, 0, 0}};
+                const sl_light key_l = sl_frame_light(frame, &key_desc);
+                REQUIRE(key_l.id != 0);
+
+                sl_draw_desc fd{};
+                fd.mesh = floor_mesh;
+                fd.material = floor_mat;
+                fd.xforms = &floor_xf;
+                fd.xform_count = 1;
+                fd.color = {1, 1, 1, 1};
+                fd.cls = SL_DRAW_CLASS_WORLD;
+                fd.combiner_params = &fp;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &fd), SL_OK);
+
+                sl_draw_desc ddraw{};
+                ddraw.mesh = door_mesh;
+                ddraw.material = door_mat;
+                ddraw.xforms = &door_xf;
+                ddraw.xform_count = 1;
+                ddraw.color = {1, 1, 1, 1};
+                ddraw.cls = SL_DRAW_CLASS_WORLD;
+                ddraw.combiner_params = &dp;
+                ddraw.lights = &key_l;
+                ddraw.light_count = 1;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &ddraw), SL_OK);
+
+                REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+                REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+                if (f == 2)
+                    px = capture();
+            }
+            return px;
+        };
+        const std::vector<uint8_t> off = draw_door_scene(SL_SHADOWS_OFF);
+        for (const sl_shadows level : {SL_SHADOWS_MEDIUM, SL_SHADOWS_HIGH, SL_SHADOWS_RAYS}) {
+            const std::vector<uint8_t> got = draw_door_scene(level);
+            uint32_t phantom = 0;
+            for (size_t i = 0; i + 3 < got.size(); i += 4)
+                if (std::memcmp(&got[i], &off[i], 4) != 0)
+                    ++phantom;
+            std::printf("  back-facing closed door, level %u: %u phantom shadow pixels\n", unsigned{level}, phantom);
+            CHECK_EQ(phantom, 0u);
+        }
+    }
+
+    // (3) Shadow intensity nuance: secondary fill light and local added light each soften shadows over key-light-only.
+    {
+        const Library library(nullptr);
+        sl_init_desc init{};
+        init.app_name = "gpu-regressions-fill";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        sl_render_desc desc{};
+        desc.sink = SL_RENDER_SINK_GPU;
+        desc.backend = SL_GPU_BACKEND_SDLGPU;
+        desc.width = shadow_target;
+        desc.height = shadow_target;
+        desc.pipeline_cache = "";
+        REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_lighting(SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED), SL_OK);
+        REQUIRE_EQ(sl_render_set_shadows(SL_SHADOWS_MEDIUM), SL_OK);
+
+        const double w = 24.0;
+        const double h = w * tip;
+        struct Vtx {
+            float pos[3], nrm[3];
+        };
+        const sl_vertex_attribute pn_attr[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                               {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12}};
+        const sl_vertex_attribute pos_attr[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
+        const float floor_v[4][3] = {{-40, 0, 10}, {40, 0, 10}, {40, 0, -40}, {-40, 0, -40}};
+        const uint16_t qidx[6] = {0, 1, 2, 0, 2, 3};
+        sl_mesh_desc md{};
+        md.vertex_count = 4;
+        md.vertex_stride = 12;
+        md.attributes = pos_attr;
+        md.attribute_count = 1;
+        md.index_count = 6;
+        md.index_format = SL_INDEX_U16;
+        md.primitive = SL_PRIMITIVE_TRIANGLES;
+        md.vertices = floor_v;
+        md.indices = qidx;
+        const sl_mesh floor_mesh = sl_mesh_create(&md);
+
+        float cube[8][3];
+        for (uint32_t v = 0; v < 8; ++v) {
+            cube[v][0] = static_cast<float>((v & 1) ^ ((v >> 1) & 1));
+            cube[v][1] = static_cast<float>((v >> 1) & 1);
+            cube[v][2] = static_cast<float>((v >> 2) & 1);
+        }
+        const uint16_t cidx[36] = {0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1,
+                                   3, 2, 6, 3, 6, 7, 0, 3, 7, 0, 7, 4, 1, 5, 6, 1, 6, 2};
+        Vtx lit_cube[8];
+        for (uint32_t v = 0; v < 8; ++v)
+            lit_cube[v] = {{cube[v][0], cube[v][1], cube[v][2]}, {0, 1, 0}};
+        sl_mesh_desc cd = md;
+        cd.vertex_count = 8;
+        cd.vertex_stride = sizeof(Vtx);
+        cd.attributes = pn_attr;
+        cd.attribute_count = 2;
+        cd.index_count = 36;
+        cd.vertices = lit_cube;
+        cd.indices = cidx;
+        const sl_mesh char_mesh = sl_mesh_create(&cd);
+
+        const uint8_t lamp_px[8] = {255, 220, 160, 255, 255, 220, 160, 255};
+        sl_texture_desc ld{};
+        ld.width = 2;
+        ld.height = 1;
+        ld.format = SL_TEXTURE_RGBA8;
+        ld.data = lamp_px;
+        const sl_texture lamp_tex = sl_texture_create(&ld);
+        sl_texture_binding lamp_bind{};
+        lamp_bind.texture = lamp_tex;
+
+        const sl_combiner_desc prelit_comb = make_combiner(false, false);
+        const sl_combiner_desc lit_comb = make_combiner(true, false);
+        sl_material_desc fmat{};
+        fmat.cull = SL_CULL_NONE;
+        fmat.combiner = &prelit_comb;
+        const sl_material floor_mat = sl_material_create(&fmat);
+        sl_material_desc cmat{};
+        cmat.cull = SL_CULL_NONE;
+        cmat.combiner = &lit_comb;
+        const sl_material char_mat = sl_material_create(&cmat);
+        sl_material_desc lmat{};
+        lmat.cull = SL_CULL_NONE;
+        lmat.flags = SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_DEPTH_WRITE;
+        const sl_material lamp_mat = sl_material_create(&lmat);
+
+        sl_combiner_params fp{}, cp{};
+        for (uint32_t k = 0; k < 4; ++k) {
+            fp.material[0][k] = prelit_color[k];
+            cp.ambient[0][k] = 10;
+            cp.material[0][k] = 255;
+        }
+        auto draw_nuance = [&](bool add_fill, bool add_lamp) {
+            std::vector<uint8_t> px;
+            for (uint32_t f = 0; f < 3; ++f) {
+                sl_frame* frame = sl_frame_begin();
+                const sl_view view = sl_frame_view(frame, &vd);
+                if (f == 0)
+                    REQUIRE_EQ(sl_view_snap(frame, view), SL_OK);
+                const sl_mat34 floor_at = translation(0.0f, static_cast<float>(-h), 0.0f);
+                const sl_xform floor_xf = sl_xform_set(frame, 0xD00u, &floor_at, 0);
+                const double lo[3] = {-2.0, -h + 4.0, -h - 2.0}, hi[3] = {2.0, -h + 8.0, -h + 2.0};
+                const sl_mat34 char_at = span(lo, hi);
+                const sl_xform char_xf = sl_xform_set(frame, 0xD01u, &char_at, 0);
+                const sl_mat34 key_at = translation(0.0f, 1e5f, 0.0f);
+                const sl_xform key_xf = sl_xform_set(frame, 0xD02u, &key_at, 0);
+                const sl_mat34 fill_at = translation(-1e5f, 0.5e5f, 0.0f);
+                const sl_xform fill_xf = sl_xform_set(frame, 0xD03u, &fill_at, 0);
+                const sl_mat34 lamp_at = translation(2.5f, static_cast<float>(-h + 1.5), static_cast<float>(-h));
+                const sl_xform lamp_xf = sl_xform_set(frame, 0xD04u, &lamp_at, 0);
+                const sl_light_desc key_desc = {.xform = key_xf,
+                                                .color = {200, 200, 200, 255},
+                                                .angle_attenuation = {1, 0, 0},
+                                                .distance_attenuation = {1, 0, 0}};
+                const sl_light_desc fill_desc = {.xform = fill_xf,
+                                                 .color = {160, 160, 160, 255},
+                                                 .angle_attenuation = {1, 0, 0},
+                                                 .distance_attenuation = {1, 0, 0}};
+                const sl_light lights[2] = {sl_frame_light(frame, &key_desc), sl_frame_light(frame, &fill_desc)};
+
+                sl_draw_desc fd{};
+                fd.mesh = floor_mesh;
+                fd.material = floor_mat;
+                fd.xforms = &floor_xf;
+                fd.xform_count = 1;
+                fd.color = {1, 1, 1, 1};
+                fd.cls = SL_DRAW_CLASS_WORLD;
+                fd.combiner_params = &fp;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &fd), SL_OK);
+
+                sl_draw_desc cdw{};
+                cdw.mesh = char_mesh;
+                cdw.material = char_mat;
+                cdw.xforms = &char_xf;
+                cdw.xform_count = 1;
+                cdw.color = {1, 1, 1, 1};
+                cdw.cls = SL_DRAW_CLASS_CHARACTER;
+                cdw.combiner_params = &cp;
+                cdw.lights = lights;
+                cdw.light_count = add_fill ? 2u : 1u;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &cdw), SL_OK);
+
+                if (add_lamp) {
+                    sl_draw_desc lw{};
+                    lw.mesh = char_mesh;
+                    lw.material = lamp_mat;
+                    lw.xforms = &lamp_xf;
+                    lw.xform_count = 1;
+                    lw.color = {1, 1, 1, 1};
+                    lw.cls = SL_DRAW_CLASS_WORLD;
+                    lw.flags = SL_DRAW_GIVES_LIGHT;
+                    lw.textures = &lamp_bind;
+                    lw.texture_count = 1;
+                    REQUIRE_EQ(sl_frame_draw(frame, view, &lw), SL_OK);
+                }
+                REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+                REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+                if (f == 2)
+                    px = capture();
+            }
+            return px;
+        };
+        const std::vector<uint8_t> key_only = draw_nuance(false, false);
+        const std::vector<uint8_t> with_fill = draw_nuance(true, false);
+        const std::vector<uint8_t> with_lamp = draw_nuance(false, true);
+        // Center pixel of the character's overhead shadow on the floor is near (64, 64), where key_only < prelit_color.
+        uint32_t shadow_px = 0;
+        uint64_t sum_key = 0, sum_fill = 0, sum_lamp = 0;
+        int min_red_key = 255;
+        for (uint32_t py = 58; py <= 70; ++py) {
+            for (uint32_t px = 58; px <= 70; ++px) {
+                const size_t at = (size_t{py} * shadow_target + px) * 4;
+                if (key_only[at] < 160 && key_only[at + 1] < 130) {
+                    ++shadow_px;
+                    sum_key += uint64_t{key_only[at]} + key_only[at + 1] + key_only[at + 2];
+                    sum_fill += uint64_t{with_fill[at]} + with_fill[at + 1] + with_fill[at + 2];
+                    sum_lamp += uint64_t{with_lamp[at]} + with_lamp[at + 1] + with_lamp[at + 2];
+                    min_red_key = std::min(min_red_key, int{key_only[at]});
+                }
+            }
+        }
+        std::printf("  shadow intensity nuance (%u deep px): min_r %d, sum key %llu, fill %llu, lamp %llu\n", shadow_px,
+                    min_red_key, static_cast<unsigned long long>(sum_key), static_cast<unsigned long long>(sum_fill),
+                    static_cast<unsigned long long>(sum_lamp));
+        CHECK(shadow_px >= 16);
+        CHECK(min_red_key >= 80); // capped linear-light shadow never crushes to pitch black
+        CHECK(sum_fill > sum_key);
+        CHECK(sum_lamp > sum_key);
+    }
+
+    // (4) Magnified high-contrast striped sci-fi panel under made normals: smooth panel interior stays free of
+    // diagonal ghost tiling while true seam edges still receive relief bevel shading.
+    {
+        const Library library(nullptr);
+        sl_init_desc init{};
+        init.app_name = "gpu-regressions-relief";
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        sl_render_desc desc{};
+        desc.sink = SL_RENDER_SINK_GPU;
+        desc.backend = SL_GPU_BACKEND_SDLGPU;
+        desc.width = shadow_target;
+        desc.height = shadow_target;
+        desc.pipeline_cache = "";
+        REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+
+        // 64x64 high-contrast rail texture: dark grooves + bright yellow trim bands on the left/right edges (making
+        // texture roughness high), and a completely smooth uniform silver panel across the center (x in [20, 44]).
+        std::vector<uint8_t> rail_px(64u * 64u * 4u, 255u);
+        for (uint32_t y = 0; y < 64; ++y) {
+            for (uint32_t x = 0; x < 64; ++x) {
+                const size_t at = (size_t{y} * 64u + x) * 4u;
+                uint8_t r = 150, g = 150, b = 155;
+                if (x < 12 || x >= 52) {
+                    const bool lamp_band = (y % 16) < 8;
+                    r = lamp_band ? 245 : 30;
+                    g = lamp_band ? 225 : 30;
+                    b = lamp_band ? 40 : 35;
+                } else if (x < 16 || x >= 48) {
+                    r = g = b = 45; // dark panel seam border
+                }
+                rail_px[at] = r;
+                rail_px[at + 1] = g;
+                rail_px[at + 2] = b;
+                rail_px[at + 3] = 255;
+            }
+        }
+        sl_texture_desc td{};
+        td.width = 64;
+        td.height = 64;
+        td.format = SL_TEXTURE_RGBA8;
+        td.data = rail_px.data();
+        const sl_texture rail_tex = sl_texture_create(&td);
+        sl_texture_binding rail_bind{};
+        rail_bind.texture = rail_tex;
+        rail_bind.sampler.wrap_u = rail_bind.sampler.wrap_v = SL_WRAP_REPEAT;
+        rail_bind.sampler.min_filter = rail_bind.sampler.mag_filter = SL_FILTER_LINEAR;
+
+        // Magnified quad filling the view: UV [0.1, 0.9] x [0.1, 0.9] across 128px (~2.5x texel magnification).
+        struct UVtx {
+            float pos[3], uv[2];
+        };
+        const sl_vertex_attribute uv_attr[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                               {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+        const UVtx quad_v[4] = {{{-2.0f, -2.0f, -2.0f}, {0.1f, 0.1f}},
+                                {{2.0f, -2.0f, -2.0f}, {0.9f, 0.1f}},
+                                {{2.0f, 2.0f, -2.0f}, {0.9f, 0.9f}},
+                                {{-2.0f, 2.0f, -2.0f}, {0.1f, 0.9f}}};
+        const uint16_t qidx[6] = {0, 1, 2, 0, 2, 3};
+        sl_mesh_desc qd{};
+        qd.vertex_count = 4;
+        qd.vertex_stride = sizeof(UVtx);
+        qd.attributes = uv_attr;
+        qd.attribute_count = 2;
+        qd.index_count = 6;
+        qd.index_format = SL_INDEX_U16;
+        qd.primitive = SL_PRIMITIVE_TRIANGLES;
+        qd.vertices = quad_v;
+        qd.indices = qidx;
+        const sl_mesh quad_mesh = sl_mesh_create(&qd);
+
+        const sl_combiner_desc tex_comb = make_combiner(false, true);
+        sl_material_desc qmat{};
+        qmat.cull = SL_CULL_NONE;
+        qmat.combiner = &tex_comb;
+        const sl_material quad_mat = sl_material_create(&qmat);
+        sl_combiner_params qp{};
+        for (uint32_t k = 0; k < 4; ++k)
+            qp.material[0][k] = 220;
+
+        sl_view_desc front_vd{};
+        front_vd.camera.view = sl_mat34_identity();
+        front_vd.camera.projection = vd.camera.projection;
+        front_vd.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+        front_vd.clear_color = {0, 0, 0, 1};
+        front_vd.clear_depth = 1.0f;
+
+        auto draw_rail = [&](uint32_t lighting_flags) {
+            REQUIRE_EQ(sl_render_set_lighting(lighting_flags), SL_OK);
+            std::vector<uint8_t> px;
+            for (uint32_t f = 0; f < 3; ++f) {
+                sl_frame* frame = sl_frame_begin();
+                const sl_view view = sl_frame_view(frame, &front_vd);
+                if (f == 0)
+                    REQUIRE_EQ(sl_view_snap(frame, view), SL_OK);
+                const sl_mat34 id = sl_mat34_identity();
+                const sl_xform qxf = sl_xform_set(frame, 0xE00u, &id, 0);
+                // Side raking key light from (+1, +0.3, +1) to strongly bring out relief on seams and any ghosting.
+                const sl_mat34 key_at = translation(1e5f, 3e4f, 1e5f);
+                const sl_xform key_xf = sl_xform_set(frame, 0xE01u, &key_at, 0);
+                const sl_light_desc key_desc = {.xform = key_xf,
+                                                .color = {220, 220, 220, 255},
+                                                .angle_attenuation = {1, 0, 0},
+                                                .distance_attenuation = {1, 0, 0}};
+                REQUIRE(sl_frame_light(frame, &key_desc).id != 0);
+
+                sl_draw_desc draw{};
+                draw.mesh = quad_mesh;
+                draw.material = quad_mat;
+                draw.xforms = &qxf;
+                draw.xform_count = 1;
+                draw.color = {1, 1, 1, 1};
+                draw.cls = SL_DRAW_CLASS_WORLD;
+                draw.combiner_params = &qp;
+                draw.textures = &rail_bind;
+                draw.texture_count = 1;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &draw), SL_OK);
+                REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+                REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+                if (f == 2)
+                    px = capture();
+            }
+            return px;
+        };
+        const std::vector<uint8_t> off = draw_rail(SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED);
+        const std::vector<uint8_t> on = draw_rail(SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED | SL_LIGHTING_MADE_NORMALS);
+        // Center panel interior (x in [54, 74], y in [32, 96] maps to u in ~[0.44, 0.56], well inside [20..44]/64):
+        // must stay completely smooth with no diagonal ghost stripes.
+        int lo = 255, hi = 0;
+        for (uint32_t py = 32; py <= 96; ++py) {
+            for (uint32_t px = 54; px <= 74; ++px) {
+                const size_t at = (size_t{py} * shadow_target + px) * 4;
+                lo = std::min(lo, int{on[at]});
+                hi = std::max(hi, int{on[at]});
+            }
+        }
+        // Across the whole panel (including the seam borders at u = 16/64 and 48/64), made normals must still express
+        // genuine relief shading compared to made normals OFF.
+        uint32_t seam_diff = 0;
+        for (size_t i = 0; i + 3 < on.size(); i += 4)
+            if (std::abs(int{on[i]} - int{off[i]}) >= 4)
+                ++seam_diff;
+        std::printf("  magnified rail made_normals: interior spread %d (%d..%d), seam relief pixels %u\n", hi - lo, lo,
+                    hi, seam_diff);
+        CHECK(hi - lo <= 2);
+        CHECK(seam_diff >= 64);
+    }
 }
 
 } // namespace

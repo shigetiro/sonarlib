@@ -28,12 +28,19 @@ inline constexpr uint32_t hit_lit = 2u;             // the rasterized color is l
 inline constexpr uint32_t hit_vertex_material = 4u; // its material color is the vertex's, not the record's
 inline constexpr uint32_t hit_vertex_ambient = 8u;  // its ambient color is the vertex's, not the record's
 inline constexpr uint32_t hit_channel = 64u;        // a lighting channel gives it, which the added lights reach
+inline constexpr uint32_t hit_blended = 128u;       // alpha-blended translucent draw
+inline constexpr uint32_t hit_additive = 256u;      // additive emissive draw (src_alpha * rgb + dst)
+inline constexpr uint32_t hit_add_one = 512u;       // unweighted additive emissive draw (1 * rgb + dst)
+inline constexpr uint32_t hit_alpha_tex = 1024u;    // blended draw's alpha takes texture alpha
+inline constexpr uint32_t hit_alpha_ras = 2048u;    // blended draw's alpha takes rasterized alpha
+inline constexpr uint32_t hit_alpha_const = 4096u;  // blended draw's alpha takes record.constant.a
 // The recipe's alone: the constant is the draw's color (a material without a combiner), and the rasterized color is
 // color channel 1's.
 inline constexpr uint32_t hit_draw_color = 16u;
 inline constexpr uint32_t hit_channel1 = 32u;
-inline constexpr uint32_t hit_record_flags =
-    hit_rasterized | hit_lit | hit_vertex_material | hit_vertex_ambient | hit_channel;
+inline constexpr uint32_t hit_record_flags = hit_rasterized | hit_lit | hit_vertex_material | hit_vertex_ambient |
+                                             hit_channel | hit_blended | hit_additive | hit_add_one | hit_alpha_tex |
+                                             hit_alpha_ras | hit_alpha_const;
 
 // What a material's hits are, from its combiner, at its make:
 // - texture: the draw's texture slot the first stage samples whose color unit takes its texture's color or alpha, kept
@@ -50,9 +57,11 @@ struct HitRecipe {
     static constexpr uint8_t none = 0xFF;
     uint8_t texture = none;
     uint8_t generator = none;
-    uint8_t konst = none; // sl_combiner_konst, or 8 to 11
-    uint8_t reg = 0;      // 0: none
-    uint32_t flags = 0;   // hit_*
+    uint8_t konst = none;       // sl_combiner_konst, or 8 to 11
+    uint8_t reg = 0;            // 0: none
+    uint8_t alpha_konst = none; // blended alpha stage's konst_alpha selection
+    uint8_t alpha_reg = 0;      // blended alpha stage's REG0 to REG2 (1 to 3), 0: none
+    uint32_t flags = 0;         // hit_*
 };
 HitRecipe hit_recipe(const Material& material);
 

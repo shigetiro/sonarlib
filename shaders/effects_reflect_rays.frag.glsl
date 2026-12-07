@@ -4,21 +4,15 @@
 // GREATER at a depth of 1, so only the texels a reflective surface covers run, writing the same: the color seen times
 // its share, then the share. Each texel's surface reflects one ray, from its eye position lifted off its face by 0.004
 // of its eye distance as the march starts, taken to the world, through the scene of rays' top level to the closest
-// draw of the world or a character, out to its reach.
+// opaque or alpha-tested draw of the world, character, water, unknown or cutout class, out to its reach.
 //
-// A hit is shaded by its draw's record (render/hit_records.hpp, HitRecord, by the instance's custom index): its
-// triangle's vertices from the attributes (by the record's indices, or three by three), their first coordinates and
-// color 0 at the hit's barycentrics (a mesh whose attributes are not held faces the ray, white and untextured); the
-// texture's small copy at those coordinates through the record's matrix and wraps, at the level of the ray's cone
-// (Akenine-Möller et al. 2019, "Improved Shader and Texture Level of Detail Using Ray Cones"): its width at the hit,
-// from a half-size pixel's angle, widened by the surface's roughness, over the eye distance and the hit's, times the
-// copy's texels across a unit of the triangle; times the rasterized color, lit by the channel's ambient and the key
-// light by the triangle's normal turned toward the ray where the channel is lit, and where a lighting channel gives it,
-// the frame's brightest added lights added in linear light as the draws add them (material_lowering.cpp,
-// ChannelLighting::added_color); times the constant. A miss reads the kept surroundings (17k.5, surround.hlsli) in its
-// direction where they are kept and saw something there; else the kept scene where the ray's direction lies at
-// infinity, through the kept clip, clamped into the part drawn, a direction behind the kept eye turned to its front
-// first. The share is 1 at both.
+// A hit is shaded by its draw's record (render/hit_records.hpp, HitRecord, by the instance's custom index) with
+// dynamic key-light shadowing and added-light occlusion when shadows are enabled, so shadowed geometry reflects as
+// shadowed and blocked lights never bleed into reflections. A miss reads the kept surroundings (17k.5, surround.hlsli)
+// in its direction where they are kept and saw something there; else the kept scene at infinity. A second candidate
+// query over [t_min, t_opaque] accumulates blended translucent and additive emissive surfaces (neon signs, holograms,
+// searchlights, teleporter rings, glowing panels) strictly in front of the nearest opaque blocker so unblocked overhead
+// and emissive surfaces reflect at true intensity while solid geometry cuts them off completely.
 //
 // Set 2: textures 0 the surfaces' eye positions, w 0 where none was drawn, and 1 their faces' unit normals toward the
 // eye, w their roughness, both by their texels; 2 the kept color, read linearly; 3 the small copies, an array read
@@ -33,36 +27,30 @@ layout(set = 2, binding = 1) uniform sampler2D face_texture;
 layout(set = 2, binding = 2) uniform sampler2D kept_color;
 layout(set = 2, binding = 3) uniform sampler2DArray copies;
 layout(set = 2, binding = 4) uniform sampler2D surroundings;
-layout(set = 2, binding = 5, std430) readonly buffer Records {
-    uint records[];
-};
-layout(set = 2, binding = 6, std430) readonly buffer Words {
-    uint words[];
-};
-layout(set = 2, binding = 7, std430) readonly buffer Skinned {
-    float skinned[];
-};
+layout(set = 2, binding = 5, std430) readonly buffer Records { uint records[]; };
+layout(set = 2, binding = 6, std430) readonly buffer Words { uint words[]; };
+layout(set = 2, binding = 7, std430) readonly buffer Skinned { float skinned[]; };
 layout(set = 2, binding = 8) uniform accelerationStructureEXT scene;
 
 layout(set = 3, binding = 0, std140) uniform Rays {
-    vec4 march_x;   // the kept clip's x for a point in the surfaces' eye space, times (x, y, z, 1)
-    vec4 march_y;   // and its y
-    vec4 march_w;   // and its w
-    vec4 screen;    // (sx, ox, sy, oy): u = x / w sx + ox and v = y / w sy + oy
-    vec4 limit;     // u and v low, then high, of the kept part drawn
-    vec4 trace;     // the march's; unread
-    vec4 around_x;  // the march's surroundings' rows; unread
+    vec4 march_x;  // the kept clip's x for a point in the surfaces' eye space, times (x, y, z, 1)
+    vec4 march_y;  // and its y
+    vec4 march_w;  // and its w
+    vec4 screen;   // (sx, ox, sy, oy): u = x / w sx + ox and v = y / w sy + oy
+    vec4 limit;    // u and v low, then high, of the kept part drawn
+    vec4 trace;    // the march's; unread
+    vec4 around_x; // the march's surroundings' rows; unread
     vec4 around_y;
     vec4 around_z;
-    vec4 surround;  // how far a ray is followed through them, its steps, both unread; 1 where they are kept; a face's
-                    // texels
-    vec4 world_x;   // the world's x for a point in the surfaces' eye space, times (x, y, z, 1)
-    vec4 world_y;   // and its y
-    vec4 world_z;   // and its z
-    vec4 key;       // the key light: its world position, w 1; the direction toward it, w 2; none, w 0
-    vec4 key_color; // its color, 0 to 1
-    vec4 cone;      // a half-size texel's angle, the rays' reach, the copies' side and their levels
-    vec4 light_count; // how many of the added lights below a hit takes, in x
+    vec4 surround;    // how far a ray is followed through them, its steps, both unread; 1 where they are kept; a face's
+                      // texels
+    vec4 world_x;     // the world's x for a point in the surfaces' eye space, times (x, y, z, 1)
+    vec4 world_y;     // and its y
+    vec4 world_z;     // and its z
+    vec4 key;         // the key light: its world position, w 1; the direction toward it, w 2; none, w 0
+    vec4 key_color;   // its color, 0 to 1; w: prelit key shadow share when shadows are active, else 0
+    vec4 cone;        // a half-size texel's angle, the rays' reach, the copies' side and their levels
+    vec4 light_count; // x: added lights count; y: 1 when sky stand-in is key; z: 1 when shadows are active
     vec4 lights[16];  // each one's place in the world and reach, then its color in linear light and its kind
 };
 
@@ -71,9 +59,17 @@ layout(location = 0) out vec4 result;
 const uint none = 0xFFFFFFFFu;
 const uint record_words = 16u, vertex_words = 6u;
 // HitRecord.flags (hit_records.hpp).
-const uint hit_rasterized = 1u, hit_lit = 2u, hit_vertex_material = 4u, hit_vertex_ambient = 8u, hit_channel = 64u;
-// The scene's classes a reflected ray meets: SL_RAY_MASK_WORLD | SL_RAY_MASK_CHARACTER | SL_RAY_MASK_CUTOUT.
-const uint reflect_mask = 0xBu;
+const uint hit_rasterized = 1u, hit_lit = 2u, hit_vertex_material = 4u, hit_vertex_ambient = 8u, hit_channel = 64u,
+           hit_blended = 128u, hit_additive = 256u, hit_add_one = 512u, hit_alpha_tex = 1024u, hit_alpha_ras = 2048u,
+           hit_alpha_const = 4096u;
+// Ray masks (include/sonar/dev/render.h):
+// WORLD (0x1) | CHARACTER (0x2) | WATER (0x4) | UNKNOWN (0x8) | CUTOUT (0x10)
+const uint reflect_opaque_mask = 0x1Fu;
+const uint reflect_blended_mask = 0x20u;
+const uint shadow_char_mask = 0x02u;
+const uint shadow_casts_mask = 0x40u;
+const uint shadow_occludes_mask = 0x80u;
+const float blocker_margin = 1.0 / 1024.0;
 
 // A coordinate by a wrap (sl_wrap), as the draws sample it: repeated by the sampler, clamped short of the edge's
 // filter, or mirrored.
@@ -109,12 +105,8 @@ vec2 surround_place(vec3 d, float side) {
 }
 
 // Display levels and light: a color part from 0 to 1 decoded to linear light by the power 2.2, and back.
-vec3 decode(vec3 x) {
-    return exp2(log2(max(x, vec3(1e-6))) * 2.2);
-}
-vec3 encode(vec3 y) {
-    return exp2(log2(max(y, vec3(1e-12))) * (1.0 / 2.2));
-}
+vec3 decode(vec3 x) { return exp2(log2(max(x, vec3(1e-6))) * 2.2); }
+vec3 encode(vec3 y) { return exp2(log2(max(y, vec3(1e-12))) * (1.0 / 2.2)); }
 
 // A vertex's position in the world: a rigid mesh's from the attributes through the instance's place, a skinned one's
 // from the skinned positions, which are the world's.
@@ -124,8 +116,149 @@ vec3 world_position(uint at, uint positions, uint vertex, mat4x3 to_world) {
         return vec3(skinned[p], skinned[p + 1u], skinned[p + 2u]);
     }
     const uint a = at + vertex * vertex_words;
-    return to_world * vec4(uintBitsToFloat(words[a]), uintBitsToFloat(words[a + 1u]), uintBitsToFloat(words[a + 2u]),
-                           1.0);
+    return to_world *
+           vec4(uintBitsToFloat(words[a]), uintBitsToFloat(words[a + 1u]), uintBitsToFloat(words[a + 2u]), 1.0);
+}
+
+// Tests whether a non-opaque cutout triangle candidate passes alpha testing (>= 0.5).
+bool candidate_cutout_passes(uint crecord, uint ctri, vec2 cbary) {
+    const uint cattr = records[crecord], cind = records[crecord + 1u], cfirst = records[crecord + 2u];
+    const uint clayer = records[crecord + 4u], csamp = records[crecord + 15u];
+    if (cattr == none || clayer == none)
+        return true;
+    const float cw[3] = float[3](1.0 - cbary.x - cbary.y, cbary.x, cbary.y);
+    const vec3 crow_s = vec3(uintBitsToFloat(records[crecord + 5u]), uintBitsToFloat(records[crecord + 6u]),
+                             uintBitsToFloat(records[crecord + 7u]));
+    const vec3 crow_t = vec3(uintBitsToFloat(records[crecord + 8u]), uintBitsToFloat(records[crecord + 9u]),
+                             uintBitsToFloat(records[crecord + 10u]));
+    vec2 cuv = vec2(0.0);
+    for (uint k = 0u; k < 3u; ++k) {
+        const uint ce = cfirst + ctri * 3u + k;
+        const uint cv = cind != none ? words[cind + ce] : ce;
+        const uint ca = cattr + cv * vertex_words;
+        const vec3 cst = vec3(uintBitsToFloat(words[ca + 3u]), uintBitsToFloat(words[ca + 4u]), 1.0);
+        cuv += cw[k] * vec2(dot(crow_s, cst), dot(crow_t, cst));
+    }
+    const vec2 cwrapped = vec2(wrapped(cuv.x, csamp & 3u, cone.z), wrapped(cuv.y, (csamp >> 2) & 3u, cone.z));
+    vec4 ctex = textureLod(copies, vec3(cwrapped, float(clayer)), 0.0);
+    const uint cswizzle = (csamp >> 4) & 3u;
+    if (cswizzle == 1u)
+        ctex = ctex.rrrr;
+    else if (cswizzle == 2u)
+        ctex = ctex.rrrg;
+    return ctex.a >= 0.5;
+}
+
+// Returns true if any opaque or alpha-passing cutout hit of mask exists along [0, tmax].
+bool trace_any_hit(vec3 orig, vec3 dir, float tmax, uint mask) {
+    if (!(tmax > 0.0))
+        return false;
+    rayQueryEXT sq;
+    rayQueryInitializeEXT(sq, scene, gl_RayFlagsTerminateOnFirstHitEXT, mask, orig, 0.0, dir, tmax);
+    while (rayQueryProceedEXT(sq)) {
+        if (rayQueryGetIntersectionTypeEXT(sq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
+            const uint cr = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(sq, false)) * record_words;
+            const uint ct = uint(rayQueryGetIntersectionPrimitiveIndexEXT(sq, false));
+            const vec2 cb = rayQueryGetIntersectionBarycentricsEXT(sq, false);
+            if (candidate_cutout_passes(cr, ct, cb))
+                rayQueryConfirmIntersectionEXT(sq);
+        }
+    }
+    return rayQueryGetIntersectionTypeEXT(sq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+// Returns distance t >= 0 of the nearest opaque or alpha-passing cutout hit of mask along [0, tmax], or -1.
+float trace_nearest(vec3 orig, vec3 dir, float tmax, uint mask) {
+    if (!(tmax > 0.0))
+        return -1.0;
+    rayQueryEXT sq;
+    rayQueryInitializeEXT(sq, scene, gl_RayFlagsNoneEXT, mask, orig, 0.0, dir, tmax);
+    while (rayQueryProceedEXT(sq)) {
+        if (rayQueryGetIntersectionTypeEXT(sq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
+            const uint cr = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(sq, false)) * record_words;
+            const uint ct = uint(rayQueryGetIntersectionPrimitiveIndexEXT(sq, false));
+            const vec2 cb = rayQueryGetIntersectionBarycentricsEXT(sq, false);
+            if (candidate_cutout_passes(cr, ct, cb))
+                rayQueryConfirmIntersectionEXT(sq);
+        }
+    }
+    if (rayQueryGetIntersectionTypeEXT(sq, true) == gl_RayQueryCommittedIntersectionNoneEXT)
+        return -1.0;
+    return rayQueryGetIntersectionTEXT(sq, true);
+}
+
+// Dynamic key-light visibility [0, 1] at a reflected hit point, matching ray_visibility's blocker and indoor-roof
+// rules.
+float key_visibility_at(vec3 hit, vec3 normal, vec3 L_key, float key_dist, float t_hit) {
+    const float lift = max(t_hit * 0.002, 0.02);
+    const vec3 s_orig = hit + normal * lift;
+    const float max_d = min(key_dist, cone.y);
+    if (!trace_any_hit(s_orig, L_key, max_d, shadow_casts_mask))
+        return 1.0;
+    const float occ_t = trace_nearest(s_orig, L_key, max_d, shadow_occludes_mask);
+    const float lim = occ_t >= 0.0 ? min(occ_t * (1.0 + blocker_margin), max_d) : max_d;
+    const float cast_t = trace_nearest(s_orig, L_key, lim, shadow_casts_mask);
+    if (cast_t < 0.0)
+        return 1.0;
+    // Check whether an enclosing non-caster roof blocks the sun from reaching the caster.
+    const float step_out = cast_t + max(cast_t * (2.0 * blocker_margin), lift * 0.25);
+    const float rem = max_d - step_out;
+    if (rem > 0.0) {
+        const vec3 sun_orig = s_orig + L_key * max_d;
+        const float sun_occ = trace_nearest(sun_orig, -L_key, rem, shadow_occludes_mask);
+        if (sun_occ >= 0.0) {
+            const float sun_lim = min(sun_occ * (1.0 + blocker_margin), rem);
+            if (!trace_any_hit(sun_orig, -L_key, sun_lim, shadow_casts_mask)) {
+                const bool is_char =
+                    trace_any_hit(s_orig, L_key, min(cast_t * (1.0 + blocker_margin), max_d), shadow_char_mask);
+                return is_char ? 0.55 : 1.0;
+            }
+        }
+    }
+    return 0.0;
+}
+
+// Samples the probe surroundings (roughness-prefiltered) or kept screen color for a ray that hits no opaque geometry.
+vec3 sample_miss_linear(vec3 direction, vec3 ray, float roughness) {
+    if (surround.z > 0.0) {
+        const vec4 center = textureLod(surroundings, surround_place(direction, surround.w), 0.0);
+        if (center.a > 0.0) {
+            const vec3 c_lin = decode(center.rgb);
+            if (roughness < 0.15)
+                return c_lin;
+            const vec3 ref_up = abs(direction.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+            const vec3 t1 = normalize(cross(ref_up, direction));
+            const vec3 t2 = cross(direction, t1);
+            const float spread = roughness * roughness * 0.4;
+            vec3 sum = c_lin * 2.0;
+            float weight = 2.0;
+            const vec4 s0 = textureLod(surroundings, surround_place(direction + t1 * spread, surround.w), 0.0);
+            if (s0.a > 0.0) {
+                sum += decode(s0.rgb);
+                weight += 1.0;
+            }
+            const vec4 s1 = textureLod(surroundings, surround_place(direction - t1 * spread, surround.w), 0.0);
+            if (s1.a > 0.0) {
+                sum += decode(s1.rgb);
+                weight += 1.0;
+            }
+            const vec4 s2 = textureLod(surroundings, surround_place(direction + t2 * spread, surround.w), 0.0);
+            if (s2.a > 0.0) {
+                sum += decode(s2.rgb);
+                weight += 1.0;
+            }
+            const vec4 s3 = textureLod(surroundings, surround_place(direction - t2 * spread, surround.w), 0.0);
+            if (s3.a > 0.0) {
+                sum += decode(s3.rgb);
+                weight += 1.0;
+            }
+            return sum / weight;
+        }
+    }
+    vec3 c = vec3(dot(march_x.xyz, ray), dot(march_y.xyz, ray), dot(march_w.xyz, ray));
+    const float w = max(abs(c.z), 1e-6);
+    const vec2 at = clamp(vec2(c.x / w * screen.x + screen.y, c.y / w * screen.z + screen.w), limit.xy, limit.zw);
+    return decode(textureLod(kept_color, at, 0.0).rgb);
 }
 
 void main() {
@@ -148,199 +281,254 @@ void main() {
     const vec3 direction = normalize(vec3(dot(world_x.xyz, ray), dot(world_y.xyz, ray), dot(world_z.xyz, ray)));
     const float t_min = max(distance * 0.001, 0.005);
 
+    // 1. Trace nearest opaque or alpha-tested cutout hit.
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, reflect_mask, origin, t_min, direction, cone.y);
+    rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, reflect_opaque_mask, origin, t_min, direction, cone.y);
     while (rayQueryProceedEXT(q)) {
         if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
             const uint crecord = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, false)) * record_words;
-            const uint cattr = records[crecord], cind = records[crecord + 1u], cfirst = records[crecord + 2u];
-            const uint clayer = records[crecord + 4u], csamp = records[crecord + 15u];
-            if (cattr == none || clayer == none) {
-                rayQueryConfirmIntersectionEXT(q);
-                continue;
-            }
             const uint ctri = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false));
             const vec2 cbary = rayQueryGetIntersectionBarycentricsEXT(q, false);
-            const float cw[3] = float[3](1.0 - cbary.x - cbary.y, cbary.x, cbary.y);
-            const vec3 crow_s = vec3(uintBitsToFloat(records[crecord + 5u]), uintBitsToFloat(records[crecord + 6u]),
-                                     uintBitsToFloat(records[crecord + 7u]));
-            const vec3 crow_t = vec3(uintBitsToFloat(records[crecord + 8u]), uintBitsToFloat(records[crecord + 9u]),
-                                     uintBitsToFloat(records[crecord + 10u]));
-            vec2 cuv = vec2(0.0);
-            for (uint k = 0u; k < 3u; ++k) {
-                const uint ce = cfirst + ctri * 3u + k;
-                const uint cv = cind != none ? words[cind + ce] : ce;
-                const uint ca = cattr + cv * vertex_words;
-                const vec3 cst = vec3(uintBitsToFloat(words[ca + 3u]), uintBitsToFloat(words[ca + 4u]), 1.0);
-                cuv += cw[k] * vec2(dot(crow_s, cst), dot(crow_t, cst));
-            }
-            const vec2 cwrapped =
-                vec2(wrapped(cuv.x, csamp & 3u, cone.z), wrapped(cuv.y, (csamp >> 2) & 3u, cone.z));
-            vec4 ctex = textureLod(copies, vec3(cwrapped, float(clayer)), 0.0);
-            const uint cswizzle = (csamp >> 4) & 3u;
-            if (cswizzle == 1u)
-                ctex = ctex.rrrr;
-            else if (cswizzle == 2u)
-                ctex = ctex.rrrg;
-            if (ctex.a >= 0.5)
+            if (candidate_cutout_passes(crecord, ctri, cbary))
                 rayQueryConfirmIntersectionEXT(q);
         }
     }
+
+    float t_opaque = cone.y;
+    vec3 bg_lin = vec3(0.0);
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
-        // What the surroundings saw that way: roughness-prefiltered linear radiance in world space.
-        if (surround.z > 0.0) {
-            const vec4 center = textureLod(surroundings, surround_place(direction, surround.w), 0.0);
-            if (center.a > 0.0) {
-                const vec3 c_lin = decode(center.rgb);
-                if (faced.w < 0.15) {
-                    result = vec4(c_lin, 1.0);
-                    return;
-                }
-                const vec3 ref_up = abs(direction.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-                const vec3 t1 = normalize(cross(ref_up, direction));
-                const vec3 t2 = cross(direction, t1);
-                const float spread = faced.w * faced.w * 0.4;
-                vec3 sum = c_lin * 2.0;
-                float weight = 2.0;
-                const vec4 s0 = textureLod(surroundings, surround_place(direction + t1 * spread, surround.w), 0.0);
-                if (s0.a > 0.0) {
-                    sum += decode(s0.rgb);
-                    weight += 1.0;
-                }
-                const vec4 s1 = textureLod(surroundings, surround_place(direction - t1 * spread, surround.w), 0.0);
-                if (s1.a > 0.0) {
-                    sum += decode(s1.rgb);
-                    weight += 1.0;
-                }
-                const vec4 s2 = textureLod(surroundings, surround_place(direction + t2 * spread, surround.w), 0.0);
-                if (s2.a > 0.0) {
-                    sum += decode(s2.rgb);
-                    weight += 1.0;
-                }
-                const vec4 s3 = textureLod(surroundings, surround_place(direction - t2 * spread, surround.w), 0.0);
-                if (s3.a > 0.0) {
-                    sum += decode(s3.rgb);
-                    weight += 1.0;
-                }
-                result = vec4(sum / weight, 1.0);
-                return;
+        bg_lin = sample_miss_linear(direction, ray, faced.w);
+    } else {
+        const float t = rayQueryGetIntersectionTEXT(q, true);
+        t_opaque = t;
+        const uint record = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)) * record_words;
+        const uint triangle = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
+        const vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, true);
+        const mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(q, true);
+        const uint attributes = records[record], indices = records[record + 1u], first = records[record + 2u];
+        const uint positions = records[record + 3u], layer = records[record + 4u];
+        const vec3 row_s = vec3(uintBitsToFloat(records[record + 5u]), uintBitsToFloat(records[record + 6u]),
+                                uintBitsToFloat(records[record + 7u]));
+        const vec3 row_t = vec3(uintBitsToFloat(records[record + 8u]), uintBitsToFloat(records[record + 9u]),
+                                uintBitsToFloat(records[record + 10u]));
+        const uint flags = records[record + 14u], sampling = records[record + 15u];
+
+        const bool held = attributes != none;
+        const float weights[3] = float[3](1.0 - bary.x - bary.y, bary.x, bary.y);
+        vec3 p[3] = vec3[3](vec3(0.0), vec3(0.0), vec3(0.0));
+        vec2 uv[3] = vec2[3](vec2(0.0), vec2(0.0), vec2(0.0));
+        vec4 color = held ? vec4(0.0) : vec4(1.0);
+        for (uint k = 0u; held && k < 3u; ++k) {
+            const uint element = first + triangle * 3u + k;
+            const uint vertex = indices != none ? words[indices + element] : element;
+            p[k] = world_position(attributes, positions, vertex, to_world);
+            const uint a = attributes + vertex * vertex_words;
+            const vec3 st = vec3(uintBitsToFloat(words[a + 3u]), uintBitsToFloat(words[a + 4u]), 1.0);
+            uv[k] = vec2(dot(row_s, st), dot(row_t, st));
+            color += weights[k] * unpackUnorm4x8(words[a + 5u]);
+        }
+        const vec3 across = cross(p[1] - p[0], p[2] - p[0]);
+        const float twice_area = length(across);
+        vec3 normal = twice_area > 0.0 ? across / twice_area : -direction;
+        if (dot(normal, direction) > 0.0)
+            normal = -normal;
+
+        // The copy, at the level of the ray's cone.
+        vec4 texture_color = vec4(1.0);
+        if (held && layer != none) {
+            const vec2 at = weights[0] * uv[0] + weights[1] * uv[1] + weights[2] * uv[2];
+            const vec2 d1 = uv[1] - uv[0], d2 = uv[2] - uv[0];
+            const float texels = abs(d1.x * d2.y - d1.y * d2.x) * cone.z * cone.z;
+            const float width = cone.x * (distance + t) / max(abs(dot(normal, direction)), 0.1);
+            const float level = 0.5 * log2(max(texels, 1e-20) / max(twice_area, 1e-20)) + log2(max(width, 1e-20));
+            const vec2 wrapped_at =
+                vec2(wrapped(at.x, sampling & 3u, cone.z), wrapped(at.y, (sampling >> 2) & 3u, cone.z));
+            texture_color = textureLod(copies, vec3(wrapped_at, float(layer)), clamp(level, 0.0, cone.w - 1.0));
+            const uint swizzle = (sampling >> 4) & 3u;
+            if (swizzle == 1u)
+                texture_color = texture_color.rrrr;
+            else if (swizzle == 2u)
+                texture_color = texture_color.rrrg;
+        }
+
+        const vec3 hit = origin + direction * t;
+        const bool shadows_on = light_count.z > 0.5;
+        vec3 L_key = vec3(0.0, 1.0, 0.0);
+        float key_dist = cone.y;
+        float key_ndl = 0.0;
+        float key_vis = 1.0;
+        if (key.w > 0.0) {
+            const vec3 toward = key.w == 1.0 ? key.xyz - hit : key.xyz;
+            const float along = length(toward);
+            if (along > 0.0) {
+                L_key = toward / along;
+                key_dist = key.w == 1.0 ? along : cone.y;
+                key_ndl = max(dot(normal, L_key), 0.0);
+                if (shadows_on && key_ndl > 0.02)
+                    key_vis = key_visibility_at(hit, normal, L_key, key_dist, t);
             }
         }
-        // Where the direction lies at infinity in the kept clip, in front of the kept eye.
-        vec3 c = vec3(dot(march_x.xyz, ray), dot(march_y.xyz, ray), dot(march_w.xyz, ray));
-        const float w = max(abs(c.z), 1e-6);
-        const vec2 at = clamp(vec2(c.x / w * screen.x + screen.y, c.y / w * screen.z + screen.w), limit.xy, limit.zw);
-        result = vec4(decode(textureLod(kept_color, at, 0.0).rgb), 1.0);
-        return;
-    }
 
-    const float t = rayQueryGetIntersectionTEXT(q, true);
-    const uint record = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)) * record_words;
-    const uint triangle = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
-    const vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, true);
-    const mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(q, true);
-    const uint attributes = records[record], indices = records[record + 1u], first = records[record + 2u];
-    const uint positions = records[record + 3u], layer = records[record + 4u];
-    const vec3 row_s = vec3(uintBitsToFloat(records[record + 5u]), uintBitsToFloat(records[record + 6u]),
-                            uintBitsToFloat(records[record + 7u]));
-    const vec3 row_t = vec3(uintBitsToFloat(records[record + 8u]), uintBitsToFloat(records[record + 9u]),
-                            uintBitsToFloat(records[record + 10u]));
-    const uint flags = records[record + 14u], sampling = records[record + 15u];
-
-    // The triangle's corners: their places in the world, coordinates through the matrix, and color 0. A mesh whose
-    // attributes are not held (none) faces the ray, white, its texture none.
-    const bool held = attributes != none;
-    const float weights[3] = float[3](1.0 - bary.x - bary.y, bary.x, bary.y);
-    vec3 p[3] = vec3[3](vec3(0.0), vec3(0.0), vec3(0.0));
-    vec2 uv[3] = vec2[3](vec2(0.0), vec2(0.0), vec2(0.0));
-    vec4 color = held ? vec4(0.0) : vec4(1.0);
-    for (uint k = 0u; held && k < 3u; ++k) {
-        const uint element = first + triangle * 3u + k;
-        const uint vertex = indices != none ? words[indices + element] : element;
-        p[k] = world_position(attributes, positions, vertex, to_world);
-        const uint a = attributes + vertex * vertex_words;
-        const vec3 st = vec3(uintBitsToFloat(words[a + 3u]), uintBitsToFloat(words[a + 4u]), 1.0);
-        uv[k] = vec2(dot(row_s, st), dot(row_t, st));
-        color += weights[k] * unpackUnorm4x8(words[a + 5u]);
-    }
-    const vec3 across = cross(p[1] - p[0], p[2] - p[0]);
-    const float twice_area = length(across);
-    vec3 normal = twice_area > 0.0 ? across / twice_area : -direction;
-    if (dot(normal, direction) > 0.0)
-        normal = -normal;
-
-    // The copy, at the level of the ray's cone.
-    vec4 texture_color = vec4(1.0);
-    if (held && layer != none) {
-        const vec2 at = weights[0] * uv[0] + weights[1] * uv[1] + weights[2] * uv[2];
-        const vec2 d1 = uv[1] - uv[0], d2 = uv[2] - uv[0];
-        const float texels = abs(d1.x * d2.y - d1.y * d2.x) * cone.z * cone.z;
-        const float angle = cone.x + 0.5 * faced.w * faced.w;
-        const float width = angle * (distance + t) / max(abs(dot(normal, direction)), 0.1);
-        const float level = 0.5 * log2(max(texels, 1e-20) / max(twice_area, 1e-20)) + log2(max(width, 1e-20));
-        const vec2 wrapped_at = vec2(wrapped(at.x, sampling & 3u, cone.z), wrapped(at.y, (sampling >> 2) & 3u, cone.z));
-        texture_color = textureLod(copies, vec3(wrapped_at, float(layer)), clamp(level, 0.0, cone.w - 1.0));
-        const uint swizzle = (sampling >> 4) & 3u;
-        if (swizzle == 1u)
-            texture_color = texture_color.rrrr;
-        else if (swizzle == 2u)
-            texture_color = texture_color.rrrg;
-    }
-
-    // The rasterized color: the channel's material, lit by its ambient and the key light where it is lit.
-    vec3 rasterized = vec3(1.0);
-    const vec3 hit = origin + direction * t;
-    if ((flags & hit_rasterized) != 0u) {
-        const vec3 material =
-            (flags & hit_vertex_material) != 0u ? color.rgb : unpackUnorm4x8(records[record + 12u]).rgb;
-        rasterized = material;
-        if ((flags & hit_lit) != 0u) {
-            const vec3 ambient =
-                (flags & hit_vertex_ambient) != 0u ? color.rgb : unpackUnorm4x8(records[record + 13u]).rgb;
-            vec3 light = ambient;
-            if (key.w > 0.0) {
-                const vec3 toward = key.w == 1.0 ? key.xyz - hit : key.xyz;
-                const float along = length(toward);
-                if (along > 0.0)
-                    light += key_color.rgb * max(dot(normal, toward / along), 0.0);
+        // The rasterized color: lit by ambient and shadowed key light where lit, or darkened by key shadow where
+        // prelit, then illuminated by unoccluded added lights.
+        vec3 rasterized = vec3(1.0);
+        if ((flags & hit_rasterized) != 0u) {
+            const vec3 material =
+                (flags & hit_vertex_material) != 0u ? color.rgb : unpackUnorm4x8(records[record + 12u]).rgb;
+            rasterized = material;
+            float prelit_keep = 1.0;
+            if ((flags & hit_lit) != 0u) {
+                const vec3 ambient =
+                    (flags & hit_vertex_ambient) != 0u ? color.rgb : unpackUnorm4x8(records[record + 13u]).rgb;
+                const float amb_scale = light_count.y > 0.5 ? (1.0 - 0.6 * (1.0 - key_vis)) : 1.0;
+                vec3 light = ambient * amb_scale;
+                if (key.w > 0.0 && key_ndl > 0.0)
+                    light += key_color.rgb * (key_ndl * key_vis);
+                rasterized *= clamp(light, 0.0, 1.0);
+            } else if (shadows_on && key_vis < 1.0 && key_color.w > 0.0) {
+                // Match read_prelit's linear radiosity shadow darkening so cast shadows show in reflections too.
+                const float raw_share = clamp(key_color.w, 0.0, 1.0);
+                const float k_lin = exp2(log2(max(raw_share, 1e-6)) * 2.2);
+                const float a_lin = exp2(log2(max(1.0 - raw_share, 1e-6)) * 2.2);
+                const float lin_share = k_lin / max(k_lin + a_lin + 0.18 * k_lin, 1e-4);
+                const float key_term = lin_share * key_ndl;
+                const float dir_share = key_term / max((1.0 - lin_share) + key_term, 1e-4);
+                const float fade = clamp((key_ndl - 0.03) * 6.5, 0.0, 1.0);
+                prelit_keep = 1.0 - dir_share * fade * (1.0 - key_vis);
             }
-            rasterized *= clamp(light, 0.0, 1.0);
+            const uint count = min(uint(light_count.x), 8u);
+            if ((flags & hit_channel) != 0u && count != 0u) {
+                const float l_lift = max(t * 0.002, 0.02);
+                const vec3 l_orig = hit + normal * l_lift;
+                vec3 moving = vec3(0.0), steady = vec3(0.0), console = vec3(0.0);
+                for (uint i = 0u; i < count; ++i) {
+                    const vec4 place = lights[2u * i], given = lights[2u * i + 1u];
+                    const vec3 d = place.xyz - hit;
+                    const float d2 = dot(d, d);
+                    const float x2 = d2 / (place.w * place.w);
+                    const float window = max(0.0, 1.0 - x2 * x2);
+                    const float falloff = window * window / (1.0 + 8.0 * x2);
+                    const float diffuse = d2 > 0.0 ? max(0.0, dot(d, normal) * inversesqrt(d2)) : 1.0;
+                    const float contrib = falloff * diffuse;
+                    if (shadows_on && contrib > 1e-4 && d2 > 0.0) {
+                        const float l_dist = sqrt(d2);
+                        const float l_stop = max(place.w * 0.03, 0.25);
+                        if (l_dist > l_stop + l_lift &&
+                            trace_any_hit(l_orig, d / l_dist, l_dist - l_stop, shadow_occludes_mask))
+                            continue;
+                    }
+                    const vec3 light = given.rgb * contrib;
+                    if (given.w == 1.0)
+                        steady += light;
+                    else if (given.w == 2.0)
+                        console += light;
+                    else
+                        moving += light;
+                }
+                vec3 added;
+                if ((flags & hit_lit) == 0u) {
+                    const float luma = dot(decode(material), vec3(0.2126, 0.7152, 0.0722));
+                    added = moving + console + steady * (0.5 * clamp(luma / 0.3, 0.0, 1.0));
+                } else {
+                    added =
+                        (flags & hit_vertex_material) != 0u ? moving + steady : decode(material) * (moving + steady);
+                }
+                const vec3 base_lin = decode(rasterized) * prelit_keep;
+                const vec3 brighter = encode(base_lin + added);
+                const bvec3 moved = prelit_keep < 1.0 ? bvec3(true) : greaterThan(added, vec3(0.0));
+                rasterized = mix(rasterized, brighter, moved);
+            } else if (prelit_keep < 1.0) {
+                rasterized = encode(decode(rasterized) * prelit_keep);
+            }
         }
-        // The added lights, where a channel gives the color: each within its reach r, w^2 / (1 + 8 (d/r)^2) where
-        // w = 1 - (d/r)^4, times max(0, n·l), times its light, summed by its kind (0 moving, 1 fixed, 2 the
-        // console's). A lit channel adds its material times the moving and fixed ones', a painted one (its material
-        // the vertex's) adds those as they are, and one that lights nothing adds the moving and the console's and
-        // the fixed ones' by half its colors' luminance over 0.3, at most 1, as its maker baked the lamps' in.
-        const uint count = min(uint(light_count.x), 8u);
-        if ((flags & hit_channel) != 0u && count != 0u) {
-            vec3 moving = vec3(0.0), steady = vec3(0.0), console = vec3(0.0);
-            for (uint i = 0u; i < count; ++i) {
-                const vec4 place = lights[2u * i], given = lights[2u * i + 1u];
-                const vec3 d = place.xyz - hit;
-                const float d2 = dot(d, d);
-                const float x2 = d2 / (place.w * place.w);
-                const float window = max(0.0, 1.0 - x2 * x2);
-                const float falloff = window * window / (1.0 + 8.0 * x2);
-                const float diffuse = d2 > 0.0 ? max(0.0, dot(d, normal) * inversesqrt(d2)) : 1.0;
-                const vec3 light = given.rgb * (falloff * diffuse);
-                if (given.w == 1.0)
-                    steady += light;
-                else if (given.w == 2.0)
-                    console += light;
-                else
-                    moving += light;
+        const vec3 constant = unpackUnorm4x8(records[record + 11u]).rgb;
+        bg_lin = decode(texture_color.rgb * rasterized * constant);
+    }
+
+    // 2. Radiative transfer through blended/additive emissive surfaces strictly in front of the nearest opaque hit:
+    // neon signs, holograms, searchlights, teleporter rings, glowing ceiling strips, and translucent glass reflect
+    // dynamically at true intensity while any opaque roof, wall, or character cuts them off at t_opaque.
+    vec3 emissive_add = vec3(0.0);
+    vec3 trans_rgb = vec3(0.0);
+    float trans_a = 0.0;
+    float trans_keep = 1.0;
+    if (t_opaque > t_min) {
+        rayQueryEXT qb;
+        rayQueryInitializeEXT(qb, scene, gl_RayFlagsNoneEXT, reflect_blended_mask, origin, t_min, direction, t_opaque);
+        uint visits = 0u;
+        while (rayQueryProceedEXT(qb)) {
+            if (rayQueryGetIntersectionTypeEXT(qb, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
+                if (++visits > 32u)
+                    break;
+                const uint cr = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(qb, false)) * record_words;
+                const uint cattr = records[cr], cind = records[cr + 1u], cfirst = records[cr + 2u],
+                           cpos = records[cr + 3u];
+                const uint clayer = records[cr + 4u], cflags = records[cr + 14u], csamp = records[cr + 15u];
+                const uint ctri = uint(rayQueryGetIntersectionPrimitiveIndexEXT(qb, false));
+                const vec2 cbary = rayQueryGetIntersectionBarycentricsEXT(qb, false);
+                const float cw[3] = float[3](1.0 - cbary.x - cbary.y, cbary.x, cbary.y);
+                const bool cheld = cattr != none;
+                vec3 cp[3];
+                vec2 cuv[3];
+                vec4 cvcol = cheld ? vec4(0.0) : vec4(1.0);
+                if (cheld) {
+                    const mat4x3 cworld = rayQueryGetIntersectionObjectToWorldEXT(qb, false);
+                    const vec3 crow_s = vec3(uintBitsToFloat(records[cr + 5u]), uintBitsToFloat(records[cr + 6u]),
+                                             uintBitsToFloat(records[cr + 7u]));
+                    const vec3 crow_t = vec3(uintBitsToFloat(records[cr + 8u]), uintBitsToFloat(records[cr + 9u]),
+                                             uintBitsToFloat(records[cr + 10u]));
+                    for (uint k = 0u; k < 3u; ++k) {
+                        const uint ce = cfirst + ctri * 3u + k;
+                        const uint cv = cind != none ? words[cind + ce] : ce;
+                        cp[k] = world_position(cattr, cpos, cv, cworld);
+                        const uint ca = cattr + cv * vertex_words;
+                        const vec3 cst = vec3(uintBitsToFloat(words[ca + 3u]), uintBitsToFloat(words[ca + 4u]), 1.0);
+                        cuv[k] = vec2(dot(crow_s, cst), dot(crow_t, cst));
+                        cvcol += cw[k] * unpackUnorm4x8(words[ca + 5u]);
+                    }
+                }
+                vec4 ctex = vec4(1.0);
+                if (cheld && clayer != none) {
+                    const vec2 cat = cw[0] * cuv[0] + cw[1] * cuv[1] + cw[2] * cuv[2];
+                    const vec3 cacross = cross(cp[1] - cp[0], cp[2] - cp[0]);
+                    const float c_twice_area = length(cacross);
+                    const vec3 cnorm = c_twice_area > 0.0 ? cacross / c_twice_area : -direction;
+                    const float ct = rayQueryGetIntersectionTEXT(qb, false);
+                    const vec2 cd1 = cuv[1] - cuv[0], cd2 = cuv[2] - cuv[0];
+                    const float ctexels = abs(cd1.x * cd2.y - cd1.y * cd2.x) * cone.z * cone.z;
+                    const float cwidth = cone.x * (distance + ct) / max(abs(dot(cnorm, direction)), 0.1);
+                    const float clevel =
+                        0.5 * log2(max(ctexels, 1e-20) / max(c_twice_area, 1e-20)) + log2(max(cwidth, 1e-20));
+                    const vec2 cwrap =
+                        vec2(wrapped(cat.x, csamp & 3u, cone.z), wrapped(cat.y, (csamp >> 2) & 3u, cone.z));
+                    ctex = textureLod(copies, vec3(cwrap, float(clayer)), clamp(clevel, 0.0, cone.w - 1.0));
+                    const uint cswiz = (csamp >> 4) & 3u;
+                    if (cswiz == 1u)
+                        ctex = ctex.rrrr;
+                    else if (cswiz == 2u)
+                        ctex = ctex.rrrg;
+                }
+                const vec4 cmat = (cflags & hit_vertex_material) != 0u ? cvcol : unpackUnorm4x8(records[cr + 12u]);
+                const vec3 cras_rgb = (cflags & hit_rasterized) != 0u ? cmat.rgb : vec3(1.0);
+                const vec4 cconst = unpackUnorm4x8(records[cr + 11u]);
+                const vec3 col_srgb = ctex.rgb * cras_rgb * cconst.rgb;
+                const float alpha = clamp(((cflags & hit_alpha_tex) != 0u ? ctex.a : 1.0) *
+                                              ((cflags & hit_alpha_ras) != 0u ? cmat.a : 1.0) *
+                                              ((cflags & hit_alpha_const) != 0u ? cconst.a : 1.0),
+                                          0.0, 1.0);
+                const vec3 col_lin = decode(col_srgb);
+                if ((cflags & hit_add_one) != 0u) {
+                    emissive_add += col_lin;
+                } else if ((cflags & hit_additive) != 0u) {
+                    emissive_add += col_lin * alpha;
+                } else if (alpha > 1e-3) {
+                    trans_rgb += col_lin * alpha;
+                    trans_a += alpha;
+                    trans_keep *= (1.0 - alpha);
+                }
             }
-            vec3 added;
-            if ((flags & hit_lit) == 0u) {
-                const float luma = dot(decode(material), vec3(0.2126, 0.7152, 0.0722));
-                added = moving + console + steady * (0.5 * clamp(luma / 0.3, 0.0, 1.0));
-            } else {
-                added = (flags & hit_vertex_material) != 0u ? moving + steady : decode(material) * (moving + steady);
-            }
-            const vec3 brighter = encode(decode(rasterized) + added);
-            rasterized = mix(rasterized, brighter, greaterThan(added, vec3(0.0)));
         }
     }
-    const vec3 constant = unpackUnorm4x8(records[record + 11u]).rgb;
-    result = vec4(decode(texture_color.rgb * rasterized * constant), 1.0);
+    const vec3 trans_contrib = trans_a > 1e-4 ? (trans_rgb / trans_a) * (1.0 - trans_keep) : vec3(0.0);
+    result = vec4(bg_lin * trans_keep + trans_contrib + emissive_add, 1.0);
 }

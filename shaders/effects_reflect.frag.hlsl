@@ -23,12 +23,12 @@
 #include "surround.hlsli"
 
 cbuffer March : register(b0, space3) {
-    float4 march_x; // the kept clip's x for a point in the surfaces' eye space, times (x, y, z, 1)
-    float4 march_y; // and its y
-    float4 march_w; // and its w
-    float4 screen;  // (sx, ox, sy, oy): u = x / w sx + ox and v = y / w sy + oy
-    float4 limit;   // u and v low, then high, of the kept part drawn
-    float4 trace;   // the steps, the length over the eye distance, the thickness over the scene's w, 0
+    float4 march_x;  // the kept clip's x for a point in the surfaces' eye space, times (x, y, z, 1)
+    float4 march_y;  // and its y
+    float4 march_w;  // and its w
+    float4 screen;   // (sx, ox, sy, oy): u = x / w sx + ox and v = y / w sy + oy
+    float4 limit;    // u and v low, then high, of the kept part drawn
+    float4 trace;    // the steps, the length over the eye distance, the thickness over the scene's w, 0
     float4 around_x; // a point's place in the world less the surroundings' center, from the surfaces' eye space
     float4 around_y;
     float4 around_z;
@@ -92,31 +92,45 @@ float4 surrounding_filtered(float3 lookup, float roughness) {
     float3 sum = c_lin * 2.0;
     float weight = 2.0;
     const float4 s0 = surrounding(dir + t1 * spread);
-    if (s0.a > 0.0) { sum += decode_srgb(s0.rgb); weight += 1.0; }
+    if (s0.a > 0.0) {
+        sum += decode_srgb(s0.rgb);
+        weight += 1.0;
+    }
     const float4 s1 = surrounding(dir - t1 * spread);
-    if (s1.a > 0.0) { sum += decode_srgb(s1.rgb); weight += 1.0; }
+    if (s1.a > 0.0) {
+        sum += decode_srgb(s1.rgb);
+        weight += 1.0;
+    }
     const float4 s2 = surrounding(dir + t2 * spread);
-    if (s2.a > 0.0) { sum += decode_srgb(s2.rgb); weight += 1.0; }
+    if (s2.a > 0.0) {
+        sum += decode_srgb(s2.rgb);
+        weight += 1.0;
+    }
     const float4 s3 = surrounding(dir - t2 * spread);
-    if (s3.a > 0.0) { sum += decode_srgb(s3.rgb); weight += 1.0; }
+    if (s3.a > 0.0) {
+        sum += decode_srgb(s3.rgb);
+        weight += 1.0;
+    }
     return float4(sum / weight, 1.0);
 }
 
 // The ray from origin, a place in the world less the surroundings' center, along the unit direction: the color the
-// surroundings hold where it lands (with parallax march through the probe's stored distances on every surface so walls
-// and distant panels reflect nearby lights and rooms accurately), or in its direction where it lands nowhere, w 1 where
-// they saw something there, else 0.
+// surroundings hold where it lands (with logarithmic parallax march through the probe's stored distances on every
+// surface so nearby overhead emitters, doorways, and distant ships/buildings all resolve cleanly at equal relative
+// precision), or in its direction where it lands nowhere, w 1 where they saw something there, else 0.
 float4 surrounded(float3 origin, float3 direction, float roughness, float noise) {
     float3 lookup = direction;
-    const uint steps = max(6u, uint(surround.y * (1.0 - 0.5 * roughness)));
+    const uint steps = max(8u, uint(surround.y * (1.0 - 0.45 * roughness)));
     // Skip hits within a few probe texels of the starting point so a surface present in the probe (such as a floor)
     // cannot self-intersect against its own interpolated probe depth.
-    const float min_t = length(origin) * (3.0 / max(surround.w, 1.0));
+    const float min_t = max(length(origin) * (2.5 / max(surround.w, 1.0)), 0.05);
+    const float max_t = max(min_t * 2.0, surround.x);
+    const float log_ratio = log2(max_t / min_t);
     float previous = 0.0, t = 0.0;
     bool hit = false, front = false;
     [loop] for (uint i = 1; i <= steps; ++i) {
         const float s = (float(i) - noise * 0.5) / float(steps);
-        t = surround.x * s * s;
+        t = min_t * exp2(s * log_ratio);
         const float3 q = origin + direction * t;
         const float stored = surrounding(q).a;
         const float away = length(q);
@@ -165,16 +179,21 @@ float4 marched(float3 start, float3 ray, float distance, float roughness, float 
     const float step = reach / float(steps);
     float hit = 0.0, before = 0.0, last = 0.0;
     bool found = false;
+    bool prev_front = true;
     [loop] for (uint i = 0; i < steps; ++i) {
         const float t = (float(i) + noise) * step;
         const Probe p = probe(c0, dc, t);
-        const float thickness = max(trace.z * p.scene, abs(dc.z * step));
-        if (p.inside && p.behind > 0.0 && p.behind < thickness) {
+        // Scale thickness by both depth change and world step length so steep upward rays toward overhead ceilings,
+        // emitters, and arches do not punch through geometry when dc.z is small, while guarding against giant depth
+        // jumps behind foreground silhouettes.
+        const float thickness = min(0.15 * p.scene, max(trace.z * p.scene, max(abs(dc.z * step), 0.35 * step)));
+        if (p.inside && p.behind > 0.0 && p.behind < thickness && prev_front) {
             found = true;
             hit = t;
             before = last;
             break;
         }
+        prev_front = !p.inside || p.behind <= 0.0;
         last = t;
     }
     if (!found)

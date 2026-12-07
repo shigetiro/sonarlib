@@ -45,11 +45,12 @@ constexpr uint32_t ray_kinds = 0x3Fu;
 // The cut-outs' words at most: 128 MiB, a storage buffer every GPU with ray queries binds whole.
 constexpr uint32_t max_cutout_words = 1u << 25;
 
-// A tested cut-out's triangles are candidates, which a receiver's rays test at their hits; every other's is opaque.
+// Tested cut-outs and blended/emissive draws are non-opaque candidates so ray queries can alpha-test cut-outs and
+// accumulate translucent/additive layers in front of opaque geometry without blocking shadow or opaque rays.
 uint8_t instance_flags(const RayDraw& r) {
-    return static_cast<uint8_t>(
-        gpu::instance_cull_disable |
-        (r.cover == RayCover::cutout ? gpu::instance_force_no_opaque : gpu::instance_force_opaque));
+    const bool non_opaque = r.cover == RayCover::cutout || r.cover == RayCover::blended;
+    return static_cast<uint8_t>(gpu::instance_cull_disable |
+                                (non_opaque ? gpu::instance_force_no_opaque : gpu::instance_force_opaque));
 }
 // The skinning shader's parameters (rays_skin.comp.glsl).
 struct SkinParams {

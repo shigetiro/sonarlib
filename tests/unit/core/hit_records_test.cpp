@@ -17,7 +17,13 @@
 namespace {
 
 using sonar::Vector;
+using sonar::render::hit_add_one;
+using sonar::render::hit_additive;
+using sonar::render::hit_alpha_const;
+using sonar::render::hit_alpha_ras;
+using sonar::render::hit_alpha_tex;
 using sonar::render::hit_attributes;
+using sonar::render::hit_blended;
 using sonar::render::hit_channel;
 using sonar::render::hit_channel1;
 using sonar::render::hit_constant;
@@ -280,6 +286,81 @@ TEST_CASE("hit matrices: a swap of s and t") {
 TEST_CASE("hit colors as RGBA8") {
     CHECK(hit_rgba8(0.0f, 1.0f, 0.5f, 2.0f) == rgba(0, 255, 128, 255));
     CHECK(hit_rgba8(-1.0f, std::nanf(""), 0.0f, 0.0f) == 0);
+}
+
+TEST_CASE("hit recipes: blended, additive, and alpha-source flags") {
+    // Plain (non-combiner) blended and additive materials track all alpha factors.
+    {
+        Material alpha_plain;
+        alpha_plain.blend = SL_BLEND_ALPHA;
+        const HitRecipe r = hit_recipe(alpha_plain);
+        CHECK(r.flags == (hit_rasterized | hit_vertex_material | hit_draw_color | hit_blended | hit_alpha_tex |
+                          hit_alpha_ras | hit_alpha_const));
+    }
+    {
+        Material add_plain;
+        add_plain.blend = SL_BLEND_ADD;
+        const HitRecipe r = hit_recipe(add_plain);
+        CHECK((r.flags & hit_additive) != 0u);
+        CHECK((r.flags & hit_add_one) == 0u);
+    }
+    {
+        Material add_one;
+        add_one.blend = SL_BLEND_CUSTOM;
+        add_one.blend_equation = {SL_BLEND_FACTOR_ONE, SL_BLEND_FACTOR_ONE, SL_BLEND_OP_ADD,
+                                  SL_BLEND_FACTOR_ONE, SL_BLEND_FACTOR_ONE, SL_BLEND_OP_ADD};
+        const HitRecipe r = hit_recipe(add_one);
+        CHECK((r.flags & hit_add_one) != 0u);
+        CHECK((r.flags & hit_additive) == 0u);
+    }
+    // Combiner blended material whose alpha unit reads ONLY TEXA: unused color register alpha does not zero constant.a.
+    {
+        Material m;
+        m.blend = SL_BLEND_ADD;
+        m.has_combiner = true;
+        m.combiner.stage_count = 1;
+        sl_combiner_stage& st = m.combiner.stages[0];
+        st.texture = 0;
+        st.texcoord = 0;
+        st.channel = SL_COLOR_ZERO;
+        st.color = {SL_CC_ZERO, SL_CC_TEXC, SL_CC_C0, SL_CC_ZERO, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+        st.alpha = {SL_CA_ZERO, SL_CA_ZERO,    SL_CA_ZERO, SL_CA_TEXA, SL_TEV_ADD,
+                    SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+        const HitRecipe r = hit_recipe(m);
+        CHECK((r.flags & hit_additive) != 0u);
+        CHECK((r.flags & hit_alpha_tex) != 0u);
+        CHECK((r.flags & hit_alpha_ras) == 0u);
+        CHECK((r.flags & hit_alpha_const) == 0u);
+        sl_combiner_params p{};
+        p.registers[1][0] = 200;
+        p.registers[1][1] = 100;
+        p.registers[1][2] = 50;
+        p.registers[1][3] = 0; // unused by alpha unit
+        CHECK(hit_constant(r, &p, {}) == rgba(200, 100, 50, 255));
+    }
+    // Combiner blended material whose alpha unit reads A1 (REG1.a) while color reads C0 (REG0.rgb).
+    {
+        Material m;
+        m.blend = SL_BLEND_ALPHA;
+        m.has_combiner = true;
+        m.combiner.stage_count = 1;
+        sl_combiner_stage& st = m.combiner.stages[0];
+        st.texture = 0;
+        st.texcoord = 0;
+        st.channel = SL_COLOR_ZERO;
+        st.color = {SL_CC_ZERO, SL_CC_TEXC, SL_CC_C0, SL_CC_ZERO, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+        st.alpha = {SL_CA_ZERO, SL_CA_TEXA, SL_CA_A1, SL_CA_ZERO, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+        const HitRecipe r = hit_recipe(m);
+        CHECK((r.flags & hit_blended) != 0u);
+        CHECK((r.flags & (hit_alpha_tex | hit_alpha_const)) == (hit_alpha_tex | hit_alpha_const));
+        CHECK(r.alpha_reg == 2);
+        sl_combiner_params p{};
+        p.registers[1][0] = 255;
+        p.registers[1][1] = 128;
+        p.registers[1][2] = 64;
+        p.registers[2][3] = 96;
+        CHECK(hit_constant(r, &p, {}) == rgba(255, 128, 64, 96));
+    }
 }
 
 namespace {

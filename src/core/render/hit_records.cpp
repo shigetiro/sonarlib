@@ -37,6 +37,27 @@ bool constant_of(const sl_combiner_desc& c, uint32_t s, HitRecipe& r) {
     return false;
 }
 
+// A blended stage's alpha constant: the KONST its alpha unit takes, or an unwritten register's starting alpha.
+bool alpha_constant_of(const sl_combiner_desc& c, uint32_t s, HitRecipe& r) {
+    const sl_combiner_stage& st = c.stages[s];
+    if (takes(st.alpha, SL_CA_KONST)) {
+        r.alpha_konst = st.konst_alpha;
+        return true;
+    }
+    for (uint8_t reg = 1; reg <= 3; ++reg) {
+        if (!takes(st.alpha, static_cast<uint8_t>(SL_CA_A0 + (reg - 1))))
+            continue;
+        bool written = false;
+        for (uint32_t e = 0; e < s && !written; ++e)
+            written = c.stages[e].alpha.dest == reg;
+        if (!written) {
+            r.alpha_reg = reg;
+            return true;
+        }
+    }
+    return false;
+}
+
 // A value as the sink reads a register or konst color's: its low 11 bits signed, clamped to 0 to 255.
 uint32_t channel_value(int16_t v) {
     int32_t x = v & 0x7FF;
@@ -78,17 +99,36 @@ bool read_components(const uint8_t* p, uint32_t format, uint32_t n, float* out) 
 
 } // namespace
 
+uint32_t hit_blend_flags(const Material& material) {
+    if (material.blend == SL_BLEND_OPAQUE)
+        return 0u;
+    if (material.blend == SL_BLEND_ADD)
+        return hit_additive;
+    if (material.blend == SL_BLEND_CUSTOM && material.blend_equation.color_op == SL_BLEND_OP_ADD &&
+        material.blend_equation.color_dst == SL_BLEND_FACTOR_ONE) {
+        if (material.blend_equation.color_src == SL_BLEND_FACTOR_ONE)
+            return hit_add_one;
+        if (material.blend_equation.color_src == SL_BLEND_FACTOR_SRC_ALPHA)
+            return hit_additive;
+    }
+    return hit_blended;
+}
+
 HitRecipe hit_recipe(const Material& material) {
     HitRecipe r;
+    const uint32_t blend_flags = hit_blend_flags(material);
     if (!material.has_combiner) {
         r.texture = 0;
-        r.flags = hit_rasterized | hit_vertex_material | hit_draw_color;
+        r.flags = hit_rasterized | hit_vertex_material | hit_draw_color | blend_flags |
+                  (blend_flags ? (hit_alpha_tex | hit_alpha_ras | hit_alpha_const) : 0u);
         return r;
     }
     const sl_combiner_desc& c = material.combiner;
     const uint32_t count = std::min<uint32_t>(c.stage_count, SL_COMBINER_MAX_STAGES);
-    if (!count)
+    if (!count) {
+        r.flags = blend_flags;
         return r;
+    }
     // The stages up to the last that writes PREV make what is drawn; the last stage's output is PREV's anyway.
     uint32_t end = count;
     for (uint32_t s = count; s-- > 0;)
@@ -137,6 +177,33 @@ HitRecipe hit_recipe(const Material& material) {
         for (uint32_t s = 0; s < end; ++s)
             if (constant_of(c, s, r))
                 break;
+    if (blend_flags) {
+        uint32_t alpha_end = count;
+        for (uint32_t s = count; s-- > 0;)
+            if (c.stages[s].alpha.dest == SL_TEVPREV) {
+                alpha_end = s + 1;
+                break;
+            }
+        for (uint32_t s = 0; s < alpha_end; ++s) {
+            const sl_combiner_stage& st = c.stages[s];
+            if (takes(st.alpha, SL_CA_TEXA) && st.texture != SL_COMBINER_NO_TEXTURE)
+                r.flags |= hit_alpha_tex;
+            if (takes(st.alpha, SL_CA_RASA) && (st.channel == SL_COLOR0A0 || st.channel == SL_COLOR1A1)) {
+                r.flags |= hit_alpha_ras;
+                if ((r.flags & hit_rasterized) == 0u) {
+                    const uint32_t n = st.channel == SL_COLOR1A1 ? 1u : 0u;
+                    if (n)
+                        r.flags |= hit_channel1;
+                    if (!c.channel_count ||
+                        (n < c.channel_count && c.lighting[n].material_source == SL_CHANNEL_FROM_VERTEX))
+                        r.flags |= hit_vertex_material;
+                }
+            }
+            if ((r.flags & hit_alpha_const) == 0u && alpha_constant_of(c, s, r))
+                r.flags |= hit_alpha_const;
+        }
+    }
+    r.flags |= blend_flags;
     return r;
 }
 
@@ -168,27 +235,42 @@ uint32_t hit_rgba8(float r, float g, float b, float a) {
 uint32_t hit_constant(const HitRecipe& recipe, const sl_combiner_params* params, const sl_vec4& color) {
     if (recipe.flags & hit_draw_color)
         return hit_rgba8(color.x, color.y, color.z, color.w);
+    static constexpr uint8_t fractions[8] = {255, 223, 191, 159, 128, 96, 64, 32};
+    uint32_t a = 255u;
+    if (recipe.flags & hit_alpha_const) {
+        if (recipe.alpha_reg >= 1 && recipe.alpha_reg <= 3) {
+            a = params ? channel_value(params->registers[recipe.alpha_reg][3]) : 0u;
+        } else if (recipe.alpha_konst != HitRecipe::none) {
+            const uint32_t asel = recipe.alpha_konst;
+            if (asel < 8)
+                a = fractions[asel];
+            else if (asel >= 12 && asel < 16 && params)
+                a = channel_value(params->konst[asel - 12][3]);
+            else if (asel >= 16 && asel < 32 && params)
+                a = channel_value(params->konst[asel & 3][(asel - 16) >> 2]);
+            else
+                a = 0u;
+        }
+    }
     if (recipe.reg >= 1 && recipe.reg <= 3) {
         if (!params)
-            return pack(0, 0, 0, 255);
+            return pack(0, 0, 0, a);
         const int16_t* v = params->registers[recipe.reg];
-        return pack(channel_value(v[0]), channel_value(v[1]), channel_value(v[2]), 255);
+        return pack(channel_value(v[0]), channel_value(v[1]), channel_value(v[2]), a);
     }
     if (recipe.konst == HitRecipe::none)
-        return 0xFFFFFFFFu;
+        return pack(255u, 255u, 255u, a);
     const uint32_t sel = recipe.konst;
-    if (sel < 8) {
-        static constexpr uint8_t fractions[8] = {255, 223, 191, 159, 128, 96, 64, 32};
-        return pack(fractions[sel], fractions[sel], fractions[sel], 255);
-    }
+    if (sel < 8)
+        return pack(fractions[sel], fractions[sel], fractions[sel], a);
     if (sel < 12 || !params)
-        return pack(0, 0, 0, 255);
+        return pack(0, 0, 0, a);
     if (sel < 16) {
         const int16_t* k = params->konst[sel - 12];
-        return pack(channel_value(k[0]), channel_value(k[1]), channel_value(k[2]), 255);
+        return pack(channel_value(k[0]), channel_value(k[1]), channel_value(k[2]), a);
     }
     const uint32_t v = channel_value(params->konst[sel & 3][(sel - 16) >> 2]);
-    return pack(v, v, v, 255);
+    return pack(v, v, v, a);
 }
 
 HitRecord hit_record(const HitRecipe& recipe, const HitPlace& place, const sl_combiner_params* params,

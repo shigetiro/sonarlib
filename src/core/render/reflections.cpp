@@ -463,7 +463,7 @@ bool PlaneChooser::choose(const PlacedReflector* placed, size_t count, const dou
     return true;
 }
 
-bool mirror_matrix(const ReflectPlane& plane, const sl_mat44& clip_from_world, float (&out)[4][4]) {
+bool mirror_matrix(const ReflectPlane& plane, const sl_mat44& clip_from_world, float (&out)[4][4], double clip_bias) {
     double c[4][4], inverse[4][4];
     for (int r = 0; r < 4; ++r)
         for (int k = 0; k < 4; ++k)
@@ -497,7 +497,7 @@ bool mirror_matrix(const ReflectPlane& plane, const sl_mat44& clip_from_world, f
         }
     // What is reflected lies on the far side of the plane in the mirrored world, the camera's side's image: the plane
     // with its sign turned, -(n, d), in the mirrored clip, whose points are C times the mirrored world's.
-    const double world_plane[4] = {-n[0], -n[1], -n[2], -plane.d};
+    const double world_plane[4] = {-n[0], -n[1], -n[2], -plane.d - clip_bias};
     double clip_plane[4];
     for (int k = 0; k < 4; ++k) {
         double sum = 0.0;

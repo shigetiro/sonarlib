@@ -95,9 +95,12 @@ class PlaneChooser {
 // hold it, R the reflection about the plane and Z the oblique near plane (Lengyel 2005) that clips what the mirror
 // puts on the camera's side of the plane: row 2 of the clip becomes c / dot(c, q), c being the plane, its side of
 // what is reflected the positive one, in the mirrored clip, and q = (sgn cₓ, sgn c_y, 1, 1), the far corner. So a
-// vertex's mirrored clip is M times its clip in the view. Made in doubles. False when C cannot be inverted, or the
+// vertex's mirrored clip is M times its clip in the view. clip_bias lifts the oblique clip plane slightly above the
+// mirror plane along its normal (without shifting R) so coplanar mirror geometry is clipped while upper floors,
+// bridges and overhangs above it still render and occlude. Made in doubles. False when C cannot be inverted, or the
 // plane is edge on to the view.
-bool mirror_matrix(const ReflectPlane& plane, const sl_mat44& clip_from_world, float (&out)[4][4]);
+bool mirror_matrix(const ReflectPlane& plane, const sl_mat44& clip_from_world, float (&out)[4][4],
+                   double clip_bias = 0.0);
 
 // The clip-to-clip matrix for face `face` (0..5: +X, -X, +Y, -Y, +Z, -Z, matching surround.hlsli) of the live
 // environment probe centered at `camera`, with a 90-degree frustum from `near_plane` to `far_plane`. Because
@@ -232,7 +235,7 @@ bool march_uniforms(const ScreenHistory& history, const sl_mat34& view, MarchUni
 // (pso-rewritten's probeReflection, a parallax without authored volumes).
 constexpr uint32_t surround_side = 256;
 // Steps a ray is followed through the surroundings, fewer on a rougher surface as the march's.
-constexpr float surround_steps = 20.0f;
+constexpr float surround_steps = 28.0f;
 // How often they are updated while the kept camera holds still, in presents: once it moves or turns, at each.
 constexpr uint32_t surround_still_presents = 8;
 // A move of the center past this share of the far distance in one update starts them again: another place.

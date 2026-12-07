@@ -3909,6 +3909,200 @@ TEST_CASE("material lowering: the added lights at a reflected ray's hit") {
 #endif
 }
 
+TEST_CASE("material lowering: ray reflections capture overhead blended emitters and block them with occluders") {
+#if !SONAR_TEST_RAYS
+    // A build without ray queries draws nothing by rays: nothing to check.
+#else
+    Library lib;
+    REQUIRE_EQ(sl_render_set_reflections(SL_REFLECTIONS_OFF), SL_OK);
+    const float fy = static_cast<float>(ray_floor);
+    const float floor_vertices[4][3] = {{-400, fy, 10}, {400, fy, 10}, {400, fy, -400}, {-400, fy, -400}};
+    const uint16_t quad_indices[6] = {0, 1, 2, 0, 2, 3};
+    const sl_vertex_attribute position_only[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0}};
+    sl_mesh_desc md{};
+    md.vertex_count = 4;
+    md.vertex_stride = 12;
+    md.attributes = position_only;
+    md.attribute_count = 1;
+    md.index_count = 6;
+    md.index_format = SL_INDEX_U16;
+    md.primitive = SL_PRIMITIVE_TRIANGLES;
+    md.vertices = floor_vertices;
+    md.indices = quad_indices;
+    const sl_mesh floor = sl_mesh_create(&md);
+    REQUIRE(floor.id != 0);
+
+    struct BoxVertex {
+        float position[3];
+        float uv[2];
+        uint8_t color[4];
+    };
+    const sl_vertex_attribute box_attributes[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                  {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12},
+                                                  {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 20}};
+    BoxVertex white_cube[8];
+    for (uint32_t v = 0; v < 8; ++v) {
+        const float x = static_cast<float>((v & 1) ^ ((v >> 1) & 1)), y = static_cast<float>((v >> 1) & 1),
+                    z = static_cast<float>((v >> 2) & 1);
+        white_cube[v] = {{x, y, z}, {x, 1.0f - y}, {255, 255, 255, 255}};
+    }
+    const uint16_t cube_indices[36] = {0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1,
+                                       3, 2, 6, 3, 6, 7, 0, 3, 7, 0, 7, 4, 1, 5, 6, 1, 6, 2};
+    sl_mesh_desc cd = md;
+    cd.vertex_count = 8;
+    cd.vertex_stride = sizeof(BoxVertex);
+    cd.attributes = box_attributes;
+    cd.attribute_count = 3;
+    cd.index_count = 36;
+    cd.vertices = white_cube;
+    cd.indices = cube_indices;
+    const sl_mesh unit_box = sl_mesh_create(&cd);
+    REQUIRE(unit_box.id != 0);
+
+    uint8_t white[8 * 8 * 4];
+    std::memset(white, 255, sizeof white);
+    sl_texture_desc td{};
+    td.width = 8;
+    td.height = 8;
+    td.format = SL_TEXTURE_RGBA8;
+    td.data = white;
+    const sl_texture white_tex = sl_texture_create(&td);
+    REQUIRE(white_tex.id != 0);
+    sl_texture_binding white_binding{};
+    white_binding.texture = white_tex;
+    white_binding.sampler.wrap_u = white_binding.sampler.wrap_v = SL_WRAP_CLAMP;
+    white_binding.sampler.min_filter = white_binding.sampler.mag_filter = SL_FILTER_LINEAR;
+
+    sl_combiner_desc combiner{};
+    combiner.stage_count = 1;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t c = 0; c < 4; ++c)
+            combiner.swap[t][c] = c;
+    sl_combiner_stage& stage = combiner.stages[0];
+    stage.konst_color = SL_KCSEL_K0;
+    stage.konst_alpha = SL_KCSEL_K0_A;
+    stage.color = {SL_CC_ZERO, SL_CC_ZERO, SL_CC_ZERO, SL_CC_C0, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    stage.alpha = {SL_CA_ZERO, SL_CA_ZERO, SL_CA_ZERO, SL_CA_A0, SL_TEV_ADD, SL_TB_ZERO, SL_CS_SCALE_1, 1, SL_TEVPREV};
+    stage.texture = SL_COMBINER_NO_TEXTURE;
+    stage.channel = SL_COLOR_ZERO;
+    sl_material_desc floor_desc{};
+    floor_desc.cull = SL_CULL_NONE;
+    floor_desc.combiner = &combiner;
+    const sl_material floor_mat = sl_material_create(&floor_desc);
+    REQUIRE(floor_mat.id != 0);
+    sl_combiner_params floor_params{};
+    floor_params.registers[1][3] = 255;
+
+    sl_material_desc add_desc{};
+    add_desc.cull = SL_CULL_NONE;
+    add_desc.blend = SL_BLEND_ADD;
+    add_desc.depth_write = false;
+    const sl_material add_mat = sl_material_create(&add_desc);
+    REQUIRE(add_mat.id != 0);
+
+    sl_material_desc opaque_desc{};
+    opaque_desc.cull = SL_CULL_NONE;
+    const sl_material opaque_mat = sl_material_create(&opaque_desc);
+    REQUIRE(opaque_mat.id != 0);
+
+    sl_material_desc cutout_desc{};
+    cutout_desc.cull = SL_CULL_NONE;
+    cutout_desc.alpha_cutoff = 0.5f;
+    const sl_material cutout_mat = sl_material_create(&cutout_desc);
+    REQUIRE(cutout_mat.id != 0);
+
+    sl_view_desc vd = shadow_view();
+    vd.camera.view.m[1][1] = static_cast<float>(ray_tilt_cos);
+    vd.camera.view.m[1][2] = static_cast<float>(-ray_tilt);
+    vd.camera.view.m[2][1] = static_cast<float>(ray_tilt);
+    vd.camera.view.m[2][2] = static_cast<float>(ray_tilt_cos);
+
+    const double emit_lo[3] = {-5.0, 2.5, -22.0}, emit_hi[3] = {5.0, 5.5, -12.0};
+    const double roof_lo[3] = {-8.0, 0.5, -26.0}, roof_hi[3] = {8.0, 1.5, -10.0};
+    const double cut_lo[3] = {-1.5, -4.5, -17.0}, cut_hi[3] = {1.5, -1.0, -14.0};
+    const size_t frame_bytes = size_t{shadow_target} * shadow_target * 4;
+    const auto render_case = [&](sl_reflections_mode mode, bool draw_emit, bool draw_roof, bool draw_cutout) {
+        REQUIRE_EQ(sl_render_set_reflections(mode), SL_OK);
+        for (uint32_t pass = 0; pass < 4; ++pass) {
+            sl_frame* frame = sl_frame_begin();
+            REQUIRE(frame != nullptr);
+            const sl_view view = sl_frame_view(frame, &vd);
+            REQUIRE(view.id != 0);
+            const sl_mat34 floor_at = sl_mat34_identity();
+            const sl_xform floor_xf = sl_xform_set(frame, 0xD00u, &floor_at, 0);
+            const sl_mat34 emit_at = span(emit_lo, emit_hi), roof_at = span(roof_lo, roof_hi),
+                           cut_at = span(cut_lo, cut_hi);
+            const sl_xform emit_xf = sl_xform_set(frame, 0xD01u, &emit_at, 0);
+            const sl_xform roof_xf = sl_xform_set(frame, 0xD02u, &roof_at, 0);
+            const sl_xform cut_xf = sl_xform_set(frame, 0xD03u, &cut_at, 0);
+            REQUIRE((floor_xf.id && emit_xf.id && roof_xf.id && cut_xf.id));
+
+            sl_draw_desc d{};
+            d.mesh = floor;
+            d.material = floor_mat;
+            d.xforms = &floor_xf;
+            d.xform_count = 1;
+            d.color = {1, 1, 1, 1};
+            d.cls = SL_DRAW_CLASS_WATER;
+            d.combiner_params = &floor_params;
+            REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+
+            d.mesh = unit_box;
+            d.combiner_params = nullptr;
+            d.textures = &white_binding;
+            d.texture_count = 1;
+            d.cls = SL_DRAW_CLASS_WORLD;
+            if (draw_roof) {
+                d.material = opaque_mat;
+                d.color = {0, 0, 0, 1};
+                d.xforms = &roof_xf;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+            }
+            if (draw_emit) {
+                d.material = add_mat;
+                d.color = {0, 1, 0, 1};
+                d.xforms = &emit_xf;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+            }
+            if (draw_cutout) {
+                d.material = cutout_mat;
+                d.color = {1, 1, 1, 1};
+                d.xforms = &cut_xf;
+                REQUIRE_EQ(sl_frame_draw(frame, view, &d), SL_OK);
+            }
+            REQUIRE_EQ(sl_frame_submit(frame), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        }
+        std::vector<uint8_t> pixels(frame_bytes);
+        REQUIRE_EQ(sl_render_read_pixels(pixels.data(), pixels.size(), 0), SL_OK);
+        return pixels;
+    };
+
+    const std::vector<uint8_t> off = render_case(SL_REFLECTIONS_OFF, false, false, false);
+    const std::vector<uint8_t> open_emit = render_case(SL_REFLECTIONS_RAYS, true, false, false);
+    const std::vector<uint8_t> blocked_emit = render_case(SL_REFLECTIONS_RAYS, true, true, false);
+    const std::vector<uint8_t> cutout_only = render_case(SL_REFLECTIONS_RAYS, false, false, true);
+
+    uint32_t green_open = 0, green_blocked = 0, cutout_seen = 0;
+    for (size_t p = 0; p + 4 <= off.size(); p += 4) {
+        const bool on_floor = off[p] == 0 && off[p + 1] == 0 && off[p + 2] == 0;
+        if (!on_floor)
+            continue;
+        if (open_emit[p + 1] >= 12 && open_emit[p + 1] > open_emit[p] + 8)
+            ++green_open;
+        if (blocked_emit[p + 1] >= 12 && blocked_emit[p + 1] > blocked_emit[p] + 8)
+            ++green_blocked;
+        if (cutout_only[p] >= 8 && cutout_only[p + 1] >= 8 && cutout_only[p + 2] >= 8)
+            ++cutout_seen;
+    }
+    std::printf("  ray overhead blended & cutout: open green %u, roof-blocked green %u, cutout reflected %u\n",
+                green_open, green_blocked, cutout_seen);
+    CHECK(green_open >= 64u);
+    CHECK(green_blocked < green_open / 4);
+    CHECK(cutout_seen >= 64u);
+#endif
+}
+
 // ---- Smoothed text --------------------------------------------------------------------------------------------------
 
 // The page smoothed text is read from, 8 by 8 texels, drawn over a 64 by 64 target, so that each texel covers 8 by 8

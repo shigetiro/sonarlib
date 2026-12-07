@@ -373,6 +373,27 @@ TEST_CASE("the mirror's matrix") {
         times(m, c, mirrored);
         CHECK(mirrored[2] < 0.0);
     }
+    // With a positive clip bias, points on the mirror plane itself are clipped without shifting reflected coordinates.
+    {
+        float mb[4][4];
+        REQUIRE(sonar::render::mirror_matrix(plane, clip, mb, 0.05));
+        const double on_plane[4] = {1.0, 0.0, -5.0, 1.0};
+        double c_on[4], m_on[4];
+        times(clip, on_plane, c_on);
+        times(mb, c_on, m_on);
+        CHECK(m_on[2] < 0.0);
+
+        const double above[4] = {2.0, 3.0, -8.0, 1.0};
+        const double reflected[4] = {2.0, -3.0, -8.0, 1.0};
+        double c_ab[4], r_ab[4], m_ab[4];
+        times(clip, above, c_ab);
+        times(clip, reflected, r_ab);
+        times(mb, c_ab, m_ab);
+        CHECK_NEAR(m_ab[0], r_ab[0], 1e-3);
+        CHECK_NEAR(m_ab[1], r_ab[1], 1e-3);
+        CHECK_NEAR(m_ab[3], r_ab[3], 1e-3);
+        CHECK(m_ab[2] > 0.0);
+    }
     // A far point above the plane stays within the far plane.
     {
         const double p[4] = {0.0, 50.0, -500.0, 1.0};

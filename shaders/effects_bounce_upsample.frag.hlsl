@@ -64,7 +64,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     // crisp.
     const float3 chroma = scene_lin / max(scene_luma, 1.0e-4);
     const float target_refl = lerp(0.24, 0.48, saturate(pow(max(scene_luma, 0.0), 0.45)));
-    const float3 albedo = chroma * (target_refl * smoothstep(0.001, 0.015, scene_luma));
+    const float3 albedo = min(chroma * target_refl, 0.90) * smoothstep(0.001, 0.015, scene_luma);
     const float highlight_guard = 1.0 / (1.0 + 3.0 * scene_luma);
     const float3 added_lin = max(irr, 0.0) * albedo * highlight_guard;
     const float3 lit_srgb = pow(max(scene_lin + added_lin, 0.0), 1.0 / 2.2);

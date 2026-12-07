@@ -6690,11 +6690,15 @@ bool GpuSink::reflect_rays(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         }
         for (int k = 0; k < 3; ++k)
             u.key_color[k] = key.color[k] / 255.0f;
+        u.key_color[3] = shadow_level_ ? shadow_.shade.prelit : 0.0f;
     }
     // The frame's added lights a hit takes, the brightest few; the surroundings a miss reads.
     if (lighting_ & SL_LIGHTING_ADDED)
         place_hit_lights(added_.placed.data(), static_cast<uint32_t>(added_.placed.size()), frame.views, views, fv,
                          reach.far, u);
+    // Tell the reflection ray shader whether dynamic shadows are active and whether the sky stand-in is the key.
+    u.light_count[1] = shadow_.sky ? 1.0f : 0.0f;
+    u.light_count[2] = shadow_level_ ? 1.0f : 0.0f;
     around_rows(surround_, mirror_.eye, reach.far, u.march);
     EffectChain::ReflectRays rays;
     rays.scene = rays_->shader_top();
@@ -7550,7 +7554,11 @@ void GpuSink::draw_reflection(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
             continue;
         float rows[5][4];
         float (&matrix)[4][4] = *reinterpret_cast<float (*)[4][4]>(rows);
-        if (!mirror_matrix(mirror_.plane, world_clip(view, map), matrix))
+        // Lift only the oblique clip plane slightly above the chosen mirror plane so geometry coplanar with the mirror
+        // itself is clipped without z-fighting while upper floors, bridges, roofs, and overhangs above it still render
+        // and block reflections behind them.
+        const double clip_bias = std::max(1e-3, 1e-4 * std::max(mirror_.plane.largest, 1.0));
+        if (!mirror_matrix(mirror_.plane, world_clip(view, map), matrix, clip_bias))
             continue;
         const gpu::Viewport& vp = records.area.viewport;
         rows[4][0] = vp.min_depth;
@@ -7725,7 +7733,7 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
             full_refresh = true;
     }
     const uint32_t first_face = full_refresh ? 0u : probe_.next_face;
-    const uint32_t last_face = full_refresh ? 5u : probe_.next_face;
+    const uint32_t last_face = full_refresh ? 5u : std::min(5u, probe_.next_face + 1u);
     if (full_refresh || probe_.next_face == 0)
         std::memcpy(probe_.pending_center, reach.camera, sizeof probe_.pending_center);
     const double (&center)[3] = probe_.pending_center;
@@ -9457,11 +9465,16 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         const MaterialMirror& material = materials_[handle_index(d.material.id)];
         if (!mesh.vertices)
             continue;
-        // An unseen batch (frame.hpp, batch) is drawn only where it casts or blocks, never in the mirror or blending
-        // it in; one that does neither is skipped.
+        // An unseen batch (frame.hpp, batch) is skipped from the main pass, but draws kept off-frustum for shadows,
+        // reflections or the 360-degree probe (unseen == 1, not light-only 2) still render into the shadow maps,
+        // planar mirror and environment probe so overhead objects (ships, ceilings, bridges, signs) cast shadows and
+        // reflect cleanly whenever unblocked.
         const bool unseen = frame.unseen[order[head]] != 0;
-        if (unseen &&
-            !(shadowed && (casts(frame, order[head], mesh, material) || blocks(frame, order[head], mesh, material))))
+        const bool probe_seen = frame.unseen[order[head]] <= 1;
+        const bool keep_shadow =
+            shadowed && (casts(frame, order[head], mesh, material) || blocks(frame, order[head], mesh, material));
+        const bool keep_mirror = probing && probe_seen && mirrored(frame, order[head], mesh, material, true);
+        if (unseen && !keep_shadow && !keep_mirror)
             continue;
         const TextureMirror* texture = material.combiner ? nullptr : draw_texture(d, mesh);
         SamplerSet set;
@@ -9615,14 +9628,16 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             }
             batch->surface = last_surface;
         }
-        if (probing && frame.unseen[order[head]] <= 1 && mirrored(frame, order[head], mesh, material, true)) {
+        if (probing && probe_seen && mirrored(frame, order[head], mesh, material, true)) {
             const uint32_t mirror = mirror_own(d, mesh, material);
             const PipelineKey key = mirrored_key(passes[0].key, mirror);
             if (!(key == last_mirror_key)) {
                 last_mirror_key = key;
                 last_mirror = find_pipeline(key);
             }
-            batch->mirrors = reflecting && !unseen && !frame.classes[order[head]].plane;
+            // Allow both off-frustum overhead geometry (unseen == 1) and other flat planes (upper bridges, roofs,
+            // overhangs) into the planar mirror; the oblique clip plane clips geometry coplanar with the mirror plane.
+            batch->mirrors = reflecting && probe_seen;
             batch->probe = true;
             batch->mirrored = last_mirror;
             batch->mirror_normals = (mirror & own_made_normals) != 0;

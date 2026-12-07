@@ -56,6 +56,8 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   global's first value.
 - CodeWarrior's runtime helpers (`sonar_legacy_runtime`), static initializers (`SL_CW_CTOR`), and its fused
   multiply-add intrinsics (`__fmadds` and the rest), rounded once as the console's instruction rounds.
+- Float-typed exact single-precision helpers (`sl_fp_adds_f`..`sl_fp_nmsubs_f`) and saturating round-to-nearest integer
+  conversion (`sl_fp_fctiw_i32`) in `sonar/legacy/fp.h`, used by `__fmadds`..`__fnmsubs` in `sonar/legacy/compiler.h`.
 - The Dolphin SDK kit: ARAM's host memory (`sl_dolphin_sdk_get_aram`), the SDK's low-memory globals, a seam for a game
   that starts another program of its disc (`sl_dolphin_sdk_start_program`), and heaps that poison what the game did
   not ask for under AddressSanitizer.

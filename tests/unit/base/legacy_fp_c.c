@@ -26,8 +26,16 @@ int sl_test_legacy_fp_c(void) {
     sl_fp_stfiwx(&word, sl_fp_fctiwz(2147483648.0));
     if (word != INT32_MAX)
         return 8;
+    if (sl_fp_fctiw_i32(-2.5) != -2 || sl_fp_fctiw_i32(2147483647.5) != INT32_MAX ||
+        sl_fp_fctiw_i32(-2147483647.5) != INT32_MIN)
+        return 8;
     if (sl_fp_fctiwz_i32(-1e10) != INT32_MIN || (uint8_t)sl_fp_fctiwz_i32(-1.34) != 0xffu)
         return 8;
+    if (sl_fp_adds_f(1.5f, 2.25f) != 3.75f || sl_fp_subs_f(5.0f, 1.5f) != 3.5f || sl_fp_muls_f(2.0f, 3.5f) != 7.0f ||
+        sl_fp_divs_f(7.0f, 2.0f) != 3.5f || sl_fp_madds_f(2.0f, 3.0f, 1.0f) != 7.0f ||
+        sl_fp_msubs_f(2.0f, 3.0f, 1.0f) != 5.0f || sl_fp_nmadds_f(2.0f, 3.0f, 1.0f) != -7.0f ||
+        sl_fp_nmsubs_f(2.0f, 3.0f, 1.0f) != -5.0f)
+        return 13;
     if (sl_fp_from_words(0x43300000u, 0x80000000u) != 4503601774854144.0)
         return 9;
     if (sl_fp_madd(2.0, 3.0, 1.0) != 7.0 || sl_fp_msub(2.0, 3.0, 1.0) != 5.0 || sl_fp_nmadd(2.0, 3.0, 1.0) != -7.0 ||

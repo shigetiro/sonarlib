@@ -178,6 +178,65 @@ TEST_CASE("fused single results round once, as the hardware does") {
     CHECK(compared > 190000);
 }
 
+TEST_CASE("float-typed single-precision helpers match the library functions bit for bit") {
+    // The Mario Strikers Charged tie case.
+    const float a_tie = std::bit_cast<float>(0x42480000u);
+    const float c_tie = std::bit_cast<float>(0xbc88cc38u);
+    const float b_tie = std::bit_cast<float>(0x1b1c72a0u);
+    CHECK_EQ(bits_of(sl_fp_madds_f(a_tie, c_tie, b_tie)), 0xbf55bf17u);
+    CHECK_EQ(bits_of(sl_fp_nmadds_f(a_tie, c_tie, b_tie)), 0x3f55bf17u);
+
+    // Exhaustive cartesian product over edge floats: zeros, subnormals, normals, infinities, NaNs with payloads.
+    const float edges[] = {
+        0.0f,
+        -0.0f,
+        std::bit_cast<float>(0x00000001u), // min subnormal
+        std::bit_cast<float>(0x007fffffu), // max subnormal
+        std::bit_cast<float>(0x80000001u), // -min subnormal
+        std::bit_cast<float>(0x00800000u), // min normal
+        1.0f,
+        -1.0f,
+        1.0f + 0x1p-23f,
+        std::bit_cast<float>(0x7f7fffffu), // FLT_MAX
+        std::bit_cast<float>(0xff7fffffu), // -FLT_MAX
+        std::bit_cast<float>(0x7f800000u), // +Inf
+        std::bit_cast<float>(0xff800000u), // -Inf
+        std::bit_cast<float>(0x7fc00123u), // qNaN 1
+        std::bit_cast<float>(0xffc04567u), // -qNaN 2
+        std::bit_cast<float>(0x7fc089abu), // qNaN 3
+    };
+    for (float x : edges) {
+        for (float y : edges) {
+            REQUIRE_EQ(bits_of(sl_fp_adds_f(x, y)), bits_of((sl_fp_adds)(x, y)));
+            REQUIRE_EQ(bits_of(sl_fp_subs_f(x, y)), bits_of((sl_fp_subs)(x, y)));
+            REQUIRE_EQ(bits_of(sl_fp_muls_f(x, y)), bits_of((sl_fp_muls)(x, y)));
+            REQUIRE_EQ(bits_of(sl_fp_divs_f(x, y)), bits_of((sl_fp_divs)(x, y)));
+            for (float z :
+                 {0.0f, -0.0f, 1.0f, -1.0f, std::bit_cast<float>(0x00000001u), std::bit_cast<float>(0x7f7fffffu),
+                  std::bit_cast<float>(0x7f800000u), std::bit_cast<float>(0xffc04567u)}) {
+                REQUIRE_EQ(bits_of(sl_fp_madds_f(x, y, z)), bits_of((sl_fp_madds)(x, y, z)));
+                REQUIRE_EQ(bits_of(sl_fp_msubs_f(x, y, z)), bits_of((sl_fp_msubs)(x, y, z)));
+                REQUIRE_EQ(bits_of(sl_fp_nmadds_f(x, y, z)), bits_of((sl_fp_nmadds)(x, y, z)));
+                REQUIRE_EQ(bits_of(sl_fp_nmsubs_f(x, y, z)), bits_of((sl_fp_nmsubs)(x, y, z)));
+            }
+        }
+    }
+
+    // 200,000 random singles (normals, subnormals, zeros, infinities).
+    Singles r;
+    for (int i = 0; i < 200000; ++i) {
+        const float x = r.next(), y = r.next(), z = r.next();
+        REQUIRE_EQ(bits_of(sl_fp_adds_f(x, z)), bits_of((sl_fp_adds)(x, z)));
+        REQUIRE_EQ(bits_of(sl_fp_subs_f(x, z)), bits_of((sl_fp_subs)(x, z)));
+        REQUIRE_EQ(bits_of(sl_fp_muls_f(x, y)), bits_of((sl_fp_muls)(x, y)));
+        REQUIRE_EQ(bits_of(sl_fp_divs_f(x, y)), bits_of((sl_fp_divs)(x, y)));
+        REQUIRE_EQ(bits_of(sl_fp_madds_f(x, y, z)), bits_of((sl_fp_madds)(x, y, z)));
+        REQUIRE_EQ(bits_of(sl_fp_msubs_f(x, y, z)), bits_of((sl_fp_msubs)(x, y, z)));
+        REQUIRE_EQ(bits_of(sl_fp_nmadds_f(x, y, z)), bits_of((sl_fp_nmadds)(x, y, z)));
+        REQUIRE_EQ(bits_of(sl_fp_nmsubs_f(x, y, z)), bits_of((sl_fp_nmsubs)(x, y, z)));
+    }
+}
+
 TEST_CASE("the inline forms give the library's functions' results, bit for bit") {
 #if SONAR_LEGACY_FP_INLINE
     // Register values of every kind: singles, doubles of full precision (an estimate, a double result), the
@@ -448,6 +507,65 @@ TEST_CASE("the double fused forms round once, as fma does") {
     CHECK(compared > 190000);
 }
 
+TEST_CASE("float-typed single-precision helpers match the library functions bit for bit") {
+    // The Mario Strikers Charged tie case.
+    const float a_tie = std::bit_cast<float>(0x42480000u);
+    const float c_tie = std::bit_cast<float>(0xbc88cc38u);
+    const float b_tie = std::bit_cast<float>(0x1b1c72a0u);
+    CHECK_EQ(bits_of(sl_fp_madds_f(a_tie, c_tie, b_tie)), 0xbf55bf17u);
+    CHECK_EQ(bits_of(sl_fp_nmadds_f(a_tie, c_tie, b_tie)), 0x3f55bf17u);
+
+    // Exhaustive cartesian product over edge floats: zeros, subnormals, normals, infinities, NaNs with payloads.
+    const float edges[] = {
+        0.0f,
+        -0.0f,
+        std::bit_cast<float>(0x00000001u), // min subnormal
+        std::bit_cast<float>(0x007fffffu), // max subnormal
+        std::bit_cast<float>(0x80000001u), // -min subnormal
+        std::bit_cast<float>(0x00800000u), // min normal
+        1.0f,
+        -1.0f,
+        1.0f + 0x1p-23f,
+        std::bit_cast<float>(0x7f7fffffu), // FLT_MAX
+        std::bit_cast<float>(0xff7fffffu), // -FLT_MAX
+        std::bit_cast<float>(0x7f800000u), // +Inf
+        std::bit_cast<float>(0xff800000u), // -Inf
+        std::bit_cast<float>(0x7fc00123u), // qNaN 1
+        std::bit_cast<float>(0xffc04567u), // -qNaN 2
+        std::bit_cast<float>(0x7fc089abu), // qNaN 3
+    };
+    for (float x : edges) {
+        for (float y : edges) {
+            REQUIRE_EQ(bits_of(sl_fp_adds_f(x, y)), bits_of((sl_fp_adds)(x, y)));
+            REQUIRE_EQ(bits_of(sl_fp_subs_f(x, y)), bits_of((sl_fp_subs)(x, y)));
+            REQUIRE_EQ(bits_of(sl_fp_muls_f(x, y)), bits_of((sl_fp_muls)(x, y)));
+            REQUIRE_EQ(bits_of(sl_fp_divs_f(x, y)), bits_of((sl_fp_divs)(x, y)));
+            for (float z :
+                 {0.0f, -0.0f, 1.0f, -1.0f, std::bit_cast<float>(0x00000001u), std::bit_cast<float>(0x7f7fffffu),
+                  std::bit_cast<float>(0x7f800000u), std::bit_cast<float>(0xffc04567u)}) {
+                REQUIRE_EQ(bits_of(sl_fp_madds_f(x, y, z)), bits_of((sl_fp_madds)(x, y, z)));
+                REQUIRE_EQ(bits_of(sl_fp_msubs_f(x, y, z)), bits_of((sl_fp_msubs)(x, y, z)));
+                REQUIRE_EQ(bits_of(sl_fp_nmadds_f(x, y, z)), bits_of((sl_fp_nmadds)(x, y, z)));
+                REQUIRE_EQ(bits_of(sl_fp_nmsubs_f(x, y, z)), bits_of((sl_fp_nmsubs)(x, y, z)));
+            }
+        }
+    }
+
+    // 200,000 random singles (normals, subnormals, zeros, infinities).
+    Singles r;
+    for (int i = 0; i < 200000; ++i) {
+        const float x = r.next(), y = r.next(), z = r.next();
+        REQUIRE_EQ(bits_of(sl_fp_adds_f(x, z)), bits_of((sl_fp_adds)(x, z)));
+        REQUIRE_EQ(bits_of(sl_fp_subs_f(x, z)), bits_of((sl_fp_subs)(x, z)));
+        REQUIRE_EQ(bits_of(sl_fp_muls_f(x, y)), bits_of((sl_fp_muls)(x, y)));
+        REQUIRE_EQ(bits_of(sl_fp_divs_f(x, y)), bits_of((sl_fp_divs)(x, y)));
+        REQUIRE_EQ(bits_of(sl_fp_madds_f(x, y, z)), bits_of((sl_fp_madds)(x, y, z)));
+        REQUIRE_EQ(bits_of(sl_fp_msubs_f(x, y, z)), bits_of((sl_fp_msubs)(x, y, z)));
+        REQUIRE_EQ(bits_of(sl_fp_nmadds_f(x, y, z)), bits_of((sl_fp_nmadds)(x, y, z)));
+        REQUIRE_EQ(bits_of(sl_fp_nmsubs_f(x, y, z)), bits_of((sl_fp_nmsubs)(x, y, z)));
+    }
+}
+
 TEST_CASE("a double fused NaN is the first NaN operand in the order a, b, c, as in the single forms") {
     const double nan_a = std::bit_cast<double>(uint64_t{0x7ff4000000000000}); // signaling
     const double nan_b = std::bit_cast<double>(uint64_t{0xfff8000000000000});
@@ -509,6 +627,7 @@ TEST_CASE("fctiw rounds to nearest even and fctiwz truncates, saturating as the 
         const int before = ::sonar::test::case_failures();
         CHECK_EQ(fctiw_bits(c.x), c.fctiw);
         CHECK_EQ(fctiwz_bits(c.x), c.fctiwz);
+        CHECK_EQ(static_cast<uint32_t>(sl_fp_fctiw_i32(c.x)), static_cast<uint32_t>(c.fctiw));
         CHECK_EQ(static_cast<uint32_t>(sl_fp_fctiwz_i32(c.x)), static_cast<uint32_t>(c.fctiwz));
         if (::sonar::test::case_failures() != before)
             std::printf("    at %.17g\n", c.x);
@@ -523,6 +642,8 @@ TEST_CASE("fctiw rounds to nearest even and fctiwz truncates, saturating as the 
             volatile double x = c.x;
             REQUIRE_EQ(fctiw_bits(x), c.fctiw);
             REQUIRE_EQ(fctiwz_bits(x), c.fctiwz);
+            REQUIRE_EQ(static_cast<uint32_t>(sl_fp_fctiw_i32(x)), static_cast<uint32_t>(c.fctiw));
+            REQUIRE_EQ(static_cast<uint32_t>(sl_fp_fctiwz_i32(x)), static_cast<uint32_t>(c.fctiwz));
         }
     }
     std::fesetround(saved);

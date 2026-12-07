@@ -87,15 +87,15 @@ static inline int sl_cw_lhbrx(const void* base, int offset) {
 #define __frsqrte(x) sl_fp_frsqrte(x)
 /** The console's estimate of 1 / x through sl_fp_fres, as a float. */
 #define __fres(x) ((float)sl_fp_fres(x))
-/** a * c + b rounded once to a float, through sl_fp_madds, the operands taken as floats as CodeWarrior's prototype
+/** a * c + b rounded once to a float, through sl_fp_madds_f, the operands taken as floats as CodeWarrior's prototype
     takes them; the fmadds instruction. */
-#define __fmadds(a, c, b) sl_fp_madds((float)(a), (float)(c), (float)(b))
-/** a * c - b rounded once to a float, through sl_fp_msubs; the fmsubs instruction. */
-#define __fmsubs(a, c, b) sl_fp_msubs((float)(a), (float)(c), (float)(b))
-/** -(a * c + b) rounded once to a float, through sl_fp_nmadds; the fnmadds instruction. */
-#define __fnmadds(a, c, b) sl_fp_nmadds((float)(a), (float)(c), (float)(b))
-/** b - a * c rounded once to a float, through sl_fp_nmsubs; the fnmsubs instruction. */
-#define __fnmsubs(a, c, b) sl_fp_nmsubs((float)(a), (float)(c), (float)(b))
+#define __fmadds(a, c, b) sl_fp_madds_f((float)(a), (float)(c), (float)(b))
+/** a * c - b rounded once to a float, through sl_fp_msubs_f; the fmsubs instruction. */
+#define __fmsubs(a, c, b) sl_fp_msubs_f((float)(a), (float)(c), (float)(b))
+/** -(a * c + b) rounded once to a float, through sl_fp_nmadds_f; the fnmadds instruction. */
+#define __fnmadds(a, c, b) sl_fp_nmadds_f((float)(a), (float)(c), (float)(b))
+/** b - a * c rounded once to a float, through sl_fp_nmsubs_f; the fnmsubs instruction. */
+#define __fnmsubs(a, c, b) sl_fp_nmsubs_f((float)(a), (float)(c), (float)(b))
 /** a * c + b rounded once, a double, through sl_fp_madd; the fmadd instruction. */
 #define __fmadd(a, c, b) sl_fp_madd((double)(a), (double)(c), (double)(b))
 /** a * c - b rounded once, a double, through sl_fp_msub; the fmsub instruction. */

@@ -129,6 +129,21 @@ static inline int sl_fp_detail_fused_single(double a, double c, double b, double
     return (sl_fp_detail_bits(*r) & 0x1fffffffull) != 0x10000000ull && *r == *r;
 }
 
+/* a * c + b in double for float operands, into *r; 0 for a NaN result or a single's rounding tie. Every float has at
+   most 24 significand bits and an exponent in [-149, 127], so 25-bit rounding of c is a no-op and (double)a * (double)c
+   is always exact in double (at most 48 significand bits, exponent in [-298, 255]). */
+static inline int sl_fp_detail_fused_single_f(float a, float c, float b, double* r) {
+    const double da = (double)a;
+    const double dc = (double)c;
+    const double db = (double)b;
+#if defined(__FMA__) || defined(__aarch64__)
+    *r = __builtin_fma(da, dc, db);
+#else
+    *r = (da * dc) + db;
+#endif
+    return (sl_fp_detail_bits(*r) & 0x1fffffffull) != 0x10000000ull && *r == *r;
+}
+
 static inline double sl_fp_detail_fma_double(double a, double c, double b) {
 #if defined(__FMA__) || defined(__aarch64__)
     return __builtin_fma(a, c, b);
@@ -225,6 +240,85 @@ static inline double sl_fp_detail_nmsub(double a, double c, double b) {
 #define sl_fp_nmadd(a, c, b) sl_fp_detail_nmadd(a, c, b)
 #define sl_fp_nmsub(a, c, b) sl_fp_detail_nmsub(a, c, b)
 #endif
+/** @} */
+
+/** @name Single-precision arithmetic on float operands */
+/** @{ */
+/** Single-precision operations on float operands, bit-for-bit identical to sl_fp_adds..sl_fp_nmsubs on those floats:
+    a float has at most 24 significand bits and an exponent in [-149, 127], so 25-bit rounding of c is a no-op and
+    (double)a * (double)c is exact in double without overflow or underflow, avoiding the general double-operand checks.
+    NaN results and single-precision rounding ties delegate to the library functions. Any thread. */
+static inline float sl_fp_adds_f(float a, float b) {
+#ifdef SONAR_LEGACY_FP_INLINE
+    const float r = a + b;
+    return __builtin_expect(r == r, 1) ? r : (sl_fp_adds)(a, b);
+#else
+    return (sl_fp_adds)(a, b);
+#endif
+}
+
+static inline float sl_fp_subs_f(float a, float b) {
+#ifdef SONAR_LEGACY_FP_INLINE
+    const float r = a - b;
+    return __builtin_expect(r == r, 1) ? r : (sl_fp_subs)(a, b);
+#else
+    return (sl_fp_subs)(a, b);
+#endif
+}
+
+static inline float sl_fp_muls_f(float a, float c) {
+#ifdef SONAR_LEGACY_FP_INLINE
+    const float r = a * c;
+    return __builtin_expect(r == r, 1) ? r : (sl_fp_muls)(a, c);
+#else
+    return (sl_fp_muls)(a, c);
+#endif
+}
+
+static inline float sl_fp_divs_f(float a, float b) {
+#ifdef SONAR_LEGACY_FP_INLINE
+    const float r = a / b;
+    return __builtin_expect(r == r, 1) ? r : (sl_fp_divs)(a, b);
+#else
+    return (sl_fp_divs)(a, b);
+#endif
+}
+
+static inline float sl_fp_madds_f(float a, float c, float b) {
+#ifdef SONAR_LEGACY_FP_INLINE
+    double r;
+    return __builtin_expect(sl_fp_detail_fused_single_f(a, c, b, &r), 1) ? (float)r : (sl_fp_madds)(a, c, b);
+#else
+    return (sl_fp_madds)(a, c, b);
+#endif
+}
+
+static inline float sl_fp_msubs_f(float a, float c, float b) {
+#ifdef SONAR_LEGACY_FP_INLINE
+    double r;
+    return __builtin_expect(sl_fp_detail_fused_single_f(a, c, -b, &r), 1) ? (float)r : (sl_fp_msubs)(a, c, b);
+#else
+    return (sl_fp_msubs)(a, c, b);
+#endif
+}
+
+static inline float sl_fp_nmadds_f(float a, float c, float b) {
+#ifdef SONAR_LEGACY_FP_INLINE
+    double r;
+    return __builtin_expect(sl_fp_detail_fused_single_f(a, c, b, &r), 1) ? -(float)r : (sl_fp_nmadds)(a, c, b);
+#else
+    return (sl_fp_nmadds)(a, c, b);
+#endif
+}
+
+static inline float sl_fp_nmsubs_f(float a, float c, float b) {
+#ifdef SONAR_LEGACY_FP_INLINE
+    double r;
+    return __builtin_expect(sl_fp_detail_fused_single_f(a, c, -b, &r), 1) ? -(float)r : (sl_fp_nmsubs)(a, c, b);
+#else
+    return (sl_fp_nmsubs)(a, c, b);
+#endif
+}
 /** @} */
 
 /** A single in memory as lfs and psq_l load it into a register: exactly, signaling NaNs kept. Any thread. */
@@ -325,6 +419,22 @@ static inline double sl_fp_detail_fcti(double x, int nearest) {
 static inline double sl_fp_fctiw(double x) { return sl_fp_detail_fcti(x, 1); }
 
 static inline double sl_fp_fctiwz(double x) { return sl_fp_detail_fcti(x, 0); }
+
+/** The integer fctiw gives for x: x rounded to nearest even, saturating to [INT32_MIN, INT32_MAX] with a NaN giving
+    INT32_MIN, independent of the host's rounding mode. Any thread. */
+static inline int32_t sl_fp_fctiw_i32(double x) {
+    if (x != x || x < -2147483648.0)
+        return INT32_MIN;
+    if (x > 2147483647.0)
+        return INT32_MAX;
+    int64_t i = (int64_t)x;
+    const double rest = x - (double)i;
+    if (rest > 0.5 || (rest == 0.5 && (i & 1) != 0))
+        i += 1;
+    else if (rest < -0.5 || (rest == -0.5 && (i & 1) != 0))
+        i -= 1;
+    return (int32_t)i;
+}
 
 /** The integer fctiwz gives for x: x rounded toward zero, a NaN or a value below INT32_MIN INT32_MIN, a value above
     INT32_MAX INT32_MAX. CodeWarrior converted a float to a signed integer of 32 bits or fewer, or to an unsigned one

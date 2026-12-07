@@ -93,6 +93,9 @@ class Device {
     // command buffer.
     virtual void push_uniforms(CommandBuffer* cmd, ShaderStage stage, uint32_t slot, const void* data,
                                uint32_t size) = 0;
+    // Named GPU debug group range for profilers (Nsight, RenderDoc, PIX); no-op when the backend lacks debug utils.
+    virtual void push_debug_group(CommandBuffer*, const char*) {}
+    virtual void pop_debug_group(CommandBuffer*) {}
     // Sends the work to the GPU and presents any swapchain image it acquired. False on failure.
     virtual bool submit(CommandBuffer* cmd) = 0;
     // submit(), with a fence that signals when the GPU finished the work. Null on failure; release the fence.
@@ -323,5 +326,21 @@ inline size_t read_bytes(uint32_t width, uint32_t height, uint32_t pixel_bytes, 
 }
 // Reads a buffer region back to CPU memory the same way.
 sl_result read_buffer(Device& device, const BufferRegion& region, void* out);
+
+// Scoped GPU debug group for profiler ranges (Nsight, RenderDoc, PIX).
+struct DebugGroup {
+    Device* device = nullptr;
+    CommandBuffer* cmd = nullptr;
+    DebugGroup(Device& d, CommandBuffer* c, const char* name) : device(&d), cmd(c) {
+        if (cmd && name)
+            device->push_debug_group(cmd, name);
+    }
+    ~DebugGroup() {
+        if (device && cmd)
+            device->pop_debug_group(cmd);
+    }
+    DebugGroup(const DebugGroup&) = delete;
+    DebugGroup& operator=(const DebugGroup&) = delete;
+};
 
 } // namespace sonar::gpu

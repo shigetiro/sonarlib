@@ -84,6 +84,11 @@ typedef struct sl_measure_stats {
    turns exact materials on after. Main thread, after sl_render_init. */
 SL_DEV_API sl_result sl_measure_open(const sl_measure_desc* desc);
 
+/* Gives the open measured run a virtual window of width x height pixels, bound to the video settings (window.h), so
+   that each measured present draws and presents through the window's full path (presets, post chain, effects, shadows,
+   reflections) without opening a window on the desktop. Main thread, after sl_measure_open and sl_window_init. */
+SL_DEV_API sl_result sl_measure_display(uint32_t width, uint32_t height);
+
 /* The frame submitted last: waits until sl_measure_serve has presented it. After a stop it returns SL_OK at once,
    timing nothing; after a failed present or wait for the GPU, that error at once, and a frame waiting when the wait
    fails returns its error, unpresented. SL_ERROR_NOT_INITIALIZED while not open.

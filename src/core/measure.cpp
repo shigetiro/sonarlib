@@ -8,8 +8,11 @@
 #include "render/render.hpp"
 
 #include <sonar/dev/render.h>
+#include <sonar/log.h>
 #include <sonar/rate.h>
+#include <sonar/settings.h>
 #include <sonar/time.h>
+#include <sonar/window.h>
 #include <sonar/base/vector.hpp>
 #include <sonar/dev/measure.h>
 #include <sonar/render.h>
@@ -18,6 +21,8 @@
 #include <algorithm>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
+#include <iterator>
 #include <mutex>
 
 namespace sonar {
@@ -64,6 +69,7 @@ struct Measure {
     uint64_t game_start = 0;
 
     // The main thread's.
+    sl_window display{}; // sl_measure_display's virtual window; zero handle with none
     uint64_t last_prepare_ns = 0;
     bool based = false; // the first frame was handed over, at base_ns
     uint64_t base_ns = 0;
@@ -81,6 +87,7 @@ Measure& measure() {
 
 // Everything open set up, released.
 void reset(Measure& m) {
+    m.display = {};
     m.open = m.stopped = m.pending = m.taken = m.done = m.request_timed = m.started = false;
     m.failure = SL_OK;
     m.in_frame = 0;
@@ -187,6 +194,66 @@ sl_result sl_measure_open(const sl_measure_desc* desc) {
     return SL_OK;
 }
 
+sl_result sl_measure_display(uint32_t width, uint32_t height) {
+    Measure& m = measure();
+    {
+        std::lock_guard lock(m.mutex);
+        if (!m.open)
+            return SL_ERROR_NOT_INITIALIZED;
+    }
+    if (!sl_window_is_initialized())
+        return SL_ERROR_NOT_INITIALIZED;
+    if (m.display.id)
+        return SL_ERROR_ALREADY_INITIALIZED;
+    constexpr uint32_t max_side = 16384;
+    if (width == 0 || height == 0 || width > max_side || height > max_side)
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_window_desc desc{};
+    desc.title = "measure";
+    desc.width = width;
+    desc.height = height;
+    desc.flags = SL_WINDOW_VIRTUAL;
+    desc.pacing = SL_WINDOW_PACING_IMMEDIATE;
+    const sl_window window = sl_window_create(&desc);
+    if (!window.id)
+        return SL_ERROR_UNSUPPORTED;
+    const sl_result result = sl_window_settings_bind(window);
+    if (result != SL_OK) {
+        sl_window_destroy(window);
+        return result;
+    }
+    SL_INFO("measure", "a display of %u x %u", width, height);
+    const sl_setting packs = sl_settings_find("sonar.video.texture_packs");
+    (void)sl_render_set_texture_packs(packs.id && sl_settings_get_bool(packs) != 0);
+    sonar::render_take_display_texture_detail();
+    sonar::render_take_display_effects();
+    const auto on = [](const char* key) {
+        const sl_setting setting = sl_settings_find(key);
+        return setting.id && sl_settings_get_bool(setting) != 0;
+    };
+    (void)sl_render_set_lighting((on("sonar.video.pixel_lighting") ? SL_LIGHTING_PER_PIXEL : 0u) |
+                                 (on("sonar.video.made_normals") ? SL_LIGHTING_MADE_NORMALS : 0u) |
+                                 (on("sonar.video.added_lights") ? SL_LIGHTING_ADDED : 0u));
+    const sl_setting shadows = sl_settings_find("sonar.video.shadows");
+    const char* const shadows_name =
+        shadows.id ? sl_settings_get_choice_name(shadows, sl_settings_get_choice(shadows)) : nullptr;
+    constexpr const char* shadows_names[] = {"off", "low", "medium", "high", "rays"};
+    for (uint32_t i = 0; shadows_name && i < std::size(shadows_names); ++i)
+        if (!std::strcmp(shadows_name, shadows_names[i]))
+            (void)sl_render_set_shadows(static_cast<sl_shadows>(i));
+    const sl_setting reflections = sl_settings_find("sonar.video.reflections");
+    const char* const reflections_name =
+        reflections.id ? sl_settings_get_choice_name(reflections, sl_settings_get_choice(reflections)) : nullptr;
+    constexpr const char* reflections_names[] = {"off", "planar", "screen", "rays"};
+    for (uint32_t i = 0; reflections_name && i < std::size(reflections_names); ++i)
+        if (!std::strcmp(reflections_name, reflections_names[i]))
+            (void)sl_render_set_reflections(static_cast<sl_reflections>(i));
+    (void)sl_window_frame_begin(window);
+    sonar::render_follow_display();
+    m.display = window;
+    return SL_OK;
+}
+
 sl_result sl_measure_frame(void) {
     const uint64_t now = sl_time_now_ns();
     // The hand-over's time and the next tick's deadline, which the game's time stands still at while it waits.
@@ -273,7 +340,11 @@ sl_result sl_measure_serve(void) {
             sl_render_stats before{};
             sl_render_get_stats(&before);
             const uint64_t start = sl_time_now_ns();
+            if (m.display.id)
+                (void)sl_window_frame_begin(m.display);
             result = sl_render_present(alpha);
+            if (result == SL_OK && m.display.id)
+                result = sl_window_present(m.display, alpha);
             const uint64_t end = sl_time_now_ns();
             sl_render_get_stats(&after);
             if (result != SL_OK)
@@ -366,8 +437,11 @@ void sl_measure_close(void) {
     m.stopped = true;
     m.changed.notify_all();
     m.changed.wait(lock, [&] { return m.in_frame == 0; });
+    const sl_window display = m.display;
     reset(m);
     lock.unlock();
+    if (display.id)
+        sl_window_destroy(display);
     // The wait open turned on; the switch stays.
     (void)sl_render_set_shader_wait(0);
 }

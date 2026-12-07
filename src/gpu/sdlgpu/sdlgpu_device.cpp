@@ -588,6 +588,14 @@ class SdlDevice final : public Device {
     }
     bool signaled(Fence* fence) override { return SDL_QueryGPUFence(gpu_, reinterpret_cast<SDL_GPUFence*>(fence)); }
     bool wait_idle() override { return SDL_WaitForGPUIdle(gpu_); }
+    void push_debug_group(CommandBuffer* cmd, const char* name) override {
+        if (cmd && name)
+            SDL_PushGPUDebugGroup(sdl(cmd), name);
+    }
+    void pop_debug_group(CommandBuffer* cmd) override {
+        if (cmd)
+            SDL_PopGPUDebugGroup(sdl(cmd));
+    }
 
     // ---- Render passes ----
 

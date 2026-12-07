@@ -105,7 +105,7 @@ double shadow_penumbra(double radius, bool sky, uint32_t size);
 // (blocker_margin texels), so solid roofs and overhangs block overhead casters cleanly while open-air floors, steps,
 // curbs, walls, and characters never suffer half-resolution bleed or binary cutouts.
 constexpr uint32_t blocker_scale = 1;
-constexpr double blocker_margin = 2.0;
+constexpr double blocker_margin = 0.75;
 // The blocker map's rule at SL_SHADOWS_RAYS (ray_visibility): a ray from a receiver toward the key light that meets a
 // caster is darkened by it only where the caster is no farther along it than the nearest occluder, caster or not, by
 // this share of that occluder's distance: a prelit floor, wall or ceiling met first keeps the caster's light from the
@@ -268,7 +268,7 @@ static_assert(sizeof(RayShadowUniforms) == sizeof(ShadowUniforms) &&
 // around the sky's, which gives light from much of it above; how far a ray starts off its surface, a share of its eye
 // depth, at least the share of the radius of the caster the first cascade would fit to (first_split); and how far it
 // reaches, the view's far.
-constexpr double ray_spread_key = 0.02, ray_spread_sky = 0.15;
+constexpr double ray_spread_key = 0.01, ray_spread_sky = 0.15;
 constexpr double ray_lift_depth = 0.002, ray_lift_radius = 1.0 / 60.0;
 
 // The reflects variant's block (material_lowering.cpp), after the shadows' block in fragment uniform slot 0, for each

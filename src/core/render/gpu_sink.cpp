@@ -242,9 +242,13 @@ constexpr uint8_t mirror_target = 0xFF;
 // format. The eye positions' format, whose w marks the surfaces off the mirror's plane, and the faces'.
 constexpr uint8_t surface_target = 0xFE;
 constexpr gpu::Format surface_eye_format = gpu::Format::rgba32_float, surface_face_format = gpu::Format::rgba16_float;
-// The blocker map's PipelineKey::target (shadows.hpp, blocker_scale): a prelit occluder's caster pipeline drawing both
-// faces into the blocker map, each fragment kept only beyond the nearest caster (ShaderVariant::blocker). Not a format.
+// The blocker map's PipelineKey::target (shadows.hpp, blocker_scale): a prelit occluder's pipeline drawing both
+// faces with exact unbiased depth (Pass 0 prelit depth and Pass 2 post-caster blocker depth, ShaderVariant::blocker).
+// Not a format.
 constexpr uint8_t blocker_target = 0xFD;
+// A world caster's PipelineKey::target: drawn into the shadow map with caster depth bias while testing against Pass 0's
+// unbiased prelit occluder depth (ShaderVariant::blocker), preserving the draw's culling. Not a format.
+constexpr uint8_t world_caster_target = 0xFC;
 constexpr float caster_bias_constant = 1.0f, caster_bias_slope = 2.0f;
 
 // The pipeline list's two tables (render/pipeline_list.hpp). Table 0, specializations: each one's words in order,
@@ -412,9 +416,11 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
                         (key.primitive == SL_PRIMITIVE_TRIANGLES && key.vertex_blend == 0 &&
                          uint32_t{key.joints_offset} + vertex_format_size(SL_VERTEX_UINT8X4) <= key.stride));
     // A caster draws a combiner's triangles, lines or points opaquely into the maps, unlit, without a constant depth;
-    // a blocker or world caster the same via blocker_target (prelit blockers double-sided, world casters keeping their
-    // draw's culling); a receiver is a combiner's mesh in the main target.
-    const bool caster = key.target == shadow_target || key.target == blocker_target;
+    // a blocker (Pass 0/Pass 2, double-sided, unbiased) or world caster (Pass 1, preserving its draw's culling, biased)
+    // the same; a receiver is a combiner's mesh in the main target.
+    const bool caster =
+        key.target == shadow_target || key.target == blocker_target || key.target == world_caster_target;
+    extras = extras && (key.target != blocker_target || key.cull == SL_CULL_NONE);
     extras = extras && (!caster || (key.shadows == 0 && key.combiner != 0 && shader != combiner_writes_depth &&
                                     (key.combiner & (combiner_pixel_lit | combiner_added_lights)) == 0 &&
                                     key.primitive != SL_PRIMITIVE_PARTICLES && key.blend == SL_BLEND_OPAQUE &&
@@ -2399,13 +2405,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         return specialized_key(key, own & ~(own_pixel_lighting | own_made_normals | own_added_lights | own_shadows |
                                             own_smooth_text | own_edges | own_coverage));
     }
-    // A world caster's key: drawn into the shadow map with the sunlit prelit-blocker discard test, preserving the
-    // draw's own culling so single-sided doors and wall panels facing away from the sun do not cast phantom shadows
-    // through hollow walls, while closed 3D objects and double-sided cutouts keep casting solidly.
+    // A world caster's key: drawn into the shadow map with caster depth bias and the sunlit prelit-blocker discard
+    // test against Pass 0's unbiased prelit depth, preserving the draw's own culling so single-sided doors and wall
+    // panels facing away from the sun do not cast phantom shadows through hollow walls, while closed 3D objects and
+    // double-sided cutouts keep casting solidly.
     static PipelineKey world_caster_key(PipelineKey key, uint32_t own) {
         const uint8_t cull = key.cull;
         key = caster_key(key, own);
-        key.target = blocker_target;
+        key.target = world_caster_target;
         key.cull = cull;
         return key;
     }
@@ -6014,8 +6021,8 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     v.blended_color = key.vertex_blend >= 2;
     v.blended_uv = key.vertex_blend == 3;
     v.points = key.primitive == SL_PRIMITIVE_POINTS;
-    v.caster = key.target == shadow_target || key.target == blocker_target;
-    v.blocker = key.target == blocker_target;
+    v.caster = key.target == shadow_target || key.target == blocker_target || key.target == world_caster_target;
+    v.blocker = key.target == blocker_target || key.target == world_caster_target;
     v.mirrored = key.target == mirror_target;
     v.shadows = static_cast<uint8_t>(key.shadows & key_shadow_levels);
     const uint32_t reflects =
@@ -7191,10 +7198,10 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         device_->set_viewport(pass, {0.0f, 0.0f, side, side, 0.0f, 1.0f});
         const Cascade& cas = shadow_.fit.cascades[c];
         const double depth_range = std::max(cas.depth[1] - cas.depth[0], 1e-6);
-        // Tight margin (0.1 texel; Pass 0 already biases prelit occluders deeper via depth_bias) so recessed doors
-        // and indoor props behind a prelit wall/lintel never punch through Pass 0's prelit depth, while sunlit casters
-        // standing on a floor keep clean contact.
-        const float world_margin = prepass_drawn ? static_cast<float>(0.1 * cas.texel / depth_range) : -1.0f;
+        // Tight margin (0.25 texel) against Pass 0's exact unbiased prelit occluder depth so recessed doors and indoor
+        // props behind a prelit wall/lintel never punch through or flicker across texels as they slide, while sunlit
+        // casters standing on a floor keep clean base contact.
+        const float world_margin = prepass_drawn ? static_cast<float>(0.25 * cas.texel / depth_range) : -1.0f;
         const BlockerRow caster_row{
             static_cast<float>(c + shadow_.fit.count), {1.0f / side, 1.0f / side}, world_margin};
         device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &caster_row, sizeof caster_row);
@@ -8180,7 +8187,8 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
     // faces and its own depth, at one sample. On the main
     // target every draw takes the motion shaders where it has motion, its write masked where the draw writes none, so a
     // depth color is always the next target.
-    const bool caster = key.target == shadow_target || key.target == blocker_target,
+    const bool caster =
+                   key.target == shadow_target || key.target == blocker_target || key.target == world_caster_target,
                mirror = key.target == mirror_target, surface = key.target == surface_target;
     if ((caster || mirror || surface) && !native)
         return nullptr;
@@ -8308,11 +8316,14 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
                                           layer ? static_cast<gpu::Format>(key.target) : color_format_);
         d.color_target_count = 1;
     } else {
-        // Into the maps, less-or-equal (its key's depth 0), clamped rather than clipped toward the light, its bias
-        // scaled by the slope.
-        d.rasterizer.depth_bias = true;
-        d.rasterizer.depth_bias_constant = caster_bias_constant;
-        d.rasterizer.depth_bias_slope = caster_bias_slope;
+        // Into the maps, less-or-equal (its key's depth 0), clamped rather than clipped toward the light. Shadow map
+        // casters (shadow_target, world_caster_target) take slope-scaled depth bias to prevent self-shadow acne, while
+        // prelit blocker passes (blocker_target: Pass 0 & Pass 2) record exact unbiased occluder depth so steep walls,
+        // roof eaves, and doorframes never push backward behind indoor doors or leak overhead casters.
+        const bool biased = key.target != blocker_target;
+        d.rasterizer.depth_bias = biased;
+        d.rasterizer.depth_bias_constant = biased ? caster_bias_constant : 0.0f;
+        d.rasterizer.depth_bias_slope = biased ? caster_bias_slope : 0.0f;
         d.rasterizer.depth_clamp = device_->caps().depth_clamp;
     }
     if (motion)
@@ -8326,12 +8337,13 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Lo
                    : cover_none);
     d.depth_format = caster ? shadow_format_ : layer ? gpu::Format::invalid : depth_format_;
     d.samples = main ? samples_ : 1;
-    d.debug_name = key.target == blocker_target ? "blocker"
-                   : caster                     ? "caster"
-                   : mirror                     ? "mirror"
-                   : surface                    ? "surface"
-                   : layer                      ? "layer"
-                                                : "mesh";
+    d.debug_name = key.target == blocker_target        ? "blocker"
+                   : key.target == world_caster_target ? "world caster"
+                   : caster                            ? "caster"
+                   : mirror                            ? "mirror"
+                   : surface                           ? "surface"
+                   : layer                             ? "layer"
+                                                       : "mesh";
     if (!native) {
         gpu::GraphicsPipeline* pipeline = device_->create_pipeline(d);
         if (!pipeline)

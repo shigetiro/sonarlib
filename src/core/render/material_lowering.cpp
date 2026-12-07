@@ -1218,6 +1218,17 @@ class ChannelLighting {
     Value key_row() const { return key_row_; }
     bool has_shine_f0() const { return has_shine_f0_; }
     const F3& shine_f0() const { return shine_f0_; }
+    // The draw's measured paint busyness (0 for smooth panels/signs or unmeasured draws, up to 1 for rough natural
+    // paint such as rock, stone, soil, grass, and bark), derived from DrawClass::shine[0] in channel_words_[0].
+    Value paint_busyness() {
+        const Value shifted = g_.shr(channel_words_[0], g_.cu(16));
+        const Value byte = g_.band(shifted, g_.cu(255));
+        const Value own = g_.ne(byte, g_.cu(0));
+        const Value rough = g_.mul(g_.to(byte, f32), g_.cf(1.0f / 255.0f));
+        const Value scaled = g_.mul(g_.sub(rough, g_.cf(0.55f)), g_.cf(1.0f / 0.28f));
+        const Value busy = g_.clamp(scaled, g_.cf(0.0f), g_.cf(1.0f));
+        return g_.sel(own, busy, g_.cf(0.0f));
+    }
     // The map's paint's relief in its baked light (FragmentLowering::relieve), 0.4 to 1.6, and its micro-cavity
     // (0.72 to 1.28): relief scales baked light under the added lights, while cavity attenuates specular in crevices.
     void relieve(Value relief, Value cavity) {
@@ -1282,9 +1293,10 @@ class ChannelLighting {
             }
             if (apply_shadow) {
                 // Soften extra key-shadow darkening in areas already darkly shaded in the map's baked colors so dark
-                // alcoves and overhangs do not crush to pure black while open lit surfaces keep full shadow contrast.
+                // alcoves and overhangs do not crush to pure black while open lit and diagonal surfaces keep clear
+                // shadow contrast.
                 const Value baked_vis = g_.min(g_.mul(seen, g_.cf(2.0f)), one);
-                const Value baked_scale = g_.add(g_.cf(0.40f), g_.mul(g_.cf(0.60f), baked_vis));
+                const Value baked_scale = g_.add(g_.cf(0.55f), g_.mul(g_.cf(0.45f), baked_vis));
                 const Value shadow_keep = g_.sub(one, g_.mul(g_.sub(one, prelit_shadow_), baked_scale));
                 factor = g_.mul(factor, shadow_keep);
                 active = g_.lor(active, g_.lt(prelit_shadow_, one));
@@ -2034,7 +2046,7 @@ Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reac
 // at medium and high, 12 more in a loop whose count is 0 where the 4 agree. Over the last tenth of each cascade but the
 // last, the next is read by 4 taps, in a loop of count 1 there, and the two blended; over the last's, the shadow fades
 // out. 1 where the block has no cascades. At SL_SHADOWS_RAYS, ray_visibility.
-Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, uint32_t level) {
+Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, uint32_t level, bool self_blocks) {
     if (level == shadow_rays) {
         return ray_visibility(g, eye, normal, frag);
     }
@@ -2086,7 +2098,7 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     // each shadowed tap checks the full-resolution blocker map on the receiver's own tangent plane without half-res
     // bleed, binary curb cutouts, or grazing-angle ceiling leaks.
     struct MapPoint {
-        Value u, v, depth, layer, radius, dz_du, dz_dv, max_dd, margin, texel_depth;
+        Value u, v, depth, layer, radius, dz_du, dz_dv, max_dd, slope_trust, margin, texel_depth;
     };
     const auto map_point = [&](Value c) {
         const Value texel = pick(texels, c);
@@ -2104,22 +2116,43 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         const Value nu = dot3_row(r_u, normal);
         const Value nv = dot3_row(r_v, normal);
         const Value nd = dot3_row(r_d, normal);
-        const Value nd_mag = g.max(g.abs(nd), g.mul(g.cf(0.08f), depth_per_eye));
+        const Value nd_abs = g.abs(nd);
+        const Value nd_mag = g.max(nd_abs, g.mul(g.cf(0.16f), depth_per_eye));
         const Value nd_safe = g.sel(g.lt(nd, zero), g.neg(nd_mag), nd_mag);
         const Value inv_nd = g.neg(g.div(d_len2, nd_safe));
         const Value dz_du = g.mul(inv_nd, g.div(nu, u_len2));
         const Value dz_dv = g.mul(inv_nd, g.div(nv, v_len2));
-        const Value max_dd = g.mul(texel_depth, g.cf(12.0f));
+        const Value max_dd = g.mul(texel_depth, g.cf(5.0f));
         const Value radius = pick(radii, c);
-        // Add the receiver's 1-texel bilinear footprint depth spread along its own slope so steep angled geometry
-        // (ramps, stairs, sloped decks, angled walls) never self-blocks overhead shadows in the blocker map while
-        // flat floors keep the tight base margin and solid overhead roofs still block cleanly.
-        const Value slope_pad = g.min(g.mul(g.add(g.abs(dz_du), g.abs(dz_dv)), g.mul(radius, g.cf(0.75f))), max_dd);
-        const Value margin =
-            g.add(g.mul(g.cf(static_cast<float>(blocker_margin * blocker_scale)), texel_depth), slope_pad);
-        return MapPoint{
-            dot_point(r_u, p), dot_point(r_v, p), dot_point(r_d, p), g.to(c, f32), radius, dz_du, dz_dv, max_dd, margin,
-            texel_depth};
+        const Value base_margin = g.mul(g.cf(static_cast<float>(blocker_margin * blocker_scale)), texel_depth);
+        // Prelit receivers are written into Pass 2's unbiased blocker map, so add their exact half-texel bilinear
+        // footprint depth spread (capped at 1.5 texels) and smoothly fade tangent-plane extrapolation on nearly
+        // vertical walls/cornices so steep open-air ramps (up to 70 deg) never self-block while vertical walls never
+        // punch up through an overhang. Lit receivers (doors, characters, props) are not in the prelit blocker map and
+        // only need the base seam margin with zero tangent-plane extrapolation.
+        Value slope_trust = zero;
+        Value margin = base_margin;
+        if (self_blocks) {
+            const Value cos_l = g.div(nd_abs, depth_per_eye);
+            slope_trust = g.clamp(g.mul(g.sub(cos_l, g.cf(0.15f)), g.cf(1.0f / 0.15f)), zero, one);
+            const Value u_texel = g.mul(texel, g.sqrt(u_len2));
+            const Value v_texel = g.mul(texel, g.sqrt(v_len2));
+            const Value bilinear_slope =
+                g.mul(g.add(g.mul(g.abs(dz_du), u_texel), g.mul(g.abs(dz_dv), v_texel)), g.cf(0.5f));
+            const Value slope_pad = g.min(bilinear_slope, g.mul(texel_depth, g.cf(1.5f)));
+            margin = g.add(base_margin, slope_pad);
+        }
+        return MapPoint{dot_point(r_u, p),
+                        dot_point(r_v, p),
+                        dot_point(r_d, p),
+                        g.to(c, f32),
+                        radius,
+                        dz_du,
+                        dz_dv,
+                        max_dd,
+                        slope_trust,
+                        margin,
+                        texel_depth};
     };
     // Tap k of the disc, turned, at a point of a map, with a caller-specified radius, reference depth, and optional
     // per-tap blocker test. Only taps that actually hit a caster (c_open < 1) sample the blocker map, comparing on the
@@ -2143,7 +2176,8 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         }
         const Value inside =
             g.land(g.land(g.ge(u_tap, zero), g.le(u_tap, one)), g.land(g.ge(v_tap, zero), g.le(v_tap, one)));
-        const Value b_depth = g.sub(g.add(ref_depth, dd), m.margin);
+        const Value b_dd = self_blocks ? g.mul(dd, m.slope_trust) : zero;
+        const Value b_depth = g.sub(g.add(ref_depth, b_dd), m.margin);
         const Value b_open = g.sample_compare(blocker_texture_slot, g.construct({u_tap, v_tap, m.layer}), b_depth);
         const Value blocked_out = g.sel(g.land(drawn, inside), g.sub(one, b_open), zero);
         // Because a blocker texel is written only where a caster stands in front of it, open caster texels and blocked
@@ -2208,9 +2242,7 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     const Value has_roof = g.gt(g.extract(info, 2), g.cf(0.5f));
     const Value inside_here =
         g.land(g.land(g.ge(here.u, zero), g.le(here.u, one)), g.land(g.ge(here.v, zero), g.le(here.v, one)));
-    const Value slope_pad =
-        g.min(g.mul(g.add(g.abs(here.dz_du), g.abs(here.dz_dv)), g.mul(here.radius, g.cf(0.75f))), here.max_dd);
-    const Value roof_margin = g.add(g.mul(here.texel_depth, g.cf(4.0f)), slope_pad);
+    const Value roof_margin = self_blocks ? g.add(here.margin, g.mul(here.texel_depth, g.cf(0.5f))) : here.margin;
     const Value roof_layer = g.add(here.layer, g.to(count, f32));
     const Value roof_open = g.sel(g.land(has_roof, inside_here),
                                   g.sample_compare(blocker_texture_slot, g.construct({here.u, here.v, roof_layer}),
@@ -2335,7 +2367,7 @@ class FragmentLowering {
     // height's change across the pixel (Mikkelsen 2010, "Bump Mapping Unparametrized Surfaces on the GPU"), its
     // slope read a texel along each axis at the paint's own level, at most relief_steepest; normal and eye, the
     // point's eye position, both in eye space. normal where it has none, else found is set.
-    F3 relief(const F3& normal, const F3& eye, bool& found, Value* cavity = nullptr);
+    F3 relief(const F3& normal, const F3& eye, bool& found, Value* cavity = nullptr, Value* detail_albedo = nullptr);
     // The relief's share of the map's baked light (ChannelLighting::relieve), pso-rewritten's surfaceRelief
     // (SurfaceDetail.hlsli): the baked light split into the key light's part and the sky's, each changed by the tilt
     // of the relief's normal, detailed, from its smooth one toward its light, to first order (reliefRatio), so that
@@ -2356,13 +2388,15 @@ class FragmentLowering {
     // reaches as their shape stands; GX lights them by the normals the game gives, which may face the light where the
     // face does not: a box's sides by normals smoothed across its corners, a wall's by its slope's. Where both face the
     // light, the shadow is the maps'.
-    Value facing_visibility(Value visibility);
+    Value facing_visibility(Value visibility, const F3& face);
     // The scale of a far light that stands in for the key (ChannelLighting::shadow), from the key's visibility as
     // facing_visibility gives it: 1 less the shadow times the cosine of the point's unit normal, by which GX lights it,
     // to the key's direction, held to 0 and 1.
     Value stand_in(Value seen);
     // A color of 0 to 255, or 0 to 1 in floats, times a prelit receiver's share.
     Value prelit(Value color);
+    // Modulates the fragment RGB albedo by the magnified micro-detail grain (detail_albedo_) in linear light.
+    Value relieve_detail(Value color);
     // The TEV's color scaled by how far the added lights took channel 0 past its clamp (ChannelLighting::past_clamp),
     // where a stage reads that channel's color: as a texture times it would have been unclamped, the light a bright
     // prelit surface takes shown; up to the clamp, and where none is scaled, the color as it is.
@@ -2396,8 +2430,8 @@ class FragmentLowering {
     F3 water_wave_tilt(const F3& eye, const F3& face, bool compute_caustic = false);
     void read_reflection();
     F3 reflect_eye_{}, reflect_face_{}, reflect_tilt_{}, water_tilt_{};
-    Value reflect_widening_{}, water_caustic_{};
-    bool reflect_relieved_ = false, has_water_tilt_ = false, has_water_caustic_ = false;
+    Value reflect_widening_{}, water_caustic_{}, detail_albedo_{};
+    bool reflect_relieved_ = false, has_water_tilt_ = false, has_water_caustic_ = false, has_detail_albedo_ = false;
     // A reflects variant's color with the mirror's share (ShaderVariant::reflects).
     Value reflected(Value color);
     // A reflects variant's share of the mirror, 0 to 1: how far it is on the plane of the block's plane row, times
@@ -2553,15 +2587,23 @@ void FragmentLowering::read_prelit(const F3& eye) {
     const F3 toward = parts(key);
     const Value cosine = dot3(normal, toward);
     const Value ndl = g_.clamp(cosine, zero, one);
-    const Value fade = g_.clamp(g_.mul(g_.sub(cosine, g_.cf(0.08f)), g_.cf(4.0f)), zero, one);
+    const Value fade = g_.clamp(g_.mul(g_.sub(cosine, g_.cf(0.03f)), g_.cf(6.5f)), zero, one);
     const Value raw_share = g_.extract(key, 3);
-    // Physical Lambertian diffuse share of the key light on the receiver: a sloped surface receives proportionally
-    // less direct key light than a surface facing the light head-on, fading smoothly to zero near grazing angles.
-    const Value key_term = g_.mul(raw_share, ndl);
-    const Value amb_term = g_.sub(one, raw_share);
+    // Convert GX's sRGB key/ambient share to physical linear energy ratio with indirect sky/ground bounce fill
+    // (18% of direct key energy, strictly monotonic across all light ratios), then compute Lambertian direct share on
+    // the receiver so flat floors, slanted roofs, and diagonal building facades each receive clear shadow contrast
+    // without crushing to pitch black.
+    const Value k_lin = g_.exp2(g_.mul(g_.log2(g_.max(raw_share, g_.cf(1e-6f))), g_.cf(2.2f)));
+    const Value a_raw = g_.sub(one, raw_share);
+    const Value a_lin = g_.exp2(g_.mul(g_.log2(g_.max(a_raw, g_.cf(1e-6f))), g_.cf(2.2f)));
+    const Value bounce = g_.mul(k_lin, g_.cf(0.18f));
+    const Value lin_sum = g_.max(g_.add(k_lin, g_.add(a_lin, bounce)), g_.cf(1e-4f));
+    const Value lin_share = g_.div(k_lin, lin_sum);
+    const Value key_term = g_.mul(lin_share, ndl);
+    const Value amb_term = g_.sub(one, lin_share);
     const Value dir_share = g_.div(key_term, g_.max(g_.add(amb_term, key_term), g_.cf(1e-4f)));
     const Value frag = position();
-    const Value visibility = shadow_visibility(g_, eye, normal, frag, variant_.shadows);
+    const Value visibility = shadow_visibility(g_, eye, normal, frag, variant_.shadows, true);
     const Value taken = g_.mul(dir_share, fade);
     const Value shadowed = g_.sub(one, visibility);
     const Value linear_keep = g_.sub(one, g_.mul(taken, shadowed));
@@ -2584,10 +2626,9 @@ void FragmentLowering::read_prelit(const F3& eye) {
     }
 }
 
-Value FragmentLowering::facing_visibility(Value visibility) {
+Value FragmentLowering::facing_visibility(Value visibility, const F3& face) {
     // One builder call a statement, as in read_prelit.
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
-    const F3 face = face_normal(g_, lighting_->eye_position);
     const Value key = g_.cast(g_.uniform_load(0, g_.cu(shadow_key_row)), f32);
     Value cosine = zero;
     for (uint32_t k = 0; k < 3; ++k) {
@@ -2595,9 +2636,9 @@ Value FragmentLowering::facing_visibility(Value visibility) {
         const Value term = g_.mul(face[k], toward);
         cosine = k == 0 ? term : g_.add(cosine, term);
     }
-    const Value shifted = g_.sub(cosine, g_.cf(0.08f));
-    const Value four = g_.mul(shifted, g_.cf(4.0f));
-    const Value facing = g_.clamp(four, zero, one);
+    const Value shifted = g_.sub(cosine, g_.cf(0.05f));
+    const Value ramp = g_.mul(shifted, g_.cf(6.5f));
+    const Value facing = g_.clamp(ramp, zero, one);
     const Value shadowed = g_.sub(one, visibility);
     return g_.sub(one, g_.mul(facing, shadowed));
 }
@@ -2622,6 +2663,25 @@ Value FragmentLowering::prelit(Value color) {
         return color;
     }
     return floats_ ? g_.mul(color, prelit_) : g_.to(g_.round_even(g_.mul(g_.to(color, f32), prelit_)), i32);
+}
+
+Value FragmentLowering::relieve_detail(Value color) {
+    if (!has_detail_albedo_) {
+        return color;
+    }
+    // Linear albedo multiplier k converts exactly to sRGB multiplier k^(1/2.2) because (c^2.2 * k)^(1/2.2) = c *
+    // k^(1/2.2).
+    const Value one = g_.cf(1.0f);
+    const Value active = g_.ne(detail_albedo_, one);
+    const Value srgb_scale = g_.exp2(g_.mul(g_.log2(g_.max(detail_albedo_, g_.cf(0.1f))), g_.cf(1.0f / 2.2f)));
+    const Value scale = g_.sel(active, srgb_scale, one);
+    if (floats_) {
+        const Value scaled = g_.clamp(g_.mul(color, scale), g_.cf(0.0f), one);
+        return g_.sel(active, scaled, color);
+    }
+    const Value wide = g_.to(color, f32);
+    const Value scaled = g_.to(g_.clamp(g_.round_even(g_.mul(wide, scale)), g_.cf(0.0f), g_.cf(255.0f)), i32);
+    return g_.sel(active, scaled, color);
 }
 
 Value FragmentLowering::specular(Value color) {
@@ -2672,7 +2732,7 @@ F3 FragmentLowering::eye_from_clip(uint32_t first) {
     return eye;
 }
 
-F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* cavity) {
+F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* cavity, Value* detail_albedo) {
     uint32_t map = 8, coord = 0;
     const uint32_t count = std::min(constant(special_stage_count), uint32_t{SL_COMBINER_MAX_STAGES});
     const uint32_t generators = std::min(special_.texgen_count, uint32_t{SL_COMBINER_MAX_TEXGENS});
@@ -2731,8 +2791,60 @@ F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* c
     const Value slope_v = g_.div(g_.sub(h_d, h_u), g_.mul(g_.mul(g_.cf(2.0f), step_v), logical_h));
     const Value ux = g_.mul(du_x, logical_w), vx = g_.mul(du_y, logical_h);
     const Value uy = g_.mul(dv_x, logical_w), vy = g_.mul(dv_y, logical_h);
-    const Value height_x = g_.add(g_.mul(slope_u, ux), g_.mul(slope_v, vx));
-    const Value height_y = g_.add(g_.mul(slope_u, uy), g_.mul(slope_v, vy));
+    Value height_x = g_.add(g_.mul(slope_u, ux), g_.mul(slope_v, vx));
+    Value height_y = g_.add(g_.mul(slope_u, uy), g_.mul(slope_v, vy));
+    // Magnified surface detail (pso-rewritten SurfaceDetail.hlsli, magnifiedDetail): close to the camera, busy
+    // natural paint (rock, stone, soil, grass, bark — high paint roughness AND local texel variation) becomes blurry
+    // under bilinear filtering. Re-sampling the texture's own band-pass luminance at 3.7x rotated by 0.61 rad supplies
+    // zero-mean tactile grain and micro-relief ONLY where physical texels are magnified (>1 px/texel) and locally
+    // textured; smooth panel interiors (local_var == 0), smooth paint (busy == 0), distant surfaces (mag <= 0), HD
+    // packs (until magnified), and non-mipmapped textures (fine == coarse) stay clean.
+    if (detail_albedo != nullptr && lighting_) {
+        const Value busy = lighting_->paint_busyness();
+        const Value local_var = g_.add(g_.abs(g_.sub(h_r, h_l)), g_.abs(g_.sub(h_d, h_u)));
+        const Value local_busy = g_.clamp(g_.mul(g_.sub(local_var, g_.cf(0.015f)), g_.cf(12.0f)), zero, one);
+        const Value phys_cross = g_.sub(g_.mul(du_x, dv_y), g_.mul(du_y, dv_x));
+        const Value phys_texels = g_.mul(g_.abs(phys_cross), g_.mul(width, rows));
+        const Value mag = g_.mul(g_.cf(-0.5f), g_.log2(g_.max(phys_texels, g_.cf(1e-12f))));
+        const Value w_detail = g_.mul(g_.mul(busy, local_busy), g_.clamp(mag, zero, one));
+        constexpr float rot_c = 3.032698f; // cos(0.61) * 3.7
+        constexpr float rot_s = 2.119609f; // sin(0.61) * 3.7
+        const Value at_x = g_.extract(at, 0), at_y = g_.extract(at, 1);
+        const Value fuv_x = g_.sub(g_.mul(at_x, g_.cf(rot_c)), g_.mul(at_y, g_.cf(rot_s)));
+        const Value fuv_y = g_.add(g_.mul(at_x, g_.cf(rot_s)), g_.mul(at_y, g_.cf(rot_c)));
+        const Value fuv = g_.construct({fuv_x, fuv_y});
+        const Value fdu_x = g_.sub(g_.mul(du_x, g_.cf(rot_c)), g_.mul(du_y, g_.cf(rot_s)));
+        const Value fdu_y = g_.add(g_.mul(du_x, g_.cf(rot_s)), g_.mul(du_y, g_.cf(rot_c)));
+        const Value fdv_x = g_.sub(g_.mul(dv_x, g_.cf(rot_c)), g_.mul(dv_y, g_.cf(rot_s)));
+        const Value fdv_y = g_.add(g_.mul(dv_x, g_.cf(rot_s)), g_.mul(dv_y, g_.cf(rot_c)));
+        const Value fdu = g_.construct({fdu_x, fdu_y});
+        const Value fdv = g_.construct({fdv_x, fdv_y});
+        const Value cdu = g_.mul(fdu, g_.cf(6.0f));
+        const Value cdv = g_.mul(fdv, g_.cf(6.0f));
+        const Value h_fine = luma_of(texel(map, g_.sample_grad(map, fuv, fdu, fdv)));
+        const Value h_coarse = luma_of(texel(map, g_.sample_grad(map, fuv, cdu, cdv)));
+        const Value grain = g_.sub(g_.div(h_fine, g_.max(h_coarse, g_.cf(0.04f))), one);
+        const Value mod = g_.add(one, g_.mul(g_.mul(w_detail, g_.cf(0.72f)), grain));
+        *detail_albedo = g_.clamp(mod, g_.cf(0.65f), g_.cf(1.35f));
+        // Fold micro-relief slope from the rotated fine layer into height_x / height_y.
+        const Value ffoot_u = g_.mul(g_.cf(0.25f), g_.add(g_.abs(fdu_x), g_.abs(fdv_x)));
+        const Value ffoot_v = g_.mul(g_.cf(0.25f), g_.add(g_.abs(fdu_y), g_.abs(fdv_y)));
+        const Value fstep_u = g_.clamp(g_.max(g_.div(one, width), ffoot_u), g_.div(one, width), g_.cf(0.0625f));
+        const Value fstep_v = g_.clamp(g_.max(g_.div(one, rows), ffoot_v), g_.div(one, rows), g_.cf(0.0625f));
+        const Value fuv_r = g_.add(fuv, g_.construct({fstep_u, zero}));
+        const Value fuv_d = g_.add(fuv, g_.construct({zero, fstep_v}));
+        const Value h_fr = luma_of(texel(map, g_.sample_grad(map, fuv_r, fdu, fdv)));
+        const Value h_fd = luma_of(texel(map, g_.sample_grad(map, fuv_d, fdu, fdv)));
+        const Value fslope_u = g_.div(g_.sub(h_fr, h_fine), g_.mul(fstep_u, logical_w));
+        const Value fslope_v = g_.div(g_.sub(h_fd, h_fine), g_.mul(fstep_v, logical_h));
+        const Value fux = g_.mul(fdu_x, logical_w), fvx = g_.mul(fdu_y, logical_h);
+        const Value fuy = g_.mul(fdv_x, logical_w), fvy = g_.mul(fdv_y, logical_h);
+        const Value fhx = g_.add(g_.mul(fslope_u, fux), g_.mul(fslope_v, fvx));
+        const Value fhy = g_.add(g_.mul(fslope_u, fuy), g_.mul(fslope_v, fvy));
+        const Value m_scale = g_.mul(w_detail, g_.cf(0.45f));
+        height_x = g_.add(height_x, g_.mul(fhx, m_scale));
+        height_y = g_.add(height_y, g_.mul(fhy, m_scale));
+    }
     F3 dpdx{}, dpdy{};
     for (uint32_t k = 0; k < 3; ++k) {
         dpdx[k] = g_.ddx(e[k]);
@@ -2837,8 +2949,10 @@ void FragmentLowering::read_row() {
                 detailed[k] = g_.mul(sum[k], inv);
             }
         } else {
-            detailed = reliefs(special_, variant_) ? relief(smooth, lighting_->eye_position, relieved_, &relief_cavity_)
-                                                   : smooth;
+            detailed = reliefs(special_, variant_)
+                           ? relief(smooth, lighting_->eye_position, relieved_, &relief_cavity_, &detail_albedo_)
+                           : smooth;
+            has_detail_albedo_ = relieved_;
         }
         relief_smooth_ = smooth;
         relief_detailed_ = detailed;
@@ -2851,8 +2965,15 @@ void FragmentLowering::read_row() {
         // Lit per pixel by the added lights alone: the key light is none of its channels'.
         read_prelit(lighting_->eye_position);
     } else if (variant_.shadows != 0 && !variant_.caster) {
-        // Ensure the shadow bias normal faces the viewer (eye origin) so back-facing double-sided lit panels and doors
-        // never bias inward into themselves and self-shadow.
+        // Bias shadow-map and ray-shadow lookups along the geometric triangle face normal (falling back to the
+        // viewer-facing vertex normal only on degenerate slivers) so doors, boxes, and bevelled objects with smoothed
+        // or tilted vertex normals never self-shadow along edges or corners, while reusing the same face normal for
+        // facing_visibility with no extra derivatives.
+        const F3 face = face_normal(g_, lighting_->eye_position);
+        Value face_len2 = g_.mul(face[0], face[0]);
+        face_len2 = g_.add(face_len2, g_.mul(face[1], face[1]));
+        face_len2 = g_.add(face_len2, g_.mul(face[2], face[2]));
+        const Value has_face = g_.gt(face_len2, g_.cf(1e-20f));
         Value view_dot = g_.mul(lighting_->eye_normal[0], lighting_->eye_position[0]);
         view_dot = g_.add(view_dot, g_.mul(lighting_->eye_normal[1], lighting_->eye_position[1]));
         view_dot = g_.add(view_dot, g_.mul(lighting_->eye_normal[2], lighting_->eye_position[2]));
@@ -2860,14 +2981,15 @@ void FragmentLowering::read_row() {
         F3 shadow_normal{};
         for (uint32_t k = 0; k < 3; ++k) {
             const Value flipped = g_.neg(lighting_->eye_normal[k]);
-            shadow_normal[k] = g_.sel(away, flipped, lighting_->eye_normal[k]);
+            const Value vtx_n = g_.sel(away, flipped, lighting_->eye_normal[k]);
+            shadow_normal[k] = g_.sel(has_face, face[k], vtx_n);
         }
         const Value visibility =
-            shadow_visibility(g_, lighting_->eye_position, shadow_normal, position(), variant_.shadows);
+            shadow_visibility(g_, lighting_->eye_position, shadow_normal, position(), variant_.shadows, false);
         // The sky's share of the ambient light, where its shadow falls; 0 under a key light.
         const Value sky = g_.extract(g_.cast(g_.uniform_load(0, g_.cu(shadow_info_row)), f32), 1);
         const Value ambient = g_.sub(g_.cf(1.0f), g_.mul(sky, g_.sub(g_.cf(1.0f), visibility)));
-        const Value seen = facing_visibility(visibility);
+        const Value seen = facing_visibility(visibility, face);
         lighting_->shadow(seen, stand_in(seen), ambient);
     }
     if (relieved_) {
@@ -2915,7 +3037,7 @@ void FragmentLowering::relieve(const F3& smooth, const F3& detailed, Value view)
     const Value flat = g_.clamp(cosine, zero, one);
     const Value faces = g_.land(has_key, g_.gt(flat, g_.cf(0.05f)));
     const Value key_cav = g_.add(g_.cf(0.5f), g_.mul(g_.cf(0.5f), relief_cavity_));
-    const Value key_ratio = g_.sel(faces, g_.mul(ratio(toward, 0.25f), key_cav), one);
+    const Value key_ratio = g_.sel(faces, g_.mul(ratio(toward, 0.05f), key_cav), one);
     // The sky's: up, leaned a third toward the key light's side (or straight up where there is no key light).
     const Value rise = dot3(toward, up);
     F3 side{};
@@ -3410,8 +3532,9 @@ void FragmentLowering::run() {
     const Value fog_word = word(6);
     const uint32_t fog_runtime = (flags & 4) != 0 ? 0x03FF1000u : 0x03000000u;
     const uint32_t output = (fog >> 8) & 3;
-    // A prelit receiver's shadow and added lights' specular light, under dither and fog.
-    Value fogged = specular(prelit(past_clamp(rgb(out_value))));
+    // A prelit receiver's shadow, magnified micro-detail albedo, and added lights' specular light, under dither and
+    // fog.
+    Value fogged = specular(prelit(relieve_detail(past_clamp(rgb(out_value)))));
     if (output == 2) {
         const Value pos = position();
         const Value parity = g_.cast(
@@ -4096,7 +4219,7 @@ void FragmentLowering::finish(Value color, Value z) {
             const Value ref = g_.sel(g_.gt(mode, zero), sunlit_ref, frag_z);
             const Value cmp = g_.sample_compare(shadow_texture_slot, at, ref);
             const Value drop_blocker = g_.gt(cmp, g_.cf(0.999f));
-            const Value drop_sunlit = g_.lt(cmp, g_.cf(0.5f));
+            const Value drop_sunlit = g_.lt(cmp, g_.cf(0.75f));
             const Value drop =
                 g_.sel(g_.lt(mode, zero), g_.cb(false), g_.sel(g_.gt(mode, zero), drop_sunlit, drop_blocker));
             g_.discard_if(drop);
@@ -4306,8 +4429,8 @@ void FragmentLowering::run_floats() {
     const Value fog_word = word(6);
     const uint32_t fog_runtime = (flags & 4) != 0 ? 0x03FF1000u : 0x03000000u;
     const uint32_t output = (fog >> 8) & 3;
-    // A prelit receiver's shadow and added lights' specular light, under the fog.
-    Value fogged = specular(prelit(past_clamp(rgb(out_value))));
+    // A prelit receiver's shadow, magnified micro-detail albedo, and added lights' specular light, under the fog.
+    Value fogged = specular(prelit(relieve_detail(past_clamp(rgb(out_value)))));
     if ((fog & 7) != 0) {
         fogged = float_fog(fogged);
     }

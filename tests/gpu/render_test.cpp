@@ -8655,6 +8655,75 @@ TEST_CASE("gpu render: doors and world casters avoid phantom, grazing self-shado
         for (size_t i = 0; i < 4; ++i)
             CHECK(std::abs(med[i] - off[i]) <= 2);
     }
+
+    // Bevelled / tilted vertex normals on a vertical lit door directly under a tight prelit overhang with an overhead
+    // moving ship along the sun ray: geometric face_normal avoids bevel self-shadowing and tight lit-receiver blocker
+    // depth prevents the overhead ship from punching through the overhang onto the door.
+    const auto run_bevel_overhang = [](sl_shadows shadow_level) {
+        Library lib;
+        REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
+        REQUIRE_EQ(sl_render_set_lighting(SL_LIGHTING_PER_PIXEL), SL_OK);
+        REQUIRE_EQ(sl_render_set_shadows(shadow_level), SL_OK);
+        const sl_material prelit = shadow_test_material(false, SL_CULL_NONE);
+        const sl_material lit_mat = shadow_test_material(true, SL_CULL_BACK);
+        const sl_material ship_mat = shadow_test_material(false, SL_CULL_BACK);
+        const sl_combiner_params p_prelit = shadow_test_params(0, 255);
+        const sl_combiner_params p_lit = shadow_test_params(40, 220);
+
+        // Vertical lit door at z = -4 with tilted vertex normals (angled inward toward -Z / +Y as on bevelled doors).
+        std::vector<ShadowTestVertex> door_v, roof_v;
+        const float tilt = 0.70710678f;
+        push_quad(door_v, {-2.0f, -1.5f, -4.0f}, {2.0f, -1.5f, -4.0f}, {2.0f, 1.5f, -4.0f}, {-2.0f, 1.5f, -4.0f},
+                  {0.0f, tilt, tilt}, 220);
+        // Tight prelit overhang directly above the door (y = 2.0, only 0.5 above door top) blocking the overhead ship.
+        push_quad(roof_v, {-5.0f, 2.0f, -1.0f}, {5.0f, 2.0f, -1.0f}, {5.0f, 2.0f, -6.0f}, {-5.0f, 2.0f, -6.0f},
+                  {0.0f, 1.0f, 0.0f}, 180);
+        const sl_mesh door_m = shadow_test_mesh(door_v);
+        const sl_mesh roof_m = shadow_test_mesh(roof_v);
+        const sl_mesh ship_m = shadow_test_box({0.0f, 0.0f, 0.0f}, {3.0f, 0.8f, 3.0f}, 180);
+
+        for (int tick = 0; tick < 3; ++tick) {
+            sl_frame* f = sl_frame_begin();
+            REQUIRE(f != nullptr);
+            sl_view_desc vd = view(SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH, {0.1f, 0.1f, 0.1f, 1.0f});
+            vd.camera.projection = effects_projection();
+            const sl_view v = sl_frame_view(f, &vd);
+            const sl_light key = shadow_test_key(f, {0.0f, 0.80f, 0.60f});
+            sl_draw_desc d{};
+            d.cls = SL_DRAW_CLASS_WORLD;
+            d.mesh = roof_m;
+            d.material = prelit;
+            d.combiner_params = &p_prelit;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            const float sx = tick == 0 ? 1.5f : 0.0f;
+            const sl_mat34 ship_mat34 = Mat34::from_translation(Vec3{sx, 8.0f, 2.0f});
+            const sl_xform ship_xf = sl_xform_set(f, 0xD15u, &ship_mat34, 0);
+            d.mesh = ship_m;
+            d.material = ship_mat;
+            d.xforms = &ship_xf;
+            d.xform_count = 1;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            d.mesh = door_m;
+            d.material = lit_mat;
+            d.combiner_params = &p_lit;
+            d.lights = &key;
+            d.light_count = 1;
+            d.xforms = nullptr;
+            d.xform_count = 0;
+            REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+            REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+            REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        }
+        return Pixels().at(32, 32).r;
+    };
+    const int bevel_off = run_bevel_overhang(SL_SHADOWS_OFF);
+    CHECK(std::abs(run_bevel_overhang(SL_SHADOWS_HIGH) - bevel_off) <= 2);
+    {
+        Library probe;
+        if ((sl_render_get_features() & SL_RENDER_FEATURE_RAYS) != 0)
+            CHECK(std::abs(run_bevel_overhang(SL_SHADOWS_RAYS) - bevel_off) <= 2);
+    }
 }
 
 TEST_CASE("gpu render: overhead moving objects cast shadows across steep angled geometry unless blocked by a roof") {

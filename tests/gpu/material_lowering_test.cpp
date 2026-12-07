@@ -2191,16 +2191,19 @@ void shadow_toward(const ShadowScene& s, double (&out)[3]) {
 }
 
 // The share of its linear light (and encoded sRGB factor) a scene's horizontal prelit floor keeps in deep shadow:
-// Lambertian diffuse share of the key light on the floor's normal (0, 1, 0) times its grazing fade.
+// linear-space Lambertian diffuse share of the key light on the floor's normal (0, 1, 0) times its grazing fade.
 double prelit_linear_keep(const ShadowScene& s) {
     double toward[3];
     shadow_toward(s, toward);
     const double cosine = toward[1];
     const double ndl = std::clamp(cosine, 0.0, 1.0);
-    const double fade = std::clamp((cosine - 0.08) * 4.0, 0.0, 1.0);
+    const double fade = std::clamp((cosine - 0.03) * 6.5, 0.0, 1.0);
     const double raw = double{prelit_share(s)};
-    const double key_term = raw * ndl;
-    const double dir_share = key_term / std::max((1.0 - raw) + key_term, 1e-4);
+    const double k_lin = std::pow(std::max(raw, 1e-6), 2.2);
+    const double a_lin = std::pow(std::max(1.0 - raw, 1e-6), 2.2);
+    const double lin_share = k_lin / std::max(k_lin + a_lin + 0.18 * k_lin, 1e-4);
+    const double key_term = lin_share * ndl;
+    const double dir_share = key_term / std::max((1.0 - lin_share) + key_term, 1e-4);
     return 1.0 - dir_share * fade;
 }
 

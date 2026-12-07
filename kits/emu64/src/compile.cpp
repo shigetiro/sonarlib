@@ -677,22 +677,25 @@ bool compile(Program& program, const StaticRanges& ranges, const sl_emu64_gfx* l
 }
 
 uint64_t hash_ranges(const Program& program) {
-    sl_hash_state state;
-    sl_hash_reset(&state, 0);
+    uint64_t h = 0x243f6a8885a308d3ull;
     if (program.ranges.empty())
-        return sl_hash_digest(&state);
+        return h;
     // The commands by their words, leaving out the padding between them.
     const Range& commands = program.ranges[0];
     const auto* gfx = reinterpret_cast<const sl_emu64_gfx*>(commands.begin);
     for (size_t i = 0, n = (commands.end - commands.begin) / sizeof *gfx; i < n; ++i) {
-        const uint64_t words[2] = {gfx[i].w0, static_cast<uint64_t>(gfx[i].w1)};
-        sl_hash_update(&state, words, sizeof words);
+        h ^= uint64_t{gfx[i].w0} + 0x9e3779b97f4a7c15ull;
+        h = (h * 0xbf58476d1ce4e5b9ull) ^ (h >> 31);
+        h ^= static_cast<uint64_t>(gfx[i].w1) + 0x9e3779b97f4a7c15ull;
+        h = (h * 0x94d049bb133111ebull) ^ (h >> 31);
     }
     for (size_t i = 1; i < program.ranges.size(); ++i) {
         const Range& r = program.ranges[i];
-        sl_hash_update(&state, reinterpret_cast<const void*>(r.begin), r.end - r.begin);
+        h = sl_hash_xxh3(reinterpret_cast<const void*>(r.begin), r.end - r.begin, h);
     }
-    return sl_hash_digest(&state);
+    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ull;
+    h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
+    return h ^ (h >> 31);
 }
 
 ProgramCache::~ProgramCache() {
@@ -769,6 +772,7 @@ void ProgramCache::begin_task() {
 }
 
 void ProgramCache::drop_all() {
+    invalidate_fast();
     for (auto entry : programs_)
         mem_delete(entry.value);
     programs_.clear();
@@ -776,16 +780,26 @@ void ProgramCache::drop_all() {
 
 Program* ProgramCache::find(const sl_emu64_gfx* list, bool texgen) {
     const uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(list)) << 1 | (texgen ? 1u : 0u);
+    const size_t fslot = static_cast<size_t>((key * 0x9e3779b97f4a7c15ull) >> 58);
+    if (!validate_ && fast_[fslot].program && fast_[fslot].key == key)
+        return fast_[fslot].program;
     if (Program** found = programs_.find(key)) {
         Program* program = *found;
-        if (program->generation == generation_ && !validate_)
+        if (program->generation == generation_ && !validate_) {
+            fast_[fslot] = {key, program};
             return program;
+        }
         program->generation = generation_;
-        if (hash_ranges(*program) == program->hash)
+        if (hash_ranges(*program) == program->hash) {
+            if (!validate_)
+                fast_[fslot] = {key, program};
             return program;
+        }
         ++changed_;
         for (const Range& r : program->ranges)
             forget(r.begin, r.end);
+        if (fast_[fslot].program == program)
+            fast_[fslot].program = nullptr;
         mem_delete(program);
         programs_.erase(key);
         (void)dropped_.try_emplace(key, uint8_t{0}); // out of memory, its compile is not counted as a recompile
@@ -795,10 +809,16 @@ Program* ProgramCache::find(const sl_emu64_gfx* list, bool texgen) {
         const auto start = reinterpret_cast<uintptr_t>(list);
         bool same = ranges_.find(start, start + sizeof *list) == nullptr;
         // Each first word, and each second word the compile read; the padding between them is never compared.
-        const sl_emu64_gfx* kept = t->commands.data();
-        const uint8_t* read = t->second_read.data();
-        for (size_t i = 0, n = t->commands.size(); same && i < n; ++i)
-            same = list[i].w0 == kept[i].w0 && (!read[i] || list[i].w1 == kept[i].w1);
+        if (same) {
+            const sl_emu64_gfx* kept = t->commands.data();
+            const uint8_t* read = t->second_read.data();
+            for (size_t i = 0, n = t->commands.size(); i < n; ++i) {
+                if (list[i].w0 != kept[i].w0 || (read[i] && list[i].w1 != kept[i].w1)) {
+                    same = false;
+                    break;
+                }
+            }
+        }
         if (same) {
             ++transients_;
             t->task = task_;
@@ -830,6 +850,8 @@ Program* ProgramCache::find(const sl_emu64_gfx* list, bool texgen) {
         mem_delete(program);
         return nullptr;
     }
+    if (!validate_)
+        fast_[fslot] = {key, program};
     return program;
 }
 
@@ -853,6 +875,8 @@ void ProgramCache::mark_written(uintptr_t begin, uintptr_t end) {
             }
         }
     }
+    if (!dropped.empty())
+        invalidate_fast();
     // The map's order follows the keys' host addresses; compile order does not.
     std::sort(dropped.begin(), dropped.end(), [](const Dropped& a, const Dropped& b) { return a.serial < b.serial; });
     for (const Dropped& d : dropped) {

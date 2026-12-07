@@ -10,6 +10,7 @@
 
 #include <sonar/dev/render.h>
 #include <sonar/base/config.h>
+#include <sonar/endian.h>
 #include <sonar/hash.h>
 #include <sonar/log.h>
 #include <sonar/base/hash.hpp>
@@ -501,27 +502,70 @@ bool same_state(const sl_draw_desc& a, const sl_draw_desc& b) {
             std::memcmp(a.morph_weights, b.morph_weights, sizeof(float) * a.morph_weight_count) == 0);
 }
 
+// Fast cross-host deterministic 64-bit word hash for grouping draws by material and state.
+inline uint64_t mix_word(uint64_t h, uint64_t w) {
+    h ^= w + 0x9e3779b97f4a7c15ull;
+    h *= 0xbf58476d1ce4e5b9ull;
+    return h ^ (h >> 31);
+}
+
+inline uint64_t finalize_hash(uint64_t h) {
+    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ull;
+    h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
+    return h ^ (h >> 31);
+}
+
+inline uint64_t hash_words(const void* data, size_t bytes, uint64_t seed) {
+    const auto* p = static_cast<const unsigned char*>(data);
+    uint64_t h0 = seed ^ 0x243f6a8885a308d3ull;
+    uint64_t h1 = seed + 0x9e3779b97f4a7c15ull;
+    while (bytes >= 16) {
+        h0 = mix_word(h0, sl_load_le64(p));
+        h1 = mix_word(h1, sl_load_le64(p + 8));
+        p += 16;
+        bytes -= 16;
+    }
+    uint64_t h = h0 ^ (h1 * 0x94d049bb133111ebull);
+    if (bytes >= 8) {
+        h = mix_word(h, sl_load_le64(p));
+        p += 8;
+        bytes -= 8;
+    }
+    if (bytes >= 4) {
+        h = mix_word(h, sl_load_le32(p));
+        p += 4;
+        bytes -= 4;
+    }
+    if (bytes) {
+        uint64_t tail = 0;
+        for (size_t i = 0; i < bytes; ++i)
+            tail |= uint64_t{p[i]} << (i * 8);
+        h = mix_word(h, tail);
+    }
+    return finalize_hash(h);
+}
+
 // A hash of a draw's material and its textures with their samplers: the draws of one bind one material's pipelines
 // and the same textures.
 uint64_t material_hash(const sl_draw_desc& d) {
-    uint64_t h = sl_hash_xxh3(&d.material.id, sizeof d.material.id, 0);
+    uint64_t h = mix_word(0x243f6a8885a308d3ull, d.material.id);
     if (d.texture_count)
-        h = sl_hash_xxh3(d.textures, sizeof(sl_texture_binding) * d.texture_count, h);
-    return h;
+        return hash_words(d.textures, sizeof(sl_texture_binding) * d.texture_count, h);
+    return finalize_hash(h);
 }
 
 uint64_t state_hash(const sl_draw_desc& d, uint64_t mat_hash) {
     const DrawState state = draw_state(d);
-    uint64_t h = sl_hash_xxh3(&state, sizeof state, mat_hash);
+    uint64_t h = hash_words(&state, sizeof state, mat_hash);
     if (d.combiner_params)
-        h = sl_hash_xxh3(d.combiner_params, sizeof(sl_combiner_params), h);
+        h = hash_words(d.combiner_params, sizeof(sl_combiner_params), h);
     if (d.texture_xform_count)
-        h = sl_hash_xxh3(d.texture_xforms, sizeof(sl_xform) * d.texture_xform_count, h);
+        h = hash_words(d.texture_xforms, sizeof(sl_xform) * d.texture_xform_count, h);
     if (d.light_count)
-        h = sl_hash_xxh3(d.lights, sizeof(sl_light) * d.light_count, h);
+        h = hash_words(d.lights, sizeof(sl_light) * d.light_count, h);
     // A draw without weights hashes as before they were.
     if (d.morph_weight_count)
-        h = sl_hash_xxh3(d.morph_weights, sizeof(float) * d.morph_weight_count, h ^ d.morph_weight_count);
+        h = hash_words(d.morph_weights, sizeof(float) * d.morph_weight_count, h ^ d.morph_weight_count);
     return h;
 }
 
@@ -882,6 +926,10 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     m.primitive = desc.primitive;
     m.attribute_count = desc.attribute_count;
     std::memcpy(m.attributes, desc.attributes, sizeof(sl_vertex_attribute) * desc.attribute_count);
+    bool has_joints = m.terms;
+    for (uint32_t a = 0; a < desc.attribute_count; ++a)
+        has_joints = has_joints || desc.attributes[a].semantic == SL_VERTEX_JOINTS;
+    m.has_joints = has_joints;
     copy_name(m.name, desc.debug_name);
     m.morph_target_count = targets;
     m.morph_flags = targets ? desc.morph_flags : 0;
@@ -1407,15 +1455,40 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
     const auto left_out = [&](uint32_t s) {
         return skipped(desc, s) || (light_only && !may_give_light(section_draw(*model, s, desc)));
     };
+    const sl_model_section* const model_sections = valid ? model->sections.data() : nullptr;
+    const sl_instance_section* const overrides = desc.sections;
     for (uint32_t s = 0; valid && s < section_count; ++s) {
         if (left_out(s))
             continue;
-        const sl_draw_desc d = section_draw(*model, s, desc);
-        valid = valid_references(*frame, d);
+        const sl_model_section& section = model_sections[s];
+        const uint32_t xform_count = section.joints ? section.joint_count : desc.joint_count;
+        uint32_t texture_count = section.texture_count;
+        uint32_t texture_xform_count = 0;
+        uint32_t light_count = 0;
+        if (overrides) {
+            const sl_instance_section& o = overrides[s];
+            const sl_texture_binding* tex_bindings = section.textures;
+            if (o.texture_count) {
+                tex_bindings = o.textures;
+                texture_count = o.texture_count;
+            }
+            texture_xform_count = o.texture_xform_count;
+            light_count = o.light_count;
+            valid = (texture_count == 0 || tex_bindings) && texture_count <= SL_DRAW_MAX_TEXTURES &&
+                    (texture_xform_count == 0 || o.texture_xforms) &&
+                    texture_xform_count <= 2 * SL_COMBINER_MAX_TEXGENS && (light_count == 0 || o.lights) &&
+                    light_count <= SL_COMBINER_MAX_LIGHTS;
+            for (uint32_t i = 0; valid && i < texture_xform_count; ++i)
+                valid = zero_or_of_frame(*frame, o.texture_xforms[i].id, frame->xform_count);
+            for (uint32_t i = 0; valid && i < light_count; ++i)
+                valid = zero_or_of_frame(*frame, o.lights[i].id, frame->light_count);
+        } else {
+            valid = (texture_count == 0 || section.textures) && texture_count <= SL_DRAW_MAX_TEXTURES;
+        }
         ++draws;
-        refs += uint64_t{d.xform_count} + d.texture_xform_count;
-        textures += d.texture_count;
-        lights += d.light_count;
+        refs += uint64_t{xform_count} + texture_xform_count;
+        textures += texture_count;
+        lights += light_count;
     }
     if (!valid) {
         count_problem();
@@ -2119,35 +2192,36 @@ void Renderer::prepare(Frame& f) {
                 mesh_cause[draw.desc.mesh.id - 1] = SL_SNAP_CUT;
         }
     }
-    // The transforms that place a draw in a perspective view: its own, and their roots. Only they snap by distance
-    // (match): the distance is the world's, and an orthographic view's units are its own.
+    // The transforms that place a draw in a perspective view (its own and their roots) and each transform's linked
+    // list of non-instanced draws, computed in one backward pass over the frame's draws.
     uint8_t* places = f.places.data();
     std::fill(places, places + f.xform_count, uint8_t{0});
+    uint32_t* first_draw = f.xform_draw.data();
+    std::fill(first_draw, first_draw + f.xform_count, UINT32_MAX);
     uint64_t ortho_mask = 0;
     for (uint32_t v = 0; v < f.view_count && v < 64; ++v)
         if (orthographic(f.views[v].camera.projection))
             ortho_mask |= uint64_t{1} << v;
-    for (uint32_t d = 0; d < f.draw_count; ++d) {
-        const uint32_t v = f.draws[d].view.id - 1;
-        if (v < 64 ? ((ortho_mask >> v) & 1u) != 0 : orthographic(f.views[v].camera.projection))
-            continue;
-        const sl_draw_desc& draw = f.draws[d].desc;
-        for (uint32_t r = 0; r < draw.xform_count; ++r) {
-            const uint32_t x = draw.xforms[r].id - 1;
-            places[x] = 1;
-            if (f.xforms[x].root)
-                places[f.xforms[x].root - 1] = 1;
-        }
-    }
-    uint32_t* first_draw = f.xform_draw.data();
-    std::fill(first_draw, first_draw + f.xform_count, UINT32_MAX);
     for (uint32_t d = f.draw_count; d-- > 0;) {
-        const sl_draw_desc& draw = f.draws[d].desc;
+        const sl_resolved_draw& rd = f.draws[d];
+        const sl_draw_desc& draw = rd.desc;
         f.next_draw[d] = UINT32_MAX;
-        if (draw.xform_count && f.draw_instances[d].id == 0) {
-            const uint32_t x = draw.xforms[0].id - 1;
-            f.next_draw[d] = first_draw[x];
-            first_draw[x] = d;
+        if (draw.xform_count) {
+            if (f.draw_instances[d].id == 0) {
+                const uint32_t x = draw.xforms[0].id - 1;
+                f.next_draw[d] = first_draw[x];
+                first_draw[x] = d;
+            }
+            const uint32_t v = rd.view.id - 1;
+            const bool is_ortho = v < 64 ? ((ortho_mask >> v) & 1u) != 0 : orthographic(f.views[v].camera.projection);
+            if (!is_ortho) {
+                for (uint32_t r = 0; r < draw.xform_count; ++r) {
+                    const uint32_t x = draw.xforms[r].id - 1;
+                    places[x] = 1;
+                    if (f.xforms[x].root)
+                        places[f.xforms[x].root - 1] = 1;
+                }
+            }
         }
     }
     // The draws of instances with an id match by it instead, sorted. An id given to more than one instance matches
@@ -2176,25 +2250,58 @@ void Renderer::prepare(Frame& f) {
         const uint64_t* snaps = f.snaps.data();
         const uint64_t* owner_snaps = f.owner_snaps.data();
         const uint64_t* forgets = f.forgets.data();
-        const auto snapped = [&](uint64_t id) {
-            return (f.snap_count && std::binary_search(snaps, snaps + f.snap_count, id)) ||
-                   (f.owner_snap_count &&
-                    std::binary_search(owner_snaps, owner_snaps + f.owner_snap_count, owner_prefix(id)));
+        const auto mark_prefixes = [](const IdIndex* items, uint32_t item_count, const uint64_t* prefixes,
+                                      uint32_t prefix_count, uint8_t* causes, uint8_t value) {
+            if (!item_count || !prefix_count)
+                return;
+            uint32_t pos = 0;
+            for (uint32_t idx = 0; idx < prefix_count && pos < item_count; ++idx) {
+                const uint64_t want = prefixes[idx];
+                if (idx > 0 && want == prefixes[idx - 1])
+                    continue;
+                const uint64_t lo_id = want << 24;
+                if (items[pos].id < lo_id) {
+                    const IdIndex* it =
+                        std::lower_bound(items + pos, items + item_count, lo_id,
+                                         [](const IdIndex& a, uint64_t target) { return a.id < target; });
+                    pos = static_cast<uint32_t>(it - items);
+                }
+                while (pos < item_count && owner_prefix(items[pos].id) == want) {
+                    causes[items[pos].index] = value;
+                    ++pos;
+                }
+            }
         };
-        for (uint32_t i = 0; i < f.xform_count; ++i) {
-            const XformRecord& x = f.xforms[i];
-            if (f.forget_count && x.id && std::binary_search(forgets, forgets + f.forget_count, owner_prefix(x.id)))
-                cause[i] = SL_SNAP_FORGET;
-            if ((x.flags & SL_XFORM_SNAP) || (x.id && snapped(x.id)))
+        const auto mark_ids = [](const IdIndex* items, uint32_t item_count, const uint64_t* ids, uint32_t id_count,
+                                 uint8_t* causes, uint8_t value) {
+            if (!item_count || !id_count)
+                return;
+            uint32_t pos = 0;
+            for (uint32_t idx = 0; idx < id_count && pos < item_count; ++idx) {
+                const uint64_t want = ids[idx];
+                if (idx > 0 && want == ids[idx - 1])
+                    continue;
+                if (items[pos].id < want) {
+                    const IdIndex* it =
+                        std::lower_bound(items + pos, items + item_count, want,
+                                         [](const IdIndex& a, uint64_t target) { return a.id < target; });
+                    pos = static_cast<uint32_t>(it - items);
+                }
+                while (pos < item_count && items[pos].id == want) {
+                    causes[items[pos].index] = value;
+                    ++pos;
+                }
+            }
+        };
+        mark_prefixes(sorted, n, forgets, f.forget_count, cause, SL_SNAP_FORGET);
+        mark_prefixes(sorted, n, owner_snaps, f.owner_snap_count, cause, SL_SNAP_EXPLICIT);
+        mark_ids(sorted, n, snaps, f.snap_count, cause, SL_SNAP_EXPLICIT);
+        for (uint32_t i = 0; i < f.xform_count; ++i)
+            if (f.xforms[i].flags & SL_XFORM_SNAP)
                 cause[i] = SL_SNAP_EXPLICIT;
-        }
-        for (uint32_t i = 0; i < f.mesh_count; ++i) {
-            const uint64_t id = f.mesh_ids[i];
-            if (f.forget_count && id && std::binary_search(forgets, forgets + f.forget_count, owner_prefix(id)))
-                mesh_cause[i] = SL_SNAP_FORGET;
-            if (id && snapped(id))
-                mesh_cause[i] = SL_SNAP_EXPLICIT;
-        }
+        mark_prefixes(mesh_sorted, m, forgets, f.forget_count, mesh_cause, SL_SNAP_FORGET);
+        mark_prefixes(mesh_sorted, m, owner_snaps, f.owner_snap_count, mesh_cause, SL_SNAP_EXPLICIT);
+        mark_ids(mesh_sorted, m, snaps, f.snap_count, mesh_cause, SL_SNAP_EXPLICIT);
     } else {
         for (uint32_t i = 0; i < f.xform_count; ++i)
             if (f.xforms[i].flags & SL_XFORM_SNAP)

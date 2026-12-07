@@ -119,18 +119,21 @@ Cache cache_of(const Snapshot* n, const sl_ninja_ginja_desc& d, const uint32_t* 
         std::memcpy(c.material, s.material, 4);
     } else if (shadow) {
         std::memcpy(c.material, shadow_material, 4);
-    } else {
+    } else if (d.flags & SL_NINJA_DRAW_MATERIAL_COLOR) {
+        for (int i = 0; i < 4; ++i)
+            c.material[i] = quantize(d.material_color[i]);
+    } else if (d.flags & SL_NINJA_DRAW_MATERIAL_ADD) {
         const uint32_t w = n->material;
         const uint8_t bytes[4] = {static_cast<uint8_t>(w >> 24), static_cast<uint8_t>(w >> 16),
                                   static_cast<uint8_t>(w >> 8), static_cast<uint8_t>(w)};
-        for (int i = 0; i < 4; ++i) { // set_ginja_material_color
-            if (d.flags & SL_NINJA_DRAW_MATERIAL_COLOR)
-                c.material[i] = quantize(d.material_color[i]);
-            else if (d.flags & SL_NINJA_DRAW_MATERIAL_ADD)
-                c.material[i] = quantize(static_cast<float>(bytes[i]) / 256.0f + d.material_color[i]);
-            else
-                c.material[i] = bytes[i];
-        }
+        for (int i = 0; i < 4; ++i)
+            c.material[i] = quantize(static_cast<float>(bytes[i]) / 256.0f + d.material_color[i]);
+    } else {
+        const uint32_t w = n->material;
+        c.material[0] = static_cast<uint8_t>(w >> 24);
+        c.material[1] = static_cast<uint8_t>(w >> 16);
+        c.material[2] = static_cast<uint8_t>(w >> 8);
+        c.material[3] = static_cast<uint8_t>(w);
     }
     c.valid = (set & (snapshot_counts | snapshot_blend | snapshot_texture)) != 0;
     return c;
@@ -872,6 +875,10 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     }
     if (!sl_render_is_initialized() || g.model.id == 0)
         return SL_ERROR_NOT_INITIALIZED;
+    struct RenderHold {
+        RenderHold() { sl_render_hold_begin(); }
+        ~RenderHold() { sl_render_hold_end(); }
+    } hold;
 
     const GinjaKey* last_key = nullptr;
     sl_material last_mat{};

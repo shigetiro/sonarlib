@@ -141,21 +141,162 @@ uint32_t exact_ratio(const sl_voice_params& params) {
     return static_cast<uint32_t>(std::lround(static_cast<double>(params.pitch) * 65536.0));
 }
 
+// Decodes `want` source samples into `dst`, updating voice state identically to `want` calls to read_sample().
+void read_samples(VoiceMix& voice, const MixSetup& setup, Reads& reads, float* dst, uint32_t want) {
+    if (want == 0)
+        return;
+    if (reads.stopped) {
+        std::memset(dst, 0, size_t{want} * sizeof(float));
+        return;
+    }
+    const sl_voice_source& source = voice.source;
+    const uint32_t fmt = raw(source.format);
+    if (fmt == SL_VOICE_FORMAT_DSP_ADPCM) {
+        const auto* data = static_cast<const uint8_t*>(source.data);
+        const size_t size = source.size;
+        const uint64_t nibbles = uint64_t{size} * 2;
+        const int16_t* const coefs = source.coefs;
+        uint32_t at = voice.current;
+        sl_adpcm_dsp_context c = voice.adpcm;
+        int32_t predictor = (c.pred_scale >> 4) & 7;
+        int32_t c1 = coefs[predictor * 2];
+        int32_t c2 = coefs[predictor * 2 + 1];
+        int32_t scale = 1 << (c.pred_scale & 0xf);
+        const auto reload_header = [&](uint16_t ps) {
+            c.pred_scale = ps;
+            predictor = (ps >> 4) & 7;
+            c1 = coefs[predictor * 2];
+            c2 = coefs[predictor * 2 + 1];
+            scale = 1 << (ps & 0xf);
+        };
+        uint32_t done = 0;
+        while (done < want) {
+            if ((at & 15u) < 2u) {
+                if (at / 2 >= size) {
+                    voice.current = at;
+                    voice.adpcm = c;
+                    stop_reads(voice, reads);
+                    std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
+                    return;
+                }
+                reload_header(data[(at / 2) & ~size_t{7}]);
+                at = (at & ~15u) + 2;
+            }
+            if (at >= nibbles) {
+                voice.current = at;
+                voice.adpcm = c;
+                stop_reads(voice, reads);
+                std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
+                return;
+            }
+            // Fast inner run within the current 16-nibble ADPCM frame, before source.end and end-of-data.
+            const uint32_t frame_end = (at & ~15u) + 16u;
+            uint32_t limit = frame_end;
+            if (limit > nibbles)
+                limit = static_cast<uint32_t>(nibbles);
+            if (at <= source.end && source.end + 1u < limit)
+                limit = source.end + 1u;
+            uint32_t run = limit - at;
+            if (run > want - done)
+                run = want - done;
+            int32_t yn1 = c.yn1;
+            int32_t yn2 = c.yn2;
+            for (uint32_t k = 0; k < run; ++k) {
+                const uint8_t byte = data[at >> 1];
+                int32_t value = (at & 1u) ? (byte & 0xf) : (byte >> 4);
+                if (value >= 8)
+                    value -= 16;
+                const int32_t raw_sample = value * scale + ((0x400 + c1 * yn1 + c2 * yn2) >> 11);
+                const int16_t sample = static_cast<int16_t>(std::clamp<int32_t>(raw_sample, INT16_MIN, INT16_MAX));
+                yn2 = yn1;
+                yn1 = sample;
+                dst[done++] = static_cast<float>(sample) * (1.0f / 32768.0f);
+                ++at;
+            }
+            c.yn1 = static_cast<int16_t>(yn1);
+            c.yn2 = static_cast<int16_t>(yn2);
+            const uint32_t read = at - 1u;
+            if ((at & 15u) == 0 && (at >> 1) < size) {
+                reload_header(data[at >> 1]);
+                at += 2;
+            }
+            if (read == source.end) {
+                at = source.loop;
+                if (source.looping) {
+                    reload_header(source.loop_adpcm.pred_scale);
+                    if (source.stream) {
+                        ++voice.loops;
+                    } else {
+                        c.yn1 = source.loop_adpcm.yn1;
+                        c.yn2 = source.loop_adpcm.yn2;
+                    }
+                } else {
+                    voice.current = at;
+                    voice.adpcm = c;
+                    voice.running = false;
+                    reads.stopped = true;
+                    if (done < want)
+                        std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
+                    return;
+                }
+            }
+        }
+        voice.current = at;
+        voice.adpcm = c;
+        return;
+    }
+    for (uint32_t i = 0; i < want; ++i)
+        dst[i] = read_sample(voice, setup, reads);
+}
+
 // Resamples `count` console samples as the console did: the position is its 16.16, whole samples push into the
 // history, and the output lies `phase` of the way past its oldest.
 void resample_exact(VoiceMix& voice, const MixSetup& setup, uint32_t count, float* out, Reads& reads) {
     const sl_voice_params& params = voice.params;
     const uint32_t interpolation = raw(params.interpolation);
     if (interpolation == SL_VOICE_INTERPOLATION_NONE) {
-        for (uint32_t i = 0; i < count; ++i) {
-            out[i] = read_sample(voice, setup, reads);
-            push_history(voice, out[i]);
+        read_samples(voice, setup, reads, out, count);
+        if (count >= 4) {
+            std::memcpy(voice.history, out + count - 4, 4 * sizeof(float));
+        } else {
+            for (uint32_t i = 0; i < count; ++i)
+                push_history(voice, out[i]);
         }
         return;
     }
     const uint32_t ratio = exact_ratio(params);
     const float* bank = setup.polyphase + size_t{params.polyphase_bank} * polyphase_phases * 4;
     uint32_t position = voice.phase;
+    const uint64_t total_reads = (uint64_t{position} + uint64_t{ratio} * count) >> 16;
+    constexpr uint32_t batch_cap = 512;
+    if (total_reads <= batch_cap) {
+        float buf[4 + batch_cap];
+        std::memcpy(buf, voice.history, 4 * sizeof(float));
+        read_samples(voice, setup, reads, buf + 4, static_cast<uint32_t>(total_reads));
+        uint32_t idx = 0;
+        if (interpolation == SL_VOICE_INTERPOLATION_POLYPHASE) {
+            for (uint32_t i = 0; i < count; ++i) {
+                position += ratio;
+                idx += position >> 16;
+                position &= 0xFFFFu;
+                const float* h = buf + idx;
+                const float* c = bank + (position >> 9) * 4;
+                out[i] = clamp_sample(h[0] * c[0] + h[1] * c[1] + h[2] * c[2] + h[3] * c[3]);
+            }
+        } else {
+            for (uint32_t i = 0; i < count; ++i) {
+                position += ratio;
+                idx += position >> 16;
+                position &= 0xFFFFu;
+                const float* h = buf + idx;
+                const float t = static_cast<float>(position) * (1.0f / 65536.0f);
+                out[i] = position ? h[0] + (h[1] - h[0]) * t : h[0];
+            }
+        }
+        std::memcpy(voice.history, buf + total_reads, 4 * sizeof(float));
+        voice.phase = position;
+        return;
+    }
     for (uint32_t i = 0; i < count; ++i) {
         position += ratio;
         while (position >= 0x10000) {
@@ -196,15 +337,34 @@ SincStep sinc_step(const sl_voice_params& params, const MixSetup& setup) {
 // Resamples `count` output samples by the windowed sinc. Output n lies at the source's n * step, with no lag: the
 // reads run ahead of it by the taps a side.
 void resample_liberty(VoiceMix& voice, const MixSetup& setup, uint32_t count, float* out, Reads& reads) {
+    if (count == 0)
+        return;
     const SincStep sinc = sinc_step(voice.params, setup);
     const uint64_t step_fixed = sinc.step;
     const int64_t reach = sinc.reach;
     const auto scale = static_cast<float>(sinc.cutoff * sinc_resolution);
     constexpr uint64_t mask = sinc_history - 1;
     constexpr float last = static_cast<float>(sinc_reach * sinc_resolution);
+    const uint64_t final_at = voice.at + ((uint64_t{voice.at_fraction} + step_fixed * (count - 1)) >> 32);
+    const uint64_t final_needed = final_at + static_cast<uint64_t>(reach) + 1;
+    const uint64_t ring_room = sinc_history - static_cast<uint64_t>(reach);
     for (uint32_t i = 0; i < count; ++i) {
-        while (voice.pushed <= voice.at + static_cast<uint64_t>(reach))
-            voice.ring[voice.pushed++ & mask] = read_sample(voice, setup, reads);
+        if (voice.pushed <= voice.at + static_cast<uint64_t>(reach)) {
+            const uint64_t safe_end = std::min(final_needed, voice.at + 1 + ring_room);
+            uint64_t to_read = safe_end > voice.pushed ? safe_end - voice.pushed : 0;
+            float tmp[256];
+            while (to_read > 0) {
+                const auto chunk = static_cast<uint32_t>(std::min<uint64_t>(to_read, 256));
+                read_samples(voice, setup, reads, tmp, chunk);
+                const uint32_t start = static_cast<uint32_t>(voice.pushed & mask);
+                const uint32_t first = std::min<uint32_t>(chunk, sinc_history - start);
+                std::memcpy(voice.ring + start, tmp, first * sizeof(float));
+                if (chunk > first)
+                    std::memcpy(voice.ring, tmp + first, (chunk - first) * sizeof(float));
+                voice.pushed += chunk;
+                to_read -= chunk;
+            }
+        }
         const float fraction = static_cast<float>(voice.at_fraction) / 4294967296.0f;
         float sum = 0.0f;
         float weights = 0.0f;

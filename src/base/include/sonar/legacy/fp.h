@@ -104,13 +104,47 @@ static inline int sl_fp_detail_round_25(double c, double* out) {
 }
 
 /* a * c + b in one double fma, with c rounded to 25 bits, into *r; 0 when the library's function decides: a denormal
-   c, a NaN result, or a result whose bits below a single's significand are a tie. */
+   c, a NaN result, or a result whose bits below a single's significand are a tie. When hardware FMA is not enabled,
+   a * c_round is exact in double whenever a has at most 28 significand bits (every single has 24) and the product
+   cannot overflow or underflow, avoiding a slow libm fma() + feclearexcept() call with bit-identical results. */
 static inline int sl_fp_detail_fused_single(double a, double c, double b, double* r) {
     double c_round;
     if (!sl_fp_detail_round_25(c, &c_round))
         return 0;
+#if defined(__FMA__) || defined(__aarch64__)
     *r = __builtin_fma(a, c_round, b);
+#else
+    const uint64_t ba = sl_fp_detail_bits(a);
+    const uint64_t bc = sl_fp_detail_bits(c_round);
+    const uint64_t ea = (ba >> 52) & 0x7ffu;
+    const uint64_t ec = (bc >> 52) & 0x7ffu;
+    if (__builtin_expect(((ba & 0x01ffffffull) == 0 && (ea - 512u < 1023u) && (ec - 512u < 1023u)) ||
+                             (((ba << 1) == 0) && ec < 2047u) || (((bc << 1) == 0) && ea < 2047u),
+                         1)) {
+        *r = (a * c_round) + b;
+    } else {
+        *r = __builtin_fma(a, c_round, b);
+    }
+#endif
     return (sl_fp_detail_bits(*r) & 0x1fffffffull) != 0x10000000ull && *r == *r;
+}
+
+static inline double sl_fp_detail_fma_double(double a, double c, double b) {
+#if defined(__FMA__) || defined(__aarch64__)
+    return __builtin_fma(a, c, b);
+#else
+    const uint64_t ba = sl_fp_detail_bits(a);
+    const uint64_t bc = sl_fp_detail_bits(c);
+    const uint64_t ea = (ba >> 52) & 0x7ffu;
+    const uint64_t ec = (bc >> 52) & 0x7ffu;
+    if (__builtin_expect(
+            (((ba & 0x03ffffffull) == 0 && (bc & 0x07ffffffull) == 0) && (ea - 512u < 1023u) && (ec - 512u < 1023u)) ||
+                (((ba << 1) == 0) && ec < 2047u) || (((bc << 1) == 0) && ea < 2047u),
+            1)) {
+        return (a * c) + b;
+    }
+    return __builtin_fma(a, c, b);
+#endif
 }
 
 static inline float sl_fp_detail_adds(double a, double b) {
@@ -159,22 +193,22 @@ static inline float sl_fp_detail_nmsubs(double a, double c, double b) {
 }
 
 static inline double sl_fp_detail_madd(double a, double c, double b) {
-    const double r = __builtin_fma(a, c, b);
+    const double r = sl_fp_detail_fma_double(a, c, b);
     return __builtin_expect(r == r, 1) ? r : (sl_fp_madd)(a, c, b);
 }
 
 static inline double sl_fp_detail_msub(double a, double c, double b) {
-    const double r = __builtin_fma(a, c, -b);
+    const double r = sl_fp_detail_fma_double(a, c, -b);
     return __builtin_expect(r == r, 1) ? r : (sl_fp_msub)(a, c, b);
 }
 
 static inline double sl_fp_detail_nmadd(double a, double c, double b) {
-    const double r = __builtin_fma(a, c, b);
+    const double r = sl_fp_detail_fma_double(a, c, b);
     return __builtin_expect(r == r, 1) ? -r : (sl_fp_nmadd)(a, c, b);
 }
 
 static inline double sl_fp_detail_nmsub(double a, double c, double b) {
-    const double r = __builtin_fma(a, c, -b);
+    const double r = sl_fp_detail_fma_double(a, c, -b);
     return __builtin_expect(r == r, 1) ? -r : (sl_fp_nmsub)(a, c, b);
 }
 
@@ -195,6 +229,13 @@ static inline double sl_fp_detail_nmsub(double a, double c, double b) {
 
 /** A single in memory as lfs and psq_l load it into a register: exactly, signaling NaNs kept. Any thread. */
 static inline double sl_fp_load_single(uint32_t bits) {
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__FAST_MATH__)
+    if (__builtin_expect((bits & 0x7f800000u) != 0x7f800000u, 1)) {
+        float f;
+        memcpy(&f, &bits, sizeof f);
+        return (double)f;
+    }
+#endif
     const uint64_t x = bits;
     const uint64_t exponent = (x >> 23) & 0xff;
     uint64_t fraction = x & 0x007fffff;

@@ -470,7 +470,16 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
 
 uint32_t hash_bytes(const void* data, size_t size) { return static_cast<uint32_t>(sl_hash_xxh3(data, size, 0)); }
 
-uint32_t hash_key(const PipelineKey& key) { return hash_bytes(&key, sizeof key); }
+uint32_t hash_key(const PipelineKey& key) {
+    uint64_t words[sizeof(PipelineKey) / sizeof(uint64_t)];
+    std::memcpy(words, &key, sizeof words);
+    uint64_t h = 0x9e3779b97f4a7c15ull;
+    for (uint64_t w : words)
+        h = (h ^ w) * 0xbf58476d1ce4e5b9ull;
+    h ^= h >> 30;
+    h *= 0x94d049bb133111ebull;
+    return static_cast<uint32_t>(h ^ (h >> 32));
+}
 
 // A slot of the pipeline table. The game thread alone inserts: it claims a slot by writing its key, makes the
 // pipeline, then sets used with release. The other threads read key and pipeline only after loading used with
@@ -712,8 +721,9 @@ struct MaterialMirror {
     uint32_t projected = 0;                                // bit n: generator n divides by q
     uint32_t channel_count = 0;                            // sl_combiner_desc::channel_count
     uint32_t channels[SL_COMBINER_LIGHTING_CHANNELS] = {}; // LightUniforms::channels
-    bool lights = false; // its draws push LightUniforms: it lights, or has an emboss generator
-    bool lit = false;    // a channel's color or alpha sums lights (lights_channels())
+    bool lights = false;     // its draws push LightUniforms: it lights, or has an emboss generator
+    bool lit = false;        // a channel's color or alpha sums lights (lights_channels())
+    uint8_t light_slots = 0; // light slots in LightUniforms::lights referenced by channels or emboss (0..8)
     // A combiner's Specialization, as PipelineKey::specialization has it; 0: none, its draws keep the general shader.
     uint16_t specialization = 0;
     // With a specialization: an opaque cutout, whose alpha test or cutoff is a threshold its alpha crosses
@@ -1092,6 +1102,7 @@ uint32_t pack_indirect(const sl_combiner_stage_indirect& s) {
 // valid_specialization()'s, so that a specialization read from a list is one a material could have made.
 void pack_combiner(const sl_combiner_desc& c, MaterialMirror& m) {
     m.texgen_count = c.texgen_count;
+    uint8_t light_slots = 0;
     for (uint32_t n = 0; n < c.texgen_count; ++n) {
         const sl_combiner_texgen& t = c.texgens[n];
         m.texgens[n] = uint32_t{t.type} | uint32_t{t.source} << 2 | uint32_t{t.projected} << 6 | uint32_t{t.abc1} << 7 |
@@ -1100,7 +1111,11 @@ void pack_combiner(const sl_combiner_desc& c, MaterialMirror& m) {
         if (t.type == SL_TEXGEN_MATRIX ? t.projected != 0
                                        : t.type == SL_TEXGEN_EMBOSS && (m.projected >> t.source & 1u))
             m.projected |= 1u << n;
-        m.lights = m.lights || t.type == SL_TEXGEN_EMBOSS;
+        if (t.type == SL_TEXGEN_EMBOSS) {
+            m.lights = true;
+            light_slots =
+                std::max(light_slots, static_cast<uint8_t>(std::min<uint32_t>(t.light + 1u, SL_COMBINER_MAX_LIGHTS)));
+        }
     }
     m.channel_count = c.channel_count;
     for (uint32_t i = 0; i < SL_COMBINER_LIGHTING_CHANNELS; ++i) {
@@ -1109,8 +1124,17 @@ void pack_combiner(const sl_combiner_desc& c, MaterialMirror& m) {
                         uint32_t{l.diffuse} << 3 | uint32_t{l.attenuation} << 5 | uint32_t{l.lights} << 8;
     }
     m.lights = m.lights || c.channel_count;
-    for (uint32_t j = 0; j < std::min(uint32_t{c.channel_count}, 2u); ++j)
+    for (uint32_t j = 0; j < std::min(uint32_t{c.channel_count}, 2u); ++j) {
         m.lit = m.lit || c.lighting[j].lit || c.lighting[j + 2].lit;
+        for (uint32_t part = 0; part < 2; ++part) {
+            const sl_combiner_lighting& l = c.lighting[j + part * 2];
+            if (l.lit && l.lights) {
+                const auto top = static_cast<uint8_t>(32 - std::countl_zero(uint32_t{l.lights}));
+                light_slots = std::max(light_slots, std::min<uint8_t>(top, SL_COMBINER_MAX_LIGHTS));
+            }
+        }
+    }
+    m.light_slots = light_slots;
     m.stage_count = c.stage_count;
     for (uint32_t i = 0; i < c.stage_count; ++i) {
         m.stages[i][0] = pack_unit(c.stages[i].color);
@@ -2583,16 +2607,27 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // A key's pipeline, null when it cannot be made. A specialized key's with `native`'s modules, which it must give.
     // Any thread.
     gpu::GraphicsPipeline* create_pipeline(const PipelineKey& key, const LoweredShaders* native = nullptr) const;
-    // The last sampler a run of lookups found, which the next mostly needs again.
+    // Small direct-mapped sampler cache for a run of lookups in prepare_view().
     struct LastSampler {
-        SamplerKey key;
-        gpu::Sampler* sampler = nullptr;
-        bool found = false;
+        SamplerKey keys[8];
+        gpu::Sampler* samplers[8] = {};
+        uint8_t valid = 0;
     };
     gpu::Sampler* find_sampler(const SamplerKey& key, LastSampler& last) const {
-        if (!last.found || !(key == last.key))
-            last = {key, find_sampler(key), true};
-        return last.sampler;
+        uint64_t w = 0;
+        static_assert(sizeof(SamplerKey) <= 32);
+        uint32_t words[sizeof(SamplerKey) / 4];
+        std::memcpy(words, &key, sizeof words);
+        for (uint32_t v : words)
+            w = (w ^ v) * 0x9e3779b97f4a7c15ull;
+        const uint32_t slot = static_cast<uint32_t>((w >> 61) & 7u);
+        if ((last.valid & (1u << slot)) && key == last.keys[slot])
+            return last.samplers[slot];
+        gpu::Sampler* s = find_sampler(key);
+        last.keys[slot] = key;
+        last.samplers[slot] = s;
+        last.valid |= static_cast<uint8_t>(1u << slot);
+        return s;
     }
     // A texture's binding in a draw prepared now: its sampler, null when none is made, and what stands in for it,
     // stand_in_none where the draw binds the texture itself. The texture detail's sampler (detail_key) where it is
@@ -4784,6 +4819,7 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     std::memset(m.channels, 0, sizeof m.channels);
     m.lights = false;
     m.lit = false;
+    m.light_slots = 0;
     m.specialization = 0;
     m.cutout = false;
     m.rays = {};
@@ -9076,9 +9112,13 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         levels_serial ? levels_serial
                       : (window_mipmaps_chosen() ? levels_turned_on_.load(std::memory_order_acquire) + 1 : 0);
     const uint32_t aniso_chosen = window_anisotropy_chosen();
-    SamplerKey last_key;
-    uint32_t last_kind = stand_in_none, last_chosen_kind = stand_in_none;
-    bool have_key = false;
+    struct SeenSampler {
+        SamplerKey key;
+        uint32_t kind = stand_in_none;
+        uint32_t chosen_kind = stand_in_none;
+    };
+    SeenSampler seen_samplers[8];
+    uint8_t seen_sampler_mask = 0;
     const auto claim_samplers = [&](const TextureMirror& t, const sl_sampler_desc& desc) {
         const SamplerKey key = sampler_key(desc);
         const uint32_t base_kind = stand_ins ? stand_in(t) : uint32_t{stand_in_none};
@@ -9092,12 +9132,12 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         };
         const uint32_t kind = resolve_kind(levels_serial);
         const uint32_t chosen_kind = resolve_kind(levels_chosen);
-        if (have_key && kind == last_kind && chosen_kind == last_chosen_kind && key == last_key)
+        const uint32_t slot = (hash_bytes(&key, sizeof key) ^ (kind * 2654435761u) ^ (chosen_kind * 40503u)) & 7u;
+        if ((seen_sampler_mask >> slot & 1u) && seen_samplers[slot].kind == kind &&
+            seen_samplers[slot].chosen_kind == chosen_kind && seen_samplers[slot].key == key)
             return;
-        have_key = true;
-        last_key = key;
-        last_kind = kind;
-        last_chosen_kind = chosen_kind;
+        seen_samplers[slot] = {key, kind, chosen_kind};
+        seen_sampler_mask |= static_cast<uint8_t>(1u << slot);
         claim_sampler(key);
         if (kind != stand_in_none || detail_.anisotropy >= 2)
             if (const SamplerKey detail = detail_key(key, kind, detail_.anisotropy); !(detail == key))
@@ -9111,6 +9151,39 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         if (own)
             claim_specialized(specialized_key(key, own));
     };
+    // Small stack-local seen-key caches skip draw_passes and hash-table probes across unsorted draws.
+    struct SeenClaim {
+        PipelineKey key;
+        uint32_t own = 0;
+        bool layer = false;
+    };
+    SeenClaim seen_claims[64];
+    uint64_t seen_claim_mask = 0;
+    const auto claim_cached = [&](const PipelineKey& key, uint32_t own, bool layer) {
+        const uint32_t slot = (hash_key(key) ^ (own * 2654435761u) ^ (layer ? 1u : 0u)) & 63u;
+        if ((seen_claim_mask >> slot & 1u) && seen_claims[slot].own == own && seen_claims[slot].layer == layer &&
+            seen_claims[slot].key == key)
+            return;
+        seen_claims[slot] = {key, own, layer};
+        seen_claim_mask |= uint64_t{1} << slot;
+        if (!layer) {
+            claim(key, own);
+            return;
+        }
+        PipelineKey k = key;
+        for (uint64_t formats = layer_formats_.load(std::memory_order_relaxed); formats; formats &= formats - 1) {
+            k.target = static_cast<uint8_t>(std::countr_zero(formats));
+            claim(k, own);
+        }
+    };
+    struct SeenDraw {
+        const MeshMirror* mesh = nullptr;
+        const MaterialMirror* material = nullptr;
+        uint32_t own = 0;
+        uint8_t flags = 0;
+    };
+    SeenDraw seen_draws[64];
+    uint64_t seen_draw_mask = 0;
     for (uint32_t i = 0; i < frame.draw_count; ++i) {
         if (!frame.draw_ok[i])
             continue;
@@ -9139,6 +9212,18 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         // A retained mesh made before normals were.
         if ((own & own_pixel_lighting) && !(own & own_made_normals) && mesh.vertex_block && reads_made_normals(mesh))
             ++missing;
+        const uint8_t dflags = static_cast<uint8_t>((textured ? 1u : 0u) | (layer ? 2u : 0u));
+        const uintptr_t mh = reinterpret_cast<uintptr_t>(&mesh) >> 4;
+        const uintptr_t math = reinterpret_cast<uintptr_t>(&material) >> 4;
+        const uint32_t dslot = static_cast<uint32_t>((mh * 11400714819323198485ULL) ^ (math * 14029467366897019727ULL) ^
+                                                     (uint64_t{own} * 2654435761u) ^ dflags) &
+                               63u;
+        if ((seen_draw_mask >> dslot & 1u) && seen_draws[dslot].mesh == &mesh &&
+            seen_draws[dslot].material == &material && seen_draws[dslot].own == own &&
+            seen_draws[dslot].flags == dflags)
+            continue;
+        seen_draws[dslot] = {&mesh, &material, own, dflags};
+        seen_draw_mask |= uint64_t{1} << dslot;
         DrawPass passes[2];
         const uint32_t pass_count = draw_passes(mesh, material, textured, passes);
         for (uint32_t p = 0; p < pass_count; ++p) {
@@ -9148,14 +9233,7 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
             last_own = own;
             last_layer = layer;
             have_last = true;
-            if (!layer) {
-                claim(passes[p].key, own);
-                continue;
-            }
-            for (uint64_t formats = layer_formats_.load(std::memory_order_relaxed); formats; formats &= formats - 1) {
-                passes[p].key.target = static_cast<uint8_t>(std::countr_zero(formats));
-                claim(passes[p].key, own);
-            }
+            claim_cached(passes[p].key, own, layer);
         }
     }
     if (missing)
@@ -9215,7 +9293,7 @@ void GpuSink::classified(const Frame& frame) {
     PipelineKey seen[64];
     uint64_t seen_mask = 0;
     const auto claim_once = [&](const PipelineKey& key) {
-        const uint32_t slot = static_cast<uint32_t>(sl_hash_xxh3(&key, sizeof key, 0) & 63u);
+        const uint32_t slot = hash_key(key) & 63u;
         if ((seen_mask >> slot & 1u) && seen[slot] == key)
             return;
         seen[slot] = key;
@@ -9866,6 +9944,24 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         index = static_cast<uint32_t>(blocks.size() - 1);
         return true;
     };
+    // Small stack-local direct-mapped pipeline lookup cache avoids repeated pipeline-table probes when alternating
+    // materials within a view.
+    struct PipeCacheEntry {
+        PipelineKey key;
+        gpu::GraphicsPipeline* pipe = nullptr;
+    };
+    PipeCacheEntry pipe_cache[64];
+    uint64_t pipe_cache_mask = 0;
+    const auto lookup_pipeline = [&](const PipelineKey& key) -> gpu::GraphicsPipeline* {
+        const uint32_t slot = hash_key(key) & 63u;
+        if ((pipe_cache_mask >> slot & 1u) && pipe_cache[slot].key == key)
+            return pipe_cache[slot].pipe;
+        gpu::GraphicsPipeline* p = find_pipeline(key);
+        pipe_cache[slot] = {key, p};
+        pipe_cache_mask |= uint64_t{1} << slot;
+        return p;
+    };
+    bool last_combiner_stages = false;
     // Batches in a row mostly share their pipelines and samplers, which are slow to look up by key.
     DrawPass last_passes[2];
     gpu::GraphicsPipeline* last_pipelines[2] = {};
@@ -9988,7 +10084,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                 last_own[p] = 0;
             }
             if (own && (key_changed || own != last_own[p])) {
-                last_special[p] = find_pipeline(specialized_key(passes[p].key, own));
+                last_special[p] = lookup_pipeline(specialized_key(passes[p].key, own));
                 last_own[p] = own;
             }
             specialized = specialized && own != 0 && last_special[p] != nullptr;
@@ -9996,7 +10092,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         if (!specialized) {
             for (uint32_t p = 0; p < pass_count; ++p)
                 if (!last_pipelines[p])
-                    last_pipelines[p] = find_pipeline(passes[p].key);
+                    last_pipelines[p] = lookup_pipeline(passes[p].key);
         }
         last_pass_count = pass_count;
         gpu::GraphicsPipeline* const* const taken = specialized ? last_special : last_pipelines;
@@ -10009,7 +10105,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                 const PipelineKey key = specialized_key(passes[0].key, own | reflects << own_reflects_shift);
                 if (!(key == last_reflect_key)) {
                     last_reflect_key = key;
-                    last_reflect = find_pipeline(key);
+                    last_reflect = lookup_pipeline(key);
                 }
                 if (!last_reflect)
                     reflects = reflects_none;
@@ -10052,10 +10148,18 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                                         : reflective_roughness(c.rough, c.plane, c.shine[0]);
                 fs.reflect_shine = reflect_shine(c.f0, rough);
             }
-            if (material.stage_count)
+            if (!specialized && material.stage_count)
                 std::memcpy(fs.stages, material.stages, material.stage_count * sizeof(fs.stages[0]));
-            if (!add(out.combiner, fs, uniforms))
-                return false;
+            const bool need_stages = !specialized;
+            const size_t cmp_bytes = need_stages ? sizeof(CombinerUniforms) : offsetof(CombinerUniforms, stages);
+            const bool same_last = !out.combiner.empty() && (!need_stages || last_combiner_stages) &&
+                                   std::memcmp(&out.combiner.back(), &fs, cmp_bytes) == 0;
+            if (!same_last) {
+                if (!out.combiner.push_back(fs))
+                    return false;
+                last_combiner_stages = need_stages;
+            }
+            uniforms = static_cast<uint32_t>(out.combiner.size() - 1);
         } else {
             const DrawUniforms plain = {{d.color.x, d.color.y, d.color.z, d.color.w},
                                         material.alpha_cutoff,
@@ -10122,7 +10226,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             eq.depth = static_cast<uint8_t>(SL_DEPTH_LEQUAL << depth_compare_shift);
             if (!have_last_zprepass || !(eq == last_zprepass_key)) {
                 last_zprepass_key = eq;
-                last_zprepass = find_pipeline(eq);
+                last_zprepass = lookup_pipeline(eq);
                 have_last_zprepass = true;
             }
             batch->zprepass_pipe = last_zprepass;
@@ -10148,7 +10252,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             const PipelineKey key = character ? caster_key(passes[0].key, own) : world_caster_key(passes[0].key, own);
             if (!(key == last_caster_key)) {
                 last_caster_key = key;
-                last_caster = find_pipeline(key);
+                last_caster = lookup_pipeline(key);
             }
             batch->casts = true;
             batch->sky_casts = character;
@@ -10158,8 +10262,8 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             const PipelineKey key = blocker_key(passes[0].key, own);
             if (!(key == last_blocker_key)) {
                 last_blocker_key = key;
-                last_blocker = find_pipeline(key);
-                last_prepass = find_pipeline(prepass_key(passes[0].key, own));
+                last_blocker = lookup_pipeline(key);
+                last_prepass = lookup_pipeline(prepass_key(passes[0].key, own));
             }
             batch->blocks = true;
             batch->prepass = last_prepass;
@@ -10170,7 +10274,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             const PipelineKey key = surface_key(passes[0].key, own, reflects);
             if (!(key == last_surface_key)) {
                 last_surface_key = key;
-                last_surface = find_pipeline(key);
+                last_surface = lookup_pipeline(key);
             }
             batch->surface = last_surface;
         }
@@ -10179,7 +10283,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             const PipelineKey key = mirrored_key(passes[0].key, mirror);
             if (!(key == last_mirror_key)) {
                 last_mirror_key = key;
-                last_mirror = find_pipeline(key);
+                last_mirror = lookup_pipeline(key);
             }
             // Allow both off-frustum overhead geometry (unseen == 1) and other flat planes (upper bridges, roofs,
             // overhangs) into the planar mirror; the oblique clip plane clips geometry coplanar with the mirror plane.
@@ -10560,8 +10664,16 @@ void GpuSink::pack_transform(Row* in, uint32_t i, const Frame& current, const Fr
             a = &ends.from;
             c = &ends.to;
         }
-        const BlendRotations rotations = blend_rotations(*a, *c); // as blend_trs()
-        pair = slerp_pair(rotations.a, rotations.b);
+        if (a == c ||
+            (a->rotation.x == c->rotation.x && a->rotation.y == c->rotation.y && a->rotation.z == c->rotation.z &&
+             a->rotation.w == c->rotation.w && a->scale.x == c->scale.x && a->scale.y == c->scale.y &&
+             a->scale.z == c->scale.z && a->scale.x * a->scale.x > degenerate_axis_sq &&
+             a->scale.y * a->scale.y > degenerate_axis_sq && a->scale.z * a->scale.z > degenerate_axis_sq)) {
+            pair = {a->rotation, a->rotation, 0.0f, 0.0f, true};
+        } else {
+            const BlendRotations rotations = blend_rotations(*a, *c); // as blend_trs()
+            pair = slerp_pair(rotations.a, rotations.b);
+        }
     }
     in[0] = {{kind | normal << 2 | (pair.nlerp ? 1u << nlerp_bit : 0u), kind == kind_relative ? x.root - 1 : blend_none,
               pairing.cross[i], pairing.same[i]}};
@@ -12245,21 +12357,29 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
     // (sl_frame::draw_light_owners): each written with its first record.
     uint32_t view_row_of[max_light_owners + 1];
     std::fill(std::begin(view_row_of), std::end(view_row_of), UINT32_MAX);
-    // The blocks last written in this view, which a draw with the same reads again. The fragment block's is its
-    // entry, kind and constant alpha bit (fragment_key()). A generate or light block is the same by what it is made
-    // of, the transforms by their ids, so the records' rows are the same whichever blends them.
-    uint64_t fragment_written = UINT64_MAX;
-    uint32_t fragment_row = 0;
-    const auto fragment_key = [](uint32_t entry, bool combiner, bool constant) {
-        return uint64_t{entry} << 2 | (combiner ? 2u : 0u) | (constant ? 1u : 0u);
+    // Small direct-mapped cache of written fragment blocks in this view, so alternating materials reuse rows without
+    // rewriting write-combined transfer memory.
+    struct FragCache {
+        uint64_t key = UINT64_MAX;
+        uint32_t row = 0;
+    };
+    FragCache frag_cache[16];
+    const auto fragment_key = [](uint32_t entry, bool combiner, bool constant, bool specialized) {
+        return uint64_t{entry} << 3 | (combiner ? 4u : 0u) | (constant ? 2u : 0u) | (specialized ? 1u : 0u);
     };
     GenerateUniforms generate, generate_written;
     uint32_t generate_size = 0, generate_row = 0;
     uint32_t generate_ids[SL_COMBINER_MAX_TEXGENS * 2] = {}; // by generator and matrix: an xform id, or 0
-    LightUniforms light{}, light_written{};
-    uint32_t light_row = UINT32_MAX;
-    uint32_t light_ids_written[SL_COMBINER_MAX_LIGHTS] = {};
-    bool light_blended = false; // the last light block is a blended draw's
+    LightUniforms light{};
+    struct LightCacheEntry {
+        uint32_t channels[SL_COMBINER_LIGHTING_CHANNELS];
+        uint32_t colors[4];
+        uint32_t ids[SL_COMBINER_MAX_LIGHTS];
+        uint32_t slots = 0;
+        uint32_t row = UINT32_MAX;
+    };
+    LightCacheEntry light_cache[8];
+    uint8_t light_cache_mask = 0;
     // Skinned draws read the frame's transforms and their handles from storage buffers.
     const SkinRefs& refs = skin_refs_[current.slot];
     const uint32_t per_call = motion ? max_motion_instances : max_instances;
@@ -12320,31 +12440,65 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         // parameters in place of the batch's, which nothing written later shares: on the GPU a job's.
         const auto fragment = [&](bool second, const sl_draw_desc* blended, uint32_t j) {
             const bool constant = second || entry.constant;
-            const uint64_t key = fragment_key(entry.uniforms, entry.combiner, constant);
-            if (!blended && key == fragment_written)
-                return fragment_row;
-            fragment_written = blended ? UINT64_MAX : key;
+            const uint64_t key = fragment_key(entry.uniforms, entry.combiner, constant, entry.specialized);
+            const uint32_t slot = static_cast<uint32_t>((entry.uniforms + (constant ? 7u : 0u)) & 15u);
+            if (!blended && frag_cache[slot].key == key)
+                return frag_cache[slot].row;
             if (blended && r.gpu) {
                 const uint8_t kind = entry.combiner ? job_combiner : job_plain;
-                fragment_row = claim_rows(job_rows(kind));
-                if (fragment_row != UINT32_MAX &&
-                    !add_job(kind, constant, entry.ranged, j, entry.uniforms, fragment_row))
-                    fragment_row = UINT32_MAX;
-                return fragment_row;
+                uint32_t row = claim_rows(job_rows(kind));
+                if (row != UINT32_MAX && !add_job(kind, constant, entry.ranged, j, entry.uniforms, row))
+                    row = UINT32_MAX;
+                return row;
             }
+            uint32_t row;
             if (!entry.combiner) {
                 const DrawUniforms plain = plain_block(prepared, entry.uniforms, blended);
-                return fragment_row = add_rows(&plain, sizeof plain);
+                row = add_rows(&plain, sizeof plain);
+            } else if (blended) {
+                const CombinerUniforms fs = combiner_block(prepared, entry.uniforms, blended, constant, entry.ranged,
+                                                           dither_start, out.area, map);
+                row = add_rows(&fs, sizeof fs);
+            } else {
+                // Write directly to the transfer buffer without a 704-byte stack copy, and omit trailing stages[]
+                // (256 bytes) that specialized shaders never read (or unused stages past stage_count for general).
+                static_assert(offsetof(CombinerUniforms, fog) == sizeof(Row) + 2 * sizeof(uint32_t));
+                const CombinerUniforms& src = prepared.combiner[entry.uniforms];
+                const uint32_t rows = entry.specialized ? 28u : 28u + src.stage_count;
+                row = claim_rows(rows);
+                if (row != UINT32_MAX) {
+                    Row* const dst = reinterpret_cast<Row*>(r.mapped) + row;
+                    const auto* bytes = reinterpret_cast<const uint8_t*>(&src);
+                    std::memcpy(&dst[0], bytes, sizeof(Row));
+                    Row row1;
+                    std::memcpy(&row1, bytes + sizeof(Row), sizeof(Row));
+                    row1.words[2] = (src.fog & ~(1u << 12)) | (constant ? 1u << 12 : 0u) | dither_start;
+                    dst[1] = row1;
+                    if (!entry.ranged) {
+                        std::memcpy(&dst[2], bytes + 2 * sizeof(Row), (rows - 2) * sizeof(Row));
+                    } else {
+                        std::memcpy(&dst[2], bytes + 2 * sizeof(Row), 11 * sizeof(Row));
+                        Row row13;
+                        std::memcpy(&row13, bytes + 13 * sizeof(Row), sizeof(Row));
+                        const float frc = static_cast<float>(map_column(out.area.at, map, src.fog_range_center));
+                        const float frs = 2.0f / out.area.range_width;
+                        std::memcpy(&row13.words[0], &frc, 4);
+                        std::memcpy(&row13.words[1], &frs, 4);
+                        dst[13] = row13;
+                        std::memcpy(&dst[14], bytes + 14 * sizeof(Row), (rows - 14) * sizeof(Row));
+                    }
+                }
             }
-            const CombinerUniforms fs =
-                combiner_block(prepared, entry.uniforms, blended, constant, entry.ranged, dither_start, out.area, map);
-            return fragment_row = add_rows(&fs, sizeof fs);
+            if (!blended && row != UINT32_MAX)
+                frag_cache[slot] = {key, row};
+            return row;
         };
         // A combiner mesh draw's generate block, which its records name; on the GPU its matrices are operations'.
         if (entry.combiner && !particles) {
             const sl_draw_desc& d = frame.draws[batch[0]].desc;
             const uint32_t size = make_generate(frame, d, mesh, entry.generates, generate);
-            uint32_t ids[SL_COMBINER_MAX_TEXGENS * 2] = {};
+            uint32_t ids[SL_COMBINER_MAX_TEXGENS * 2];
+            const size_t id_bytes = size_t{generate.texgen_count} * 2 * sizeof(uint32_t);
             for (uint32_t n = 0; n < generate.texgen_count; ++n)
                 for (uint32_t m = 0; m < 2; ++m) {
                     const uint32_t e = m * SL_COMBINER_MAX_TEXGENS + n;
@@ -12353,12 +12507,13 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                 }
             constexpr size_t header = offsetof(GenerateUniforms, rows);
             if (size != generate_size || std::memcmp(&generate, &generate_written, header) != 0 ||
-                std::memcmp(ids, generate_ids, sizeof ids) != 0) {
+                (id_bytes != 0 && std::memcmp(ids, generate_ids, id_bytes) != 0)) {
                 generate_row = add_rows(&generate, size);
                 if (generate_row == UINT32_MAX)
                     return false;
                 std::memcpy(&generate_written, &generate, header);
-                std::memcpy(generate_ids, ids, sizeof ids);
+                if (id_bytes != 0)
+                    std::memcpy(generate_ids, ids, id_bytes);
                 generate_size = size;
                 for (uint32_t n = 0; n < generate.texgen_count; ++n)
                     for (uint32_t m = 0; m < 2; ++m)
@@ -12370,49 +12525,23 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
         // A lit or embossed batch's lights in view space, which its draws share; the draw's lights it lacks are left
         // out of the channels' masks. On the GPU each light's position and direction are an operation's.
         const MaterialMirror* const lighting = entry.generates && entry.generates->lights ? entry.generates : nullptr;
+        const uint32_t light_slots = lighting ? lighting->light_slots : 0u;
         uint32_t light_ids[SL_COMBINER_MAX_LIGHTS] = {};
         uint32_t light_xforms[SL_COMBINER_MAX_LIGHTS] = {};
+        bool lights_built = false;
         if (lighting) {
             const sl_draw_desc& d = frame.draws[batch[0]].desc;
             uint32_t present = 0;
-            std::memset(light.lights, 0, sizeof light.lights);
-            // Each light's mark in its distance row's w: 1 for the key's; on a draw none of whose lights is the key's,
-            // 2 for its far lights, which stand in for it (ChannelLighting::shadow); else 0.
-            const auto mark = [&](uint32_t id) -> uint8_t {
-                return shadow_level_ && id && id - 1 < shadow_.marks.size() ? shadow_.marks[id - 1] : 0;
-            };
-            bool keyed = false;
-            for (uint32_t i = 0; i < d.light_count && !keyed; ++i)
-                keyed = mark(d.lights[i].id) == 1;
-            for (uint32_t i = 0; i < d.light_count; ++i) {
+            const uint32_t scan_lights = std::min(d.light_count, light_slots);
+            for (uint32_t i = 0; i < scan_lights; ++i) {
                 const uint32_t id = d.lights[i].id;
                 if (!id || id > frame.light_count)
                     continue;
-                const sl_light_desc& l = frame.lights[id - 1];
-                const bool placed = l.xform.id && l.xform.id <= frame.xform_count;
-                const Mat34 world = placed ? Mat34(frame.xforms[l.xform.id - 1]) : Mat34();
-                const Vec3 position = transform_point(view_from_world, world.column(3));
-                const Vec3 direction = transform_vector(view_from_world, world.column(2));
-                const float rows[5][4] = {
-                    {position.x, position.y, position.z, 1.0f},
-                    {direction.x, direction.y, direction.z, 0.0f},
-                    {static_cast<float>(l.color[0]), static_cast<float>(l.color[1]), static_cast<float>(l.color[2]),
-                     static_cast<float>(l.color[3])},
-                    {l.angle_attenuation[0], l.angle_attenuation[1], l.angle_attenuation[2], 0.0f},
-                    {l.distance_attenuation[0], l.distance_attenuation[1], l.distance_attenuation[2],
-                     mark(id) == 1             ? 1.0f
-                     : !keyed && mark(id) == 2 ? 2.0f
-                                               : 0.0f}};
-                std::memcpy(light.lights[i], rows, sizeof rows);
                 light_ids[i] = id;
-                light_xforms[i] = placed ? l.xform.id - 1 : blend_none;
                 present |= 1u << i;
             }
             for (uint32_t c = 0; c < SL_COMBINER_LIGHTING_CHANNELS; ++c)
                 light.channels[c] = lighting->channels[c] & (0xFFu | present << 8);
-            // While the lights are added, the highlight of the batch's first draw (DrawClass::shine), whose draws
-            // share its textures: its roughness and Fresnel red at bits 16 and 24 of channel 0's word, its green and
-            // blue at channel 1's (ChannelLighting::add_lights).
             if ((lighting_ & SL_LIGHTING_ADDED) && batch[0] < current.classes.size()) {
                 const uint8_t* shine = current.classes[batch[0]].shine;
                 light.channels[0] |= uint32_t{shine[0]} << 16 | uint32_t{shine[1]} << 24;
@@ -12427,23 +12556,71 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                 light.colors[c] = params ? pack_rgba8(params->ambient[c]) : 0u;
                 light.colors[2 + c] = params ? pack_rgba8(params->material[c]) : 0u;
             }
-            if (light_row != UINT32_MAX && !blended && !light_blended &&
-                std::memcmp(light.channels, light_written.channels, sizeof light.channels) == 0 &&
-                std::memcmp(light.colors, light_written.colors, sizeof light.colors) == 0 &&
-                std::memcmp(light_ids, light_ids_written, sizeof light_ids) == 0)
-                return light_row;
-            light_row = add_rows(&light, sizeof light);
-            if (light_row == UINT32_MAX)
+            uint32_t lslot = 0;
+            if (!blended) {
+                uint32_t h = light.channels[0] ^ (light.channels[1] * 3u) ^ (light.colors[0] * 5u) ^
+                             (light.colors[2] * 7u) ^ (light_ids[0] * 11u) ^ (light_slots * 13u);
+                lslot = (h ^ (h >> 8) ^ (h >> 16)) & 7u;
+                if ((light_cache_mask & (1u << lslot)) && light_cache[lslot].slots == light_slots &&
+                    std::memcmp(light.channels, light_cache[lslot].channels, sizeof light.channels) == 0 &&
+                    std::memcmp(light.colors, light_cache[lslot].colors, sizeof light.colors) == 0 &&
+                    (light_slots == 0 ||
+                     std::memcmp(light_ids, light_cache[lslot].ids, light_slots * sizeof(uint32_t)) == 0))
+                    return light_cache[lslot].row;
+            }
+            if (!lights_built && light_slots > 0) {
+                lights_built = true;
+                const sl_draw_desc& d = frame.draws[batch[0]].desc;
+                std::memset(light.lights, 0, light_slots * sizeof light.lights[0]);
+                const auto mark = [&](uint32_t id) -> uint8_t {
+                    return shadow_level_ && id && id - 1 < shadow_.marks.size() ? shadow_.marks[id - 1] : 0;
+                };
+                bool keyed = false;
+                for (uint32_t i = 0; i < d.light_count && !keyed; ++i)
+                    keyed = mark(d.lights[i].id) == 1;
+                const uint32_t fill_lights = std::min(d.light_count, light_slots);
+                for (uint32_t i = 0; i < fill_lights; ++i) {
+                    const uint32_t id = light_ids[i];
+                    if (!id)
+                        continue;
+                    const sl_light_desc& l = frame.lights[id - 1];
+                    const bool placed = l.xform.id && l.xform.id <= frame.xform_count;
+                    const Mat34 world = placed ? Mat34(frame.xforms[l.xform.id - 1]) : Mat34();
+                    const Vec3 position = transform_point(view_from_world, world.column(3));
+                    const Vec3 direction = transform_vector(view_from_world, world.column(2));
+                    const float rows[5][4] = {
+                        {position.x, position.y, position.z, 1.0f},
+                        {direction.x, direction.y, direction.z, 0.0f},
+                        {static_cast<float>(l.color[0]), static_cast<float>(l.color[1]), static_cast<float>(l.color[2]),
+                         static_cast<float>(l.color[3])},
+                        {l.angle_attenuation[0], l.angle_attenuation[1], l.angle_attenuation[2], 0.0f},
+                        {l.distance_attenuation[0], l.distance_attenuation[1], l.distance_attenuation[2],
+                         mark(id) == 1             ? 1.0f
+                         : !keyed && mark(id) == 2 ? 2.0f
+                                                   : 0.0f}};
+                    std::memcpy(light.lights[i], rows, sizeof rows);
+                    light_xforms[i] = placed ? l.xform.id - 1 : blend_none;
+                }
+            }
+            const size_t light_bytes = offsetof(LightUniforms, lights) + light_slots * sizeof light.lights[0];
+            const uint32_t row = add_rows(&light, light_bytes);
+            if (row == UINT32_MAX)
                 return UINT32_MAX;
-            light_written = light;
-            std::memcpy(light_ids_written, light_ids, sizeof light_ids);
-            light_blended = blended != nullptr;
-            for (uint32_t i = 0; i < SL_COMBINER_MAX_LIGHTS; ++i)
-                if (light_ids[i] && !add_op({{op_light, light_row + 2 + 5 * i, light_xforms[i], v}, {}, {}}))
+            if (!blended) {
+                std::memcpy(light_cache[lslot].channels, light.channels, sizeof light.channels);
+                std::memcpy(light_cache[lslot].colors, light.colors, sizeof light.colors);
+                if (light_slots > 0)
+                    std::memcpy(light_cache[lslot].ids, light_ids, light_slots * sizeof(uint32_t));
+                light_cache[lslot].slots = light_slots;
+                light_cache[lslot].row = row;
+                light_cache_mask |= static_cast<uint8_t>(1u << lslot);
+            }
+            for (uint32_t i = 0; i < light_slots; ++i)
+                if (light_ids[i] && !add_op({{op_light, row + 2 + 5 * i, light_xforms[i], v}, {}, {}}))
                     return UINT32_MAX;
-            if (blended && r.gpu && !add_job(job_colors, false, false, j, 0, light_row + 1))
+            if (blended && r.gpu && !add_job(job_colors, false, false, j, 0, row + 1))
                 return UINT32_MAX;
-            return light_row;
+            return row;
         };
         // Where a draw lands in a stretched view, by its anchor; in an edges view, at the view's place in the
         // display's columns; stretched itself in any other.

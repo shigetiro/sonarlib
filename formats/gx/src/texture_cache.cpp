@@ -85,9 +85,10 @@ struct sl_gx_texture_cache {
 void sl_gx_sampler(const sl_gx_texmap* texmap, sl_sampler_desc* out) {
     if (!out)
         return;
-    *out = {};
-    if (!texmap)
+    if (!texmap) {
+        *out = {};
         return;
+    }
     const uint32_t min = texmap->min_filter;
     out->wrap_u = native_wrap(texmap->wrap_s);
     out->wrap_v = native_wrap(texmap->wrap_t);
@@ -142,22 +143,31 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
         return {};
 
     // The header, each level's texels' hash, then the palette.
-    sl_hash_state state;
-    sl_hash_reset(&state, texture_seed);
     const uint32_t header[6] = {static_cast<uint32_t>(first.format),
                                 first.width,
                                 first.height,
                                 n,
                                 static_cast<uint32_t>(target),
                                 first.tlut ? static_cast<uint32_t>(first.tlut_format) : 0u};
-    sl_hash_update(&state, header, sizeof header);
-    uint64_t texels[SL_GX_MAX_LEVELS];
-    for (uint32_t i = 0; i < n; ++i)
-        texels[i] = i == 0 && known ? *known : sl_hash_xxh3(levels[i].data, levels[i].size, 0);
-    sl_hash_update(&state, texels, sizeof texels[0] * n);
-    if (first.tlut)
-        sl_hash_update(&state, first.tlut, size_t{first.tlut_count} * 2);
-    const uint64_t hash = sl_hash_digest(&state);
+    uint64_t hash;
+    if (n == 1 && !first.tlut) {
+        const uint64_t texel_hash = known ? *known : sl_hash_xxh3(levels[0].data, levels[0].size, 0);
+        uint8_t key[sizeof header + sizeof texel_hash];
+        std::memcpy(key, header, sizeof header);
+        std::memcpy(key + sizeof header, &texel_hash, sizeof texel_hash);
+        hash = sl_hash_xxh3(key, sizeof key, texture_seed);
+    } else {
+        sl_hash_state state;
+        sl_hash_reset(&state, texture_seed);
+        sl_hash_update(&state, header, sizeof header);
+        uint64_t texels[SL_GX_MAX_LEVELS];
+        for (uint32_t i = 0; i < n; ++i)
+            texels[i] = i == 0 && known ? *known : sl_hash_xxh3(levels[i].data, levels[i].size, 0);
+        sl_hash_update(&state, texels, sizeof texels[0] * n);
+        if (first.tlut)
+            sl_hash_update(&state, first.tlut, size_t{first.tlut_count} * 2);
+        hash = sl_hash_digest(&state);
+    }
     if (taken)
         *taken = {hash, n};
     if (const uint32_t* found = cache->index.find(hash)) {

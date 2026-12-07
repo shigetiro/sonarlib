@@ -113,6 +113,12 @@ class Writer {
             sl_hash_update(&state_, buffer_, size_);
         size_ = 0;
     }
+    // Reserves space for up to `n` bytes (n <= sizeof buffer_) and returns a write cursor; call commit() after.
+    unsigned char* begin_batch(size_t n) {
+        reserve(n);
+        return buffer_ + size_;
+    }
+    void commit(const unsigned char* end) { size_ = static_cast<size_t>(end - buffer_); }
 
   private:
     void reserve(size_t n) {
@@ -275,10 +281,19 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
     }
     for (uint32_t i = 0; i < f.xform_count; ++i) {
         const XformRecord& x = f.xforms[i];
-        w.u64(x.id);
-        w.u32(x.flags);
-        w.u32(x.root);
-        w.floats(&x.world.m[0][0], 12);
+        if constexpr (std::endian::native == std::endian::little) {
+            unsigned char* p = w.begin_batch(64);
+            sl_store_le64(p, x.id);
+            sl_store_le32(p + 8, x.flags);
+            sl_store_le32(p + 12, x.root);
+            std::memcpy(p + 16, &x.world.m[0][0], 48);
+            w.commit(p + 64);
+        } else {
+            w.u64(x.id);
+            w.u32(x.flags);
+            w.u32(x.root);
+            w.floats(&x.world.m[0][0], 12);
+        }
     }
     for (uint32_t i = 0; i < f.light_count; ++i) {
         const sl_light_desc& l = f.lights[i];
@@ -288,58 +303,119 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         w.floats(l.angle_attenuation, 3);
         w.floats(l.distance_attenuation, 3);
     }
+    constexpr bool le_packed_binding =
+        std::endian::native == std::endian::little && sizeof(sl_texture_binding) == 36 &&
+        offsetof(sl_texture_binding, texture) == 0 && offsetof(sl_texture_binding, sampler) == 4 &&
+        offsetof(sl_sampler_desc, wrap_u) == 0 && offsetof(sl_sampler_desc, wrap_v) == 4 &&
+        offsetof(sl_sampler_desc, min_filter) == 8 && offsetof(sl_sampler_desc, mag_filter) == 12 &&
+        offsetof(sl_sampler_desc, mip_filter) == 16 && offsetof(sl_sampler_desc, min_lod) == 20 &&
+        offsetof(sl_sampler_desc, max_lod) == 24 && offsetof(sl_sampler_desc, lod_bias) == 28;
+    constexpr bool le_packed_params =
+        std::endian::native == std::endian::little && offsetof(sl_combiner_params, registers) == 0 &&
+        offsetof(sl_combiner_params, konst) == 32 && offsetof(sl_combiner_params, fog_a) == 64 &&
+        offsetof(sl_combiner_params, fog_c) == 68 && offsetof(sl_combiner_params, fog_b_magnitude) == 72 &&
+        offsetof(sl_combiner_params, fog_range_k) == 76 && offsetof(sl_combiner_params, fog_range_center) == 96 &&
+        offsetof(sl_combiner_params, fog_color) == 98 && offsetof(sl_combiner_params, fog_b_shift) == 101 &&
+        offsetof(sl_combiner_params, ind_matrix) == 104 && offsetof(sl_combiner_params, ind_scale_exp) == 140 &&
+        offsetof(sl_combiner_params, texcoord_size) == 144 && offsetof(sl_combiner_params, depth_bias) == 176 &&
+        offsetof(sl_combiner_params, ambient) == 180 && offsetof(sl_combiner_params, material) == 188;
     for (uint32_t i = 0; i < f.draw_count; ++i) {
         const sl_resolved_draw& d = f.draws[i];
-        w.u32(d.view.id);
-        w.u32(d.desc.mesh.id);
-        w.u32(d.desc.range.first);
-        w.u32(d.desc.range.count);
-        w.u32(d.desc.material.id);
-        w.u32(d.desc.xform_count);
         static_assert(sizeof(sl_xform) == 4 && sizeof(sl_light) == 4);
+        if constexpr (std::endian::native == std::endian::little) {
+            unsigned char* p = w.begin_batch(24);
+            sl_store_le32(p, d.view.id);
+            sl_store_le32(p + 4, d.desc.mesh.id);
+            sl_store_le32(p + 8, d.desc.range.first);
+            sl_store_le32(p + 12, d.desc.range.count);
+            sl_store_le32(p + 16, d.desc.material.id);
+            sl_store_le32(p + 20, d.desc.xform_count);
+            w.commit(p + 24);
+        } else {
+            w.u32(d.view.id);
+            w.u32(d.desc.mesh.id);
+            w.u32(d.desc.range.first);
+            w.u32(d.desc.range.count);
+            w.u32(d.desc.material.id);
+            w.u32(d.desc.xform_count);
+        }
         w.u32s(d.desc.xforms, d.desc.xform_count);
-        w.f32(d.desc.color.x);
-        w.f32(d.desc.color.y);
-        w.f32(d.desc.color.z);
-        w.f32(d.desc.color.w);
-        w.u32(raw(d.desc.cls)); // as its bits: a C caller may store any value
-        w.u32(d.desc.flags);
-        w.u32(raw(d.desc.anchor));
-        w.u32(d.desc.texture_count);
-        for (uint32_t t = 0; t < d.desc.texture_count; ++t) {
-            const sl_texture_binding& b = d.desc.textures[t];
-            w.u32(b.texture.id);
-            w.u32(raw(b.sampler.wrap_u));
-            w.u32(raw(b.sampler.wrap_v));
-            w.u32(raw(b.sampler.min_filter));
-            w.u32(raw(b.sampler.mag_filter));
-            w.u32(raw(b.sampler.mip_filter));
-            w.f32(b.sampler.min_lod);
-            w.f32(b.sampler.max_lod);
-            w.f32(b.sampler.lod_bias);
+        if constexpr (std::endian::native == std::endian::little) {
+            unsigned char* p = w.begin_batch(32);
+            std::memcpy(p, &d.desc.color, 16);
+            sl_store_le32(p + 16, raw(d.desc.cls));
+            sl_store_le32(p + 20, d.desc.flags);
+            sl_store_le32(p + 24, raw(d.desc.anchor));
+            sl_store_le32(p + 28, d.desc.texture_count);
+            w.commit(p + 32);
+        } else {
+            w.f32(d.desc.color.x);
+            w.f32(d.desc.color.y);
+            w.f32(d.desc.color.z);
+            w.f32(d.desc.color.w);
+            w.u32(raw(d.desc.cls)); // as its bits: a C caller may store any value
+            w.u32(d.desc.flags);
+            w.u32(raw(d.desc.anchor));
+            w.u32(d.desc.texture_count);
+        }
+        if constexpr (le_packed_binding) {
+            w.raw_bytes(d.desc.textures, sizeof(sl_texture_binding) * d.desc.texture_count);
+        } else {
+            for (uint32_t t = 0; t < d.desc.texture_count; ++t) {
+                const sl_texture_binding& b = d.desc.textures[t];
+                w.u32(b.texture.id);
+                w.u32(raw(b.sampler.wrap_u));
+                w.u32(raw(b.sampler.wrap_v));
+                w.u32(raw(b.sampler.min_filter));
+                w.u32(raw(b.sampler.mag_filter));
+                w.u32(raw(b.sampler.mip_filter));
+                w.f32(b.sampler.min_lod);
+                w.f32(b.sampler.max_lod);
+                w.f32(b.sampler.lod_bias);
+            }
         }
         const sl_combiner_params* params = d.desc.combiner_params;
-        w.u32(params ? 1 : 0); // NULL draws as zeros, but it is what was recorded
-        if (params) {
-            w.u16s(params->registers, 16);
-            w.u16s(params->konst, 16);
-            w.f32(params->fog_a);
-            w.f32(params->fog_c);
-            w.u32(params->fog_b_magnitude);
-            w.u16s(params->fog_range_k, 10);
-            w.u16(static_cast<uint16_t>(params->fog_range_center));
-            w.u32(uint32_t{params->fog_color[0]} | uint32_t{params->fog_color[1]} << 8 |
-                  uint32_t{params->fog_color[2]} << 16 | uint32_t{params->fog_b_shift} << 24);
-            w.u16s(params->ind_matrix, 18);
-            w.u32(uint32_t{static_cast<uint8_t>(params->ind_scale_exp[0])} |
-                  uint32_t{static_cast<uint8_t>(params->ind_scale_exp[1])} << 8 |
-                  uint32_t{static_cast<uint8_t>(params->ind_scale_exp[2])} << 16);
-            w.u16s(params->texcoord_size, 16);
-            w.u32(params->depth_bias);
-            for (int n = 0; n < 2; ++n)
-                for (const uint8_t* color : {params->ambient[n], params->material[n]})
-                    w.u32(uint32_t{color[0]} | uint32_t{color[1]} << 8 | uint32_t{color[2]} << 16 |
-                          uint32_t{color[3]} << 24);
+        if constexpr (le_packed_params) {
+            if (params) {
+                unsigned char* p = w.begin_batch(198);
+                sl_store_le32(p, 1);
+                std::memcpy(p + 4, params, 102);
+                std::memcpy(p + 106, params->ind_matrix, 36);
+                sl_store_le32(p + 142, uint32_t{static_cast<uint8_t>(params->ind_scale_exp[0])} |
+                                           uint32_t{static_cast<uint8_t>(params->ind_scale_exp[1])} << 8 |
+                                           uint32_t{static_cast<uint8_t>(params->ind_scale_exp[2])} << 16);
+                std::memcpy(p + 146, params->texcoord_size, 36);
+                std::memcpy(p + 182, params->ambient[0], 4);
+                std::memcpy(p + 186, params->material[0], 4);
+                std::memcpy(p + 190, params->ambient[1], 4);
+                std::memcpy(p + 194, params->material[1], 4);
+                w.commit(p + 198);
+            } else {
+                w.u32(0);
+            }
+        } else {
+            w.u32(params ? 1 : 0); // NULL draws as zeros, but it is what was recorded
+            if (params) {
+                w.u16s(params->registers, 16);
+                w.u16s(params->konst, 16);
+                w.f32(params->fog_a);
+                w.f32(params->fog_c);
+                w.u32(params->fog_b_magnitude);
+                w.u16s(params->fog_range_k, 10);
+                w.u16(static_cast<uint16_t>(params->fog_range_center));
+                w.u32(uint32_t{params->fog_color[0]} | uint32_t{params->fog_color[1]} << 8 |
+                      uint32_t{params->fog_color[2]} << 16 | uint32_t{params->fog_b_shift} << 24);
+                w.u16s(params->ind_matrix, 18);
+                w.u32(uint32_t{static_cast<uint8_t>(params->ind_scale_exp[0])} |
+                      uint32_t{static_cast<uint8_t>(params->ind_scale_exp[1])} << 8 |
+                      uint32_t{static_cast<uint8_t>(params->ind_scale_exp[2])} << 16);
+                w.u16s(params->texcoord_size, 16);
+                w.u32(params->depth_bias);
+                for (int n = 0; n < 2; ++n)
+                    for (const uint8_t* color : {params->ambient[n], params->material[n]})
+                        w.u32(uint32_t{color[0]} | uint32_t{color[1]} << 8 | uint32_t{color[2]} << 16 |
+                              uint32_t{color[3]} << 24);
+            }
         }
         w.u32(d.desc.texture_xform_count);
         w.u32s(d.desc.texture_xforms, d.desc.texture_xform_count);
@@ -481,9 +557,7 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
                         static_cast<unsigned long long>(total));
             // A mesh with joints or terms needs a transform for each joint its vertices name: a model's section
             // drawn from its own mesh, each its range's vertices name, by its own joint map.
-            bool joints = mesh && mesh->terms;
-            for (uint32_t a = 0; mesh && a < mesh->attribute_count; ++a)
-                joints = joints || mesh->attributes[a].semantic == SL_VERTEX_JOINTS;
+            const bool joints = mesh && mesh->has_joints;
             const uint32_t section_joint = f.draw_instances[i].highest_joint;
             const uint32_t highest =
                 mesh && section_joint == DrawInstance::mesh_joints ? mesh->highest_joint : section_joint;

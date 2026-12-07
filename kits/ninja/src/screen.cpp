@@ -275,12 +275,12 @@ bool in_scene_space(const sl_ninja_screen_state& s, const Placed& placed) {
 
 // The state's view, placed. The scissor box offset moves both the viewport and the scissor; GX keeps it even. A draw
 // in the scene's eye space takes the scene's camera.
-sl_view_desc view_of(const sl_ninja_screen_state& s, const Placed& placed) {
+sl_view_desc view_of(const sl_ninja_screen_state& s, const Placed& placed, const sl_mat44& proj) {
     const float ox = static_cast<float>(s.scissor_offset_x & ~1), oy = static_cast<float>(s.scissor_offset_y & ~1);
     sl_view_desc d{};
     d.target = SL_TARGET_MAIN;
     d.camera.view = in_scene_space(s, placed) ? *s.scene_view : sl_mat34_identity();
-    d.camera.projection = core_projection(s);
+    d.camera.projection = proj;
     d.viewport = s.viewport;
     d.viewport.x -= ox;
     d.viewport.y -= oy;
@@ -338,29 +338,42 @@ About about_of(const sl_ninja_screen_state& s, uint32_t percent, double reach) {
     return a;
 }
 
+bool is_identity(const sl_mat34& m) {
+    return m.m[0][0] == 1.0f && m.m[0][1] == 0.0f && m.m[0][2] == 0.0f && m.m[0][3] == 0.0f && m.m[1][0] == 0.0f &&
+           m.m[1][1] == 1.0f && m.m[1][2] == 0.0f && m.m[1][3] == 0.0f && m.m[2][0] == 0.0f && m.m[2][1] == 0.0f &&
+           m.m[2][2] == 1.0f && m.m[2][3] == 0.0f;
+}
+
 // The fill rule (screen.h), J2D's: the corners, through the position matrix, the projection and the viewport in
 // double, make an axis-aligned rectangle that, clipped to the viewport, covers every pixel center of the frame.
-bool fills_frame(const sl_view_desc& d, const sl_mat34& m, const sl_ninja_screen_vertex* corners, uint32_t width,
-                 uint32_t height) {
+bool fills_frame(const sl_view_desc& d, const sl_mat34& m, bool pos_identity, const sl_ninja_screen_vertex* corners,
+                 uint32_t width, uint32_t height) {
     if (!sl_view_spans_width(&d, width))
         return false;
-    const sl_mat44& projection = d.camera.projection;
+    const sl_mat44& p = d.camera.projection;
     const sl_viewport& viewport = d.viewport;
+    const double vx = viewport.x, vy = viewport.y, vw = 0.5 * double{viewport.width},
+                 vh = 0.5 * double{viewport.height};
     double x[4], y[4];
     for (int i = 0; i < 4; ++i) {
-        const double v[4] = {corners[i].position[0], corners[i].position[1], corners[i].position[2], 1.0};
-        double eye[4] = {0.0, 0.0, 0.0, 1.0};
-        for (int r = 0; r < 3; ++r)
-            for (int c = 0; c < 4; ++c)
-                eye[r] += double{m.m[r][c]} * v[c];
-        double clip[4] = {};
-        for (int r = 0; r < 4; ++r)
-            for (int c = 0; c < 4; ++c)
-                clip[r] += double{projection.m[r][c]} * eye[c];
-        if (!(clip[3] > 0.0))
+        double ex, ey, ez;
+        if (pos_identity) {
+            ex = corners[i].position[0];
+            ey = corners[i].position[1];
+            ez = corners[i].position[2];
+        } else {
+            const double px = corners[i].position[0], py = corners[i].position[1], pz = corners[i].position[2];
+            ex = double{m.m[0][0]} * px + double{m.m[0][1]} * py + double{m.m[0][2]} * pz + double{m.m[0][3]};
+            ey = double{m.m[1][0]} * px + double{m.m[1][1]} * py + double{m.m[1][2]} * pz + double{m.m[1][3]};
+            ez = double{m.m[2][0]} * px + double{m.m[2][1]} * py + double{m.m[2][2]} * pz + double{m.m[2][3]};
+        }
+        const double cw = double{p.m[3][0]} * ex + double{p.m[3][1]} * ey + double{p.m[3][2]} * ez + double{p.m[3][3]};
+        if (!(cw > 0.0))
             return false;
-        x[i] = double{viewport.x} + (clip[0] / clip[3] + 1.0) * 0.5 * double{viewport.width};
-        y[i] = double{viewport.y} + (1.0 - clip[1] / clip[3]) * 0.5 * double{viewport.height};
+        const double cx = double{p.m[0][0]} * ex + double{p.m[0][1]} * ey + double{p.m[0][2]} * ez + double{p.m[0][3]};
+        const double cy = double{p.m[1][0]} * ex + double{p.m[1][1]} * ey + double{p.m[1][2]} * ez + double{p.m[1][3]};
+        x[i] = vx + (cx / cw + 1.0) * vw;
+        y[i] = vy + (1.0 - cy / cw) * vh;
     }
     // Two x values and two y values, each corner one of the four pairs.
     double x0 = x[0], x1 = x[0], y0 = y[0], y1 = y[0];
@@ -655,6 +668,22 @@ struct sl_ninja_screen {
     sl_mat34 scene_view{};
     sl_mat34 scene_inverse{};
 
+    // Last converted GX projection, reused across consecutive draws sharing the same projection.
+    bool proj_cached = false;
+    uint32_t proj_ortho = 0;
+    sl_mat44 proj_in{};
+    sl_mat44 proj_out{};
+
+    const sl_mat44& projection_of(const sl_ninja_screen_state& s) {
+        if (!proj_cached || proj_ortho != s.orthographic || std::memcmp(&proj_in, &s.projection, sizeof proj_in) != 0) {
+            proj_cached = true;
+            proj_ortho = s.orthographic;
+            proj_in = s.projection;
+            proj_out = core_projection(s);
+        }
+        return proj_out;
+    }
+
     sl_ninja_screen() = default;
     sl_ninja_screen(const sl_ninja_screen&) = delete;
     sl_ninja_screen& operator=(const sl_ninja_screen&) = delete;
@@ -892,6 +921,10 @@ struct sl_ninja_screen {
     }
 
     sl_result record_run() {
+        struct RenderHold {
+            RenderHold() { sl_render_hold_begin(); }
+            ~RenderHold() { sl_render_hold_end(); }
+        } hold;
         sl_frame* frame = run.frame;
         if (!viewed || view_frame != frame || !same_view(view_desc, run.view)) {
             viewed = false;
@@ -994,16 +1027,18 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
     // The fill rule first, by the view's area alone, then the marks; a backdrop keeps its shape.
     // Reuse the game_2d view_desc when fills is false and place resolves to game_2d so sl_gx_projection_to_core runs
     // once instead of twice per quad.
+    const sl_mat44& proj = screen->projection_of(s);
+    const bool pos_identity = is_identity(s.position);
     const bool quad_fill_candidate =
         !is_backdrop(s) && count == 4 &&
         (p == SL_NINJA_SCREEN_QUADS || p == SL_NINJA_SCREEN_TRIANGLE_FAN || p == SL_NINJA_SCREEN_TRIANGLE_STRIP);
     const Placed game_2d_where = quad_fill_candidate ? placed(s, Place::game_2d) : Placed{};
-    const sl_view_desc game_2d_view = quad_fill_candidate ? view_of(s, game_2d_where) : sl_view_desc{};
-    const bool fills = quad_fill_candidate &&
-                       fills_frame(game_2d_view, s.position, vertices, screen->frame_width, screen->frame_height);
+    const sl_view_desc game_2d_view = quad_fill_candidate ? view_of(s, game_2d_where, proj) : sl_view_desc{};
+    const bool fills = quad_fill_candidate && fills_frame(game_2d_view, s.position, pos_identity, vertices,
+                                                          screen->frame_width, screen->frame_height);
     const Place place = place_of(s, fills);
     const Placed where = (quad_fill_candidate && place == Place::game_2d) ? game_2d_where : placed(s, place);
-    const sl_view_desc view = (quad_fill_candidate && place == Place::game_2d) ? game_2d_view : view_of(s, where);
+    const sl_view_desc view = (quad_fill_candidate && place == Place::game_2d) ? game_2d_view : view_of(s, where, proj);
     const bool text = s.text != 0;
     const bool unordered = s.unordered != 0;
     sl_texture_binding binding{};
@@ -1019,11 +1054,9 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
         screen->display();
         about = about_of(s, s.ui_scale ? s.ui_scale : screen->display_ui, screen->display_reach);
     }
-    const sl_mat34 m =
-        in_scene_space(s, where) ? sonar::ninja::multiply(screen->scene_inverse, s.position) : s.position;
-    const bool m_identity = m.m[0][0] == 1.0f && m.m[0][1] == 0.0f && m.m[0][2] == 0.0f && m.m[0][3] == 0.0f &&
-                            m.m[1][0] == 0.0f && m.m[1][1] == 1.0f && m.m[1][2] == 0.0f && m.m[1][3] == 0.0f &&
-                            m.m[2][0] == 0.0f && m.m[2][1] == 0.0f && m.m[2][2] == 1.0f && m.m[2][3] == 0.0f;
+    const bool scene_space = in_scene_space(s, where);
+    const sl_mat34 m = scene_space ? sonar::ninja::multiply(screen->scene_inverse, s.position) : s.position;
+    const bool m_identity = scene_space ? is_identity(m) : pos_identity;
     const uint32_t n = expanded(p, count);
     const auto transform_into = [&](sl_ninja_screen_vertex* out) {
         if (m_identity && !about.on && p == SL_NINJA_SCREEN_QUADS) {

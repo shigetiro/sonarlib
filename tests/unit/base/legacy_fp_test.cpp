@@ -246,6 +246,50 @@ TEST_CASE("the inline forms give the library's functions' results, bit for bit")
 #endif
 }
 
+TEST_CASE("exact-product inline FMA boundaries match the library functions bit for bit") {
+#if SONAR_LEGACY_FP_INLINE
+    const double edge_vals[] = {
+        0.0,
+        -0.0,
+        std::bit_cast<double>(uint64_t{0x1ff0000000000000u}), // exp 511 (below fast-path lower bound)
+        std::bit_cast<double>(uint64_t{0x2000000000000000u}), // exp 512 (fast-path lower bound)
+        std::bit_cast<double>(uint64_t{0x200fffffe0000000u}), // exp 512, 24-bit sig
+        std::bit_cast<double>(uint64_t{0x200ffffff0000000u}), // exp 512, 28-bit sig
+        std::bit_cast<double>(uint64_t{0x200ffffff8000000u}), // exp 512, 29-bit sig (fallback)
+        std::bit_cast<double>(uint64_t{0x5fe0000000000000u}), // exp 1534 (fast-path upper bound)
+        std::bit_cast<double>(uint64_t{0x5feffffff0000000u}), // exp 1534, 28-bit sig
+        std::bit_cast<double>(uint64_t{0x5ff0000000000000u}), // exp 1535 (above fast-path upper bound)
+        std::bit_cast<double>(uint64_t{0x0000000000000001u}), // min double subnormal
+        std::bit_cast<double>(uint64_t{0x7ff0000000000000u}), // +Inf
+        std::bit_cast<double>(uint64_t{0xfff0000000000000u}), // -Inf
+        std::bit_cast<double>(uint64_t{0x7ff8000000000001u}), // qNaN
+        -1.0,
+        1.0,
+        std::bit_cast<double>(uint64_t{0x3ff0000010000000u}), // single rounding tie
+    };
+    for (double a : edge_vals) {
+        for (double c : edge_vals) {
+            for (double b : {0.0, -0.0, 1.0, -1.0, std::bit_cast<double>(uint64_t{0x3ff0000010000000u}),
+                             std::bit_cast<double>(uint64_t{0x7ff0000000000000u})}) {
+                REQUIRE_EQ(bits_of(sl_fp_madds(a, c, b)), bits_of((sl_fp_madds)(a, c, b)));
+                REQUIRE_EQ(bits_of(sl_fp_msubs(a, c, b)), bits_of((sl_fp_msubs)(a, c, b)));
+                REQUIRE_EQ(bits_of(sl_fp_nmadds(a, c, b)), bits_of((sl_fp_nmadds)(a, c, b)));
+                REQUIRE_EQ(bits_of(sl_fp_nmsubs(a, c, b)), bits_of((sl_fp_nmsubs)(a, c, b)));
+                REQUIRE_EQ(bits_of(sl_fp_madd(a, c, b)), bits_of((sl_fp_madd)(a, c, b)));
+                REQUIRE_EQ(bits_of(sl_fp_msub(a, c, b)), bits_of((sl_fp_msub)(a, c, b)));
+                REQUIRE_EQ(bits_of(sl_fp_nmadd(a, c, b)), bits_of((sl_fp_nmadd)(a, c, b)));
+                REQUIRE_EQ(bits_of(sl_fp_nmsub(a, c, b)), bits_of((sl_fp_nmsub)(a, c, b)));
+            }
+        }
+    }
+    const uint32_t single_edges[] = {0x00000000u, 0x80000000u, 0x00000001u, 0x007fffffu, 0x3f800000u, 0x7f7fffffu,
+                                     0x7f800000u, 0xff800000u, 0x7f800001u, 0x7fc01234u, 0xffc01234u};
+    for (uint32_t bits : single_edges) {
+        REQUIRE_EQ(bits_of(sl_fp_load_single(bits)), bits_of((sl_fp_load_single)(bits)));
+    }
+#endif
+}
+
 TEST_CASE("a multiply rounds its second operand to 25 bits first") {
     // 1 + 2^-24 + 2^-27 as a register value: unrounded, the product would round up to 1 + 2^-23; rounded to 25 bits
     // it is 1 + 2^-24, a tie that rounds to even.

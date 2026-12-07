@@ -115,12 +115,15 @@ uint term_handle(uint head_z, float4 first) {
 float3 terms_point(uint head_z, uint2 at) {
     precise float3 sum = float3(0.0, 0.0, 0.0);
     for (uint t = 0u; t < at.y; ++t) {
-        const float4 first = term_row(at, t, 0u), second = term_row(at, t, 1u);
-        const uint h = term_handle(head_z, first);
+        const float4 first = term_row(at, t, 0u);
+        if (first.y == 0.0)
+            continue;
+        const float4 second = term_row(at, t, 1u);
+        const uint h = refs.Load((head_z + asuint(first.x)) * 4u);
         precise const float3 taken = times_rows(transform_row(h, 0u), transform_row(h, 1u), transform_row(h, 2u),
                                                 float4(first.zw, second.x, 1.0));
         precise const float3 term = taken * first.y;
-        sum = first.y != 0.0 ? sum + term : sum;
+        sum = sum + term;
     }
     return sum;
 }
@@ -129,12 +132,15 @@ float3 terms_point(uint head_z, uint2 at) {
 float3 terms_vector(uint head_z, uint2 at, bool own, float3 v) {
     precise float3 sum = float3(0.0, 0.0, 0.0);
     for (uint t = 0u; t < at.y; ++t) {
-        const float4 first = term_row(at, t, 0u), second = term_row(at, t, 1u);
-        const uint h = term_handle(head_z, first);
+        const float4 first = term_row(at, t, 0u);
+        if (first.y == 0.0)
+            continue;
+        const float4 second = term_row(at, t, 1u);
+        const uint h = refs.Load((head_z + asuint(first.x)) * 4u);
         precise const float3 taken = times_rows(transform_row(h, 3u).xyz, transform_row(h, 4u).xyz,
                                                 transform_row(h, 5u).xyz, own ? v : second.yzw);
         precise const float3 term = taken * first.y;
-        sum = first.y != 0.0 ? sum + term : sum;
+        sum = sum + term;
     }
     return sum;
 }
@@ -143,13 +149,16 @@ float3 terms_vector(uint head_z, uint2 at, bool own, float3 v) {
 float3 terms_shown(uint head_z, uint2 at) {
     precise float3 sum = float3(0.0, 0.0, 0.0);
     for (uint t = 0u; t < at.y; ++t) {
-        const float4 first = term_row(at, t, 0u), second = term_row(at, t, 1u);
-        const uint shown_at = (term_handle(head_z, first) - 1u) * 48u;
-        precise const float3 taken = times_rows(
-            asfloat(previous_transforms.Load4(shown_at)), asfloat(previous_transforms.Load4(shown_at + 16u)),
-            asfloat(previous_transforms.Load4(shown_at + 32u)), float4(first.zw, second.x, 1.0));
+        const float4 first = term_row(at, t, 0u);
+        if (first.y == 0.0)
+            continue;
+        const float4 second = term_row(at, t, 1u);
+        const uint shown_at = (refs.Load((head_z + asuint(first.x)) * 4u) - 1u) * 48u;
+        precise const float3 taken =
+            times_rows(asfloat(previous_transforms.Load4(shown_at)), asfloat(previous_transforms.Load4(shown_at + 16u)),
+                       asfloat(previous_transforms.Load4(shown_at + 32u)), float4(first.zw, second.x, 1.0));
         precise const float3 term = taken * first.y;
-        sum = first.y != 0.0 ? sum + term : sum;
+        sum = sum + term;
     }
     return sum;
 }
@@ -169,24 +178,26 @@ ByteAddressBuffer weights : register(t3, space0);
 // from 0: a joint of weight 0 adds nothing, whatever its transform makes.
 float3 blend_point(uint4 hs, float4 w, float3 p) {
     precise float3 sum = float3(0.0, 0.0, 0.0);
-    [unroll]
-    for (uint i = 0u; i < 4u; ++i) {
-        precise const float3 taken =
-            times_rows(transform_row(hs[i], 0u), transform_row(hs[i], 1u), transform_row(hs[i], 2u), float4(p, 1.0));
-        precise const float3 term = taken * w[i];
-        sum = w[i] != 0.0 ? sum + term : sum;
+    [unroll] for (uint i = 0u; i < 4u; ++i) {
+        if (w[i] != 0.0) {
+            precise const float3 taken = times_rows(transform_row(hs[i], 0u), transform_row(hs[i], 1u),
+                                                    transform_row(hs[i], 2u), float4(p, 1.0));
+            precise const float3 term = taken * w[i];
+            sum = sum + term;
+        }
     }
     return sum;
 }
 // The same for a vector, by each joint's normal matrix: its rows' first three components.
 float3 blend_vector(uint4 hs, float4 w, float3 v) {
     precise float3 sum = float3(0.0, 0.0, 0.0);
-    [unroll]
-    for (uint i = 0u; i < 4u; ++i) {
-        precise const float3 taken = times_rows(transform_row(hs[i], 3u).xyz, transform_row(hs[i], 4u).xyz,
-                                                transform_row(hs[i], 5u).xyz, v);
-        precise const float3 term = taken * w[i];
-        sum = w[i] != 0.0 ? sum + term : sum;
+    [unroll] for (uint i = 0u; i < 4u; ++i) {
+        if (w[i] != 0.0) {
+            precise const float3 taken =
+                times_rows(transform_row(hs[i], 3u).xyz, transform_row(hs[i], 4u).xyz, transform_row(hs[i], 5u).xyz, v);
+            precise const float3 term = taken * w[i];
+            sum = sum + term;
+        }
     }
     return sum;
 }
@@ -296,13 +307,13 @@ struct Input {
 #endif
 #ifdef MESH_TERMS
     [[vk::location(11)]] uint2 table : TEXCOORD11; // the instance's record row and fragment row
-    uint vertex_index : SV_VertexID; // from the draw's first vertex, or its base vertex (weights_place)
+    uint vertex_index : SV_VertexID;               // from the draw's first vertex, or its base vertex (weights_place)
 #elif defined(MESH_WEIGHTS)
     [[vk::location(11)]] uint2 table : TEXCOORD11; // the instance's record row and fragment row
     [[vk::location(15)]] uint4 joints : TEXCOORD15;
     uint vertex_index : SV_VertexID; // from the draw's first vertex, or its base vertex (weights_place)
 #elif defined(MESH_SKIN)
-    [[vk::location(11)]] uint2 table : TEXCOORD11; // the instance's record row and fragment row
+    [[vk::location(11)]] uint2 table : TEXCOORD11;  // the instance's record row and fragment row
     [[vk::location(15)]] uint4 joints : TEXCOORD15; // x alone is read
 #else
     [[vk::location(15)]] uint2 table : TEXCOORD15; // the instance's record row and fragment row
@@ -387,16 +398,18 @@ float light_scale(uint i, uint c, float3 p, float3 n) {
 // position p with unit normal n and vertex color vtx, 0 to 255.
 float4 channel_color(uint j, float3 p, float3 n, float4 vtx) {
     precise float4 result;
-    [unroll]
-    for (uint part = 0u; part < 2u; ++part) {
+    [unroll] for (uint part = 0u; part < 2u; ++part) {
         const uint c = channels[j + part * 2u];
         precise const float4 material = (c & 2u) != 0u ? vtx : unpack_rgba8(light_colors[2u + j]);
         precise float4 l = float4(255.0, 255.0, 255.0, 255.0);
         if ((c & 1u) != 0u) {
             l = (c & 4u) != 0u ? vtx : unpack_rgba8(light_colors[j]);
-            for (uint i = 0u; i < 8u; ++i)
-                if ((c >> (8u + i) & 1u) != 0u)
-                    l += light(i * 5u + 2u) * light_scale(i, c, p, n);
+            uint mask = (c >> 8u) & 0xFFu;
+            while (mask != 0u) {
+                const uint i = firstbitlow(mask);
+                mask &= mask - 1u;
+                l += light(i * 5u + 2u) * light_scale(i, c, p, n);
+            }
         }
         // The sum truncated to 0 to 255, then the material scaled by it in 256ths, 255 reading as 256.
         const uint4 li = uint4(clamp(l, 0.0, 255.0));
@@ -454,9 +467,9 @@ float3 generate(uint n, float3 position, float4 colors[2], float2 uvs[8], float3
             stq *= rsqrt(length_squared);
     }
     precise const float4 post = float4(stq, 1.0);
-    precise const float3 generated = float3(exact_dot(texgen_row(row + 3u), post),
-                                            exact_dot(texgen_row(row + 4u), post),
-                                            exact_dot(texgen_row(row + 5u), post));
+    precise const float3 generated =
+        float3(exact_dot(texgen_row(row + 3u), post), exact_dot(texgen_row(row + 4u), post),
+               exact_dot(texgen_row(row + 5u), post));
     return generated;
 }
 #endif
@@ -541,13 +554,16 @@ Output main(Input input) {
         (vertex_inputs & 0x1000u) != 0u ? blend_vector(hs, w, input.tangent) : float3(0.0, 0.0, 0.0);
 #elif defined(MESH_SKIN)
     // To world space by the joint's normal matrix, its rows' first three components.
-    const float3 n0 = transform_row(h, 3u).xyz, n1 = transform_row(h, 4u).xyz, n2 = transform_row(h, 5u).xyz;
-    precise const float3 normal =
-        (vertex_inputs & 0x400u) != 0u ? times_rows(n0, n1, n2, input.normal) : float3(0.0, 0.0, 0.0);
-    precise const float3 binormal =
-        (vertex_inputs & 0x800u) != 0u ? times_rows(n0, n1, n2, input.binormal) : float3(0.0, 0.0, 0.0);
-    precise const float3 tangent =
-        (vertex_inputs & 0x1000u) != 0u ? times_rows(n0, n1, n2, input.tangent) : float3(0.0, 0.0, 0.0);
+    precise float3 normal = float3(0.0, 0.0, 0.0), binormal = float3(0.0, 0.0, 0.0), tangent = float3(0.0, 0.0, 0.0);
+    if ((vertex_inputs & 0x1C00u) != 0u) {
+        const float3 n0 = transform_row(h, 3u).xyz, n1 = transform_row(h, 4u).xyz, n2 = transform_row(h, 5u).xyz;
+        if ((vertex_inputs & 0x400u) != 0u)
+            normal = times_rows(n0, n1, n2, input.normal);
+        if ((vertex_inputs & 0x800u) != 0u)
+            binormal = times_rows(n0, n1, n2, input.binormal);
+        if ((vertex_inputs & 0x1000u) != 0u)
+            tangent = times_rows(n0, n1, n2, input.tangent);
+    }
 #else
     precise const float3 normal = (vertex_inputs & 0x400u) != 0u ? input.normal : float3(0.0, 0.0, 0.0);
     precise const float3 binormal = (vertex_inputs & 0x800u) != 0u ? input.binormal : float3(0.0, 0.0, 0.0);
@@ -562,10 +578,14 @@ Output main(Input input) {
         const float3 r0 = record_float4(e + 3u).xyz, r1 = record_float4(e + 4u).xyz, r2 = record_float4(e + 5u).xyz;
         eye_position =
             times_rows(record_float4(e), record_float4(e + 1u), record_float4(e + 2u), float4(position, 1.0));
-        eye_normal = times_rows(r0, r1, r2, normal);
-        normalize_nonzero(eye_normal);
-        eye_tangent = times_rows(r0, r1, r2, tangent);
-        eye_binormal = times_rows(r0, r1, r2, binormal);
+        if ((vertex_inputs & 0x400u) != 0u) {
+            eye_normal = times_rows(r0, r1, r2, normal);
+            normalize_nonzero(eye_normal);
+        }
+        if ((vertex_inputs & 0x1000u) != 0u)
+            eye_tangent = times_rows(r0, r1, r2, tangent);
+        if ((vertex_inputs & 0x800u) != 0u)
+            eye_binormal = times_rows(r0, r1, r2, binormal);
     }
     if (channel_count != 0u) {
         // The vertex colors 0 to 255: color 0's, or color 1's when the mesh has it alone, and color 1's when it has
@@ -576,26 +596,23 @@ Output main(Input input) {
         precise const float4 vtx1 = has0 && has1 ? round(colors[1] * 255.0) : white;
         colors[0] = channel_color(0u, eye_position, eye_normal, vtx0) / 255.0;
         // Past the channel count, a channel is zero.
-        colors[1] = channel_count > 1u ? channel_color(1u, eye_position, eye_normal, vtx1) / 255.0
-                                       : float4(0.0, 0.0, 0.0, 0.0);
+        colors[1] =
+            channel_count > 1u ? channel_color(1u, eye_position, eye_normal, vtx1) / 255.0 : float4(0.0, 0.0, 0.0, 0.0);
         output.color = colors[0];
         output.color1 = colors[1];
     }
     if (texgen_count == 0u) {
-        [unroll]
-        for (uint n = 0u; n < 8u; ++n)
-            stq[n] = float3(uvs[n], 1.0);
+        [unroll] for (uint n = 0u; n < 8u; ++n) stq[n] = float3(uvs[n], 1.0);
     } else {
         // A source the mesh lacks reads 0: its attribute reads the position.
-        [unroll]
-        for (uint n = 0u; n < 8u; ++n)
+        [unroll] for (uint n = 0u; n < 8u; ++n) {
             if ((vertex_inputs & (1u << n)) == 0u)
                 uvs[n] = float2(0.0, 0.0);
-        [unroll]
-        for (uint n = 0u; n < 8u; ++n)
-            stq[n] = n < texgen_count ? generate(n, position, colors, uvs, normal, binormal, tangent, stq, eye_position,
-                                                 eye_tangent, eye_binormal)
-                                      : float3(0.0, 0.0, 1.0);
+            stq[n] = float3(0.0, 0.0, 1.0);
+        }
+        for (uint n = 0u; n < texgen_count; ++n)
+            stq[n] = generate(n, position, colors, uvs, normal, binormal, tangent, stq, eye_position, eye_tangent,
+                              eye_binormal);
     }
     output.uv = stq[0];
     output.uv1 = stq[1];
@@ -617,21 +634,22 @@ Output main(Input input) {
 #elif defined(MESH_WEIGHTS)
     // Where the last present showed the vertex: by its joints' transforms as they were then, blended.
     precise float3 shown = float3(0.0, 0.0, 0.0);
-    [unroll]
-    for (uint i = 0u; i < 4u; ++i) {
-        const uint at = (hs[i] - 1u) * 48u;
-        precise const float3 taken =
-            times_rows(asfloat(previous_transforms.Load4(at)), asfloat(previous_transforms.Load4(at + 16u)),
-                       asfloat(previous_transforms.Load4(at + 32u)), float4(input.position, 1.0));
-        precise const float3 term = taken * w[i];
-        shown = w[i] != 0.0 ? shown + term : shown;
+    [unroll] for (uint i = 0u; i < 4u; ++i) {
+        if (w[i] != 0.0) {
+            const uint at = (hs[i] - 1u) * 48u;
+            precise const float3 taken =
+                times_rows(asfloat(previous_transforms.Load4(at)), asfloat(previous_transforms.Load4(at + 16u)),
+                           asfloat(previous_transforms.Load4(at + 32u)), float4(input.position, 1.0));
+            precise const float3 term = taken * w[i];
+            shown = shown + term;
+        }
     }
 #elif defined(MESH_SKIN)
     // Where the last present showed the vertex: by its joint's transform as it was then.
     const uint shown_at = (h - 1u) * 48u;
-    precise const float3 shown = times_rows(
-        asfloat(previous_transforms.Load4(shown_at)), asfloat(previous_transforms.Load4(shown_at + 16u)),
-        asfloat(previous_transforms.Load4(shown_at + 32u)), float4(input.position, 1.0));
+    precise const float3 shown =
+        times_rows(asfloat(previous_transforms.Load4(shown_at)), asfloat(previous_transforms.Load4(shown_at + 16u)),
+                   asfloat(previous_transforms.Load4(shown_at + 32u)), float4(input.position, 1.0));
 #elif defined(MESH_BLEND)
     precise const float3 shown = blend_position(input.previous_position, input.position, record_float4(0u).y);
 #else

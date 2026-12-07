@@ -595,6 +595,10 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     const sl_model core = d.morph ? d.morph->model : model->model;
     if (!sl_render_is_initialized() || core.id == 0)
         return SL_ERROR_NOT_INITIALIZED;
+    struct RenderHold {
+        RenderHold() { sl_render_hold_begin(); }
+        ~RenderHold() { sl_render_hold_end(); }
+    } hold;
     // The CPU sections' moves: a morph's at the weights.
     TermMoves moves;
     const TermMoves* moving = nullptr;

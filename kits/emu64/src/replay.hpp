@@ -207,6 +207,7 @@ class Replay {
     uintptr_t address_stack_[matrix_stack]; // each level's model-view G_MTX (JointMatrices::address)
     uintptr_t nonshared_address_ = 0;       // the G_MTX that last loaded NONSHARED
     sl_mat34 position_mtx_, model_view_mtx_;
+    bool position_identity_ = true;
     float projection_mtx_[4][4];
     float near_ = 0.0f, far_ = 0.0f;
     uint8_t projection_type_ = 0;

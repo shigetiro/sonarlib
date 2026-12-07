@@ -144,9 +144,11 @@ struct sl_emu64_materials {
 
     // The last draw's material, while the frame has not changed.
     bool last_valid = false;
+    bool out_valid = false;
     sl_material last;
     sl_material_desc last_desc;
     sl_combiner_desc last_combiner;
+    sl_emu64_draw_material last_out{};
 };
 
 namespace {
@@ -182,6 +184,7 @@ void reset(sl_emu64_materials& m) {
     std::memset(m.look_at, 0, sizeof m.look_at);
     m.texture_mtx_dirty = false;
     m.dirty = ALL;
+    m.out_valid = false;
 }
 
 bool texture_on(const sl_emu64_materials& m) { return (m.texture_w0 & 0xFF) != 0; }
@@ -475,6 +478,7 @@ void sl_emu64_set_combine(sl_emu64_materials* m, uint32_t w0, uint32_t w1) {
         m->combine_w0 = w0;
         m->combine_w1 = w1;
         m->dirty |= COMBINE;
+        m->out_valid = false;
     }
 }
 
@@ -482,6 +486,7 @@ void sl_emu64_set_othermode_high(sl_emu64_materials* m, uint32_t othermode_high)
     if (m && othermode_high != m->othermode_high) {
         m->othermode_high = othermode_high;
         m->dirty |= OTHERMODE_HIGH;
+        m->out_valid = false;
     }
 }
 
@@ -489,6 +494,7 @@ void sl_emu64_set_othermode_low(sl_emu64_materials* m, uint32_t othermode_low) {
     if (m && othermode_low != m->othermode_low) {
         m->othermode_low = othermode_low;
         m->dirty |= OTHERMODE_LOW | FOG;
+        m->out_valid = false;
     }
 }
 
@@ -504,6 +510,7 @@ void sl_emu64_set_geometry_mode(sl_emu64_materials* m, uint32_t geometry_mode) {
     if (changed & G_TEXTURE_GEN)
         emu64::dirty_tiles(*m->textures);
     m->dirty |= GEOMETRY;
+    m->out_valid = false;
 }
 
 void sl_emu64_set_prim_color(sl_emu64_materials* m, uint32_t color, uint8_t lod_fraction) {
@@ -512,10 +519,12 @@ void sl_emu64_set_prim_color(sl_emu64_materials* m, uint32_t color, uint8_t lod_
     if (color != m->prim) {
         m->prim = color;
         m->dirty |= PRIM;
+        m->out_valid = false;
     }
     if ((m->fill_tev & 0xFF) != lod_fraction) {
         m->fill_tev = (m->fill_tev & ~0xFFu) | lod_fraction;
         m->dirty |= FILL;
+        m->out_valid = false;
     }
 }
 
@@ -523,19 +532,23 @@ void sl_emu64_set_env_color(sl_emu64_materials* m, uint32_t color) {
     if (m && color != m->env) {
         m->env = color;
         m->dirty |= ENV;
+        m->out_valid = false;
     }
 }
 
 // dirty_check never reads the blend color's flag: the alpha test reads the color when othermode low is dirty.
 void sl_emu64_set_blend_color(sl_emu64_materials* m, uint32_t color) {
-    if (m)
+    if (m && color != m->blend) {
         m->blend = color;
+        m->out_valid = false;
+    }
 }
 
 void sl_emu64_set_fog_color(sl_emu64_materials* m, uint32_t color) {
     if (m && color != m->fog_color) {
         m->fog_color = color;
         m->dirty |= FOG;
+        m->out_valid = false;
     }
 }
 
@@ -548,6 +561,7 @@ void sl_emu64_set_fill_color(sl_emu64_materials* m, uint32_t fill) {
     const uint32_t r = c >> 8 & 0xF8, g = c >> 3 & 0xF8, b = c << 2 & 0xF8;
     m->fill_tev = r << 24 | g << 16 | b << 8 | (m->fill_tev & 0xFF);
     m->dirty |= FILL;
+    m->out_valid = false;
 }
 
 void sl_emu64_set_tex_edge_alpha(sl_emu64_materials* m, uint8_t alpha) {
@@ -555,6 +569,7 @@ void sl_emu64_set_tex_edge_alpha(sl_emu64_materials* m, uint8_t alpha) {
         return;
     m->tex_edge_alpha = alpha;
     m->dirty |= OTHERMODE_LOW;
+    m->out_valid = false;
 }
 
 void sl_emu64_set_fog_factors(sl_emu64_materials* m, int16_t zmult, int16_t zoffset) {
@@ -563,6 +578,7 @@ void sl_emu64_set_fog_factors(sl_emu64_materials* m, int16_t zmult, int16_t zoff
     m->zmult = zmult;
     m->zoffset = zoffset;
     m->dirty |= FOG;
+    m->out_valid = false;
 }
 
 void sl_emu64_set_projection(sl_emu64_materials* m, const sl_emu64_projection* projection) {
@@ -570,6 +586,7 @@ void sl_emu64_set_projection(sl_emu64_materials* m, const sl_emu64_projection* p
         return;
     m->projection = *projection;
     m->dirty |= FOG;
+    m->out_valid = false;
 }
 
 void sl_emu64_set_lights(sl_emu64_materials* m, uint32_t count, uint32_t ambient) {
@@ -578,6 +595,7 @@ void sl_emu64_set_lights(sl_emu64_materials* m, uint32_t count, uint32_t ambient
     m->light_count = count > 7 ? 7 : count;
     m->ambient = ambient;
     m->dirty |= LIGHTS;
+    m->out_valid = false;
 }
 
 // dl_G_TEXTURE: the scales change with the words, and reach a texture matrix when texture_matrix next runs.
@@ -589,11 +607,14 @@ void sl_emu64_set_texture(sl_emu64_materials* m, uint32_t w0, uint32_t w1) {
     const auto s = static_cast<uint16_t>(w1 >> 16), t = static_cast<uint16_t>(w1);
     m->scale_s = s == 0 ? texture_scale : texture_scale_conv / static_cast<float>(s);
     m->scale_t = t == 0 ? texture_scale : texture_scale_conv / static_cast<float>(t);
+    m->out_valid = false;
 }
 
 void sl_emu64_set_texture_adjust(sl_emu64_materials* m, uint32_t mode) {
-    if (m)
+    if (m && m->adjust != static_cast<uint8_t>(mode)) {
         m->adjust = static_cast<uint8_t>(mode);
+        m->out_valid = false;
+    }
 }
 
 void sl_emu64_set_look_at(sl_emu64_materials* m, uint32_t axis, const int8_t dir[3]) {
@@ -601,32 +622,42 @@ void sl_emu64_set_look_at(sl_emu64_materials* m, uint32_t axis, const int8_t dir
         return;
     for (int i = 0; i < 3; ++i)
         m->look_at[axis][i] = dir[i];
+    m->out_valid = false;
 }
 
 int sl_emu64_material(sl_emu64_materials* m, uint32_t draw, uint32_t tile, sl_emu64_draw_material* out) {
-    if (out)
-        *out = sl_emu64_draw_material{};
-    if (!m || !out || draw > SL_EMU64_DRAW_TEXTURE_RECTANGLE || (draw == SL_EMU64_DRAW_TEXTURE_RECTANGLE && tile > 7))
+    if (!m || !out || draw > SL_EMU64_DRAW_TEXTURE_RECTANGLE || (draw == SL_EMU64_DRAW_TEXTURE_RECTANGLE && tile > 7)) {
+        if (out)
+            *out = sl_emu64_draw_material{};
         return 0;
+    }
     // dirty_check's texture block, then texture_matrix for triangles; none for a fill rectangle, emu64's tile -1.
     if (draw == SL_EMU64_DRAW_TRIANGLES) {
         if (emu64::texture_block(*m->textures, static_cast<int>(m->texture_w0 >> 8 & 7),
-                                 static_cast<int>(m->texture_w0 >> 11 & 7), m->othermode_high))
+                                 static_cast<int>(m->texture_w0 >> 11 & 7), m->othermode_high)) {
             m->texture_mtx_dirty = true;
+            m->out_valid = false;
+        }
+        if (m->out_valid && !m->texture_mtx_dirty) {
+            *out = m->last_out;
+            return 1;
+        }
         if (m->texture_mtx_dirty) {
             m->texture_mtx_dirty = false;
             texture_matrix(*m);
         }
-    } else if (draw == SL_EMU64_DRAW_TEXTURE_RECTANGLE) {
-        if (emu64::texture_block(*m->textures, static_cast<int>(tile), 0, m->othermode_high))
+    } else {
+        m->out_valid = false;
+        if (draw == SL_EMU64_DRAW_TEXTURE_RECTANGLE &&
+            emu64::texture_block(*m->textures, static_cast<int>(tile), 0, m->othermode_high))
             m->texture_mtx_dirty = true;
     }
     dirty_check(*m);
     if (draw != SL_EMU64_DRAW_TRIANGLES)
         rectangle(*m, draw, static_cast<uint8_t>(tile));
 
+    *out = sl_emu64_draw_material{};
     sl_combiner_desc combiner;
-    std::memset(&combiner, 0, sizeof combiner);
     out->texture_mtx[0] = out->texture_mtx[1] = sl_mat34_identity();
     draw_combiner(*m, combiner, *out);
     out->params = m->params;
@@ -648,14 +679,18 @@ int sl_emu64_material(sl_emu64_materials* m, uint32_t draw, uint32_t tile, sl_em
     if (m->last_valid && same_desc(desc, m->last_desc) &&
         std::memcmp(&combiner, &m->last_combiner, sizeof combiner) == 0) {
         out->material = m->last;
-        return 1;
+    } else {
+        m->last_desc = desc;
+        m->last_combiner = combiner;
+        m->last_desc.combiner = &m->last_combiner;
+        out->material = sl_material_cache_get(m->cache, &m->last_desc);
+        m->last_valid = out->material.id != 0;
+        m->last = out->material;
     }
-    m->last_desc = desc;
-    m->last_combiner = combiner;
-    m->last_desc.combiner = &m->last_combiner;
-    out->material = sl_material_cache_get(m->cache, &m->last_desc);
-    m->last_valid = out->material.id != 0;
-    m->last = out->material;
+    if (draw == SL_EMU64_DRAW_TRIANGLES && out->material.id != 0) {
+        m->last_out = *out;
+        m->out_valid = true;
+    }
     return 1;
 }
 
@@ -664,6 +699,7 @@ void sl_emu64_materials_frame(sl_emu64_materials* m) {
         return;
     sl_material_cache_advance(m->cache);
     m->last_valid = false;
+    m->out_valid = false;
 }
 
 const sl_material_desc& sonar::emu64::last_description(const sl_emu64_materials& materials) {

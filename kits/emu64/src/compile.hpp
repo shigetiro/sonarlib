@@ -209,9 +209,16 @@ class ProgramCache {
     // Remembers that the G_SETCOMBINE at command has run, if it is not already; false when out of memory.
     [[nodiscard]] bool remember(const sl_emu64_gfx* command);
     // Hashes every program's ranges again at its next find, which compiles again one whose hash changed.
-    void rehash() { ++generation_; }
+    void rehash() {
+        ++generation_;
+        invalidate_fast();
+    }
     // Under validation, find hashes a kept program's ranges at every find, not once per generation.
-    void set_validate(bool on) { validate_ = on; }
+    void set_validate(bool on) {
+        validate_ = on;
+        if (on)
+            invalidate_fast();
+    }
     // A task starts: drops each transient program no find took in the two tasks before.
     void begin_task();
 
@@ -241,8 +248,19 @@ class ProgramCache {
     void drop_transient(uint64_t key);
     void drop_transients();
 
+    struct FastSlot {
+        uint64_t key = 0;
+        Program* program = nullptr;
+    };
+    static constexpr size_t fast_slots = 64;
+    void invalidate_fast() {
+        for (FastSlot& s : fast_)
+            s.program = nullptr;
+    }
+
     const StaticRanges& ranges_;
     HashMap<uint64_t, Program*> programs_;
+    FastSlot fast_[fast_slots]{};
     HashMap<uint64_t, uint8_t> dropped_;    // the keys dropped and not compiled since
     HashMap<uint64_t, uint8_t> remembered_; // the G_SETCOMBINE commands run, by address
     HashMap<uint64_t, Transient*> transient_programs_;

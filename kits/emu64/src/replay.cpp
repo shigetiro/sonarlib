@@ -66,12 +66,17 @@ void mult_normal(const sl_mat34& m, float v[3]) {
         v[i] = m.m[i][0] * x + m.m[i][1] * y + m.m[i][2] * z;
 }
 
-// N64Mtx_to_DOLMtx's three rows: element (r, i) from the s16 integer part fixed[4i + r] and the u16 fraction
-// frac[4i + r].
-void n64_rows(const int16_t fixed[16], const uint16_t frac[16], float out[3][4]) {
-    for (int i = 0; i < 4; ++i)
-        for (int r = 0; r < 3; ++r)
-            out[r][i] = static_cast<float>(fixed[4 * i + r]) + static_cast<float>(frac[4 * i + r]) * (1.0f / 65536.0f);
+// Decodes an N64 Mtx (8 words of integer parts, then 8 of fractions) directly into N64Mtx_to_DOLMtx's three rows.
+void decode_n64_rows(const uint32_t words[16], float out[3][4]) {
+    constexpr float inv65536 = 1.0f / 65536.0f;
+    for (int i = 0; i < 4; ++i) {
+        const uint32_t w0 = words[2 * i], f0 = words[8 + 2 * i];
+        const uint32_t w1 = words[2 * i + 1], f1 = words[8 + 2 * i + 1];
+        out[0][i] = static_cast<float>(static_cast<int16_t>(w0 >> 16)) + static_cast<float>(f0 >> 16) * inv65536;
+        out[1][i] =
+            static_cast<float>(static_cast<int16_t>(w0 & 0xFFFFu)) + static_cast<float>(f0 & 0xFFFFu) * inv65536;
+        out[2][i] = static_cast<float>(static_cast<int16_t>(w1 >> 16)) + static_cast<float>(f1 >> 16) * inv65536;
+    }
 }
 
 // guMtxXFM1F_dol2: a view-space point through the projection, as dl_G_CULLDL reads it.
@@ -144,6 +149,7 @@ void Replay::reset() {
     std::memset(address_stack_, 0, sizeof address_stack_);
     nonshared_address_ = 0;
     position_mtx_ = sl_mat34_identity();
+    position_identity_ = true;
     std::memset(&model_view_mtx_, 0, sizeof model_view_mtx_);
     std::memset(projection_mtx_, 0, sizeof projection_mtx_);
     for (int i = 0; i < 3; ++i) // PSMTXIdentity on the Mtx44: rows 0 to 2
@@ -233,24 +239,37 @@ Replay::Next Replay::run_program(const Program& p, const sl_emu64_gfx*& at) {
     if (snapshots_.size() < p.captures.size() && !snapshots_.resize(p.captures.size()))
         return Next::failed;
     const Vector<uint32_t>& order = p.capture_order;
+    const size_t order_size = order.size();
+    const size_t model_count = p.models.size();
+    const auto op_count = static_cast<uint32_t>(p.operations.size());
+    const uint32_t remaining = operation_bound > operations_ ? operation_bound - operations_ : 0u;
+    const uint32_t limit = std::min(op_count, remaining);
+    const Capture* const captures = p.captures.data();
+    const uint32_t* const order_data = order.data();
+    const Model* const models = p.models.data();
+    const Operation* const ops = p.operations.data();
+
     size_t capture = 0, next_model = 0;
+    uint32_t next_capture_op = order_size ? captures[order_data[0]].op : UINT32_MAX;
+    uint32_t next_model_op = model_count ? models[0].first_op : UINT32_MAX;
+    uint32_t open_end_op = UINT32_MAX;
     int64_t open = -1;
 
-    for (uint32_t i = 0; i < p.operations.size(); ++i) {
-        if (operations_ >= operation_bound) { // where emu64 would loop; an open model is left out
-            ++counts_.bounds;
-            return Next::done;
-        }
+    for (uint32_t i = 0; i < limit; ++i) {
         ++operations_;
-        for (; capture < order.size() && p.captures[order[capture]].op == i; ++capture) {
-            const Capture& c = p.captures[order[capture]];
-            snapshots_[order[capture]] =
-                c.kind == CaptureKind::current
-                    ? JointMatrices{position_stack_[top_], model_view_mtx_, address_stack_[top_]}
-                    : JointMatrices{nonshared_position_, nonshared_normal_, nonshared_address_};
+        if (i == next_capture_op) {
+            do {
+                const uint32_t ci = order_data[capture];
+                const Capture& c = captures[ci];
+                snapshots_[ci] = c.kind == CaptureKind::current
+                                     ? JointMatrices{position_stack_[top_], model_view_mtx_, address_stack_[top_]}
+                                     : JointMatrices{nonshared_position_, nonshared_normal_, nonshared_address_};
+                ++capture;
+            } while (capture < order_size && captures[order_data[capture]].op == i);
+            next_capture_op = capture < order_size ? captures[order_data[capture]].op : UINT32_MAX;
         }
-        if (open >= 0 && p.models[static_cast<size_t>(open)].end_op == i) {
-            const Model& m = p.models[static_cast<size_t>(open)];
+        if (i == open_end_op) {
+            const Model& m = models[static_cast<size_t>(open)];
             // Each of the model's joints is written before the instance reads it.
             if (joints_.size() < m.joints.size() && !joints_.resize(m.joints.size()))
                 return Next::failed;
@@ -260,17 +279,20 @@ Replay::Next Replay::run_program(const Program& p, const sl_emu64_gfx*& at) {
                                                static_cast<uint32_t>(m.joints.size()), sections_.data(),
                                                section_textures_.data(), static_cast<uint32_t>(sections_.size())});
             open = -1;
+            open_end_op = UINT32_MAX;
         }
-        if (next_model < p.models.size() && p.models[next_model].first_op == i) {
+        if (i == next_model_op) {
             sections_.clear();
             section_textures_.clear();
-            if (!sections_.resize(p.models[next_model].sections.size()) ||
-                !section_textures_.resize(p.models[next_model].sections.size()))
+            const Model& m = models[next_model];
+            if (!sections_.resize(m.sections.size()) || !section_textures_.resize(m.sections.size()))
                 return Next::failed;
             open = static_cast<int64_t>(next_model++);
+            open_end_op = m.end_op;
+            next_model_op = next_model < model_count ? models[next_model].first_op : UINT32_MAX;
         }
 
-        const Operation& op = p.operations[i];
+        const Operation& op = ops[i];
         const sl_emu64_gfx& gfx = *op.gfx;
         switch (op.kind) {
         case Op::state: state(gfx, !p.transient); break;
@@ -327,6 +349,8 @@ Replay::Next Replay::run_program(const Program& p, const sl_emu64_gfx*& at) {
         case Op::nothing: break;
         }
     }
+    if (limit < op_count) // where emu64 would loop; an open model is left out
+        ++counts_.bounds;
     // Every program ends at a stop operation, so this is not reached.
     return Next::done;
 }
@@ -507,24 +531,17 @@ void Replay::matrix(const sl_emu64_gfx& gfx) {
     // host's order and split: element k's integer part from word k / 2, its fraction from word 8 + k / 2.
     uint32_t words[16];
     std::memcpy(words, reinterpret_cast<const void*>(address), sizeof words);
-    int16_t fixed[16];
-    uint16_t frac[16];
-    for (int k = 0; k < 16; ++k) {
-        const int shift = k % 2 == 0 ? 16 : 0;
-        fixed[k] = static_cast<int16_t>(static_cast<uint16_t>(words[k / 2] >> shift));
-        frac[k] = static_cast<uint16_t>(words[8 + k / 2] >> shift);
-    }
     sl_mat34 m34;
-    n64_rows(fixed, frac, m34.m);
+    decode_n64_rows(words, m34.m);
     pair_ = 0;
 
     if ((type & G_MTX_PROJECTION) != 0) {
         if ((type & G_MTX_LOAD) != 0) {
             float m44[4][4] = {}; // row 3, which N64Mtx_to_DOLMtx leaves unset, as 0
-            n64_rows(fixed, frac, m44);
+            std::memcpy(m44, m34.m, sizeof m34.m);
             // The perspective test reads the long at (*mtx)[1][3] as a u16: on the console, element 15's integer
             // part, the low half of word 7.
-            if (static_cast<uint16_t>(fixed[15]) == 0) {
+            if (static_cast<uint16_t>(words[7] & 0xFFFFu) == 0) {
                 near_ = m44[2][3] * ((m44[2][2] + 1.0f) / (m44[2][2] - 1.0f) - 1.0f) / 2.0f;
                 far_ = near_ * ((m44[2][2] - 1.0f) / (m44[2][2] + 1.0f) + 1.0f);
                 m44[2][2] = near_ / (near_ - far_);
@@ -539,10 +556,12 @@ void Replay::matrix(const sl_emu64_gfx& gfx) {
             }
             std::memcpy(projection_mtx_, m44, sizeof projection_mtx_);
             position_mtx_ = sl_mat34_identity();
+            position_identity_ = true;
             const sl_emu64_projection p = projection();
             sl_emu64_set_projection(materials_, &p);
         } else {
             position_mtx_ = m34;
+            position_identity_ = false;
         }
     } else {
         const sl_mat34 concat_src = model_view_[top_];
@@ -558,12 +577,13 @@ void Replay::matrix(const sl_emu64_gfx& gfx) {
             const float magnitude = std::sqrt(model_view_mtx_.m[i][0] * model_view_mtx_.m[i][0] +
                                               model_view_mtx_.m[i][1] * model_view_mtx_.m[i][1] +
                                               model_view_mtx_.m[i][2] * model_view_mtx_.m[i][2]);
+            const float inv = 1.0f / magnitude;
             for (int j = 0; j < 3; ++j)
-                model_view_mtx_.m[i][j] *= 1.0f / magnitude;
+                model_view_mtx_.m[i][j] *= inv;
         }
         nonshared_normal_ = model_view_mtx_;
     }
-    position_stack_[top_] = concat(position_mtx_, model_view_[top_]);
+    position_stack_[top_] = position_identity_ ? model_view_[top_] : concat(position_mtx_, model_view_[top_]);
     nonshared_position_ = position_stack_[top_];
     nonshared_address_ = address; // every G_MTX loads NONSHARED
     if ((type & G_MTX_PROJECTION) != 0)
@@ -591,9 +611,26 @@ bool Replay::load(const Program& p, const Operation& op) {
     seg2k0(op.gfx->w1);
     const Load& l = p.loads[op.first];
     counts_.past_entries += ((op.gfx->w0 >> 12) & 0xFF) - l.count;
-    for (uint32_t k = 0; k < l.count; ++k)
-        if (!fill(l.entry + k, p.vertices[l.first + k]))
-            return false;
+    const Vertex* src = p.vertices.data() + l.first;
+    Entry* dst = entries_ + l.entry;
+    if (!steps_.reserve(steps_.size() + l.count))
+        return false;
+    for (uint32_t k = 0; k < l.count; ++k) {
+        Entry& e = dst[k];
+        e.v = src[k];
+        e.flag = e.v.flag;
+        if ((e.flag & MTX_NONSHARED) != 0) {
+            e.first = e.last = 0;
+        } else {
+            if (pair_ == 0) {
+                if (!pairs_.push_back(Pair{position_stack_[top_], model_view_mtx_}))
+                    return false;
+                pair_ = static_cast<uint32_t>(pairs_.size());
+            }
+            (void)steps_.push_back(Step{pair_ - 1, 0, false});
+            e.first = e.last = static_cast<uint32_t>(steps_.size());
+        }
+    }
     return true;
 }
 
@@ -664,11 +701,13 @@ bool Replay::draw(const Program& p, uint32_t index) {
         bind_tiles(textures_, sections_[op.section], section_textures_[op.section]);
     }
     const bool using_nonshared = (entries_[op.group].flag & MTX_NONSHARED) != 0;
-    for (uint32_t f = 0; f < op.count; ++f) {
-        const Face& face = p.faces[op.first + f];
-        for (uint32_t i = 0; i < face.count; ++i)
-            if (!move(entries_[face.v[i]], using_nonshared))
-                return false;
+    if (!using_nonshared || texgen()) {
+        for (uint32_t f = 0; f < op.count; ++f) {
+            const Face& face = p.faces[op.first + f];
+            for (uint32_t i = 0; i < face.count; ++i)
+                if (!move(entries_[face.v[i]], using_nonshared))
+                    return false;
+        }
     }
     return true;
 }

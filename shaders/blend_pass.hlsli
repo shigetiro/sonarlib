@@ -51,15 +51,9 @@ StructuredBuffer<uint4> present_rows : register(t2, space0);
 uint4 present_bits(uint row) { return present_rows[row]; }
 #else
 // Three uniform blocks of 256 rows: SDL_GPU binds 4 KiB of each.
-cbuffer Rows0 : register(b1, space2) {
-    uint4 rows0[256];
-};
-cbuffer Rows1 : register(b2, space2) {
-    uint4 rows1[256];
-};
-cbuffer Rows2 : register(b3, space2) {
-    uint4 rows2[256];
-};
+cbuffer Rows0 : register(b1, space2) { uint4 rows0[256]; };
+cbuffer Rows1 : register(b2, space2) { uint4 rows1[256]; };
+cbuffer Rows2 : register(b3, space2) { uint4 rows2[256]; };
 uint4 present_bits(uint row) {
     if (row < 256u)
         return rows0[row];
@@ -131,12 +125,7 @@ void store44(uint row, Mat44 m) {
     store(row + 3u, m.r3);
 }
 
-// What a transform's world matrix blends from: its input rows 0 to 12.
-struct Transform {
-    uint4 head; // kinds, root, history across a new pair and within this one
-    Mat34 current, before;
-    float4 a_t, b_t, a_s, b_s, a_q, b_q; // the translations' w the angle, b_t's its sine's reciprocal
-};
+// Loads only the transform rows needed for (kind, alpha) and computes own_world.
 Mat34 input_matrix(uint at) {
     Mat34 m;
     m.r0 = asfloat(inputs[at]);
@@ -144,77 +133,77 @@ Mat34 input_matrix(uint at) {
     m.r2 = asfloat(inputs[at + 2u]);
     return m;
 }
-Transform load_transform(uint i) {
+Mat34 own_world_at(uint i, uint4 head) {
     const uint at = i * INPUT_ROWS;
-    Transform t;
-    t.head = inputs[at];
-    t.current = input_matrix(at + 1u);
-    t.before = input_matrix(at + 4u);
-    t.a_t = asfloat(inputs[at + 7u]);
-    t.b_t = asfloat(inputs[at + 8u]);
-    t.a_s = asfloat(inputs[at + 9u]);
-    t.b_s = asfloat(inputs[at + 10u]);
-    t.a_q = asfloat(inputs[at + 11u]);
-    t.b_q = asfloat(inputs[at + 12u]);
-    return t;
-}
-
-// A transform as resolve.cpp's present has it at the alpha, but a joint of a joint's local blend alone.
-Mat34 own_world(Transform t) {
-    const uint kind = t.head.x & 3u;
+    const uint kind = head.x & 3u;
     if (kind == KIND_CONST || alpha >= 1.0f)
-        return t.current;
+        return input_matrix(at + 1u);
     if (alpha <= 0.0f)
-        return t.before;
+        return input_matrix(at + 4u);
     if (kind == KIND_LERP) {
         // A texture scroll that wrapped blends from its previous matrix moved by whole repeats, its s and t in a_t's x
         // and y, which are 0 for any other (gpu_sink.cpp, pack_inputs; resolve.cpp, Renderer::shifted).
-        Mat34 before = t.before;
-        if (t.a_t.x != 0.0f || t.a_t.y != 0.0f) {
-            precise const float s = before.r0.w + t.a_t.x;
-            precise const float u = before.r1.w + t.a_t.y;
+        const Mat34 current = input_matrix(at + 1u);
+        Mat34 before = input_matrix(at + 4u);
+        const float2 shift = asfloat(inputs[at + 7u]).xy;
+        if (shift.x != 0.0f || shift.y != 0.0f) {
+            precise const float s = before.r0.w + shift.x;
+            precise const float u = before.r1.w + shift.y;
             before.r0.w = s;
             before.r1.w = u;
         }
-        return lerp_elements(before, t.current, alpha);
+        return lerp_elements(before, current, alpha);
     }
-    const float4 rotation = slerp_at(t.a_q, t.b_q, t.a_t.w, t.b_t.w, (t.head.x & NLERP) != 0u, alpha);
-    return compose(lerp_exact(t.a_t.xyz, t.b_t.xyz, alpha), rotation, lerp_exact(t.a_s.xyz, t.b_s.xyz, alpha));
+    const float4 a_t = asfloat(inputs[at + 7u]);
+    const float4 b_t = asfloat(inputs[at + 8u]);
+    const float4 a_s = asfloat(inputs[at + 9u]);
+    const float4 b_s = asfloat(inputs[at + 10u]);
+    const float4 a_q = asfloat(inputs[at + 11u]);
+    const float4 b_q = asfloat(inputs[at + 12u]);
+    const float4 rotation = slerp_at(a_q, b_q, a_t.w, b_t.w, (head.x & NLERP) != 0u, alpha);
+    return compose(lerp_exact(a_t.xyz, b_t.xyz, alpha), rotation, lerp_exact(a_s.xyz, b_s.xyz, alpha));
 }
 
 // Transform i at the alpha (w): a joint of a joint after its root's, which is never one itself. With previous, what
 // the last present showed of it when that is its history (resolve.cpp, track_motion), else w (p). With normal, its
 // normal matrix: w where the current frame sets none, else the current one, or the two lerped (n).
 void blend_transform(uint i, bool previous, bool normal, out Mat34 w, out Mat34 p, out Mat34 n) {
-    const Transform t = load_transform(i);
-    const bool joint = (t.head.x & 3u) == KIND_RELATIVE && !(alpha >= 1.0f || alpha <= 0.0f);
-    Transform root = t;
-    if (joint)
-        root = load_transform(t.head.y);
+    const uint at = i * INPUT_ROWS;
+    const uint4 head = inputs[at];
+    const Mat34 own = own_world_at(i, head);
+    const bool joint = (head.x & 3u) == KIND_RELATIVE && !(alpha >= 1.0f || alpha <= 0.0f);
+    if (joint) {
+        const uint root_i = head.y;
+        const uint4 root_head = inputs[root_i * INPUT_ROWS];
+        w = mul(own_world_at(root_i, root_head), own);
+    } else {
+        w = own;
+    }
 #ifdef BLEND_MOTION
-    const uint h = (flags & BLEND_SAME_PAIR) != 0u ? t.head.w : t.head.z;
+    const uint h = (flags & BLEND_SAME_PAIR) != 0u ? head.w : head.z;
     const bool history = previous && (flags & BLEND_HISTORY) != 0u && h != NONE;
-    Mat34 shown = t.current;
     if (history) {
-        shown.r0 = asfloat(last[h * 6u]);
-        shown.r1 = asfloat(last[h * 6u + 1u]);
-        shown.r2 = asfloat(last[h * 6u + 2u]);
+        p.r0 = asfloat(last[h * 6u]);
+        p.r1 = asfloat(last[h * 6u + 1u]);
+        p.r2 = asfloat(last[h * 6u + 2u]);
+    } else {
+        p = w;
     }
 #else
-    const bool history = false; // no caller asks for the previous transform without motion vectors
-    const Mat34 shown = t.current;
+    p = w;
 #endif
-    const uint normal_kind = normal ? (t.head.x >> 2) & 3u : NORMAL_OUT;
-    const bool normal_lerp = normal_kind != NORMAL_OUT && normal_kind != NORMAL_CUR && !(alpha >= 1.0f);
-    Mat34 normal_current = t.current, normal_before = t.current;
-    if (normal_kind != NORMAL_OUT)
-        normal_current = input_matrix(i * INPUT_ROWS + 13u);
-    if (normal_lerp)
-        normal_before = input_matrix(i * INPUT_ROWS + 16u);
-    const Mat34 own = own_world(t);
-    w = joint ? mul(own_world(root), own) : own;
-    p = history ? shown : w;
-    n = normal_kind == NORMAL_OUT ? w : normal_lerp ? lerp_elements(normal_before, normal_current, alpha) : normal_current;
+    const uint normal_kind = normal ? (head.x >> 2) & 3u : NORMAL_OUT;
+    if (normal_kind == NORMAL_OUT) {
+        n = w;
+    } else {
+        const Mat34 normal_current = input_matrix(at + 13u);
+        if (normal_kind != NORMAL_CUR && !(alpha >= 1.0f)) {
+            const Mat34 normal_before = input_matrix(at + 16u);
+            n = lerp_elements(normal_before, normal_current, alpha);
+        } else {
+            n = normal_current;
+        }
+    }
 }
 Mat34 world(uint i) {
     Mat34 w, p, n;
@@ -226,9 +215,17 @@ Mat34 world(uint i) {
 void write_record(uint op_flags, uint row, uint x, uint view, float offset, float4 place) {
     const uint base = 1u + view * VIEW_ROWS;
     const bool motion = (op_flags & OP_MOTION) != 0u, lighting = (op_flags & OP_LIGHTING) != 0u;
-    Mat44 clip = present44(base), previous_clip = present44(base + 4u);
-    const Mat34 view_from_world = present34(base + 8u);
-    Mat34 eye = view_from_world, eye_normal = view_from_world;
+    Mat44 clip = present44(base);
+    Mat44 previous_clip;
+    Mat34 view_from_world;
+    Mat34 eye, eye_normal;
+    if (motion)
+        previous_clip = present44(base + 4u);
+    if (lighting) {
+        view_from_world = present34(base + 8u);
+        eye = view_from_world;
+        eye_normal = view_from_world;
+    }
     if ((op_flags & OP_SKINNED) == 0u) {
         Mat34 w = identity34(), p = identity34(), n = identity34();
         if (x != NONE)

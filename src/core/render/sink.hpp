@@ -130,6 +130,7 @@ struct Mesh {
     uint32_t highest_joint = 0;
     // Whether it has terms (sl_mesh_desc::term_starts), and how many.
     bool terms = false;
+    bool has_joints = false;
     uint32_t term_count = 0;
     // With joints and vertices, the highest joint each element names, as highest_joint counts them: each index's
     // vertex's, or each vertex's without indices; for a model's sections' ranges (Model::highest_joints). Empty

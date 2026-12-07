@@ -712,27 +712,37 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
                                   cur.xforms[xb.root - 1].id == prev->xforms[xa.root - 1].id;
             const Trs& a = relative ? prev->local[p] : prev->trs[p];
             const Trs& b = relative ? cur.local[c.index] : cur.trs[c.index];
-            // Relative translations are in the root's units: its scale turns them back into world distances.
-            const float moved =
-                length(b.translation - a.translation) * (relative ? largest_scale(cur.trs[xb.root - 1].scale) : 1.0f);
-            // One scaled to nothing has no orientation, so it turns with the other, and one kept on a single axis
-            // turns by that axis alone (blend_rotations).
-            const BlendRotations turn = blend_rotations(a, b);
-            if (std::fabs(dot(turn.a, turn.b)) < max_turn_dot) {
-                xform_cause_[c.index] = SL_SNAP_ROTATION;
-            } else if (snap_distance_ > 0.0f && cur.places[c.index] &&
-                       moved > snap_distance_ * std::max(1.0f, largest_scale(cur.trs[c.index].scale))) {
-                xform_cause_[c.index] = SL_SNAP_DISTANCE;
-            } else {
-                xform_match_[c.index] = p;
-                xform_relative_[c.index] = relative ? 1 : 0;
-                if (cur.phase_count && cur.phases[c.index].period > 0.0f && !(xb.flags & SL_XFORM_LERP))
-                    judge_phase(*prev, cur, c.index, p, a, b);
-                // A texture matrix whose translation moved half a repeat or more may have wrapped.
-                if ((xb.flags & SL_XFORM_LERP) && (std::fabs(xb.world.m[0][3] - xa.world.m[0][3]) >= 0.5f ||
-                                                   std::fabs(xb.world.m[1][3] - xa.world.m[1][3]) >= 0.5f))
-                    wrap_candidates_[wrap_candidate_count_++] = c.index;
+            // Stationary transforms have identical decomposed TRS: distance is 0 and rotation dot is 1.
+            const bool same_trs = a.translation.x == b.translation.x && a.translation.y == b.translation.y &&
+                                  a.translation.z == b.translation.z && a.rotation.x == b.rotation.x &&
+                                  a.rotation.y == b.rotation.y && a.rotation.z == b.rotation.z &&
+                                  a.rotation.w == b.rotation.w && a.scale.x == b.scale.x && a.scale.y == b.scale.y &&
+                                  a.scale.z == b.scale.z;
+            if (!same_trs) {
+                // Relative translations are in the root's units: its scale turns them back into world distances.
+                const float moved = length(b.translation - a.translation) *
+                                    (relative ? largest_scale(cur.trs[xb.root - 1].scale) : 1.0f);
+                // One scaled to nothing has no orientation, so it turns with the other, and one kept on a single axis
+                // turns by that axis alone (blend_rotations).
+                const BlendRotations turn = blend_rotations(a, b);
+                if (std::fabs(dot(turn.a, turn.b)) < max_turn_dot) {
+                    xform_cause_[c.index] = SL_SNAP_ROTATION;
+                    continue;
+                }
+                if (snap_distance_ > 0.0f && cur.places[c.index] &&
+                    moved > snap_distance_ * std::max(1.0f, largest_scale(cur.trs[c.index].scale))) {
+                    xform_cause_[c.index] = SL_SNAP_DISTANCE;
+                    continue;
+                }
             }
+            xform_match_[c.index] = p;
+            xform_relative_[c.index] = relative ? 1 : 0;
+            if (cur.phase_count && cur.phases[c.index].period > 0.0f && !(xb.flags & SL_XFORM_LERP))
+                judge_phase(*prev, cur, c.index, p, a, b);
+            // A texture matrix whose translation moved half a repeat or more may have wrapped.
+            if ((xb.flags & SL_XFORM_LERP) && (std::fabs(xb.world.m[0][3] - xa.world.m[0][3]) >= 0.5f ||
+                                               std::fabs(xb.world.m[1][3] - xa.world.m[1][3]) >= 0.5f))
+                wrap_candidates_[wrap_candidate_count_++] = c.index;
         }
     }
     if (prev)

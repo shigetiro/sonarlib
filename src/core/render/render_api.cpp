@@ -83,6 +83,33 @@ class Use {
     bool counted_ = false;
 };
 
+// Same hold without a host scope, for pure frame-recording calls that never invoke platform or GPU driver code.
+class LightUse {
+  public:
+    LightUse() {
+        if (hold_depth != 0) {
+            renderer_ = held;
+            return;
+        }
+        counted_ = true;
+        state().users.fetch_add(1);
+        renderer_ = state().instance.load();
+    }
+    ~LightUse() {
+        if (counted_)
+            state().users.fetch_sub(1);
+    }
+    LightUse(const LightUse&) = delete;
+    LightUse& operator=(const LightUse&) = delete;
+
+    explicit operator bool() const { return renderer_ != nullptr; }
+    Renderer* operator->() const { return renderer_; }
+
+  private:
+    Renderer* renderer_ = nullptr;
+    bool counted_ = false;
+};
+
 // sonar.video.hidden_classes (render.h, sl_render_set_hidden_classes), looked up by key at each use: sl_shutdown
 // forgets settings.
 constexpr const char* hidden_classes_key = "sonar.video.hidden_classes";
@@ -403,7 +430,7 @@ sl_frame* sl_frame_begin(void) {
 }
 
 sl_view sl_frame_view(sl_frame* frame, const sl_view_desc* desc) {
-    Use r;
+    LightUse r;
     sl_view_desc scratch;
     return r && desc && (desc = SL_SIZED_READ_GROWN(sl_view_desc, ui_scale, desc, &scratch))
                ? r->frame_view(frame, *desc)
@@ -411,29 +438,29 @@ sl_view sl_frame_view(sl_frame* frame, const sl_view_desc* desc) {
 }
 
 sl_xform sl_xform_set(sl_frame* frame, uint64_t id, const sl_mat34* world, uint32_t flags) {
-    Use r;
+    LightUse r;
     return r && world ? r->xform_set(frame, id, *world, flags) : sl_xform{0};
 }
 
 sl_xform sl_xform_set_joint(sl_frame* frame, uint64_t id, const sl_mat34* world, sl_xform root, uint32_t flags) {
-    Use r;
+    LightUse r;
     return r && world ? r->xform_set(frame, id, *world, flags, root) : sl_xform{0};
 }
 
 sl_result sl_xform_set_normal(sl_frame* frame, sl_xform xform, const sl_mat34* normal) {
-    Use r;
+    LightUse r;
     if (!r)
         return SL_ERROR_NOT_INITIALIZED;
     return normal ? r->xform_set_normal(frame, xform, *normal) : SL_ERROR_INVALID_ARGUMENT;
 }
 
 sl_result sl_xform_set_phase(sl_frame* frame, sl_xform xform, float phase, float period) {
-    Use r;
+    LightUse r;
     return r ? r->xform_set_phase(frame, xform, phase, period) : SL_ERROR_NOT_INITIALIZED;
 }
 
 sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc) {
-    Use r;
+    LightUse r;
     if (!r)
         return SL_ERROR_NOT_INITIALIZED;
     sl_draw_desc scratch;
@@ -443,7 +470,7 @@ sl_result sl_frame_draw(sl_frame* frame, sl_view view, const sl_draw_desc* desc)
 }
 
 sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_instance_desc* desc) {
-    Use r;
+    LightUse r;
     if (!r)
         return SL_ERROR_NOT_INITIALIZED;
     sl_instance_desc scratch;
@@ -452,7 +479,7 @@ sl_result sl_frame_instance(sl_frame* frame, sl_view view, const sl_instance_des
 }
 
 sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc) {
-    Use r;
+    LightUse r;
     sl_mesh_desc scratch;
     return r && desc && (desc = SL_SIZED_READ_GROWN(sl_mesh_desc, morph_positions, desc, &scratch))
                ? r->frame_mesh(frame, id, *desc)
@@ -460,12 +487,12 @@ sl_mesh sl_frame_mesh(sl_frame* frame, uint64_t id, const sl_mesh_desc* desc) {
 }
 
 sl_mesh sl_frame_particles(sl_frame* frame, uint64_t id, const sl_particle* particles, uint32_t count) {
-    Use r;
+    LightUse r;
     return r ? r->frame_particles(frame, id, particles, count) : sl_mesh{0};
 }
 
 sl_result sl_frame_copy(sl_frame* frame, const sl_copy_desc* desc) {
-    Use r;
+    LightUse r;
     if (!r)
         return SL_ERROR_NOT_INITIALIZED;
     sl_copy_desc scratch;
@@ -474,14 +501,14 @@ sl_result sl_frame_copy(sl_frame* frame, const sl_copy_desc* desc) {
 }
 
 sl_light sl_frame_light(sl_frame* frame, const sl_light_desc* desc) {
-    Use r;
+    LightUse r;
     sl_light_desc scratch;
     return r && desc && (desc = SL_SIZED_READ(sl_light_desc, desc, &scratch)) ? r->frame_light(frame, *desc)
                                                                               : sl_light{0};
 }
 
 sl_result sl_frame_scene_light(sl_frame* frame, sl_view view, const sl_scene_light_desc* desc) {
-    Use r;
+    LightUse r;
     if (!r)
         return SL_ERROR_NOT_INITIALIZED;
     sl_scene_light_desc scratch;
@@ -491,52 +518,52 @@ sl_result sl_frame_scene_light(sl_frame* frame, sl_view view, const sl_scene_lig
 }
 
 void sl_owner_begin(sl_frame* frame, uint64_t owner) {
-    if (Use r; r)
+    if (LightUse r; r)
         r->owner_begin(frame, owner);
 }
 
 void sl_owner_end(sl_frame* frame) {
-    if (Use r; r)
+    if (LightUse r; r)
         r->owner_end(frame);
 }
 
 sl_result sl_xform_snap(sl_frame* frame, uint64_t id) {
-    Use r;
+    LightUse r;
     return r ? r->xform_snap(frame, id) : SL_ERROR_NOT_INITIALIZED;
 }
 
 sl_result sl_owner_snap(sl_frame* frame, uint64_t owner) {
-    Use r;
+    LightUse r;
     return r ? r->owner_snap(frame, owner) : SL_ERROR_NOT_INITIALIZED;
 }
 
 sl_result sl_view_snap(sl_frame* frame, sl_view view) {
-    Use r;
+    LightUse r;
     return r ? r->camera_cut(frame, view) : SL_ERROR_NOT_INITIALIZED;
 }
 
 void sl_frame_snap_all(sl_frame* frame) {
-    if (Use r; r)
+    if (LightUse r; r)
         r->snap_all(frame);
 }
 
 sl_result sl_owner_forget(uint64_t owner) {
-    Use r;
+    LightUse r;
     return r ? r->forget(owner) : SL_ERROR_NOT_INITIALIZED;
 }
 
 void sl_owner_begin_keyed(sl_frame* frame, uint64_t owner) {
-    if (Use r; r)
+    if (LightUse r; r)
         r->owner_begin(frame, owner, true);
 }
 
 uint64_t sl_owner_id(sl_frame* frame, uint64_t key) {
-    Use r;
+    LightUse r;
     return r ? r->owner_id(frame, key) : 0;
 }
 
 sl_result sl_owner_retire(uint64_t owner) {
-    Use r;
+    LightUse r;
     return r ? r->owner_retire(owner) : SL_ERROR_NOT_INITIALIZED;
 }
 

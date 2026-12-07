@@ -157,8 +157,15 @@ enum class Op : uint8_t {
                         // nearest committed hit; once every candidate has run, its length along the ray, -1 for none
     ray_nearest_hit_end, // the open body's ray_candidates, commit B → U×2: as ray_nearest_end, returning the bitcast
                          // length (or -1.0f) in x and the committed instance's custom index (0 for none) in y
+    // A structured if: its body is the instructions after if_begin up to its if_end; ifs may nest up to max_if_depth
+    // and may stand inside a loop, not inside a ray_candidates body. What the body makes is read in it alone, except
+    // by the if_merges directly after its if_end.
+    if_begin, // B cond → none: runs its body where cond is true
+    if_end,   // → none: closes the open if_begin
+    if_merge, // S×n before, S×n inside → same: directly after if_end or another if_merge; selects `before` (made
+              // before the if_begin) when skipped or `inside` (made in or before the body) when taken
 };
-inline constexpr uint32_t op_count = 74;
+inline constexpr uint32_t op_count = 77;
 
 enum class Interpolation : uint32_t { smooth, flat };
 
@@ -179,6 +186,8 @@ inline constexpr uint32_t max_instructions = 65536;
 inline constexpr uint32_t max_location = 15;
 inline constexpr uint32_t max_target = 3;
 inline constexpr uint32_t max_loops = 16; // a program's loops, one after another
+inline constexpr uint32_t max_if_depth = 4;
+inline constexpr uint32_t max_ifs = 64;
 inline constexpr uint32_t max_ray_scenes = 1;
 inline constexpr uint32_t max_ray_bodies = 16; // a program's ray_candidates bodies, one after another
 

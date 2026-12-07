@@ -645,6 +645,21 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
         CHECK_EQ((*count)[3], 5u);
         break;
     }
+    case Op::if_begin:
+    case Op::if_end:
+    case Op::if_merge: {
+        CHECK_EQ(m.count(spec::SelectionMerge), size_t{1});
+        CHECK_EQ(m.count(spec::BranchConditional), size_t{1});
+        CHECK_EQ(m.count(spec::Phi), size_t{1});
+        CHECK_EQ(value->opcode, spec::Phi);
+        const Inst* initial = m.def((*value)[3]);
+        const Inst* added = m.def((*value)[5]);
+        REQUIRE(initial != nullptr);
+        REQUIRE(added != nullptr);
+        CHECK_EQ(initial->opcode, spec::Constant);
+        CHECK_EQ(added->opcode, spec::IAdd);
+        break;
+    }
     case Op::color_out:
         CHECK_EQ((*target)[3], spec::Output);
         CHECK_EQ(m.decoration(target_id, spec::Location), 3u);

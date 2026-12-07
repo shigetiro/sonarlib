@@ -6,8 +6,10 @@ add_library(sonar::shaders ALIAS sonar_shaders)
 sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     clear.vert.hlsl
     copy.frag.hlsl
+    effects_blur_both.frag.hlsl
     effects_bounce.frag.hlsl
     effects_bounce_blur.frag.hlsl
+    effects_bounce_composite.frag.hlsl
     effects_bounce_temporal.frag.hlsl
     effects_bounce_upsample.frag.hlsl
     effects_bright.frag.hlsl
@@ -23,8 +25,10 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     effects_probe_pack.frag.hlsl
     effects_reflect.frag.hlsl
     effects_surround.frag.hlsl
+    effects_temporal_both.frag.hlsl
     effects_tent.frag.hlsl
     effects_upsample.frag.hlsl
+    effects_upsample_both.frag.hlsl
     fsr_easu.frag.hlsl
     fsr_rcas.frag.hlsl
     fullscreen.vert.hlsl

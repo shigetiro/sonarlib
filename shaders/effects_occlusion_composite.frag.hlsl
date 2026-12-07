@@ -9,5 +9,8 @@ Texture2D<float4> occlusion_texture : register(t0, space2);
 SamplerState occlusion_sampler : register(s0, space2);
 
 float4 main(FullscreenVertex v) : SV_Target0 {
-    return float4(occlusion_texture.Load(int3(int2(v.position.xy), 0)).rgb, 1.0);
+    const float3 ao = occlusion_texture.Load(int3(int2(v.position.xy), 0)).rgb;
+    if (all(ao >= 0.998))
+        discard;
+    return float4(ao, 1.0);
 }

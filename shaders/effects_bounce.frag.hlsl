@@ -90,6 +90,8 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float4 ns = normal_texture.Load(int3(q, 0));
     const float3 n = ns.a > 0.5 ? normalize(ns.xyz * 2.0 - 1.0) : view_dir;
     const int mip_limit = int(max_mip);
+    const int2 mip_high1 = max(((half_high + 1) >> 1) - 1, int2(0, 0));
+    const int2 mip_high2 = max(((half_high + 1) >> 2) - 1, int2(0, 0));
 
     // 1. Horizon-occluded screen-space diffuse bounce (SSGI): march strictly outward along 8 slices x 2 sides, tracking
     // the horizon elevation in each slice plane so intervening walls, pillars, and ledges block indirect light behind
@@ -152,7 +154,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 const float2 step_off = sdir * s;
                 const float step_len = half_radius * s;
                 const int mip = min(step_len >= 16.0 ? 2 : step_len >= 8.0 ? 1 : 0, mip_limit);
-                const int2 mip_high = max(((half_high + 1) >> mip) - 1, int2(0, 0));
+                const int2 mip_high = mip == 0 ? half_high : (mip == 1 ? mip_high1 : mip_high2);
                 const int2 sq = clamp(int2(round(float2(q) + step_off)) >> mip, int2(0, 0), mip_high);
                 const float ws = depth_w_texture.Load(int3(sq, mip)).r;
                 if (ws <= 0.0)

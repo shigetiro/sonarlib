@@ -153,6 +153,14 @@ class Writer {
     struct {
         uint32_t pre, header, next, merge, skip_merge;
     } ray_{};
+    // The open structured ifs, and the most recently closed if's predecessor blocks for if_merge phis.
+    struct IfBlock {
+        uint32_t before, merge;
+    };
+    std::array<IfBlock, max_if_depth> if_stack_{};
+    uint32_t if_depth_ = 0;
+    uint32_t last_if_before_ = 0;
+    uint32_t last_if_end_ = 0;
     bool depth_ = false;
     bool ok_ = true;
 };
@@ -779,6 +787,29 @@ uint32_t Writer::instruction(uint32_t index) {
     case Op::loop_carry: return results_[index]; // its phi, which loop_begin wrote
     case Op::loop_next: patch(next_at_[in.operands[0]], arg(in, 1)); return 0;
     case Op::loop_end: loop_end(); return 0;
+    case Op::if_begin: {
+        const uint32_t body = new_id(), merge = new_id();
+        if_stack_[if_depth_++] = {label_, merge};
+        put(function_, spv::Op::OpSelectionMerge, {merge, word(spv::SelectionControlMask::MaskNone)});
+        put(function_, spv::Op::OpBranchConditional, {arg(in, 0), body, merge});
+        put(function_, spv::Op::OpLabel, {body});
+        label_ = body;
+        return 0;
+    }
+    case Op::if_end: {
+        const IfBlock blk = if_stack_[--if_depth_];
+        last_if_before_ = blk.before;
+        last_if_end_ = label_;
+        put(function_, spv::Op::OpBranch, {blk.merge});
+        put(function_, spv::Op::OpLabel, {blk.merge});
+        label_ = blk.merge;
+        return 0;
+    }
+    case Op::if_merge: {
+        const uint32_t id = new_id();
+        put(function_, spv::Op::OpPhi, {type(in.type), id, arg(in, 0), last_if_before_, arg(in, 1), last_if_end_});
+        return id;
+    }
     case Op::coverage_out: {
         const uint32_t mask = scalar_type(Scalar::i32);
         const uint32_t zero = constant(Scalar::i32, 0);

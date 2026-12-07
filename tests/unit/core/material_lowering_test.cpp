@@ -99,7 +99,9 @@ bool makes_value(Op op) {
     case Op::point_size_out:
     case Op::varying_out:
     case Op::loop_next:
-    case Op::loop_end: return false;
+    case Op::loop_end:
+    case Op::if_begin:
+    case Op::if_end: return false;
     default: return true;
     }
 }

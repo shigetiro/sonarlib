@@ -51,13 +51,16 @@ bool makes_no_value(Op op) {
     case Op::point_size_out:
     case Op::varying_out:
     case Op::loop_next:
-    case Op::loop_end: return true;
+    case Op::loop_end:
+    case Op::if_begin:
+    case Op::if_end: return true;
     default: return false;
     }
 }
 bool is_loop(Op op) {
     return op == Op::loop_begin || op == Op::loop_carry || op == Op::loop_next || op == Op::loop_end;
 }
+bool is_if(Op op) { return op == Op::if_begin || op == Op::if_end || op == Op::if_merge; }
 bool is_ray_body(Op op) {
     return op == Op::ray_candidates || op == Op::ray_candidate_barycentrics || op == Op::ray_candidates_end ||
            op == Op::ray_nearest_end || op == Op::ray_nearest_hit_end;
@@ -319,6 +322,9 @@ class Graph {
     Value loop_carry(Value initial) { return make(Op::loop_carry, type(initial), {initial}); }
     void loop_next(Value carry, Value next) { make(Op::loop_next, ir::no_type, {carry, next}); }
     void loop_end() { make(Op::loop_end, ir::no_type, {}); }
+    void if_begin(Value cond) { make(Op::if_begin, ir::no_type, {cond}); }
+    void if_end() { make(Op::if_end, ir::no_type, {}); }
+    Value if_merge(Value before, Value inside) { return make(Op::if_merge, type(before), {before, inside}); }
 
     // Drops what no output needs, emits the rest in order with its resources, and finishes the program; the
     // varyings it reads into *varyings when that is not null.
@@ -382,6 +388,11 @@ class Graph {
                 return true;
             }
         }
+        for (uint32_t l = 0; l < ifs_; ++l) {
+            if (id >= ended_ifs_[l][0] && id < ended_ifs_[l][1]) {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -394,6 +405,10 @@ class Graph {
     uint32_t body_ = ir::no_instruction; // the open ray body's ray_candidates
     uint32_t bodies_ = 0;                // ended, each by its ray_candidates and its end
     std::array<std::array<uint32_t, 2>, ir::max_ray_bodies> ended_bodies_{};
+    uint32_t if_depth_ = 0;
+    std::array<uint32_t, ir::max_if_depth> if_stack_{};
+    uint32_t ifs_ = 0;
+    std::array<std::array<uint32_t, 2>, ir::max_ifs> ended_ifs_{};
     Stage stage_;
     bool early_ = false;
     bool failed_ = false;
@@ -542,6 +557,18 @@ Value Graph::make(Op op, Type t, std::span<const Value> operands, std::span<cons
                 ended_[loops_++] = {loop_, v.id};
             }
             loop_ = ir::no_instruction;
+        }
+        return v;
+    }
+    if (is_if(op)) {
+        const Value v = append(in);
+        if (op == Op::if_begin && if_depth_ < ir::max_if_depth) {
+            if_stack_[if_depth_++] = v.id;
+        } else if (op == Op::if_end && if_depth_ > 0) {
+            const uint32_t start = if_stack_[--if_depth_];
+            if (ifs_ < ir::max_ifs) {
+                ended_ifs_[ifs_++] = {start, v.id};
+            }
         }
         return v;
     }
@@ -868,9 +895,11 @@ sl_result Graph::finish(const ProgramResources& resources, ir::Program* out, Var
     if (!live.resize(count) || !remap.resize(count)) {
         return SL_ERROR_OUT_OF_MEMORY;
     }
-    // Live: the outputs and discards, each loop that a carry read after it or an output or discard in it needs, and
-    // what they read; each operand is earlier than its reader. Loops do not nest.
+    // Live: the outputs and discards, each loop that a carry read after it or an output or discard in it needs, each
+    // if that a live if_merge after it needs, and what they read; each operand is earlier than its reader.
     bool loop_live = false;
+    uint32_t if_depth = 0;
+    std::array<bool, ir::max_if_depth> if_live{};
     for (size_t i = count; i-- > 0;) {
         const ir::Instruction& in = nodes_[i];
         if (in.op == Op::loop_end) {
@@ -878,10 +907,29 @@ sl_result Graph::finish(const ProgramResources& resources, ir::Program* out, Var
             loop_live = false;
             for (size_t j = i; j-- > 0 && nodes_[j].op != Op::loop_begin && !loop_live;) {
                 loop_live = (nodes_[j].op == Op::loop_carry && live[j] != 0) ||
-                            (makes_no_value(nodes_[j].op) && !is_loop(nodes_[j].op));
+                            (makes_no_value(nodes_[j].op) && !is_loop(nodes_[j].op) && !is_if(nodes_[j].op));
             }
         }
-        if (is_loop(in.op) ? loop_live : makes_no_value(in.op)) {
+        if (in.op == Op::if_end) {
+            bool needed = false;
+            for (size_t j = i + 1; j < count && nodes_[j].op == Op::if_merge; ++j) {
+                if (live[j] != 0) {
+                    needed = true;
+                    break;
+                }
+            }
+            if (if_depth < ir::max_if_depth) {
+                if_live[if_depth++] = needed;
+            }
+            if (needed) {
+                live[i] = 1;
+            }
+        } else if (in.op == Op::if_begin) {
+            const bool needed = if_depth > 0 ? if_live[--if_depth] : false;
+            if (needed) {
+                live[i] = 1;
+            }
+        } else if (is_loop(in.op) ? loop_live : makes_no_value(in.op)) {
             live[i] = 1;
         }
         if (live[i] != 0) {
@@ -1448,12 +1496,16 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const Value index_word = g_.load(1, g_.add(index_words, g_.shr(k, g_.cu(2))));
     const Value light = g_.band(g_.shr(index_word, g_.mul(g_.band(k, g_.cu(3)), g_.cu(8))), g_.cu(255));
     const Value l8 = g_.add(light_words, g_.mul(light, g_.cu(8)));
-    const Value place = row(l8), color = row(g_.add(l8, g_.cu(4)));
+    const Value place = row(l8);
     const F3 d{g_.sub(g_.extract(place, 0), e[0]), g_.sub(g_.extract(place, 1), e[1]),
                g_.sub(g_.extract(place, 2), e[2])};
     const Value d2 = dot3(d, d);
     const Value reach = g_.extract(place, 3);
-    const Value x2 = g_.div(d2, g_.mul(reach, reach));
+    const Value reach2 = g_.mul(reach, reach);
+    const Value within = g_.lt(d2, reach2);
+    g_.if_begin(within);
+    const Value color = row(g_.add(l8, g_.cu(4)));
+    const Value x2 = g_.div(d2, reach2);
     const Value window = g_.max(zero, g_.sub(one, g_.mul(x2, x2)));
     const Value spread = g_.add(one, g_.mul(g_.cf(8.0f), x2));
     const Value falloff = g_.div(g_.mul(window, window), spread);
@@ -1479,22 +1531,24 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const Value kind = g_.extract(color, 3);
     const Value fixed = g_.sel(g_.eq(kind, one), one, zero), console = g_.sel(g_.eq(kind, g_.cf(2.0f)), one, zero);
     const Value moving = g_.sub(g_.sub(one, fixed), console);
-    g_.loop_next(moving_sum, g_.add(moving_sum, g_.mul(given, moving)));
-    g_.loop_next(fixed_sum, g_.add(fixed_sum, g_.mul(given, fixed)));
-    g_.loop_next(console_sum, g_.add(console_sum, g_.mul(given, console)));
+    const Value moving_in = g_.add(moving_sum, g_.mul(given, moving));
+    const Value fixed_in = g_.add(fixed_sum, g_.mul(given, fixed));
+    const Value console_in = g_.add(console_sum, g_.mul(given, console));
 
     // Its specular light, pso-rewritten's (SceneLightLoop.hlsli, specularLight): GGX with Smith's height-correlated
     // visibility and Schlick's Fresnel, a sphere light widening the lobe by its angle (Karis 2013), times pi and n·l:
     // at the draw's roughness and Fresnel reflectance (above), the light's source sphere specular_source of its reach
     // across, as pso-rewritten's particles' (1.5 of 50) and lamps' (3 of 110) nearly are. The console's own give
     // none: GX lights with them already, by its own highlights where the game asks for them.
+    const Value do_spec = g_.land(g_.land(near, g_.gt(ndl, zero)), g_.land(g_.gt(lit, zero), g_.ne(kind, g_.cf(2.0f))));
+    g_.if_begin(do_spec);
     F3 l{}, h{};
     for (uint32_t c = 0; c < 3; ++c) {
         l[c] = g_.mul(d[c], inverse);
         h[c] = g_.add(to_eye[c], l[c]);
     }
     normalize_nonzero(h);
-    const Value nl = unit(dot3(normal, l));
+    const Value nl = g_.min(ndl, one);
     const Value nh = unit(dot3(normal, h)), vh = unit(dot3(to_eye, h));
     const Value angle = g_.mul(g_.mul(g_.cf(specular_source * 0.5f), reach), g_.min(inverse, g_.cf(1e3f)));
     const Value sphere = g_.min(g_.add(a, angle), one);
@@ -1511,10 +1565,23 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
         fresnel[c] = g_.add(f0[c], g_.mul(g_.sub(one, f0[c]), schlick));
     }
     const Value specular = g_.mul(g_.mul(distribution, visibility), nl);
-    const Value shone = g_.mul(g_.mul(rgb, g_.construct({fresnel[0], fresnel[1], fresnel[2]})),
-                               g_.mul(lit, g_.sel(near, specular, zero)));
-    g_.loop_next(specular_fixed_sum, g_.add(specular_fixed_sum, g_.mul(shone, fixed)));
-    g_.loop_next(specular_moving_sum, g_.add(specular_moving_sum, g_.mul(shone, moving)));
+    const Value shone = g_.mul(g_.mul(rgb, g_.construct({fresnel[0], fresnel[1], fresnel[2]})), g_.mul(lit, specular));
+    const Value spec_fixed_in = g_.add(specular_fixed_sum, g_.mul(shone, fixed));
+    const Value spec_moving_in = g_.add(specular_moving_sum, g_.mul(shone, moving));
+    g_.if_end();
+    const Value spec_fixed_w = g_.if_merge(specular_fixed_sum, spec_fixed_in);
+    const Value spec_moving_w = g_.if_merge(specular_moving_sum, spec_moving_in);
+    g_.if_end();
+    const Value moving_next = g_.if_merge(moving_sum, moving_in);
+    const Value fixed_next = g_.if_merge(fixed_sum, fixed_in);
+    const Value console_next = g_.if_merge(console_sum, console_in);
+    const Value spec_fixed_next = g_.if_merge(specular_fixed_sum, spec_fixed_w);
+    const Value spec_moving_next = g_.if_merge(specular_moving_sum, spec_moving_w);
+    g_.loop_next(moving_sum, moving_next);
+    g_.loop_next(fixed_sum, fixed_next);
+    g_.loop_next(console_sum, console_next);
+    g_.loop_next(specular_fixed_sum, spec_fixed_next);
+    g_.loop_next(specular_moving_sum, spec_moving_next);
     g_.loop_end();
     for (uint32_t c = 0; c < 3; ++c) {
         moving_[c] = g_.extract(moving_sum, c);
@@ -1529,18 +1596,20 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     if (key_specular) {
         const Value key_row = row(g_.add(h4, g_.cu(20)));
         key_row_ = key_row;
-        const Value key_col = row(g_.add(h4, g_.cu(24)));
         const Value key_share = g_.extract(key_row, 3);
         const Value key_t = g_.clamp(g_.mul(g_.sub(roughness, g_.cf(0.5f)), g_.cf(1.0f / 0.4f)), zero, one);
         const Value key_smooth = g_.mul(g_.mul(key_t, key_t), g_.sub(g_.cf(3.0f), g_.mul(key_t, g_.cf(2.0f))));
         const Value key_gloss = g_.sub(one, key_smooth);
         const F3 kl{g_.extract(key_row, 0), g_.extract(key_row, 1), g_.extract(key_row, 2)};
+        const Value knl = unit(dot3(normal, kl));
+        const Value kactive = g_.land(g_.land(g_.gt(key_share, zero), g_.gt(knl, zero)), g_.gt(key_gloss, zero));
+        g_.if_begin(kactive);
+        const Value key_col = row(g_.add(h4, g_.cu(24)));
         F3 kh{};
         for (uint32_t c = 0; c < 3; ++c) {
             kh[c] = g_.add(to_eye[c], kl[c]);
         }
         normalize_nonzero(kh);
-        const Value knl = unit(dot3(normal, kl));
         const Value knh = unit(dot3(normal, kh)), kvh = unit(dot3(to_eye, kh));
         const Value ksphere = g_.min(g_.add(a, g_.cf(0.012f)), one);
         const Value ksphere2 = g_.mul(ksphere, ksphere);
@@ -1550,12 +1619,17 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
             g_.div(g_.cf(0.5f), g_.max(g_.add(g_.mul(knl, smith_nv), g_.mul(nv, smith(knl))), g_.cf(1e-5f)));
         const Value kgrazing = g_.sub(one, kvh), kgrazing2 = g_.mul(kgrazing, kgrazing);
         const Value kschlick = g_.mul(g_.mul(kgrazing2, kgrazing2), kgrazing);
-        const Value kactive = g_.land(g_.gt(key_share, zero), g_.gt(knl, zero));
-        const Value kweight =
-            g_.sel(kactive, g_.mul(g_.mul(g_.mul(kdist, kvis), knl), g_.mul(key_gloss, key_share)), zero);
+        const Value kweight = g_.mul(g_.mul(g_.mul(kdist, kvis), knl), g_.mul(key_gloss, key_share));
+        std::array<Value, 3> kspec{};
         for (uint32_t c = 0; c < 3; ++c) {
             const Value kf = g_.add(f0[c], g_.mul(g_.sub(one, f0[c]), kschlick));
-            specular_key_[c] = g_.mul(g_.mul(g_.extract(key_col, c), kf), kweight);
+            kspec[c] = g_.mul(g_.mul(g_.extract(key_col, c), kf), kweight);
+        }
+        const Value key_spec_in = g_.construct({kspec[0], kspec[1], kspec[2]});
+        g_.if_end();
+        const Value key_spec = g_.if_merge(none, key_spec_in);
+        for (uint32_t c = 0; c < 3; ++c) {
+            specular_key_[c] = g_.extract(key_spec, c);
         }
         has_key_specular_ = true;
     }
@@ -2369,8 +2443,18 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         const Value scaled_radius = g.loop_carry(here.radius);
         const Value center_blocked = g.loop_carry(zero);
         {
-            const Value close_open = outer_at(here, here.radius, g.sub(here.depth, d_near), false);
-            const Value far_open = outer_at(here, here.radius, g.sub(here.depth, d_far), false);
+            Value close_open =
+                g.sample_compare(shadow_texture_slot, g.construct({outer_tc[0].u_tap, outer_tc[0].v_tap, here.layer}),
+                                 g.sub(outer_c_depth[0], d_near));
+            Value far_open =
+                g.sample_compare(shadow_texture_slot, g.construct({outer_tc[0].u_tap, outer_tc[0].v_tap, here.layer}),
+                                 g.sub(outer_c_depth[0], d_far));
+            for (uint32_t k = 1; k < 4; ++k) {
+                const Value uv = g.construct({outer_tc[k].u_tap, outer_tc[k].v_tap, here.layer});
+                close_open =
+                    g.add(close_open, g.sample_compare(shadow_texture_slot, uv, g.sub(outer_c_depth[k], d_near)));
+                far_open = g.add(far_open, g.sample_compare(shadow_texture_slot, uv, g.sub(outer_c_depth[k], d_far)));
+            }
             const Value blocked = g.max(g.sub(g.cf(4.0f), raw4), g.cf(1.0e-4f));
             const Value not_close = g.max(g.sub(g.cf(4.0f), close_open), zero);
             const Value is_far = g.max(g.sub(g.cf(4.0f), far_open), zero);
@@ -5971,13 +6055,19 @@ bool plan_hoist(const Graph& fs, Hoisted* plan) {
         }
     }
     uint32_t reserved = 1u << row_location;
-    bool in_loop = false, in_body = false; // what a loop's or ray body's makes stays in it
+    bool in_loop = false, in_body = false; // what a loop's, if's, or ray body's makes stays in it
+    uint32_t if_depth = 0;
     for (size_t i = 0; i < count; ++i) {
         const ir::Instruction& in = fs.at(static_cast<uint32_t>(i));
         in_loop = (in_loop || in.op == Op::loop_begin) && in.op != Op::loop_end;
         in_body = (in_body || in.op == Op::ray_candidates) && in.op != Op::ray_candidates_end &&
                   in.op != Op::ray_nearest_end && in.op != Op::ray_nearest_hit_end;
-        if (live[i] == 0 || in_loop || in_body) {
+        if (in.op == Op::if_begin) {
+            ++if_depth;
+        } else if (in.op == Op::if_end && if_depth > 0) {
+            --if_depth;
+        }
+        if (live[i] == 0 || in_loop || in_body || if_depth > 0) {
             continue;
         }
         // A contracted graph's floats need not give the same bits in both: its divisions and math hoist too.

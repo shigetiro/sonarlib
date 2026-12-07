@@ -421,6 +421,9 @@ constexpr Extra extras[] = {
     {"loop_carry", Op::loop_carry, Stage::fragment, Scalar::u32, 0},
     {"loop_next", Op::loop_next, Stage::fragment, Scalar::u32, 0},
     {"loop_end", Op::loop_end, Stage::fragment, Scalar::u32, 0},
+    {"if_begin", Op::if_begin, Stage::fragment, Scalar::u32, 0},
+    {"if_end", Op::if_end, Stage::fragment, Scalar::u32, 0},
+    {"if_merge", Op::if_merge, Stage::fragment, Scalar::u32, 0},
     {"front_facing", Op::front_facing, Stage::fragment, Scalar::boolean, 0},
 };
 constexpr uint32_t extra_count = sizeof(extras) / sizeof(extras[0]);
@@ -626,6 +629,19 @@ void extra_row(Builder& b, uint32_t n) {
         emit(b, Op::loop_next, no_type, {sum, emit(b, Op::add, U1, {sum, i})});
         emit(b, Op::loop_end, no_type);
         emit(b, Op::color_out, no_type, {sum}, {0});
+        break;
+    }
+    case Op::if_begin:
+    case Op::if_end:
+    case Op::if_merge: {
+        const Value v = emit(b, Op::varying, U1, {}, {0, flat});
+        const Value cond = emit(b, Op::gt, B1, {v, u32(b, 0)});
+        const Value zero = u32(b, 0);
+        emit(b, Op::if_begin, no_type, {cond});
+        const Value inc = emit(b, Op::add, U1, {v, u32(b, 1)});
+        emit(b, Op::if_end, no_type);
+        const Value res = emit(b, Op::if_merge, U1, {zero, inc});
+        emit(b, Op::color_out, no_type, {res}, {0});
         break;
     }
     default: break;

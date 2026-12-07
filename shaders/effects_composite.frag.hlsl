@@ -21,5 +21,8 @@ SamplerState bloom_sampler : register(s0, space2);
 
 float4 main(FullscreenVertex v) : SV_Target0 {
     const float2 at = clamp((v.position.xy - origin) * ratio, float2(0.5, 0.5), high) * texel;
-    return float4(bloom_texture.SampleLevel(bloom_sampler, at, 0.0).rgb * strength, 0.0);
+    const float3 glow = bloom_texture.SampleLevel(bloom_sampler, at, 0.0).rgb * strength;
+    if (all(glow <= 1.0e-4))
+        discard;
+    return float4(glow, 0.0);
 }

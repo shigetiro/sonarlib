@@ -63,21 +63,16 @@ namespace sonar::render {
 class EffectChain {
   public:
     // The fragment shaders, by Stage; with fullscreen.vert.
-    static constexpr const char* fragment_names[] = {"effects_bright.frag",
-                                                     "effects_tent.frag",
-                                                     "effects_kept_w.frag",
-                                                     "effects_occlusion_depth.frag",
-                                                     "effects_normal_half.frag",
-                                                     "effects_occlusion.frag",
-                                                     "effects_occlusion_blur.frag",
-                                                     "effects_occlusion_temporal.frag",
-                                                     "effects_upsample.frag",
-                                                     "effects_bounce.frag",
-                                                     "effects_bounce_blur.frag",
-                                                     "effects_bounce_temporal.frag",
-                                                     "effects_bounce_upsample.frag",
-                                                     "effects_composite.frag",
-                                                     "effects_occlusion_composite.frag"};
+    static constexpr const char* fragment_names[] = {"effects_bright.frag",          "effects_tent.frag",
+                                                     "effects_kept_w.frag",          "effects_occlusion_depth.frag",
+                                                     "effects_normal_half.frag",     "effects_occlusion.frag",
+                                                     "effects_occlusion_blur.frag",  "effects_occlusion_temporal.frag",
+                                                     "effects_upsample.frag",        "effects_bounce.frag",
+                                                     "effects_bounce_blur.frag",     "effects_bounce_temporal.frag",
+                                                     "effects_bounce_upsample.frag", "effects_blur_both.frag",
+                                                     "effects_temporal_both.frag",   "effects_upsample_both.frag",
+                                                     "effects_composite.frag",       "effects_occlusion_composite.frag",
+                                                     "effects_bounce_composite.frag"};
 
     explicit EffectChain(gpu::Device& device) : device_(device) {}
     EffectChain(const EffectChain&) = delete;
@@ -192,8 +187,12 @@ class EffectChain {
         stage_bounce_blur,
         stage_bounce_temporal,
         stage_bounce_upsample,
+        stage_blur_both,
+        stage_temporal_both,
+        stage_upsample_both,
         stage_composite,
         stage_occlusion_composite,
+        stage_bounce_composite,
         stage_count
     };
     static constexpr uint32_t levels = 6;
@@ -208,6 +207,7 @@ class EffectChain {
         uint32_t texture_count;
         const void* uniforms;
         size_t uniform_size;
+        gpu::Texture* into1 = nullptr; // optional second MRT color target
     };
     // What the composite draws, as draw() left it.
     struct Drawn {
@@ -217,7 +217,8 @@ class EffectChain {
         uint32_t level_width = 0, level_height = 0; // the first level's part drawn
     };
 
-    gpu::GraphicsPipeline* pipeline(Stage stage, gpu::Format format, bool add);
+    gpu::GraphicsPipeline* pipeline(Stage stage, gpu::Format format, bool add,
+                                    gpu::Format format1 = gpu::Format::invalid);
     // The textures for a target of width x height, made or made again; false, logged, when they cannot be.
     bool bloom_textures(uint32_t width, uint32_t height);
     bool w_half_textures(uint32_t width, uint32_t height);
@@ -255,6 +256,9 @@ class EffectChain {
     gpu::GraphicsPipeline* bounce_blur_ = nullptr;
     gpu::GraphicsPipeline* bounce_temporal_ = nullptr;
     gpu::GraphicsPipeline* bounce_upsample_ = nullptr;
+    gpu::GraphicsPipeline* blur_both_ = nullptr;
+    gpu::GraphicsPipeline* temporal_both_ = nullptr;
+    gpu::GraphicsPipeline* upsample_both_ = nullptr;
     // The composites, for made_for's attachments: bloom alone's (0), occlusion's multiply (1), bounce's add (2).
     struct Composite {
         gpu::GraphicsPipeline* pipeline = nullptr;

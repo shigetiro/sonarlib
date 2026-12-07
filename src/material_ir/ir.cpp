@@ -58,7 +58,8 @@ bool is_output(Op op) {
     }
 }
 bool makes_no_value(Op op) {
-    return is_output(op) || op == Op::discard_if || op == Op::loop_next || op == Op::loop_end;
+    return is_output(op) || op == Op::discard_if || op == Op::loop_next || op == Op::loop_end || op == Op::if_begin ||
+           op == Op::if_end;
 }
 
 enum class Stages : uint8_t { both, vertex, fragment };
@@ -144,9 +145,11 @@ Counts counts(Op op, Type result) {
     case Op::color_out: return {1, 1, 1, 1};
     case Op::varying_out: return {1, 1, 2, 2};
     case Op::loop_begin:
-    case Op::loop_carry: return {1, 1, 0, 0};
-    case Op::loop_end: return {0, 0, 0, 0};
-    default: return {2, 2, 0, 0}; // the binary operations, loop_next, ray_candidates_end and ray_nearest_end
+    case Op::loop_carry:
+    case Op::if_begin: return {1, 1, 0, 0};
+    case Op::loop_end:
+    case Op::if_end: return {0, 0, 0, 0};
+    default: return {2, 2, 0, 0}; // the binary operations, loop_next, if_merge, ray_candidates_end and ray_nearest_end
     }
 }
 
@@ -358,6 +361,9 @@ Verdict type_rules(const Instruction& in, const Types& t) {
         }
         return t[1] == t[0] ? pass : fail(Code::operand_type, 1);
     case Op::loop_end: return pass;
+    case Op::if_begin: return t[0] == b1 ? pass : fail(Code::operand_type, 0);
+    case Op::if_end: return pass;
+    case Op::if_merge: return same(in, t, any_vector);
     }
     return fail(Code::unknown_op);
 }
@@ -428,6 +434,11 @@ struct Seen {
     uint32_t body = no_instruction; // the open body's ray_candidates
     uint32_t bodies = 0;            // ended, each by its ray_candidates and its end
     std::array<std::array<uint32_t, 2>, max_ray_bodies> ended_bodies{};
+    uint32_t if_depth = 0;
+    std::array<uint32_t, max_if_depth> if_stack{};
+    uint32_t ifs = 0;
+    std::array<std::array<uint32_t, 2>, max_ifs> ended_ifs{};
+    uint32_t merge_if = no_instruction; // ended_ifs index directly after if_end or if_merge
 };
 
 bool claim(uint32_t& mask, uint32_t bit) {
@@ -452,8 +463,11 @@ struct Resources {
 Verdict loop_rules(const Instruction& in, std::span<const Instruction> prior, Seen& seen) {
     const auto index = static_cast<uint32_t>(prior.size());
     const bool in_body = seen.body != no_instruction;
+    const bool in_if = seen.if_depth > 0;
     const bool in_loop = seen.loop != no_instruction || in_body;
+    const bool in_control = in_loop || in_if;
     const bool after_carries = std::exchange(seen.carries, false);
+    const uint32_t after_if = std::exchange(seen.merge_if, no_instruction);
     // Whether instruction k of the open loop is a loop_next of carry c.
     const auto next_of = [&prior](uint32_t k, uint32_t c) {
         return prior[k].op == Op::loop_next && prior[k].operands[0] == c;
@@ -461,6 +475,8 @@ Verdict loop_rules(const Instruction& in, std::span<const Instruction> prior, Se
     switch (in.op) {
     case Op::loop_next:
     case Op::loop_end:
+    case Op::if_begin:
+    case Op::if_end:
     case Op::ray_blocked:
         if (in_body) {
             return fail(Code::loop_structure);
@@ -483,14 +499,14 @@ Verdict loop_rules(const Instruction& in, std::span<const Instruction> prior, Se
     }
     switch (in.op) {
     case Op::loop_begin:
-        if (in_loop || seen.loops == max_loops) {
+        if (in_control || seen.loops == max_loops) {
             return fail(Code::loop_structure);
         }
         seen.loop = index;
         seen.carries = true;
         break;
     case Op::loop_carry:
-        if (!in_loop || !after_carries) {
+        if (!in_loop || in_if || !after_carries) {
             return fail(Code::loop_structure);
         }
         if (in.operands[0] >= seen.loop) {
@@ -500,7 +516,7 @@ Verdict loop_rules(const Instruction& in, std::span<const Instruction> prior, Se
         break;
     case Op::loop_next: {
         const uint32_t carry = in.operands[0];
-        if (!in_loop) {
+        if (!in_loop || in_if) {
             return fail(Code::loop_structure);
         }
         if (carry <= seen.loop || prior[carry].op != Op::loop_carry) {
@@ -514,7 +530,7 @@ Verdict loop_rules(const Instruction& in, std::span<const Instruction> prior, Se
         break;
     }
     case Op::loop_end:
-        if (!in_loop) {
+        if (!in_loop || in_if) {
             return fail(Code::loop_structure);
         }
         for (uint32_t c = seen.loop + 1; c < index && prior[c].op == Op::loop_carry; ++c) {
@@ -528,6 +544,28 @@ Verdict loop_rules(const Instruction& in, std::span<const Instruction> prior, Se
         }
         seen.ended[seen.loops++] = {seen.loop, index};
         seen.loop = no_instruction;
+        break;
+    case Op::if_begin:
+        if (seen.if_depth == max_if_depth || seen.ifs == max_ifs) {
+            return fail(Code::loop_structure);
+        }
+        seen.if_stack[seen.if_depth++] = index;
+        break;
+    case Op::if_end:
+        if (!in_if) {
+            return fail(Code::loop_structure);
+        }
+        seen.merge_if = seen.ifs;
+        seen.ended_ifs[seen.ifs++] = {seen.if_stack[--seen.if_depth], index};
+        break;
+    case Op::if_merge:
+        if (after_if == no_instruction) {
+            return fail(Code::loop_structure);
+        }
+        if (in.operands[0] >= seen.ended_ifs[after_if][0]) {
+            return fail(Code::loop_scope, 0);
+        }
+        seen.merge_if = after_if;
         break;
     case Op::ray_candidates: seen.body = index; break;
     default: break;
@@ -544,13 +582,21 @@ Verdict loop_rules(const Instruction& in, std::span<const Instruction> prior, Se
                 return fail(Code::loop_scope, index8(k));
             }
         }
+        for (uint32_t l = 0; l < seen.ifs; ++l) {
+            if (in.op == Op::if_merge && k == 1 && l == after_if) {
+                continue;
+            }
+            if (id >= seen.ended_ifs[l][0] && id < seen.ended_ifs[l][1]) {
+                return fail(Code::loop_scope, index8(k));
+            }
+        }
     }
     if (in.op == Op::ray_candidates_end || in.op == Op::ray_nearest_end || in.op == Op::ray_nearest_hit_end) {
         seen.ended_bodies[seen.bodies++] = {seen.body, index};
         seen.body = no_instruction;
         return pass;
     }
-    if (in_loop) {
+    if (in_control) {
         switch (in.op) {
         case Op::discard_if:
         case Op::ddx:
@@ -877,8 +923,11 @@ sl_result Builder::finish(Program* out, Error* error) && {
             return SL_ERROR_INVALID_ARGUMENT;
         }
     }
-    if (seen.loop != no_instruction || seen.body != no_instruction) {
-        e = {Code::loop_structure, seen.loop != no_instruction ? seen.loop : seen.body, no_operand};
+    if (seen.loop != no_instruction || seen.body != no_instruction || seen.if_depth != 0) {
+        const uint32_t at = seen.loop != no_instruction   ? seen.loop
+                            : seen.body != no_instruction ? seen.body
+                                                          : seen.if_stack[seen.if_depth - 1];
+        e = {Code::loop_structure, at, no_operand};
         return SL_ERROR_INVALID_ARGUMENT;
     }
     if (stage_ == Stage::vertex && !seen.position) {

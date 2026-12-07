@@ -1058,36 +1058,102 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
     const sl_mat34 m = scene_space ? sonar::ninja::multiply(screen->scene_inverse, s.position) : s.position;
     const bool m_identity = scene_space ? is_identity(m) : pos_identity;
     const uint32_t n = expanded(p, count);
+    const auto transform_vertex = [&](const sl_ninja_screen_vertex& v, sl_ninja_screen_vertex& o) {
+        if (m_identity) {
+            o.position[0] = v.position[0];
+            o.position[1] = v.position[1];
+            o.position[2] = v.position[2];
+        } else {
+            o.position[0] =
+                m.m[0][0] * v.position[0] + m.m[0][1] * v.position[1] + m.m[0][2] * v.position[2] + m.m[0][3];
+            o.position[1] =
+                m.m[1][0] * v.position[0] + m.m[1][1] * v.position[1] + m.m[1][2] * v.position[2] + m.m[1][3];
+            o.position[2] =
+                m.m[2][0] * v.position[0] + m.m[2][1] * v.position[1] + m.m[2][2] * v.position[2] + m.m[2][3];
+        }
+        if (about.on) {
+            const double z = o.position[2], toward = 1.0 - about.keep;
+            o.position[0] = static_cast<float>(about.keep * o.position[0] + toward * (about.x0 + about.xz * z));
+            o.position[1] = static_cast<float>(about.keep * o.position[1] + toward * (about.y0 + about.yz * z));
+        }
+        std::memcpy(o.color, v.color, sizeof o.color);
+        o.uv[0] = v.uv[0];
+        o.uv[1] = v.uv[1];
+    };
     const auto transform_into = [&](sl_ninja_screen_vertex* out) {
-        if (m_identity && !about.on && p == SL_NINJA_SCREEN_QUADS) {
-            static constexpr uint8_t corner[6] = {0, 1, 2, 0, 2, 3};
-            for (uint32_t q = 0; q < count; q += 4, out += 6) {
-                for (int c = 0; c < 6; ++c)
-                    out[c] = vertices[q + corner[c]];
+        if (p == SL_NINJA_SCREEN_QUADS) {
+            if (m_identity && !about.on) {
+                for (uint32_t q = 0; q < count; q += 4, out += 6) {
+                    out[0] = vertices[q + 0];
+                    out[1] = vertices[q + 1];
+                    out[2] = vertices[q + 2];
+                    out[3] = vertices[q + 0];
+                    out[4] = vertices[q + 2];
+                    out[5] = vertices[q + 3];
+                }
+            } else {
+                for (uint32_t q = 0; q < count; q += 4, out += 6) {
+                    sl_ninja_screen_vertex tv[4];
+                    transform_vertex(vertices[q + 0], tv[0]);
+                    transform_vertex(vertices[q + 1], tv[1]);
+                    transform_vertex(vertices[q + 2], tv[2]);
+                    transform_vertex(vertices[q + 3], tv[3]);
+                    out[0] = tv[0];
+                    out[1] = tv[1];
+                    out[2] = tv[2];
+                    out[3] = tv[0];
+                    out[4] = tv[2];
+                    out[5] = tv[3];
+                }
             }
             return;
         }
-        for (uint32_t i = 0; i < n; ++i) {
-            const sl_ninja_screen_vertex& v = vertices[source_of(p, i)];
-            sl_ninja_screen_vertex& o = out[i];
-            if (m_identity) {
-                o.position[0] = v.position[0];
-                o.position[1] = v.position[1];
-                o.position[2] = v.position[2];
-            } else {
-                for (int r = 0; r < 3; ++r)
-                    o.position[r] =
-                        m.m[r][0] * v.position[0] + m.m[r][1] * v.position[1] + m.m[r][2] * v.position[2] + m.m[r][3];
+        if (p == SL_NINJA_SCREEN_TRIANGLE_STRIP) {
+            sl_ninja_screen_vertex prev0, prev1;
+            transform_vertex(vertices[0], prev0);
+            transform_vertex(vertices[1], prev1);
+            for (uint32_t i = 2; i < count; ++i, out += 3) {
+                sl_ninja_screen_vertex cur;
+                transform_vertex(vertices[i], cur);
+                if ((i & 1u) == 0) {
+                    out[0] = prev0;
+                    out[1] = prev1;
+                    out[2] = cur;
+                } else {
+                    out[0] = prev1;
+                    out[1] = prev0;
+                    out[2] = cur;
+                }
+                prev0 = prev1;
+                prev1 = cur;
             }
-            if (about.on) {
-                const double z = o.position[2], toward = 1.0 - about.keep;
-                o.position[0] = static_cast<float>(about.keep * o.position[0] + toward * (about.x0 + about.xz * z));
-                o.position[1] = static_cast<float>(about.keep * o.position[1] + toward * (about.y0 + about.yz * z));
-            }
-            std::memcpy(o.color, v.color, sizeof o.color);
-            o.uv[0] = v.uv[0];
-            o.uv[1] = v.uv[1];
+            return;
         }
+        if (p == SL_NINJA_SCREEN_TRIANGLE_FAN) {
+            sl_ninja_screen_vertex v0, prev;
+            transform_vertex(vertices[0], v0);
+            transform_vertex(vertices[1], prev);
+            for (uint32_t i = 2; i < count; ++i, out += 3) {
+                sl_ninja_screen_vertex cur;
+                transform_vertex(vertices[i], cur);
+                out[0] = v0;
+                out[1] = prev;
+                out[2] = cur;
+                prev = cur;
+            }
+            return;
+        }
+        if (p == SL_NINJA_SCREEN_TRIANGLES || p == SL_NINJA_SCREEN_LINES) {
+            if (m_identity && !about.on) {
+                std::memcpy(out, vertices, size_t{count} * sizeof(sl_ninja_screen_vertex));
+            } else {
+                for (uint32_t i = 0; i < count; ++i)
+                    transform_vertex(vertices[i], out[i]);
+            }
+            return;
+        }
+        for (uint32_t i = 0; i < n; ++i)
+            transform_vertex(vertices[source_of(p, i)], out[i]);
     };
 
     // A backdrop that fills the display's columns past the frame's sides (screen_backdrop.hpp) is made first, its

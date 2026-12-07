@@ -490,16 +490,20 @@ inline Quat Quat::from_matrix(const Mat34& rotation) {
     Quat q;
     if (trace > 0.0f) {
         const float s = std::sqrt(trace + 1.0f) * 2.0f;
-        q = {(r[2][1] - r[1][2]) / s, (r[0][2] - r[2][0]) / s, (r[1][0] - r[0][1]) / s, 0.25f * s};
+        const float inv = 1.0f / s;
+        q = {(r[2][1] - r[1][2]) * inv, (r[0][2] - r[2][0]) * inv, (r[1][0] - r[0][1]) * inv, 0.25f * s};
     } else if (r[0][0] > r[1][1] && r[0][0] > r[2][2]) {
         const float s = std::sqrt(1.0f + r[0][0] - r[1][1] - r[2][2]) * 2.0f;
-        q = {0.25f * s, (r[0][1] + r[1][0]) / s, (r[0][2] + r[2][0]) / s, (r[2][1] - r[1][2]) / s};
+        const float inv = 1.0f / s;
+        q = {0.25f * s, (r[0][1] + r[1][0]) * inv, (r[0][2] + r[2][0]) * inv, (r[2][1] - r[1][2]) * inv};
     } else if (r[1][1] > r[2][2]) {
         const float s = std::sqrt(1.0f + r[1][1] - r[0][0] - r[2][2]) * 2.0f;
-        q = {(r[0][1] + r[1][0]) / s, 0.25f * s, (r[1][2] + r[2][1]) / s, (r[0][2] - r[2][0]) / s};
+        const float inv = 1.0f / s;
+        q = {(r[0][1] + r[1][0]) * inv, 0.25f * s, (r[1][2] + r[2][1]) * inv, (r[0][2] - r[2][0]) * inv};
     } else {
         const float s = std::sqrt(1.0f + r[2][2] - r[0][0] - r[1][1]) * 2.0f;
-        q = {(r[0][2] + r[2][0]) / s, (r[1][2] + r[2][1]) / s, 0.25f * s, (r[1][0] - r[0][1]) / s};
+        const float inv = 1.0f / s;
+        q = {(r[0][2] + r[2][0]) * inv, (r[1][2] + r[2][1]) * inv, 0.25f * s, (r[1][0] - r[0][1]) * inv};
     }
     return normalize(q);
 }

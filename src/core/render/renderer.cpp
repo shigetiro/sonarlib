@@ -515,7 +515,7 @@ inline uint64_t finalize_hash(uint64_t h) {
     return h ^ (h >> 31);
 }
 
-inline uint64_t hash_words(const void* data, size_t bytes, uint64_t seed) {
+inline uint64_t hash_words_raw(const void* data, size_t bytes, uint64_t seed) {
     const auto* p = static_cast<const unsigned char*>(data);
     uint64_t h0 = seed ^ 0x243f6a8885a308d3ull;
     uint64_t h1 = seed + 0x9e3779b97f4a7c15ull;
@@ -542,7 +542,7 @@ inline uint64_t hash_words(const void* data, size_t bytes, uint64_t seed) {
             tail |= uint64_t{p[i]} << (i * 8);
         h = mix_word(h, tail);
     }
-    return finalize_hash(h);
+    return h;
 }
 
 // A hash of a draw's material and its textures with their samplers: the draws of one bind one material's pipelines
@@ -550,23 +550,34 @@ inline uint64_t hash_words(const void* data, size_t bytes, uint64_t seed) {
 uint64_t material_hash(const sl_draw_desc& d) {
     uint64_t h = mix_word(0x243f6a8885a308d3ull, d.material.id);
     if (d.texture_count)
-        return hash_words(d.textures, sizeof(sl_texture_binding) * d.texture_count, h);
+        h = hash_words_raw(d.textures, sizeof(sl_texture_binding) * d.texture_count, h);
     return finalize_hash(h);
 }
 
 uint64_t state_hash(const sl_draw_desc& d, uint64_t mat_hash) {
-    const DrawState state = draw_state(d);
-    uint64_t h = hash_words(&state, sizeof state, mat_hash);
+    uint64_t h0 = mat_hash ^ 0x243f6a8885a308d3ull;
+    uint64_t h1 = mat_hash + 0x9e3779b97f4a7c15ull;
+    h0 = mix_word(h0, uint64_t{d.mesh.id} | (uint64_t{d.range.first} << 32));
+    h1 = mix_word(h1, uint64_t{d.range.count} | (uint64_t{d.material.id} << 32));
+    h0 = mix_word(h0, uint64_t{d.xform_count} | (uint64_t{d.texture_count} << 32));
+    h1 = mix_word(h1, uint64_t{raw(d.cls)} | (uint64_t{d.flags} << 32));
+    h0 = mix_word(h0, uint64_t{d.combiner_params != nullptr} | (uint64_t{d.texture_xform_count} << 32));
+    h1 = mix_word(h1, uint64_t{d.light_count} | (uint64_t{std::bit_cast<uint32_t>(d.color.x)} << 32));
+    uint64_t col_yz;
+    std::memcpy(&col_yz, &d.color.y, 8);
+    h0 = mix_word(h0, col_yz);
+    h1 = mix_word(h1, std::bit_cast<uint32_t>(d.color.w));
+    uint64_t h = h0 ^ (h1 * 0x94d049bb133111ebull);
     if (d.combiner_params)
-        h = hash_words(d.combiner_params, sizeof(sl_combiner_params), h);
+        h = hash_words_raw(d.combiner_params, sizeof(sl_combiner_params), h);
     if (d.texture_xform_count)
-        h = hash_words(d.texture_xforms, sizeof(sl_xform) * d.texture_xform_count, h);
+        h = hash_words_raw(d.texture_xforms, sizeof(sl_xform) * d.texture_xform_count, h);
     if (d.light_count)
-        h = hash_words(d.lights, sizeof(sl_light) * d.light_count, h);
+        h = hash_words_raw(d.lights, sizeof(sl_light) * d.light_count, h);
     // A draw without weights hashes as before they were.
     if (d.morph_weight_count)
-        h = hash_words(d.morph_weights, sizeof(float) * d.morph_weight_count, h ^ d.morph_weight_count);
-    return h;
+        h = hash_words_raw(d.morph_weights, sizeof(float) * d.morph_weight_count, h ^ d.morph_weight_count);
+    return finalize_hash(h);
 }
 
 bool same_key(const IdIndex& a, const IdIndex& b) { return a.id == b.id && a.index == b.index; }

@@ -22,6 +22,19 @@ constexpr float min_w = 1e-6f;          // as the fragment programs clamp w
 constexpr int max_root_depth = 8;       // joints of joints followed to their roots
 constexpr uint32_t none = UINT32_MAX;
 
+struct Pow22Table {
+    double v[256];
+    Pow22Table() {
+        for (int i = 0; i < 256; ++i)
+            v[i] = std::pow(static_cast<double>(i) / 255.0, 2.2);
+    }
+};
+
+const double* pow22_table() {
+    static const Pow22Table table;
+    return table.v;
+}
+
 struct MeanSum {
     double rgb[3] = {};
     double weight = 0.0;
@@ -30,19 +43,43 @@ struct MeanSum {
     // luminance, as pso-rewritten's glowTextureColor, so that a glow's core sets it.
     double glow[3] = {};
     double glow_weight = 0.0;
+    const double* pow22 = pow22_table();
     void add(const uint8_t* c) {
         const double a = c[3];
-        double added[3];
-        for (int k = 0; k < 3; ++k) {
-            rgb[k] += c[k] * a;
-            added[k] = std::pow(c[k] * a / (255.0 * 255.0), 2.2);
-        }
+        const double pa = pow22[c[3]];
+        const double r = pow22[c[0]] * pa;
+        const double g = pow22[c[1]] * pa;
+        const double b = pow22[c[2]] * pa;
+        rgb[0] += c[0] * a;
+        rgb[1] += c[1] * a;
+        rgb[2] += c[2] * a;
         weight += a;
         ++count;
-        const double luminance = 0.2126 * added[0] + 0.7152 * added[1] + 0.0722 * added[2];
-        for (int k = 0; k < 3; ++k)
-            glow[k] += added[k] * luminance;
+        const double luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        glow[0] += r * luminance;
+        glow[1] += g * luminance;
+        glow[2] += b * luminance;
         glow_weight += luminance;
+    }
+    void add_n(const uint8_t* c, uint32_t n) {
+        const double fn = static_cast<double>(n);
+        const double a = c[3];
+        const double wa = a * fn;
+        const double pa = pow22[c[3]];
+        const double r = pow22[c[0]] * pa;
+        const double g = pow22[c[1]] * pa;
+        const double b = pow22[c[2]] * pa;
+        rgb[0] += c[0] * wa;
+        rgb[1] += c[1] * wa;
+        rgb[2] += c[2] * wa;
+        weight += wa;
+        count += n;
+        const double luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const double wl = luminance * fn;
+        glow[0] += r * wl;
+        glow[1] += g * wl;
+        glow[2] += b * wl;
+        glow_weight += wl;
     }
 };
 
@@ -152,21 +189,72 @@ uint32_t texture_mean(const Texture& t, const void* data, uint8_t* alpha, uint32
         }
         break;
     }
-    case SL_TEXTURE_BC1:
+    case SL_TEXTURE_BC1: {
+        const uint32_t bx = (w + 3) / 4, by = (h + 3) / 4;
+        const uint64_t blocks = uint64_t{bx} * by;
+        const uint64_t samples = std::min<uint64_t>(blocks, mean_blocks);
+        const uint64_t step = blocks > mean_blocks ? blocks / mean_blocks : 1;
+        const auto expand5 = [](uint32_t v) -> uint8_t { return static_cast<uint8_t>((v << 3) | (v >> 2)); };
+        const auto expand6 = [](uint32_t v) -> uint8_t { return static_cast<uint8_t>((v << 2) | (v >> 4)); };
+        for (uint64_t k = 0; k < samples; ++k) {
+            const uint64_t b = k * step;
+            const uint8_t* block = bytes + b * 8;
+            const uint32_t c0 = uint32_t{block[0]} | (uint32_t{block[1]} << 8);
+            const uint32_t c1 = uint32_t{block[2]} | (uint32_t{block[3]} << 8);
+            uint8_t pal[4][4];
+            pal[0][0] = expand5(c0 >> 11);
+            pal[0][1] = expand6((c0 >> 5) & 63u);
+            pal[0][2] = expand5(c0 & 31u);
+            pal[0][3] = 255;
+            pal[1][0] = expand5(c1 >> 11);
+            pal[1][1] = expand6((c1 >> 5) & 63u);
+            pal[1][2] = expand5(c1 & 31u);
+            pal[1][3] = 255;
+            if (c0 > c1) {
+                for (int ch = 0; ch < 3; ++ch) {
+                    pal[2][ch] = static_cast<uint8_t>((2u * pal[0][ch] + pal[1][ch] + 1u) / 3u);
+                    pal[3][ch] = static_cast<uint8_t>((pal[0][ch] + 2u * pal[1][ch] + 1u) / 3u);
+                }
+                pal[2][3] = pal[3][3] = 255;
+            } else {
+                for (int ch = 0; ch < 3; ++ch) {
+                    pal[2][ch] = static_cast<uint8_t>((uint32_t{pal[0][ch]} + pal[1][ch]) >> 1);
+                    pal[3][ch] = 0;
+                }
+                pal[2][3] = 255;
+                pal[3][3] = 0;
+            }
+            const uint32_t x0 = static_cast<uint32_t>(b % bx) * 4, y0 = static_cast<uint32_t>(b / bx) * 4;
+            uint32_t indices = uint32_t{block[4]} | (uint32_t{block[5]} << 8) | (uint32_t{block[6]} << 16) |
+                               (uint32_t{block[7]} << 24);
+            uint32_t cnt[4] = {};
+            if (x0 + 4 <= w && y0 + 4 <= h) {
+                for (uint32_t i = 0; i < 16; ++i) {
+                    ++cnt[indices & 3u];
+                    indices >>= 2;
+                }
+            } else {
+                for (uint32_t y = 0; y < 4 && y0 + y < h; ++y)
+                    for (uint32_t x = 0; x < 4 && x0 + x < w; ++x)
+                        ++cnt[(indices >> ((y * 4 + x) * 2)) & 3u];
+            }
+            for (uint32_t e = 0; e < 4; ++e)
+                if (cnt[e])
+                    sum.add_n(pal[e], cnt[e]);
+        }
+        break;
+    }
     case SL_TEXTURE_BC2:
     case SL_TEXTURE_BC3: {
         const uint32_t bx = (w + 3) / 4, by = (h + 3) / 4;
         const uint64_t blocks = uint64_t{bx} * by;
         const uint64_t samples = std::min<uint64_t>(blocks, mean_blocks);
         const uint64_t step = blocks > mean_blocks ? blocks / mean_blocks : 1;
-        const uint32_t block_bytes = t.format == SL_TEXTURE_BC1 ? 8 : 16;
         for (uint64_t k = 0; k < samples; ++k) {
             const uint64_t b = k * step;
-            const uint8_t* block = bytes + b * block_bytes;
+            const uint8_t* block = bytes + b * 16;
             uint8_t texels[64];
-            if (t.format == SL_TEXTURE_BC1)
-                bc1_to_rgba8(block, 4, 4, texels);
-            else if (t.format == SL_TEXTURE_BC2)
+            if (t.format == SL_TEXTURE_BC2)
                 bc2_to_rgba8(block, 4, 4, texels);
             else
                 bc3_to_rgba8(block, 4, 4, texels);
@@ -733,6 +821,52 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
             cell_span(lo_y, hi_y, gy, &box.lo[1], &box.hi[1]);
             cell_span(slice(lo_w), slice(hi_w), gz, &box.lo[2], &box.hi[2]);
         }
+        // Bin the shared owner-0 lights once, then for each owner tag t > 0 reuse the base cell counts and only add
+        // the few lights specific to owner t.
+        uint32_t active_shared[max_given_lights];
+        uint32_t active_shared_count = 0;
+        uint32_t active_owned[max_given_lights];
+        uint32_t active_owned_count = 0;
+        for (uint32_t i = 0; i < light_count; ++i) {
+            if (boxes_[i].lo[0] > boxes_[i].hi[0])
+                continue;
+            if (lights[i].owner == 0)
+                active_shared[active_shared_count++] = i;
+            else
+                active_owned[active_owned_count++] = i;
+        }
+        Vector<uint32_t> base_counts;
+        uint32_t base_total = 0;
+        const bool reuse_base = light_owners > 0 && base_counts.resize(cell_count);
+        const auto add_box_counts = [&](uint32_t* dst, uint32_t idx, uint32_t& sum_total) {
+            const Box& box = boxes_[idx];
+            const uint32_t nx = box.hi[0] - box.lo[0] + 1u;
+            const uint32_t ny = box.hi[1] - box.lo[1] + 1u;
+            const uint32_t nz = box.hi[2] - box.lo[2] + 1u;
+            for (uint32_t z = box.lo[2]; z <= box.hi[2]; ++z) {
+                const uint32_t z_off = z * gy;
+                for (uint32_t y = box.lo[1]; y <= box.hi[1]; ++y) {
+                    uint32_t* row = dst + (z_off + y) * gx + box.lo[0];
+                    for (uint32_t x = 0; x < nx; ++x)
+                        ++row[x];
+                }
+            }
+            sum_total += nx * ny * nz;
+        };
+        const auto scatter_box = [&](uint32_t* cursors, uint32_t* out_words, uint32_t idx) {
+            const Box& box = boxes_[idx];
+            const uint32_t nx = box.hi[0] - box.lo[0] + 1u;
+            for (uint32_t z = box.lo[2]; z <= box.hi[2]; ++z) {
+                const uint32_t z_off = z * gy;
+                for (uint32_t y = box.lo[1]; y <= box.hi[1]; ++y) {
+                    uint32_t* row = cursors + (z_off + y) * gx + box.lo[0];
+                    for (uint32_t x = 0; x < nx; ++x) {
+                        const uint32_t place = row[x]++;
+                        out_words[place >> 2] |= idx << ((place & 3u) << 3);
+                    }
+                }
+            }
+        };
         // A header for each owner tag, tag 0's before the lights: it bins the lights of all draws (owner 0), and tag
         // t's those and the lights of its owner, its draws' alone.
         for (uint32_t t = 0; t <= light_owners; ++t) {
@@ -742,21 +876,25 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
                 words_.clear();
                 return false;
             }
-            const auto binned = [&](uint32_t i) {
-                return boxes_[i].lo[0] <= boxes_[i].hi[0] && (lights[i].owner == 0 || lights[i].owner == t);
-            };
-            std::fill(cells_.begin(), cells_.end(), 0u);
             uint32_t total = 0;
-            for (uint32_t i = 0; i < light_count; ++i) {
-                if (!binned(i))
-                    continue;
-                const Box& box = boxes_[i];
-                for (uint32_t z = box.lo[2]; z <= box.hi[2]; ++z)
-                    for (uint32_t y = box.lo[1]; y <= box.hi[1]; ++y)
-                        for (uint32_t x = box.lo[0]; x <= box.hi[0]; ++x)
-                            ++cells_[(z * gy + y) * gx + x];
-                total +=
-                    uint32_t{box.hi[0] - box.lo[0] + 1u} * (box.hi[1] - box.lo[1] + 1u) * (box.hi[2] - box.lo[2] + 1u);
+            if (t == 0 || !reuse_base) {
+                std::fill(cells_.begin(), cells_.end(), 0u);
+                for (uint32_t s = 0; s < active_shared_count; ++s)
+                    add_box_counts(cells_.data(), active_shared[s], total);
+                if (t == 0 && reuse_base) {
+                    std::memcpy(base_counts.data(), cells_.data(), cell_count * sizeof(uint32_t));
+                    base_total = total;
+                }
+            } else {
+                std::memcpy(cells_.data(), base_counts.data(), cell_count * sizeof(uint32_t));
+                total = base_total;
+            }
+            if (t != 0) {
+                for (uint32_t s = 0; s < active_owned_count; ++s) {
+                    const uint32_t idx = active_owned[s];
+                    if (lights[idx].owner == t)
+                        add_box_counts(cells_.data(), idx, total);
+                }
             }
             // Each cell's first index, then the indices.
             const uint32_t index_words = cell_words + cell_count;
@@ -765,23 +903,26 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
                 return false;
             }
             uint32_t first = 0;
+            uint32_t* const cell_dst = words_.data() + cell_words;
+            uint32_t* const cursors = cells_.data();
             for (uint32_t k = 0; k < cell_count; ++k) {
-                const uint32_t count = cells_[k];
-                words_[cell_words + k] = first | count << light_cell_first_bits;
-                cells_[k] = first; // the next index's place
+                const uint32_t count = cursors[k];
+                cell_dst[k] = first | count << light_cell_first_bits;
+                cursors[k] = first; // the next index's place
                 first += count;
             }
-            std::fill(words_.begin() + index_words, words_.end(), 0u);
-            for (uint32_t i = 0; i < light_count; ++i) {
-                if (!binned(i))
-                    continue;
-                const Box& box = boxes_[i];
-                for (uint32_t z = box.lo[2]; z <= box.hi[2]; ++z)
-                    for (uint32_t y = box.lo[1]; y <= box.hi[1]; ++y)
-                        for (uint32_t x = box.lo[0]; x <= box.hi[0]; ++x) {
-                            const uint32_t place = cells_[(z * gy + y) * gx + x]++;
-                            words_[index_words + place / 4] |= i << (8 * (place & 3));
-                        }
+            if (total > 0) {
+                std::fill(words_.begin() + index_words, words_.end(), 0u);
+                uint32_t* const idx_dst = words_.data() + index_words;
+                for (uint32_t s = 0; s < active_shared_count; ++s)
+                    scatter_box(cursors, idx_dst, active_shared[s]);
+                if (t != 0) {
+                    for (uint32_t s = 0; s < active_owned_count; ++s) {
+                        const uint32_t idx = active_owned[s];
+                        if (lights[idx].owner == t)
+                            scatter_box(cursors, idx_dst, idx);
+                    }
+                }
             }
             // The header, now that its words are placed.
             if (!words_.resize((words_.size() + 3) / 4 * 4)) {

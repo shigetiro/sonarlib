@@ -119,11 +119,11 @@ Trs decompose(const Mat34& m) {
     Trs trs;
     trs.translation = m.column(3);
     const auto& e = m.m;
-    // Fast path for pure translation / identity 3x3 (most static world nodes and unrotated props).
-    if (e[0][0] == 1.0f && e[1][1] == 1.0f && e[2][2] == 1.0f && e[0][1] == 0.0f && e[0][2] == 0.0f &&
-        e[1][0] == 0.0f && e[1][2] == 0.0f && e[2][0] == 0.0f && e[2][1] == 0.0f) {
+    // Fast path for pure translation / axis-aligned positive scale (most static world nodes, UI, and unrotated props).
+    if (e[0][1] == 0.0f && e[0][2] == 0.0f && e[1][0] == 0.0f && e[1][2] == 0.0f && e[2][0] == 0.0f &&
+        e[2][1] == 0.0f && e[0][0] > 1e-12f && e[1][1] > 1e-12f && e[2][2] > 1e-12f) {
         trs.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
-        trs.scale = {1.0f, 1.0f, 1.0f};
+        trs.scale = {e[0][0], e[1][1], e[2][2]};
         return trs;
     }
 

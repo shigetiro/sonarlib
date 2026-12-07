@@ -162,6 +162,13 @@ uint8_t measure_detail(const Texture& t, const uint8_t* bytes) {
     float luminance[detail_grid * detail_grid];
     bool paint[detail_grid * detail_grid];
     uint32_t painted = 0;
+    const uint32_t blocks_x = (t.width + 3) / 4;
+    const auto expand5 = [](uint32_t v) -> uint32_t { return (v << 3) | (v >> 2); };
+    const auto expand6 = [](uint32_t v) -> uint32_t { return (v << 2) | (v >> 4); };
+    uint64_t cached_bc1_block = UINT64_MAX;
+    double bc1_lum[4] = {};
+    bool bc1_opaque[4] = {};
+    uint32_t bc1_indices = 0;
     for (uint32_t cy = 0; cy < gh; ++cy) {
         const uint32_t y0 = static_cast<uint32_t>(uint64_t{cy} * t.height / gh);
         const uint32_t y1 = static_cast<uint32_t>(uint64_t{cy + 1} * t.height / gh);
@@ -172,19 +179,98 @@ uint8_t measure_detail(const Texture& t, const uint8_t* bytes) {
             const uint32_t bw = std::min(detail_box, x1 - x0), bx = x0 + (x1 - x0 - bw) / 2;
             double sum = 0.0;
             uint32_t covered = 0;
-            for (uint32_t y = by; y < by + bh; ++y)
-                for (uint32_t x = bx; x < bx + bw; ++x) {
-                    uint8_t c[4];
-                    texels.at(x, y, c);
-                    if (c[3] < 128)
-                        continue;
-                    sum += (luminance_shares.red[c[0]] + luminance_shares.green[c[1]] + luminance_shares.blue[c[2]]) /
-                           255.0;
-                    ++covered;
+            if constexpr (Format == SL_TEXTURE_BC1) {
+                if ((bx >> 2) == ((bx + bw - 1) >> 2) && (by >> 2) == ((by + bh - 1) >> 2)) {
+                    const uint64_t blk = uint64_t{by >> 2} * blocks_x + (bx >> 2);
+                    if (blk != cached_bc1_block) {
+                        const uint8_t* in = bytes + blk * 8;
+                        const uint32_t c0 = uint32_t{in[0]} | (uint32_t{in[1]} << 8);
+                        const uint32_t c1 = uint32_t{in[2]} | (uint32_t{in[3]} << 8);
+                        const uint32_t r0 = expand5(c0 >> 11), g0 = expand6((c0 >> 5) & 63u), b0 = expand5(c0 & 31u);
+                        const uint32_t r1 = expand5(c1 >> 11), g1 = expand6((c1 >> 5) & 63u), b1 = expand5(c1 & 31u);
+                        bc1_lum[0] = luminance_shares.red[r0] + luminance_shares.green[g0] + luminance_shares.blue[b0];
+                        bc1_lum[1] = luminance_shares.red[r1] + luminance_shares.green[g1] + luminance_shares.blue[b1];
+                        bc1_opaque[0] = bc1_opaque[1] = bc1_opaque[2] = true;
+                        if (c0 > c1) {
+                            const uint32_t r2 = (2u * r0 + r1 + 1u) / 3u;
+                            const uint32_t g2 = (2u * g0 + g1 + 1u) / 3u;
+                            const uint32_t b2 = (2u * b0 + b1 + 1u) / 3u;
+                            const uint32_t r3 = (r0 + 2u * r1 + 1u) / 3u;
+                            const uint32_t g3 = (g0 + 2u * g1 + 1u) / 3u;
+                            const uint32_t b3 = (b0 + 2u * b1 + 1u) / 3u;
+                            bc1_lum[2] =
+                                luminance_shares.red[r2] + luminance_shares.green[g2] + luminance_shares.blue[b2];
+                            bc1_lum[3] =
+                                luminance_shares.red[r3] + luminance_shares.green[g3] + luminance_shares.blue[b3];
+                            bc1_opaque[3] = true;
+                        } else {
+                            const uint32_t r2 = (r0 + r1) >> 1;
+                            const uint32_t g2 = (g0 + g1) >> 1;
+                            const uint32_t b2 = (b0 + b1) >> 1;
+                            bc1_lum[2] =
+                                luminance_shares.red[r2] + luminance_shares.green[g2] + luminance_shares.blue[b2];
+                            bc1_lum[3] = 0.0;
+                            bc1_opaque[3] = false;
+                        }
+                        bc1_indices = uint32_t{in[4]} | (uint32_t{in[5]} << 8) | (uint32_t{in[6]} << 16) |
+                                      (uint32_t{in[7]} << 24);
+                        cached_bc1_block = blk;
+                    }
+                    if (bw == 4 && bh == 4) {
+                        uint32_t idx = bc1_indices;
+                        if (bc1_opaque[3]) {
+                            for (uint32_t i = 0; i < 16; ++i) {
+                                sum += bc1_lum[idx & 3u];
+                                idx >>= 2;
+                            }
+                            covered = 16;
+                        } else {
+                            for (uint32_t i = 0; i < 16; ++i) {
+                                const uint32_t code = idx & 3u;
+                                idx >>= 2;
+                                if (code != 3u) {
+                                    sum += bc1_lum[code];
+                                    ++covered;
+                                }
+                            }
+                        }
+                    } else {
+                        const uint32_t lx0 = bx & 3u, ly0 = by & 3u;
+                        for (uint32_t y = ly0; y < ly0 + bh; ++y)
+                            for (uint32_t x = lx0; x < lx0 + bw; ++x) {
+                                const uint32_t code = (bc1_indices >> ((y * 4 + x) * 2)) & 3u;
+                                if (bc1_opaque[code]) {
+                                    sum += bc1_lum[code];
+                                    ++covered;
+                                }
+                            }
+                    }
+                } else {
+                    for (uint32_t y = by; y < by + bh; ++y)
+                        for (uint32_t x = bx; x < bx + bw; ++x) {
+                            uint8_t c[4];
+                            texels.at(x, y, c);
+                            if (c[3] < 128)
+                                continue;
+                            sum +=
+                                luminance_shares.red[c[0]] + luminance_shares.green[c[1]] + luminance_shares.blue[c[2]];
+                            ++covered;
+                        }
                 }
+            } else {
+                for (uint32_t y = by; y < by + bh; ++y)
+                    for (uint32_t x = bx; x < bx + bw; ++x) {
+                        uint8_t c[4];
+                        texels.at(x, y, c);
+                        if (c[3] < 128)
+                            continue;
+                        sum += luminance_shares.red[c[0]] + luminance_shares.green[c[1]] + luminance_shares.blue[c[2]];
+                        ++covered;
+                    }
+            }
             const uint32_t cell = cy * gw + cx;
             paint[cell] = covered * 2 >= bw * bh;
-            luminance[cell] = paint[cell] ? static_cast<float>(sum / covered) : 0.0f;
+            luminance[cell] = paint[cell] ? static_cast<float>(sum / (255.0 * covered)) : 0.0f;
             painted += paint[cell] ? 1u : 0u;
         }
     }

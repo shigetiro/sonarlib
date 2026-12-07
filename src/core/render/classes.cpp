@@ -1755,13 +1755,28 @@ void Classes::classify(Frame& f, Resources& r) {
                    (column == SL_ANCHOR_LEFT || column == SL_ANCHOR_RIGHT)) {
             cls = SL_DRAW_CLASS_HUD, reason = ClassReason::anchored;
         }
+        // Cache per-draw texture lookups across rule, copy-target, paint-detail, and mean-color checks.
+        const Texture* bound_tex[SL_DRAW_MAX_TEXTURES];
+        uint8_t bound_tex_seen = 0;
+        const auto get_texture = [&](uint32_t t) -> const Texture* {
+            if (!d.textures || t >= d.texture_count || t >= SL_DRAW_MAX_TEXTURES)
+                return nullptr;
+            const uint8_t bit = static_cast<uint8_t>(1u << t);
+            if (!(bound_tex_seen & bit)) {
+                bound_tex[t] = r.texture(d.textures[t].texture.id, f.serial);
+                bound_tex_seen |= bit;
+            }
+            return bound_tex[t];
+        };
         // 2. A rule for one of its textures, by slot.
-        for (uint32_t t = 0; cls == SL_DRAW_CLASS_UNKNOWN && t < d.texture_count && d.textures; ++t) {
-            const Texture* texture = r.texture(d.textures[t].texture.id, f.serial);
-            if (texture && texture->rule && texture->names_generation == generation &&
-                texture->rule <= s.rules.rules.size()) {
-                rule_index = texture->rule - 1;
-                cls = s.rules.rules[rule_index].cls, reason = ClassReason::rule;
+        if (!s.rules.rules.empty()) {
+            for (uint32_t t = 0; cls == SL_DRAW_CLASS_UNKNOWN && t < d.texture_count && d.textures; ++t) {
+                const Texture* texture = get_texture(t);
+                if (texture && texture->rule && texture->names_generation == generation &&
+                    texture->rule <= s.rules.rules.size()) {
+                    rule_index = texture->rule - 1;
+                    cls = s.rules.rules[rule_index].cls, reason = ClassReason::rule;
+                }
             }
         }
         // 3. The kit's.
@@ -1808,7 +1823,7 @@ void Classes::classify(Frame& f, Resources& r) {
                 if (c.stages[k].texture < d.texture_count && c.stages[k].texture < SL_DRAW_MAX_TEXTURES)
                     read |= 1u << c.stages[k].texture;
             for (uint32_t t = 0; read >> t; ++t) {
-                const Texture* texture = read >> t & 1u ? r.texture(d.textures[t].texture.id, f.serial) : nullptr;
+                const Texture* texture = read >> t & 1u ? get_texture(t) : nullptr;
                 if (texture && (texture->flags & SL_TEXTURE_COPY_TARGET) &&
                     std::find(s.shadow_copies.begin(), s.shadow_copies.end(), d.textures[t].texture.id) ==
                         s.shadow_copies.end())
@@ -1926,7 +1941,7 @@ void Classes::classify(Frame& f, Resources& r) {
         const auto means_of = [&](bool glow, TextureMean(&means)[SL_DRAW_MAX_TEXTURES]) {
             const uint32_t bound = d.textures ? std::min<uint32_t>(d.texture_count, SL_DRAW_MAX_TEXTURES) : 0;
             for (uint32_t t = 0; t < bound; ++t) {
-                const Texture* texture = r.texture(d.textures[t].texture.id, f.serial);
+                const Texture* texture = get_texture(t);
                 const uint32_t color = texture ? (glow ? texture->glow_color : texture->mean_color) : 0;
                 means[t].known = color != 0;
                 if (means[t].known) {
@@ -1973,8 +1988,7 @@ void Classes::classify(Frame& f, Resources& r) {
                 const uint32_t bound = means_of(false, means);
                 maker = maker_gloss(*material, d, means, bound, shape_ras);
                 rough = 1;
-            } else if (const Texture* paint =
-                           d.textures && d.texture_count ? r.texture(d.textures[0].texture.id, f.serial) : nullptr) {
+            } else if (const Texture* paint = get_texture(0)) {
                 if (cls == SL_DRAW_CLASS_CHARACTER) {
                     if (paint->paint_detail != detail_unmeasured)
                         stood = paint_roughness(paint->paint_detail);
@@ -2067,7 +2081,7 @@ void Classes::classify(Frame& f, Resources& r) {
             for (uint32_t t = 0; t < bound; ++t) {
                 if (env >> t & 1u)
                     continue;
-                if (const Texture* paint = r.texture(d.textures[t].texture.id, f.serial))
+                if (const Texture* paint = get_texture(t))
                     roughness = paint_roughness(paint->paint_detail);
                 break;
             }

@@ -245,6 +245,65 @@ void read_samples(VoiceMix& voice, const MixSetup& setup, Reads& reads, float* d
         voice.adpcm = c;
         return;
     }
+    if (fmt == SL_VOICE_FORMAT_PCM16_BE || fmt == SL_VOICE_FORMAT_PCM16_LE || fmt == SL_VOICE_FORMAT_PCM8) {
+        const auto* data = static_cast<const uint8_t*>(source.data);
+        const uint32_t sample_bytes = fmt == SL_VOICE_FORMAT_PCM8 ? 1u : 2u;
+        const size_t max_samples = source.size / sample_bytes;
+        uint32_t at = voice.current;
+        uint32_t done = 0;
+        while (done < want) {
+            if (at >= max_samples) {
+                voice.current = at;
+                stop_reads(voice, reads);
+                std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
+                return;
+            }
+            size_t limit = max_samples;
+            if (at <= source.end && size_t{source.end} + 1u < limit)
+                limit = size_t{source.end} + 1u;
+            uint32_t run = static_cast<uint32_t>(std::min<size_t>(limit - at, want - done));
+            if (fmt == SL_VOICE_FORMAT_PCM16_BE) {
+                const uint8_t* p = data + size_t{at} * 2;
+                for (uint32_t k = 0; k < run; ++k, p += 2) {
+                    const int16_t s = static_cast<int16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+                    dst[done++] = static_cast<float>(s) * (1.0f / 32768.0f);
+                }
+            } else if (fmt == SL_VOICE_FORMAT_PCM16_LE) {
+                const uint8_t* p = data + size_t{at} * 2;
+                for (uint32_t k = 0; k < run; ++k, p += 2) {
+                    const int16_t s = static_cast<int16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
+                    dst[done++] = static_cast<float>(s) * (1.0f / 32768.0f);
+                }
+            } else {
+                const uint8_t* p = data + at;
+                for (uint32_t k = 0; k < run; ++k)
+                    dst[done++] = static_cast<float>(static_cast<int8_t>(p[k])) * (1.0f / 128.0f);
+            }
+            at += run;
+            const uint32_t read = at - 1u;
+            if (read == source.end) {
+                at = source.loop;
+                if (source.looping) {
+                    voice.adpcm.pred_scale = source.loop_adpcm.pred_scale;
+                    if (source.stream) {
+                        ++voice.loops;
+                    } else {
+                        voice.adpcm.yn1 = source.loop_adpcm.yn1;
+                        voice.adpcm.yn2 = source.loop_adpcm.yn2;
+                    }
+                } else {
+                    voice.current = at;
+                    voice.running = false;
+                    reads.stopped = true;
+                    if (done < want)
+                        std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
+                    return;
+                }
+            }
+        }
+        voice.current = at;
+        return;
+    }
     for (uint32_t i = 0; i < want; ++i)
         dst[i] = read_sample(voice, setup, reads);
 }
@@ -275,22 +334,34 @@ void resample_exact(VoiceMix& voice, const MixSetup& setup, uint32_t count, floa
         read_samples(voice, setup, reads, buf + 4, static_cast<uint32_t>(total_reads));
         uint32_t idx = 0;
         if (interpolation == SL_VOICE_INTERPOLATION_POLYPHASE) {
-            for (uint32_t i = 0; i < count; ++i) {
-                position += ratio;
-                idx += position >> 16;
-                position &= 0xFFFFu;
-                const float* h = buf + idx;
-                const float* c = bank + (position >> 9) * 4;
-                out[i] = clamp_sample(h[0] * c[0] + h[1] * c[1] + h[2] * c[2] + h[3] * c[3]);
+            if (ratio == 0x10000u && position == 0) {
+                const float c0 = bank[0], c1 = bank[1], c2 = bank[2], c3 = bank[3];
+                for (uint32_t i = 0; i < count; ++i) {
+                    const float* h = buf + i + 1;
+                    out[i] = clamp_sample(h[0] * c0 + h[1] * c1 + h[2] * c2 + h[3] * c3);
+                }
+            } else {
+                for (uint32_t i = 0; i < count; ++i) {
+                    position += ratio;
+                    idx += position >> 16;
+                    position &= 0xFFFFu;
+                    const float* h = buf + idx;
+                    const float* c = bank + (position >> 9) * 4;
+                    out[i] = clamp_sample(h[0] * c[0] + h[1] * c[1] + h[2] * c[2] + h[3] * c[3]);
+                }
             }
         } else {
-            for (uint32_t i = 0; i < count; ++i) {
-                position += ratio;
-                idx += position >> 16;
-                position &= 0xFFFFu;
-                const float* h = buf + idx;
-                const float t = static_cast<float>(position) * (1.0f / 65536.0f);
-                out[i] = position ? h[0] + (h[1] - h[0]) * t : h[0];
+            if (ratio == 0x10000u && position == 0) {
+                std::memcpy(out, buf + 1, size_t{count} * sizeof(float));
+            } else {
+                for (uint32_t i = 0; i < count; ++i) {
+                    position += ratio;
+                    idx += position >> 16;
+                    position &= 0xFFFFu;
+                    const float* h = buf + idx;
+                    const float t = static_cast<float>(position) * (1.0f / 65536.0f);
+                    out[i] = position ? h[0] + (h[1] - h[0]) * t : h[0];
+                }
             }
         }
         std::memcpy(voice.history, buf + total_reads, 4 * sizeof(float));

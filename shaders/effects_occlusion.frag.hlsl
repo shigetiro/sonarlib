@@ -47,6 +47,8 @@
 
 Texture2D<float4> source_texture : register(t0, space2);
 SamplerState source_sampler : register(s0, space2);
+Texture2D<float4> normal_texture : register(t1, space2);
+SamplerState normal_sampler : register(s1, space2);
 
 static const int slices = 3;
 static const int steps = 3;
@@ -57,10 +59,8 @@ static const float radius_multiplier = 1.457;
 static const float falloff = 0.615; // the share of the radius over which a sample's weight falls to 0
 static const float power = 2.2;
 
-float w_at(int2 q) { return source_texture.Load(int3(q, 0)).r; }
-
-// A texel's w and the share of its footprint its surface covers; a share of 0, from a w drawn without one
-// (effects_kept_w.frag), is taken as all of it.
+// A texel's w and the share of its footprint its surface covers at mip level m; a share of 0, from a w drawn without
+// one (effects_kept_w.frag), is taken as all of it.
 float2 texel_at(int2 q) {
     const float2 s = source_texture.Load(int3(q, 0)).rg;
     return float2(s.x, s.y > 0.0 ? s.y : 1.0);
@@ -68,43 +68,6 @@ float2 texel_at(int2 q) {
 
 // The center, in the target's pixels, of the footprint a half-size texel holds the w of, within the scene's pixels.
 float2 pixel_of(int2 q) { return clamp(origin + (float2(q) + 0.5) * ratio, float2(low) + 0.5, float2(high) + 0.5); }
-
-// The difference along one axis from the texel to the neighbor whose w is nearer its own, of those within a twentieth
-// of it; 0 with neither. A neighbor across a step in depth is another surface: taken, it tilts the normal toward the
-// step, and a texel of sky between two leaves, or at a leaf's edge, is darkened as if it lay in a crease. Where w
-// changes by more than a twentieth from texel to texel, as on ground seen at a slant, neither neighbor is within it,
-// and the texel faced the eye, so the ground beyond it rose above it and darkened it: there the difference is across
-// both neighbors where 1/w runs evenly through them and the texel, as across a plane, or else to a neighbor through
-// which 1/w runs evenly on to the next texel on its side, as at the ground's edge against the sky.
-float3 side(int2 q, int2 axis, float3 c, float w) {
-    const int2 a = clamp(q + axis, int2(0, 0), half_high);
-    const int2 b = clamp(q - axis, int2(0, 0), half_high);
-    const float wa = w_at(a);
-    const float wb = w_at(b);
-    const bool use_a = wa > 0.0 && any(a != q) && abs(wa - w) <= 0.05 * w;
-    const bool use_b = wb > 0.0 && any(b != q) && abs(wb - w) <= 0.05 * w;
-    if (use_a && (!use_b || abs(wa - w) <= abs(wb - w)))
-        return view_position(pixel_of(a), wa) - c;
-    if (use_b)
-        return c - view_position(pixel_of(b), wb);
-    const bool has_a = wa > 0.0 && any(a != q);
-    const bool has_b = wb > 0.0 && any(b != q);
-    if (has_a && has_b && abs(w / wa + w / wb - 2.0) <= 0.05)
-        return 0.5 * (view_position(pixel_of(a), wa) - view_position(pixel_of(b), wb));
-    if (has_a) {
-        const int2 a2 = clamp(q + 2 * axis, int2(0, 0), half_high);
-        const float wa2 = w_at(a2);
-        if (wa2 > 0.0 && any(a2 != a) && abs(w / wa2 - 2.0 * w / wa + 1.0) <= 0.05)
-            return view_position(pixel_of(a), wa) - c;
-    }
-    if (has_b) {
-        const int2 b2 = clamp(q - 2 * axis, int2(0, 0), half_high);
-        const float wb2 = w_at(b2);
-        if (wb2 > 0.0 && any(b2 != b) && abs(w / wb2 - 2.0 * w / wb + 1.0) <= 0.05)
-            return c - view_position(pixel_of(b), wb);
-    }
-    return float3(0.0, 0.0, 0.0);
-}
 
 // XeGTAO_FastACos: within 0.0007 radians.
 float fast_acos(float x) {
@@ -123,11 +86,8 @@ float4 estimate(float2 position) {
         return float4(1.0, 0.0, 0.0, 0.0);
     const float2 pc = pixel_of(q);
     const float3 c0 = view_position(pc, w);
-    float3 n = cross(side(q, int2(1, 0), c0, w), side(q, int2(0, 1), c0, w));
-    const float nn = dot(n, n);
-    n = nn > 1.0e-20 ? n * rsqrt(nn) : -normalize(c0);
-    if (dot(n, c0) > 0.0)
-        n = -n;
+    const float4 ns = normal_texture.Load(int3(q, 0));
+    float3 n = ns.a > 0.5 ? normalize(ns.xyz * 2.0 - 1.0) : -normalize(c0);
     // Pulled toward the eye a little, as XeGTAO does, so the texel's own plane does not shade it.
     const float3 c = view_position(pc, w * 0.99999);
     const float3 view = normalize(-c);

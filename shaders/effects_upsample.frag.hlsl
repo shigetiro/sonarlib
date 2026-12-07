@@ -31,43 +31,51 @@ SamplerState color_sampler : register(s3, space2);
 // Jimenez et al. (2016) analytic multi-bounce ambient occlusion in linear light: preserves rich color bounce inside
 // crevices on saturated matte surfaces (foliage, rock, fabrics) while matching scalar AO on neutral/dark surfaces.
 float3 multi_bounce_ao(float ao, float3 srgb_color) {
-    const float vis = pow(saturate(ao), 2.2);
-    const float3 albedo = pow(max(saturate(srgb_color), 1.0e-5), 2.2);
+    const float a0 = saturate(ao);
+    const float vis = saturate(a0 * (a0 * (0.18608606 * a0 + 0.85078290) - 0.03545361));
+    const float3 sc = saturate(srgb_color);
+    const float3 albedo = saturate(sc * (sc * (0.18608606 * sc + 0.85078290) - 0.03545361));
     const float3 a = 2.0404 * albedo - 0.3324;
     const float3 b = -4.7951 * albedo + 0.6417;
     const float3 c = 2.7552 * albedo + 0.6903;
     const float3 mb = saturate(max(vis.xxx, ((vis * a + b) * vis + c) * vis));
-    return pow(max(mb, 1.0e-6), 1.0 / 2.2);
+    const float3 s1 = sqrt(mb);
+    const float3 s2 = sqrt(s1);
+    return saturate(0.9550 * s1 + 0.0955 * s2 - 0.0505 * mb);
 }
 
 float4 main(FullscreenVertex v) : SV_Target0 {
     const float w = min(w_of(depth_texture.Load(int3(int2(v.position.xy), 0)).r) * w_unit, 65000.0);
     if (w <= 0.0)
         return float4(1.0, 1.0, 1.0, 1.0);
+    const float inv_w = 1.0 / w;
     const float2 h = (v.position.xy - origin) * ratio - 0.5;
     const int2 first = int2(floor(h));
     const float2 f = h - float2(first);
     float sum = 0.0, total = 0.0;
-    float4 r = float4(0.0, 0.0, 0.0, 0.0), a = float4(1.0, 1.0, 1.0, 1.0);
+    float4 wy = float4(0.0, 0.0, 0.0, 0.0), a = float4(1.0, 1.0, 1.0, 1.0);
     bool apart = false;
     [unroll] for (int i = 0; i < 4; ++i) {
         const int2 o = int2(i & 1, i >> 1);
         const float2 s = occlusion_texture.Load(int3(clamp(first + o, low, high), 0)).rg;
+        wy[i] = s.y;
+        const float rel = abs(s.y - w) * inv_w;
         if (s.y > 0.0) {
             const float bilinear = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
-            const float weight = bilinear * (1.001 - smoothstep(0.05, 0.1, abs(s.y - w) / w));
-            sum += lerp(s.x, 1.0, smoothstep(0.05, 0.1, (w - s.y) / w)) * weight;
+            const float weight = bilinear * (1.001 - smoothstep(0.05, 0.1, rel));
+            sum += lerp(s.x, 1.0, smoothstep(0.05, 0.1, (w - s.y) * inv_w)) * weight;
             total += weight;
-            r[i] = 1.0 / s.y;
             a[i] = s.x;
         }
-        apart = apart || abs(s.y - w) > 0.05 * w;
+        apart = apart || rel > 0.05;
     }
     float ao = total < 1.0e-6 ? 1.0 : sum / total;
     if (apart) {
+        const float4 r = float4(wy.x > 0.0 ? 1.0 / wy.x : 0.0, wy.y > 0.0 ? 1.0 / wy.y : 0.0,
+                                wy.z > 0.0 ? 1.0 / wy.z : 0.0, wy.w > 0.0 ? 1.0 / wy.w : 0.0);
         const float before_x = occlusion_texture.Load(int3(clamp(first + int2(-1, 0), low, high), 0)).g;
         const float before_y = occlusion_texture.Load(int3(clamp(first + int2(0, -1), low, high), 0)).g;
-        if (on_plane(r, before_x > 0.0 ? 1.0 / before_x : 0.0, before_y > 0.0 ? 1.0 / before_y : 0.0, f, 1.0 / w))
+        if (on_plane(r, before_x > 0.0 ? 1.0 / before_x : 0.0, before_y > 0.0 ? 1.0 / before_y : 0.0, f, inv_w))
             ao = lerp(lerp(a.x, a.y, f.x), lerp(a.z, a.w, f.x), f.y);
     }
     if (mode == 1u && ao < 1.0) {

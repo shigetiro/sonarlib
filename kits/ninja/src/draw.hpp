@@ -237,9 +237,10 @@ bool stage_uses(const sl_ninja_tev_indirect* uses, uint32_t use_count, uint32_t 
 // The indirect matrices and their scale exponents into p, as the GPU holds them.
 void indirect_values(const float (&matrices)[3][2][3], const int8_t (&exps)[3], sl_combiner_params& p);
 
-// What a Ginja record's draw takes, per visit: its material, values, textures and texture matrices.
+// What a Ginja record's draw takes, per drawn visit: its material, values, textures and texture matrices.
 struct GinjaVisitDraw {
     GinjaKey key;
+    uint32_t visit = 0; // index in the run's visits
     sl_material material{};
     sl_combiner_params params{};
     sl_texture_binding bindings[SL_DRAW_MAX_TEXTURES] = {};
@@ -248,7 +249,6 @@ struct GinjaVisitDraw {
     uint8_t binding_count = 0;
     uint8_t texture_xform_count = 0;
     uint8_t lights = 0;                // the section takes the draw's lights
-    uint8_t drawn = 0;                 // its sections are drawn
     uint8_t indirect = 0;              // its stages take a use of the desc's indirect stages: it draws an IndirectKey
     uint8_t indirect_bindings[4] = {}; // with indirect, each indirect stage's binding
 };

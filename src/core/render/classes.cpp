@@ -1557,9 +1557,14 @@ void Classes::classify(Frame& f, Resources& r) {
         const uint64_t owner = xf ? owner_prefix(xf->id) : 0;
         if (owner == 0)
             continue;
-        const Mesh* mesh = is_frame_mesh(d.mesh.id) ? nullptr : r.mesh(d.mesh.id, f.serial);
-        if ((d.xform_count > 1 || (mesh && mesh->highest_joint > 0)) && !s.owners.push_back(owner))
-            break;
+        if (d.xform_count > 1) {
+            if (!s.owners.push_back(owner))
+                break;
+        } else if (!is_frame_mesh(d.mesh.id)) {
+            const Mesh* mesh = r.mesh(d.mesh.id, f.serial);
+            if (mesh && mesh->highest_joint > 0 && !s.owners.push_back(owner))
+                break;
+        }
     }
     std::sort(s.owners.begin(), s.owners.end());
     (void)s.owners.resize(static_cast<size_t>(std::unique(s.owners.begin(), s.owners.end()) - s.owners.begin()));

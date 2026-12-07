@@ -22,29 +22,33 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float2 h = (v.position.xy - origin) * ratio - 0.5;
     const int2 first = int2(floor(h));
     const float2 f = h - float2(first);
+    const float inv_w = 1.0 / w;
     float3 sum = float3(0.0, 0.0, 0.0);
     float total = 0.0;
-    float4 r = float4(0.0, 0.0, 0.0, 0.0);
+    float4 a = float4(0.0, 0.0, 0.0, 0.0);
     float3 b[4];
     bool apart = false;
     [unroll] for (int i = 0; i < 4; ++i) {
         const int2 o = int2(i & 1, i >> 1);
         const float4 s = bounce_texture.Load(int3(clamp(first + o, low, high), 0));
         b[i] = s.rgb;
+        a[i] = s.a;
+        const float rel = abs(s.a - w) * inv_w;
         if (s.a > 0.0) {
             const float bilinear = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
-            const float weight = bilinear * (1.001 - smoothstep(0.05, 0.1, abs(s.a - w) / w));
+            const float weight = bilinear * (1.001 - smoothstep(0.05, 0.1, rel));
             sum += s.rgb * weight;
             total += weight;
-            r[i] = 1.0 / s.a;
         }
-        apart = apart || abs(s.a - w) > 0.05 * w;
+        apart = apart || rel > 0.05;
     }
     float3 irr = total < 1.0e-6 ? float3(0.0, 0.0, 0.0) : sum / total;
     if (apart) {
+        const float4 r = float4(a.x > 0.0 ? 1.0 / a.x : 0.0, a.y > 0.0 ? 1.0 / a.y : 0.0, a.z > 0.0 ? 1.0 / a.z : 0.0,
+                                a.w > 0.0 ? 1.0 / a.w : 0.0);
         const float before_x = bounce_texture.Load(int3(clamp(first + int2(-1, 0), low, high), 0)).a;
         const float before_y = bounce_texture.Load(int3(clamp(first + int2(0, -1), low, high), 0)).a;
-        if (on_plane(r, before_x > 0.0 ? 1.0 / before_x : 0.0, before_y > 0.0 ? 1.0 / before_y : 0.0, f, 1.0 / w))
+        if (on_plane(r, before_x > 0.0 ? 1.0 / before_x : 0.0, before_y > 0.0 ? 1.0 / before_y : 0.0, f, inv_w))
             irr = lerp(lerp(b[0], b[1], f.x), lerp(b[2], b[3], f.x), f.y);
     }
     if (all(irr <= 1.0e-5))
@@ -72,7 +76,9 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float3 lin_out = max(scene_lin + added_lin, 0.0);
     const float3 s1 = sqrt(lin_out);
     const float3 s2 = sqrt(s1);
-    const float3 s3 = sqrt(s2);
-    const float3 lit_srgb = 0.662002687 * s1 + 0.684122060 * s2 - 0.323583601 * s3 - 0.0225411470 * lin_out;
+    const float3 poly = 0.79914425 * s1 + 0.32770534 * s2 - 0.04363116 * lin_out - 0.08341812;
+    const float3 lit_srgb = float3(lin_out.x <= 0.0031308 ? lin_out.x * 12.92 : poly.x,
+                                   lin_out.y <= 0.0031308 ? lin_out.y * 12.92 : poly.y,
+                                   lin_out.z <= 0.0031308 ? lin_out.z * 12.92 : poly.z);
     return float4(saturate(lit_srgb - srgb), 1.0);
 }

@@ -127,12 +127,31 @@ Trs decompose(const Mat34& m) {
         return trs;
     }
 
-    Vec3 axes[3] = {m.column(0), m.column(1), m.column(2)};
+    const Vec3 a0 = m.column(0), a1 = m.column(1), a2 = m.column(2);
+    const float l0 = length_sq(a0), l1 = length_sq(a1), l2 = length_sq(a2);
+    // Fast path for unit-scale 3x3 (most animated joints and rotated static nodes): skips stack arrays and rebuilds.
+    if (std::fabs(l0 - 1.0f) <= 1.0e-6f && std::fabs(l1 - 1.0f) <= 1.0e-6f && std::fabs(l2 - 1.0f) <= 1.0e-6f) {
+        if (dot(a0, cross(a1, a2)) >= 0.0f) {
+            trs.rotation = Quat::from_matrix(m);
+            trs.scale = {1.0f, 1.0f, 1.0f};
+            return trs;
+        }
+        Mat34 flipped = m;
+        flipped.m[0][0] = -e[0][0];
+        flipped.m[1][0] = -e[1][0];
+        flipped.m[2][0] = -e[2][0];
+        trs.rotation = Quat::from_matrix(flipped);
+        trs.scale = {-1.0f, 1.0f, 1.0f};
+        return trs;
+    }
+
+    Vec3 axes[3] = {a0, a1, a2};
+    const float lens[3] = {l0, l1, l2};
     float scale[3];
     bool present[3];
     int present_count = 0;
     for (int i = 0; i < 3; ++i) {
-        const float len_sq = length_sq(axes[i]);
+        const float len_sq = lens[i];
         if (std::fabs(len_sq - 1.0f) <= 1.0e-6f) {
             present[i] = true;
             scale[i] = 1.0f;

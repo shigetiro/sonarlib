@@ -7,6 +7,7 @@
 #include <sonar/endian.h>
 #include <sonar/log.h>
 
+#include <bit>
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
@@ -51,9 +52,61 @@ class Writer {
         std::memcpy(&bits, &v, 4);
         u32(bits);
     }
+    void raw_bytes(const void* src, size_t n) {
+        if (n == 0)
+            return;
+        if (size_ + n <= sizeof buffer_) {
+            std::memcpy(buffer_ + size_, src, n);
+            size_ += n;
+            return;
+        }
+        flush();
+        if (n >= sizeof buffer_) {
+            sl_hash_update(&state_, src, n);
+        } else {
+            std::memcpy(buffer_, src, n);
+            size_ = n;
+        }
+    }
     void floats(const float* v, size_t count) {
-        for (size_t i = 0; i < count; ++i)
-            f32(v[i]);
+        if constexpr (std::endian::native == std::endian::little) {
+            raw_bytes(v, count * sizeof(float));
+        } else {
+            for (size_t i = 0; i < count; ++i)
+                f32(v[i]);
+        }
+    }
+    void u16s(const void* v, size_t count) {
+        if constexpr (std::endian::native == std::endian::little) {
+            raw_bytes(v, count * 2);
+        } else {
+            const auto* p = static_cast<const unsigned char*>(v);
+            for (size_t i = 0; i < count; ++i) {
+                uint16_t val;
+                std::memcpy(&val, p + i * 2, 2);
+                u16(val);
+            }
+        }
+    }
+    void u32s(const void* v, size_t count) {
+        if constexpr (std::endian::native == std::endian::little) {
+            raw_bytes(v, count * 4);
+        } else {
+            const auto* p = static_cast<const unsigned char*>(v);
+            for (size_t i = 0; i < count; ++i) {
+                uint32_t val;
+                std::memcpy(&val, p + i * 4, 4);
+                u32(val);
+            }
+        }
+    }
+    void u64s(const uint64_t* v, size_t count) {
+        if constexpr (std::endian::native == std::endian::little) {
+            raw_bytes(v, count * 8);
+        } else {
+            for (size_t i = 0; i < count; ++i)
+                u64(v[i]);
+        }
     }
     void flush() {
         if (size_)
@@ -68,7 +121,7 @@ class Writer {
     }
 
     sl_hash_state& state_;
-    unsigned char buffer_[256];
+    unsigned char buffer_[4096];
     size_t size_ = 0;
 };
 
@@ -76,6 +129,12 @@ class Writer {
 // bytes no attribute covers are left out. A particle set's, field by field.
 void write_vertices(Writer& w, const sl_mesh_desc& m) {
     if (raw(m.primitive) == SL_PRIMITIVE_PARTICLES) {
+        if constexpr (std::endian::native == std::endian::little && sizeof(sl_particle) == 48 &&
+                      offsetof(sl_particle, position) == 8 && offsetof(sl_particle, rotation) == 20 &&
+                      offsetof(sl_particle, size) == 24 && offsetof(sl_particle, color) == 32) {
+            w.raw_bytes(m.vertices, size_t{m.vertex_count} * sizeof(sl_particle));
+            return;
+        }
         const auto* particles = static_cast<const sl_particle*>(m.vertices);
         for (uint32_t i = 0; i < m.vertex_count; ++i) {
             const sl_particle& p = particles[i];
@@ -86,11 +145,31 @@ void write_vertices(Writer& w, const sl_mesh_desc& m) {
         }
         return;
     }
+    if constexpr (std::endian::native == std::endian::little) {
+        uint32_t offset = 0;
+        bool packed = m.vertex_stride > 0;
+        for (uint32_t a = 0; packed && a < m.attribute_count; ++a) {
+            const uint32_t sz = vertex_format_size(raw(m.attributes[a].format));
+            if (m.attributes[a].offset != offset || sz == 0)
+                packed = false;
+            else
+                offset += sz;
+        }
+        if (packed && offset == m.vertex_stride) {
+            w.raw_bytes(m.vertices, size_t{m.vertex_count} * m.vertex_stride);
+            return;
+        }
+    }
     const auto* vertex = static_cast<const unsigned char*>(m.vertices);
     for (uint32_t v = 0; v < m.vertex_count; ++v, vertex += m.vertex_stride)
         for (uint32_t a = 0; a < m.attribute_count; ++a) {
             const unsigned char* at = vertex + m.attributes[a].offset;
-            switch (const uint32_t format = raw(m.attributes[a].format)) {
+            const uint32_t format = raw(m.attributes[a].format);
+            if constexpr (std::endian::native == std::endian::little) {
+                w.raw_bytes(at, vertex_format_size(format));
+                continue;
+            }
+            switch (format) {
             case SL_VERTEX_UNORM8X4:
             case SL_VERTEX_UINT8X4:
                 w.u32(uint32_t{at[0]} | uint32_t{at[1]} << 8 | uint32_t{at[2]} << 16 | uint32_t{at[3]} << 24);
@@ -114,19 +193,12 @@ void write_vertices(Writer& w, const sl_mesh_desc& m) {
 }
 
 void write_indices(Writer& w, const sl_mesh_desc& m) {
-    const auto* index = static_cast<const unsigned char*>(m.indices);
-    const bool wide = raw(m.index_format) == SL_INDEX_U32;
-    for (uint32_t i = 0; index && i < m.index_count; ++i) {
-        if (wide) {
-            uint32_t value;
-            std::memcpy(&value, index + size_t{i} * 4, 4);
-            w.u32(value);
-        } else {
-            uint16_t value;
-            std::memcpy(&value, index + size_t{i} * 2, 2);
-            w.u16(value);
-        }
-    }
+    if (!m.indices || m.index_count == 0)
+        return;
+    if (raw(m.index_format) == SL_INDEX_U32)
+        w.u32s(m.indices, m.index_count);
+    else
+        w.u16s(m.indices, m.index_count);
 }
 
 bool finite(const float* v, size_t count) {
@@ -224,8 +296,8 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         w.u32(d.desc.range.count);
         w.u32(d.desc.material.id);
         w.u32(d.desc.xform_count);
-        for (uint32_t r = 0; r < d.desc.xform_count; ++r)
-            w.u32(d.desc.xforms[r].id);
+        static_assert(sizeof(sl_xform) == 4 && sizeof(sl_light) == 4);
+        w.u32s(d.desc.xforms, d.desc.xform_count);
         w.f32(d.desc.color.x);
         w.f32(d.desc.color.y);
         w.f32(d.desc.color.z);
@@ -249,27 +321,20 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         const sl_combiner_params* params = d.desc.combiner_params;
         w.u32(params ? 1 : 0); // NULL draws as zeros, but it is what was recorded
         if (params) {
-            for (const auto* values : {&params->registers, &params->konst})
-                for (const auto& color : *values)
-                    for (int16_t v : color)
-                        w.u16(static_cast<uint16_t>(v));
+            w.u16s(params->registers, 16);
+            w.u16s(params->konst, 16);
             w.f32(params->fog_a);
             w.f32(params->fog_c);
             w.u32(params->fog_b_magnitude);
-            for (uint16_t k : params->fog_range_k)
-                w.u16(k);
+            w.u16s(params->fog_range_k, 10);
             w.u16(static_cast<uint16_t>(params->fog_range_center));
             w.u32(uint32_t{params->fog_color[0]} | uint32_t{params->fog_color[1]} << 8 |
                   uint32_t{params->fog_color[2]} << 16 | uint32_t{params->fog_b_shift} << 24);
-            for (const auto& matrix : params->ind_matrix)
-                for (const auto& row : matrix)
-                    for (int16_t v : row)
-                        w.u16(static_cast<uint16_t>(v));
+            w.u16s(params->ind_matrix, 18);
             w.u32(uint32_t{static_cast<uint8_t>(params->ind_scale_exp[0])} |
                   uint32_t{static_cast<uint8_t>(params->ind_scale_exp[1])} << 8 |
                   uint32_t{static_cast<uint8_t>(params->ind_scale_exp[2])} << 16);
-            for (const auto& size : params->texcoord_size)
-                w.u32(uint32_t{size[0]} | uint32_t{size[1]} << 16);
+            w.u16s(params->texcoord_size, 16);
             w.u32(params->depth_bias);
             for (int n = 0; n < 2; ++n)
                 for (const uint8_t* color : {params->ambient[n], params->material[n]})
@@ -277,11 +342,9 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
                           uint32_t{color[3]} << 24);
         }
         w.u32(d.desc.texture_xform_count);
-        for (uint32_t r = 0; r < d.desc.texture_xform_count; ++r)
-            w.u32(d.desc.texture_xforms[r].id);
+        w.u32s(d.desc.texture_xforms, d.desc.texture_xform_count);
         w.u32(d.desc.light_count);
-        for (uint32_t r = 0; r < d.desc.light_count; ++r)
-            w.u32(d.desc.lights[r].id);
+        w.u32s(d.desc.lights, d.desc.light_count);
         // Its unseen mark only where it has one (sl_frame_unseen), so a frame without keeps its hash.
         if (f.unseen[i])
             w.u32(1);
@@ -322,10 +385,8 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
         write_indices(w, m);
     }
     // Sorted at submit, so the order they were given in does not count.
-    for (uint32_t i = 0; i < f.snap_count; ++i)
-        w.u64(f.snaps[i]);
-    for (uint32_t i = 0; i < f.forget_count; ++i)
-        w.u64(f.forgets[i]);
+    w.u64s(f.snaps.data(), f.snap_count);
+    w.u64s(f.forgets.data(), f.forget_count);
     // Only a frame with instance draws has this, so the hash of a frame without them does not depend on instancing.
     for (uint32_t d = 0; f.instance_draws && d < f.draw_count; ++d) {
         const DrawInstance& from = f.draw_instances[d];
@@ -343,8 +404,7 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
     // them.
     if (f.owner_snap_count) {
         w.u32(f.owner_snap_count);
-        for (uint32_t i = 0; i < f.owner_snap_count; ++i)
-            w.u64(f.owner_snaps[i]);
+        w.u64s(f.owner_snaps.data(), f.owner_snap_count);
     }
     // Only a frame with morph weights has this, so the hash of a frame without them does not depend on them.
     for (uint32_t d = 0; f.morph_weight_count && d < f.draw_count; ++d) {

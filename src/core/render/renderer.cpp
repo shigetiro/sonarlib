@@ -17,6 +17,7 @@
 #include <sonar/time.h>
 
 #include <algorithm>
+#include <bit>
 #include <cinttypes>
 #include <cmath>
 #include <cstddef>
@@ -679,13 +680,14 @@ void order_draws(Frame& f, PrepareMemo* memo) {
 } // namespace
 
 bool PrepareMemo::allocate(const Capacities& caps) {
-    xforms = 0;
     xform_ids.count = instance_keys.count = mesh_ids.count = 0;
     draws = UINT32_MAX;
     views = 0;
-    return world.resize(caps.xforms) && root.resize(caps.xforms) && root_left.resize(caps.xforms) &&
-           trs.resize(caps.xforms) && local.resize(caps.xforms) && same.resize(caps.xforms) &&
-           xform_cache.resize(xform_cache_size) && xform_ids.in.resize(caps.xforms) &&
+    prev_id_mask = 0;
+    prev_id_shift = 0;
+    const size_t table_size = std::min<size_t>(std::bit_ceil(std::max<size_t>(size_t{caps.xforms} * 2, 16u)), 1u << 22);
+    return prev_xforms.allocate(caps.xforms) && cur_xforms.allocate(caps.xforms) && world_same.resize(caps.xforms) &&
+           matched_prev.resize(caps.xforms) && prev_id_table.resize(table_size) && xform_ids.in.resize(caps.xforms) &&
            xform_ids.out.resize(caps.xforms) && instance_keys.in.resize(caps.draws) &&
            instance_keys.out.resize(caps.draws) && mesh_ids.in.resize(caps.frame_meshes) &&
            mesh_ids.out.resize(caps.frame_meshes) && view_first.resize(size_t{caps.views} + 1) &&
@@ -1902,86 +1904,144 @@ void Renderer::prepare(Frame& f) {
     uint8_t* cause = f.snap_cause.data();
     IdIndex* sorted = f.sorted.data();
     uint32_t n = 0;
-    // With the memo, each transform whose world is the kept one at its place.
-    uint8_t* same = memo ? memo->same.data() : nullptr;
+    // With the memo, match each transform to the previous prepared frame sequentially via a tracked index shift,
+    // falling back to a compact open-addressing table built lazily on the first shift.
+    PrepareMemo::XformBank* const prev = memo ? &memo->prev_xforms : nullptr;
+    PrepareMemo::XformBank* const cur = memo ? &memo->cur_xforms : nullptr;
+    uint8_t* const world_same = memo ? memo->world_same.data() : nullptr;
+    uint32_t* const matched_prev = memo ? memo->matched_prev.data() : nullptr;
     if (memo) {
-        const uint32_t kept = std::min(memo->xforms, f.xform_count);
-        for (uint32_t i = 0; i < f.xform_count; ++i)
-            same[i] = i < kept && std::memcmp(&memo->world[i], &f.xforms[i].world, sizeof(sl_mat34)) == 0;
+        memo->prev_id_mask = 0;
+        memo->prev_id_shift = 0;
     }
+    bool prev_table_built = false;
+    int64_t shift = 0;
+    const auto build_prev_table = [&]() {
+        prev_table_built = true;
+        if (!prev || prev->count == 0 || size_t{prev->count} * 2 > memo->prev_id_table.size())
+            return;
+        const size_t active =
+            std::min(memo->prev_id_table.size(), std::bit_ceil(std::max<size_t>(size_t{prev->count} * 2, 16u)));
+        const uint32_t mask = static_cast<uint32_t>(active - 1);
+        const uint32_t id_shift = 64u - static_cast<uint32_t>(std::countr_zero(active));
+        memo->prev_id_mask = mask;
+        memo->prev_id_shift = id_shift;
+        uint32_t* const table = memo->prev_id_table.data();
+        std::fill(table, table + active, 0u);
+        const uint64_t* const pids = prev->id.data();
+        for (uint32_t j = 0; j < prev->count; ++j) {
+            const uint64_t id = pids[j];
+            if (id == 0)
+                continue;
+            uint32_t s = static_cast<uint32_t>((id * 11400714819323198485ULL) >> id_shift);
+            while (table[s] != 0)
+                s = (s + 1) & mask;
+            table[s] = j + 1;
+        }
+    };
     uint32_t cached_root = 0;
     bool cached_root_ok = false;
     Mat34 cached_to_root;
-    PrepareMemo::XformSlot* const xcache =
-        memo && memo->xform_cache.size() == PrepareMemo::xform_cache_size ? memo->xform_cache.data() : nullptr;
     for (uint32_t i = 0; i < f.xform_count; ++i) {
         XformRecord& x = f.xforms[i];
         if (x.id == 0) {
             // Nameless transforms never match across frames and never blend by TRS.
             x.root = 0;
             cause[i] = SL_SNAP_NONE;
+            if (cur) {
+                cur->id[i] = 0;
+                world_same[i] = 0;
+                matched_prev[i] = UINT32_MAX;
+            }
             continue;
         }
-        if (same && same[i] && memo->root[i] == x.root && (x.root == 0 || same[x.root - 1])) {
-            // The kept decomposition: its world, its root and its root's world are the kept ones.
-            f.trs[i] = memo->trs[i];
-            x.root = memo->root_left[i];
-            if (x.root)
-                f.local[i] = memo->local[i];
-        } else {
-            const uint32_t root = x.root;
-            PrepareMemo::XformSlot* const slot = xcache ? &xcache[(x.id * 11400714819323198485ULL) >> 52] : nullptr;
-            if (slot && slot->id == x.id && std::memcmp(&slot->world, &x.world, sizeof(sl_mat34)) == 0) {
-                f.trs[i] = slot->trs;
+        uint32_t p = UINT32_MAX;
+        if (prev && prev->count) {
+            const int64_t guess = static_cast<int64_t>(i) + shift;
+            if (guess >= 0 && static_cast<uint64_t>(guess) < prev->count &&
+                prev->id[static_cast<size_t>(guess)] == x.id) {
+                p = static_cast<uint32_t>(guess);
             } else {
-                f.trs[i] = decompose(x.world);
-                if (slot) {
-                    if (slot->id != x.id)
-                        slot->has_local = false;
-                    slot->id = x.id;
-                    slot->world = x.world;
-                    slot->trs = f.trs[i];
+                if (!prev_table_built)
+                    build_prev_table();
+                if (memo->prev_id_mask) {
+                    const uint32_t* const table = memo->prev_id_table.data();
+                    const uint32_t mask = memo->prev_id_mask;
+                    uint32_t s = static_cast<uint32_t>((x.id * 11400714819323198485ULL) >> memo->prev_id_shift);
+                    while (const uint32_t entry = table[s]) {
+                        if (prev->id[entry - 1] == x.id) {
+                            p = entry - 1;
+                            shift = static_cast<int64_t>(p) - static_cast<int64_t>(i);
+                            break;
+                        }
+                        s = (s + 1) & mask;
+                    }
                 }
             }
-            // A root that cannot be inverted leaves its joints in world space, as recorded from here on.
-            // Cache the inverse across sibling joints sharing the same root, and cache the local TRS by local matrix.
-            if (x.root) {
+        }
+        const uint32_t root = x.root;
+        bool same_world = false;
+        if (p != UINT32_MAX && std::memcmp(&prev->world[p], &x.world, sizeof(sl_mat34)) == 0) {
+            f.trs[i] = prev->trs[p];
+            same_world = true;
+        } else {
+            f.trs[i] = decompose(x.world);
+        }
+        // A root that cannot be inverted leaves its joints in world space, as recorded from here on.
+        bool has_local = false;
+        sl_mat34 local_raw{};
+        if (x.root) {
+            const bool same_root = same_world && prev->root[p] != 0 && x.root - 1 < i && world_same[x.root - 1] &&
+                                   matched_prev[x.root - 1] == prev->root[p] - 1;
+            if (same_root) {
+                if (prev->root_left[p]) {
+                    f.local[i] = prev->local[p];
+                    local_raw = prev->local_mat[p];
+                    has_local = true;
+                } else {
+                    x.root = 0;
+                }
+            } else {
                 if (x.root != cached_root) {
                     cached_root = x.root;
                     cached_root_ok = inverse_affine(f.xforms[x.root - 1].world, cached_to_root);
                 }
                 if (cached_root_ok) {
                     const Mat34 local_m = cached_to_root * Mat34(x.world);
-                    const sl_mat34 local_raw = local_m;
-                    if (slot && slot->id == x.id && slot->has_local &&
-                        std::memcmp(&slot->local_mat, &local_raw, sizeof(sl_mat34)) == 0) {
-                        f.local[i] = slot->local;
+                    local_raw = local_m;
+                    if (p != UINT32_MAX && prev->has_local[p] &&
+                        std::memcmp(&prev->local_mat[p], &local_raw, sizeof(sl_mat34)) == 0) {
+                        f.local[i] = prev->local[p];
                     } else {
                         f.local[i] = decompose(local_m);
-                        if (slot && slot->id == x.id) {
-                            slot->local_mat = local_raw;
-                            slot->local = f.local[i];
-                            slot->has_local = true;
-                        }
                     }
+                    has_local = true;
                 } else {
                     x.root = 0;
                 }
             }
-            if (memo) {
-                memo->world[i] = x.world;
-                memo->root[i] = root;
-                memo->root_left[i] = x.root;
-                memo->trs[i] = f.trs[i];
-                if (x.root)
-                    memo->local[i] = f.local[i];
+        }
+        if (cur) {
+            cur->id[i] = x.id;
+            cur->world[i] = x.world;
+            cur->root[i] = root;
+            cur->root_left[i] = x.root;
+            cur->trs[i] = f.trs[i];
+            cur->has_local[i] = has_local ? 1u : 0u;
+            if (has_local) {
+                cur->local_mat[i] = local_raw;
+                cur->local[i] = f.local[i];
             }
+            world_same[i] = same_world ? 1u : 0u;
+            matched_prev[i] = p;
         }
         cause[i] = SL_SNAP_NONE;
         sorted[n++] = {x.id, i};
     }
-    if (memo)
-        memo->xforms = f.xform_count;
+    if (memo) {
+        cur->count = f.xform_count;
+        memo->prev_xforms.swap(memo->cur_xforms);
+    }
     sort_kept(sorted, n, memo ? &memo->xform_ids : nullptr, by_id);
     f.sorted_count = n;
 

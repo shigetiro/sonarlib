@@ -13,6 +13,7 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     effects_bright.frag.hlsl
     effects_composite.frag.hlsl
     effects_kept_w.frag.hlsl
+    effects_normal_half.frag.hlsl
     effects_occlusion.frag.hlsl
     effects_occlusion_blur.frag.hlsl
     effects_occlusion_composite.frag.hlsl

@@ -395,6 +395,43 @@ bool cutout_mask(const Texture& texture, const void* data, Vector<uint32_t>& out
         w, h, [&](uint32_t x, uint32_t y) { return in[(size_t{y} * w + x) * stride + offset]; }, out, mask);
 }
 
+CutoutMaskKind cutout_alpha_kind(const Texture& texture, const void* data) {
+    const uint32_t w = texture.width, h = texture.height;
+    if (!data || !w || !h || (texture.flags & SL_TEXTURE_COPY_TARGET))
+        return CutoutMaskKind::unknown;
+    const auto* in = static_cast<const uint8_t*>(data);
+    uint32_t stride = 0, offset = 0;
+    switch (texture.format) {
+    case SL_TEXTURE_RGBA8:
+        stride = 4;
+        offset = 3;
+        break;
+    case SL_TEXTURE_R8: stride = 1; break;
+    case SL_TEXTURE_RG8:
+        stride = 2;
+        offset = 1;
+        break;
+    case SL_TEXTURE_RGB565: return CutoutMaskKind::solid;
+    case SL_TEXTURE_BC1:
+    case SL_TEXTURE_BC2:
+    case SL_TEXTURE_BC3: {
+        BlockAlphas blocks(texture.format, in, w);
+        const uint32_t blocks_x = (w + 3) / 4, blocks_y = (h + 3) / 4;
+        for (uint32_t by = 0; by < blocks_y; ++by)
+            for (uint32_t bx = 0; bx < blocks_x; ++bx)
+                if (!blocks.opaque(bx, by, std::min(w - bx * 4, 4u), std::min(h - by * 4, 4u)))
+                    return CutoutMaskKind::mask;
+        return CutoutMaskKind::solid;
+    }
+    default: return CutoutMaskKind::unknown;
+    }
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x)
+            if (in[(size_t{y} * w + x) * stride + offset] != 255)
+                return CutoutMaskKind::mask;
+    return CutoutMaskKind::solid;
+}
+
 RayCover cutout_cover(const CutoutRecipe& recipe, const CutoutMask* mask, bool mesh_ready, bool mesh_solid,
                       uint32_t constant) {
     if (!recipe.followed)

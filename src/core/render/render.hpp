@@ -114,25 +114,45 @@ struct PrepareMemo {
     };
 
     std::mutex lock;
-    // Each transform's decomposition, by its place: the world and root it was recorded with, the root it left (0
-    // where that root could not be inverted), its decomposition and, under a root, its decomposition relative to it.
-    // A small direct-mapped cache by xform id avoids re-decomposing static transforms when an earlier spawn shifts
-    // transform indices.
-    struct XformSlot {
-        uint64_t id = 0;
-        sl_mat34 world{};
-        Trs trs{};
-        sl_mat34 local_mat{};
-        Trs local{};
-        bool has_local = false;
+    // Each transform's decomposition from the previous prepared frame, double-buffered so index shifts (e.g. a spawn
+    // inserting transforms earlier in the frame) still hit sequentially by tracking the index shift, with a compact
+    // open-addressing id -> prev_index table built lazily on the first shift.
+    struct XformBank {
+        uint32_t count = 0;
+        Vector<uint64_t> id;
+        Vector<sl_mat34> world;
+        Vector<uint32_t> root;
+        Vector<uint32_t> root_left;
+        Vector<Trs> trs;
+        Vector<sl_mat34> local_mat;
+        Vector<Trs> local;
+        Vector<uint8_t> has_local;
+
+        [[nodiscard]] bool allocate(uint32_t xforms) {
+            count = 0;
+            return id.resize(xforms) && world.resize(xforms) && root.resize(xforms) && root_left.resize(xforms) &&
+                   trs.resize(xforms) && local_mat.resize(xforms) && local.resize(xforms) && has_local.resize(xforms);
+        }
+        void swap(XformBank& o) noexcept {
+            std::swap(count, o.count);
+            id.swap(o.id);
+            world.swap(o.world);
+            root.swap(o.root);
+            root_left.swap(o.root_left);
+            trs.swap(o.trs);
+            local_mat.swap(o.local_mat);
+            local.swap(o.local);
+            has_local.swap(o.has_local);
+        }
     };
-    static constexpr uint32_t xform_cache_size = 4096;
-    uint32_t xforms = 0;
-    Vector<sl_mat34> world;
-    Vector<uint32_t> root, root_left;
-    Vector<Trs> trs, local;
-    Vector<uint8_t> same; // the frame being prepared's: each transform's world is the kept one at its place
-    Vector<XformSlot> xform_cache;
+    XformBank prev_xforms, cur_xforms;
+    // Per current transform: whether its world matched its matched previous transform's, and that previous index.
+    Vector<uint8_t> world_same;
+    Vector<uint32_t> matched_prev;
+    // Compact id -> (prev_index + 1) table built lazily when a frame's transform order shifts from prev_xforms.
+    Vector<uint32_t> prev_id_table;
+    uint32_t prev_id_mask = 0;
+    uint32_t prev_id_shift = 0;
     Sort<IdIndex> xform_ids;
     Sort<InstanceKey> instance_keys;
     Sort<IdIndex> mesh_ids;

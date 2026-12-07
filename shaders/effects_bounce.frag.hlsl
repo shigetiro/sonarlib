@@ -25,7 +25,7 @@ cbuffer Bounce : register(b0, space3) {
     int2 high;          // region max pixel
     int2 half_high;     // half-res max texel
     float probe_side;   // probe face texels; 0 when no live probe is ready
-    float pad0;
+    uint max_mip;       // highest mip level available in the half-size w / normal / color pyramids
 };
 
 Texture2D<float4> depth_w_texture : register(t0, space2);
@@ -34,62 +34,26 @@ Texture2D<float4> color_texture : register(t1, space2);
 SamplerState color_sampler : register(s1, space2);
 Texture2D<float4> surroundings : register(t2, space2);
 SamplerState surroundings_sampler : register(s2, space2);
+Texture2D<float4> normal_texture : register(t3, space2);
+SamplerState normal_sampler : register(s3, space2);
 
 static const int slices = 3;
 static const int steps = 3;
 static const float pi = 3.14159265;
 
-float w_at(int2 q) { return depth_w_texture.Load(int3(q, 0)).r; }
-
 float2 pixel_of(int2 q) { return clamp(origin + (float2(q) + 0.5) * ratio, float2(low) + 0.5, float2(high) + 0.5); }
+
+float2 pixel_of_mip(int2 q, int mip) {
+    const float scale = float(1 << mip);
+    return clamp(origin + (float2(q) + 0.5) * (ratio * scale), float2(low) + 0.5, float2(high) + 0.5);
+}
 
 float3 view_position(float2 pixel, float w) {
     return float3((pixel - center) * w / focal * float2(1.0, -1.0), w * z_scale);
 }
 
-// Plane-aware surface tangent along one screen axis, matching effects_occlusion.frag.hlsl so slanted floors and walls
-// never facet.
-float3 side(int2 q, int2 axis, float3 c, float w) {
-    const int2 a = clamp(q + axis, int2(0, 0), half_high);
-    const int2 b = clamp(q - axis, int2(0, 0), half_high);
-    const float wa = w_at(a);
-    const float wb = w_at(b);
-    const bool use_a = wa > 0.0 && any(a != q) && abs(wa - w) <= 0.05 * w;
-    const bool use_b = wb > 0.0 && any(b != q) && abs(wb - w) <= 0.05 * w;
-    if (use_a && (!use_b || abs(wa - w) <= abs(wb - w)))
-        return view_position(pixel_of(a), wa) - c;
-    if (use_b)
-        return c - view_position(pixel_of(b), wb);
-    const bool has_a = wa > 0.0 && any(a != q);
-    const bool has_b = wb > 0.0 && any(b != q);
-    if (has_a && has_b && abs(w / wa + w / wb - 2.0) <= 0.05)
-        return 0.5 * (view_position(pixel_of(a), wa) - view_position(pixel_of(b), wb));
-    if (has_a) {
-        const int2 a2 = clamp(q + 2 * axis, int2(0, 0), half_high);
-        const float wa2 = w_at(a2);
-        if (wa2 > 0.0 && any(a2 != a) && abs(w / wa2 - 2.0 * w / wa + 1.0) <= 0.05)
-            return view_position(pixel_of(a), wa) - c;
-    }
-    if (has_b) {
-        const int2 b2 = clamp(q - 2 * axis, int2(0, 0), half_high);
-        const float wb2 = w_at(b2);
-        if (wb2 > 0.0 && any(b2 != b) && abs(w / wb2 - 2.0 * w / wb + 1.0) <= 0.05)
-            return c - view_position(pixel_of(b), wb);
-    }
-    return float3(0.0, 0.0, 0.0);
-}
-
 float3 view_position_fast(float2 pixel, float w, float2 inv_focal) {
     return float3((pixel - center) * (w * inv_focal) * float2(1.0, -1.0), w * z_scale);
-}
-
-// Fast 1-tap forward tangent for emitter front-face testing during SSGI horizon stepping.
-float3 side_fast(int2 q, int2 axis, float3 c, float w, float2 inv_focal) {
-    const int2 a = min(q + axis, half_high);
-    const float wa = w_at(a);
-    if (wa > 0.0 && any(a != q) && abs(wa - w) <= 0.08 * w)
-        return view_position_fast(pixel_of(a), wa, inv_focal) - c;
-    return float3(0.0, 0.0, 0.0);
 }
 
 // XeGTAO_FastACos: within 0.0007 radians.
@@ -117,17 +81,15 @@ float3 sample_probe_irradiance(float3 bent_nw) {
 
 float4 main(FullscreenVertex v) : SV_Target0 {
     const int2 q = int2(v.position.xy);
-    const float w = w_at(q);
+    const float w = depth_w_texture.Load(int3(q, 0)).r;
     if (w <= 0.0)
         return float4(0.0, 0.0, 0.0, 0.0);
     const float2 pc = pixel_of(q);
     const float3 c0 = view_position(pc, w);
     const float3 view_dir = normalize(-c0);
-    float3 n = cross(side(q, int2(1, 0), c0, w), side(q, int2(0, 1), c0, w));
-    const float nn = dot(n, n);
-    n = nn > 1.0e-20 ? n * rsqrt(nn) : view_dir;
-    if (dot(n, c0) > 0.0)
-        n = -n;
+    const float4 ns = normal_texture.Load(int3(q, 0));
+    const float3 n = ns.a > 0.5 ? normalize(ns.xyz * 2.0 - 1.0) : view_dir;
+    const int mip_limit = int(max_mip);
 
     // 1. Horizon-occluded screen-space diffuse bounce (SSGI): march strictly outward along 8 slices x 2 sides, tracking
     // the horizon elevation in each slice plane so intervening walls, pillars, and ledges block indirect light behind
@@ -165,15 +127,18 @@ float4 main(FullscreenVertex v) : SV_Target0 {
         const float3 slice_t = t2 > 1.0e-20 ? proj_t * rsqrt(t2) : float3(1.0, 0.0, 0.0);
         const float n_t = dot(n, slice_t);
         const float n_proj = max(length(float2(n_t, n_v)), 1.0e-4);
+        const float tn_pos = atan2(n_t, n_v);
+        const float sin_tn_pos = sin(tn_pos);
+        const float cos_tn_pos = cos(tn_pos);
 
         [unroll] for (int side_sign = -1; side_sign <= 1; side_sign += 2) {
             const float sign_f = float(side_sign);
             const float2 sdir = dir * sign_f;
             const float3 side_t = slice_t * sign_f;
-            const float tn = atan2(n_t * sign_f, n_v);
-            const float sin_tn = sin(tn);
+            const float tn = tn_pos * sign_f;
+            const float sin_tn = sin_tn_pos * sign_f;
             const float h_tan = clamp(tn + 0.5 * pi, 0.02, pi - 0.02);
-            const float i0 = slice_integral(0.0, tn, sin_tn);
+            const float i0 = -0.25 * cos_tn_pos;
             const float max_arc = max(slice_integral(h_tan, tn, sin_tn) - i0, 0.0);
             float horizon = h_tan;
             float horizon_i = i0 + max_arc;
@@ -184,11 +149,15 @@ float4 main(FullscreenVertex v) : SV_Target0 {
             [unroll] for (int step = 0; step < steps; ++step) {
                 float s = (float(step) + jitter) / float(steps);
                 s = max(s * s, min_s);
-                const int2 sq = clamp(int2(round(float2(q) + sdir * s)), int2(0, 0), half_high);
-                const float ws = w_at(sq);
+                const float2 step_off = sdir * s;
+                const float step_len = half_radius * s;
+                const int mip = min(step_len >= 16.0 ? 2 : step_len >= 8.0 ? 1 : 0, mip_limit);
+                const int2 mip_high = max(((half_high + 1) >> mip) - 1, int2(0, 0));
+                const int2 sq = clamp(int2(round(float2(q) + step_off)) >> mip, int2(0, 0), mip_high);
+                const float ws = depth_w_texture.Load(int3(sq, mip)).r;
                 if (ws <= 0.0)
                     continue;
-                const float2 sp = pixel_of(sq);
+                const float2 sp = pixel_of_mip(sq, mip);
                 const float3 ps = view_position_fast(sp, ws, inv_focal);
                 const float3 delta = ps - c0;
                 const float dist2 = dot(delta, delta);
@@ -210,21 +179,19 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 horizon_i = new_i;
                 if (theta_s >= emit_floor || dw <= 0.005)
                     continue;
-                // Reject back-facing surfaces so light never leaks through the back of a wall, while keeping solid
-                // walls as occluders (horizon already advanced above) and keeping full radiance on front faces.
-                float3 n_emit =
-                    cross(side_fast(sq, int2(1, 0), ps, ws, inv_focal), side_fast(sq, int2(0, 1), ps, ws, inv_focal));
-                const float ne2 = dot(n_emit, n_emit);
+                // Reject back-facing surfaces using the precomputed mip-matched normal texture so light never leaks
+                // through the back of a wall, without issuing uncached depth loads per step.
+                const float4 ne_s = normal_texture.Load(int3(sq, mip));
                 float facing = 1.0;
-                if (ne2 > 1.0e-20) {
-                    n_emit *= rsqrt(ne2);
-                    if (dot(n_emit, ps) > 0.0)
-                        n_emit = -n_emit;
-                    facing = smoothstep(-0.15, 0.10, dot(n_emit, -L));
+                if (ne_s.a > 0.25) {
+                    const float3 n_emit = ne_s.xyz * 2.0 - 1.0;
+                    const float ne2 = dot(n_emit, n_emit);
+                    if (ne2 > 1.0e-4)
+                        facing = smoothstep(-0.15, 0.10, dot(n_emit * rsqrt(ne2), -L));
                 }
                 if (facing <= 0.0)
                     continue;
-                const float3 raw_rad = decode_srgb(color_texture.Load(int3(sq, 0)).rgb);
+                const float3 raw_rad = decode_srgb(color_texture.Load(int3(sq, mip)).rgb);
                 // Soft-compress extreme emitters so bright neon strips or highlights give rich colored bounce without
                 // blowing out nearby geometry.
                 const float luma = dot(raw_rad, float3(0.2126, 0.7152, 0.0722));

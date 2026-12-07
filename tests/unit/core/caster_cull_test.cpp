@@ -432,11 +432,25 @@ TEST_CASE("a mesh's bounds for the cull") {
     CHECK_EQ(bounds.hi[1], 2.0f);
     CHECK_EQ(bounds.lo[2], -6.0f);
     CHECK_EQ(bounds.hi[2], 3.0f);
-    // No data, or a morph target: none.
+    // No data, or a morph target without deltas: none.
     CHECK(!mesh_bounds(mesh, nullptr, nullptr, nullptr, bounds));
     CHECK(!bounds.boxed);
     mesh.morph_target_count = 1;
     CHECK(!mesh_bounds(mesh, vertices, nullptr, nullptr, bounds));
+    const float morph_deltas[4 * 3] = {
+        0.5f, -0.25f, 1.0f, -1.0f, 0.75f, 0.0f, 0.0f, 0.0f, -0.5f, 0.25f, -0.5f, 0.25f,
+    };
+    REQUIRE(mesh_bounds(mesh, vertices, nullptr, nullptr, bounds, morph_deltas));
+    REQUIRE_EQ(bounds.morph_deltas.size(), size_t{6});
+    CHECK_EQ(bounds.morph_deltas[0], -1.0f);
+    CHECK_EQ(bounds.morph_deltas[1], -0.5f);
+    CHECK_EQ(bounds.morph_deltas[2], -0.5f);
+    CHECK_EQ(bounds.morph_deltas[3], 0.5f);
+    CHECK_EQ(bounds.morph_deltas[4], 0.75f);
+    CHECK_EQ(bounds.morph_deltas[5], 1.0f);
+    float bad_morph[4 * 3] = {};
+    bad_morph[5] = std::nanf("");
+    CHECK(!mesh_bounds(mesh, vertices, nullptr, nullptr, bounds, bad_morph));
     mesh.morph_target_count = 0;
 
     // A joint a vertex: each joint's box of its vertices.

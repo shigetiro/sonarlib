@@ -105,7 +105,7 @@ struct BounceUniforms {
     int32_t high[2];
     int32_t half_high[2];
     float probe_side;
-    float pad0;
+    uint32_t max_mip;
 };
 static_assert(sizeof(BounceUniforms) == 144);
 
@@ -129,16 +129,46 @@ constexpr uint32_t most_level = 1280;   // the first level's longer side, at mos
 constexpr float occlusion_keep = 0.85f; // the kept occlusion's share where the last present saw the surface
 constexpr float bounce_keep = 0.88f;    // the kept bounce's share where the last present saw the surface
 
-gpu::Texture* create_target(gpu::Device& device, gpu::Format format, uint32_t width, uint32_t height,
-                            const char* name) {
+gpu::Texture* create_target(gpu::Device& device, gpu::Format format, uint32_t width, uint32_t height, const char* name,
+                            uint32_t mip_levels = 1) {
     gpu::TextureDesc desc{};
     desc.type = gpu::TextureType::tex2d;
     desc.format = format;
     desc.usage = gpu::texture_color_target | gpu::texture_sampler;
     desc.width = width;
     desc.height = height;
+    desc.mip_levels = mip_levels;
     desc.debug_name = name;
     return device.create_texture(desc);
+}
+
+uint32_t pyramid_mips(uint32_t width, uint32_t height) {
+    const uint32_t largest = std::max({width, height, 1u});
+    uint32_t mips = 1;
+    uint32_t s = largest;
+    while (mips < 3u && s > 1u) {
+        s >>= 1;
+        ++mips;
+    }
+    return mips;
+}
+
+void blit_pyramid(gpu::Device& device, gpu::CommandBuffer* cmd, gpu::Texture* texture, uint32_t lw, uint32_t lh,
+                  uint32_t mip_levels, gpu::Filter filter) {
+    uint32_t sw = lw, sh = lh;
+    for (uint32_t m = 1; m < mip_levels; ++m) {
+        const uint32_t dw = std::max(1u, lw >> m);
+        const uint32_t dh = std::max(1u, lh >> m);
+        gpu::BlitDesc blit{};
+        blit.source = {texture, m - 1, 0, 0, 0, 0, sw, sh, 1};
+        blit.destination = {texture, m, 0, 0, 0, 0, dw, dh, 1};
+        blit.filter = filter;
+        blit.load = gpu::LoadOp::dont_care;
+        blit.cycle = false;
+        device.blit(cmd, blit);
+        sw = dw;
+        sh = dh;
+    }
 }
 
 // The first level's size for a target of width x height: half of it, at most most_level on either side, which
@@ -206,6 +236,7 @@ EffectChain::~EffectChain() {
                                      tent_add_,
                                      kept_w_,
                                      occlusion_depth_,
+                                     normal_half_pipeline_,
                                      occlusion_,
                                      occlusion_blur_,
                                      occlusion_temporal_,
@@ -276,6 +307,7 @@ gpu::GraphicsPipeline* EffectChain::pipeline(Stage stage, gpu::Format format, bo
                                             "effects tent",
                                             "effects kept w",
                                             "effects occlusion depth",
+                                            "effects normal half",
                                             "effects occlusion",
                                             "effects occlusion blur",
                                             "effects occlusion temporal",
@@ -314,7 +346,10 @@ void EffectChain::release_bloom() {
 
 void EffectChain::release_w_half() {
     device_.release(w_half_);
+    device_.release(normal_half_);
     w_half_ = nullptr;
+    normal_half_ = nullptr;
+    w_half_mips_ = 1;
     w_half_width_ = w_half_height_ = 0;
     w_half_failed_ = false;
 }
@@ -500,8 +535,9 @@ bool EffectChain::history_textures(uint32_t width, uint32_t height) {
     history_width_ = width;
     history_height_ = height;
     const uint32_t w = level_side(width), h = level_side(height);
+    const uint32_t mips = pyramid_mips(w, h);
     bool made = kept_w_ || (kept_w_ = pipeline(stage_kept_w, w_format, false));
-    made = made && (history_.color = create_target(device_, bloom_format, w, h, "effects kept color")) != nullptr;
+    made = made && (history_.color = create_target(device_, bloom_format, w, h, "effects kept color", mips)) != nullptr;
     made = made && (history_.w = create_target(device_, w_format, w, h, "effects kept w")) != nullptr;
     if (made)
         return true;
@@ -711,15 +747,23 @@ bool EffectChain::w_half_textures(uint32_t width, uint32_t height) {
     w_half_width_ = width;
     w_half_height_ = height;
     const uint32_t w = level_side(width), h = level_side(height);
+    const uint32_t mips = pyramid_mips(w, h);
     bool made =
-        occlusion_depth_ ||
-        (occlusion_depth_ = pipeline(fragment_shaders_[stage_occlusion_depth] ? stage_occlusion_depth : stage_kept_w,
-                                     w_cover_format, false));
-    made = made && (w_half_ = create_target(device_, w_cover_format, w, h, "effects occlusion w")) != nullptr;
-    if (made)
+        (occlusion_depth_ ||
+         (occlusion_depth_ = pipeline(fragment_shaders_[stage_occlusion_depth] ? stage_occlusion_depth : stage_kept_w,
+                                      w_cover_format, false))) &&
+        (normal_half_pipeline_ || (normal_half_pipeline_ = pipeline(stage_normal_half, full_format, false)));
+    made = made && (w_half_ = create_target(device_, w_cover_format, w, h, "effects occlusion w", mips)) != nullptr;
+    made = made && (normal_half_ = create_target(device_, full_format, w, h, "effects normal half", mips)) != nullptr;
+    if (made) {
+        w_half_mips_ = mips;
         return true;
+    }
     device_.release(w_half_);
+    device_.release(normal_half_);
     w_half_ = nullptr;
+    normal_half_ = nullptr;
+    w_half_mips_ = 1;
     w_half_failed_ = true;
     return false;
 }
@@ -776,7 +820,8 @@ bool EffectChain::bounce_textures(uint32_t width, uint32_t height) {
         made = made && (t = create_target(device_, bloom_format, w, h, "effects bounce")) != nullptr;
     for (gpu::Texture*& t : bounce_kept_)
         made = made && (t = create_target(device_, bloom_format, w, h, "effects bounce kept")) != nullptr;
-    made = made && (bounce_color_ = create_target(device_, full_format, w, h, "effects bounce color")) != nullptr;
+    const uint32_t mips = pyramid_mips(w, h);
+    made = made && (bounce_color_ = create_target(device_, full_format, w, h, "effects bounce color", mips)) != nullptr;
     made = made && (bounce_full_ = create_target(device_, full_format, width, height, "effects bounce full"));
     if (made)
         return true;
@@ -993,7 +1038,8 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         u.high[1] = region.y + region.height - 1;
         u.half_high[0] = static_cast<int32_t>(lw) - 1;
         u.half_high[1] = static_cast<int32_t>(lh) - 1;
-        // Shared half-res w and coverage texture, computed once for both AO and bounce lighting.
+        u.pad[0] = w_half_mips_ > 0 ? w_half_mips_ - 1u : 0u;
+        // Shared half-res w, plane-aware normal, and mip pyramids computed once for both AO and bounce lighting.
         {
             gpu::DebugGroup group(device_, cmd, "effects_w_half");
             const gpu::TextureSamplerBinding w_in[] = {{target.depth, point_}};
@@ -1002,6 +1048,13 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
             if (!record(cmd, {w_half_, top_left(lw, lh), false, occlusion_depth_, w_in, 1,
                               gathers ? static_cast<const void*>(&u) : &ku, gathers ? sizeof u : sizeof ku}))
                 return false;
+            const gpu::TextureSamplerBinding n_in[] = {{w_half_, point_}};
+            if (!record(cmd, {normal_half_, top_left(lw, lh), false, normal_half_pipeline_, n_in, 1, &u, sizeof u}))
+                return false;
+            if (bounce) {
+                blit_pyramid(device_, cmd, w_half_, lw, lh, w_half_mips_, gpu::Filter::nearest);
+                blit_pyramid(device_, cmd, normal_half_, lw, lh, w_half_mips_, gpu::Filter::linear);
+            }
         }
         const OcclusionUniforms u_base = u;
         double clip[4][4];
@@ -1014,8 +1067,8 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
             const bool keep = kept_.valid && scene.continues &&
                               reproject_rows(kept_.clip_from_world, kept_.to_texel, scene.view, u.center, u.focal,
                                              to.p32, tu.reproject);
-            const gpu::TextureSamplerBinding estimate_in[] = {{w_half_, point_}};
-            if (!record(cmd, {occlusion_half_[0], top_left(lw, lh), false, occlusion_, estimate_in, 1, &u, sizeof u}))
+            const gpu::TextureSamplerBinding estimate_in[] = {{w_half_, point_}, {normal_half_, point_}};
+            if (!record(cmd, {occlusion_half_[0], top_left(lw, lh), false, occlusion_, estimate_in, 2, &u, sizeof u}))
                 return false;
             // The blurs, across into the second texture and down back into the first, keep to the half-size part.
             u.low[0] = u.low[1] = 0;
@@ -1091,6 +1144,8 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
                 device_.blit(cmd, blit);
             }
             const gpu::TextureDesc& color_desc = device_.texture_desc(bounce_src);
+            const uint32_t bounce_mips = std::min(w_half_mips_, color_desc.mip_levels);
+            blit_pyramid(device_, cmd, bounce_src, lw, lh, bounce_mips, gpu::Filter::linear);
             const float z_sign = to.p32 < 0.0f ? -1.0f : 1.0f;
             const sl_mat34& vm = scene.view;
             BounceUniforms bu{};
@@ -1124,11 +1179,14 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
                 convolve_irradiance(cmd, around);
             gpu::Texture* const irr_tex = around && irradiance_valid_ ? irradiance_ : nullptr;
             bu.probe_side = irr_tex ? 16.0f : 0.0f;
-            const gpu::TextureSamplerBinding est_in[] = {
-                {w_half_, point_}, {bounce_src, linear_}, {irr_tex ? irr_tex : bounce_src, linear_}};
+            bu.max_mip = bounce_mips > 0 ? bounce_mips - 1u : 0u;
+            const gpu::TextureSamplerBinding est_in[] = {{w_half_, point_},
+                                                         {bounce_src, linear_},
+                                                         {irr_tex ? irr_tex : bounce_src, linear_},
+                                                         {normal_half_, point_}};
             {
                 gpu::DebugGroup est_group(device_, cmd, "effects_bounce_est");
-                if (!record(cmd, {bounce_half_[0], top_left(lw, lh), false, bounce_, est_in, 3, &bu, sizeof bu}))
+                if (!record(cmd, {bounce_half_[0], top_left(lw, lh), false, bounce_, est_in, 4, &bu, sizeof bu}))
                     return false;
             }
             // Separable bilateral depth-plane blur across and down.

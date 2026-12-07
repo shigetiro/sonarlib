@@ -217,7 +217,7 @@ CullBox finish_box(const SweepBox& box) {
 }
 
 bool mesh_bounds(const Mesh& mesh, const void* vertices, const uint32_t* term_starts, const sl_mesh_term* terms,
-                 MeshBounds& out) {
+                 MeshBounds& out, const float* morph_positions) {
     out = MeshBounds{};
     constexpr float far = std::numeric_limits<float>::infinity();
     constexpr uint32_t joint_count = 256; // a joint is a byte, and sl_mesh_create refuses a term's above 255
@@ -225,8 +225,9 @@ bool mesh_bounds(const Mesh& mesh, const void* vertices, const uint32_t* term_st
     const sl_vertex_attribute* joints = mesh_attribute(mesh.attributes, mesh.attribute_count, SL_VERTEX_JOINTS);
     const sl_vertex_attribute* weights =
         joints ? mesh_attribute(mesh.attributes, mesh.attribute_count, SL_VERTEX_WEIGHTS) : nullptr;
-    // A mesh with morph targets draws from a morphed mirror (GpuSink::morph_frame), whose vertices are not these.
-    if (mesh.vertex_count == 0 || mesh.morph_target_count)
+    // A mesh with morph targets draws from a morphed mirror (GpuSink::morph_frame), so its bounds need the target
+    // deltas as well.
+    if (mesh.vertex_count == 0 || (mesh.morph_target_count && !morph_positions))
         return false;
     // Every joint's box while they are read, kept to the highest joint at the end.
     const bool jointed = mesh.terms || joints;
@@ -337,6 +338,35 @@ bool mesh_bounds(const Mesh& mesh, const void* vertices, const uint32_t* term_st
         out.most_terms = std::max(most, 1u);
         if (!std::isfinite(out.sum_lo) || !std::isfinite(out.sum_hi) || !std::isfinite(out.sum_abs))
             return false;
+    }
+    if (mesh.morph_target_count) {
+        const uint32_t elements = mesh.terms ? mesh.term_count : mesh.vertex_count;
+        if (!out.morph_deltas.resize(size_t{mesh.morph_target_count} * 6))
+            return false;
+        for (uint32_t t = 0; t < mesh.morph_target_count; ++t) {
+            float* box = out.morph_deltas.data() + size_t{t} * 6;
+            if (elements == 0) {
+                for (size_t k = 0; k < 6; ++k)
+                    box[k] = 0.0f;
+                continue;
+            }
+            box[0] = box[1] = box[2] = far;
+            box[3] = box[4] = box[5] = -far;
+            const float* deltas = morph_positions + size_t{t} * elements * 3;
+            for (uint32_t e = 0; e < elements; ++e) {
+                const float dx = deltas[size_t{e} * 3 + 0];
+                const float dy = deltas[size_t{e} * 3 + 1];
+                const float dz = deltas[size_t{e} * 3 + 2];
+                if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz))
+                    return false;
+                box[0] = std::min(box[0], dx);
+                box[1] = std::min(box[1], dy);
+                box[2] = std::min(box[2], dz);
+                box[3] = std::max(box[3], dx);
+                box[4] = std::max(box[4], dy);
+                box[5] = std::max(box[5], dz);
+            }
+        }
     }
     out.boxed = true;
     return true;

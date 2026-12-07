@@ -27,7 +27,7 @@ cbuffer Occlusion : register(b0, space3) {
     int2 high;
     int2 blur_step; // the blur's: a texel along its axis
     int2 half_high; // the half-size part's last texel
-    uint pad0;      // to whole 16 bytes, as a constant buffer packs
+    uint max_mip;   // highest mip level available in the half-size w / normal pyramid
     uint pad1;
     uint pad2;
     uint pad3;

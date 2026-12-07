@@ -67,6 +67,7 @@ class EffectChain {
                                                      "effects_tent.frag",
                                                      "effects_kept_w.frag",
                                                      "effects_occlusion_depth.frag",
+                                                     "effects_normal_half.frag",
                                                      "effects_occlusion.frag",
                                                      "effects_occlusion_blur.frag",
                                                      "effects_occlusion_temporal.frag",
@@ -182,6 +183,7 @@ class EffectChain {
         stage_tent,
         stage_kept_w,
         stage_occlusion_depth,
+        stage_normal_half,
         stage_occlusion,
         stage_occlusion_blur,
         stage_occlusion_temporal,
@@ -244,6 +246,7 @@ class EffectChain {
     gpu::GraphicsPipeline* tent_add_ = nullptr;
     gpu::GraphicsPipeline* kept_w_ = nullptr;
     gpu::GraphicsPipeline* occlusion_depth_ = nullptr;
+    gpu::GraphicsPipeline* normal_half_pipeline_ = nullptr;
     gpu::GraphicsPipeline* occlusion_ = nullptr;
     gpu::GraphicsPipeline* occlusion_blur_ = nullptr;
     gpu::GraphicsPipeline* occlusion_temporal_ = nullptr;
@@ -263,6 +266,8 @@ class EffectChain {
     gpu::Texture* bloom_[levels] = {};
     uint32_t bloom_width_ = 0, bloom_height_ = 0;
     gpu::Texture* w_half_ = nullptr;
+    gpu::Texture* normal_half_ = nullptr;
+    uint32_t w_half_mips_ = 1;
     uint32_t w_half_width_ = 0, w_half_height_ = 0;
     bool w_half_failed_ = false;
     gpu::Texture* occlusion_half_[2] = {};

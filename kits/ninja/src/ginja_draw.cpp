@@ -577,15 +577,16 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         run = &g.visits[static_cast<uint32_t>(GinjaRun::both)];
     else if (d.lists == SL_NINJA_LISTS_SECONDARY)
         run = &g.visits[static_cast<uint32_t>(GinjaRun::secondary)];
+    const auto grow = [](auto& vec, size_t n) { return vec.size() >= n || vec.resize(n); };
     const uint32_t visit_count = run ? static_cast<uint32_t>(run->size()) : 0;
-    if (!draw->visits.resize(visit_count))
+    if (!grow(draw->visits, visit_count))
         return SL_ERROR_OUT_OF_MEMORY;
 
     sl_ninja_ginja_result out{};
     out.struct_size = sizeof out;
     Gx gx = gx_of(d.start);
     // The node each write is kept under: the uv offsets', then the texture writes'.
-    if (!draw->written_nodes.resize(size_t{d.uv_offset_count} + d.texture_write_count))
+    if (!grow(draw->written_nodes, size_t{d.uv_offset_count} + d.texture_write_count))
         return SL_ERROR_OUT_OF_MEMORY;
     for (uint32_t i = 0; i < d.uv_offset_count; ++i)
         draw->written_nodes[i] = written_node(*model, d.uv_offsets[i].node);
@@ -604,12 +605,10 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         if ((u.ind_stage | u.format | u.bias | u.bump_alpha | u.matrix | u.wrap_s | u.wrap_t | u.add_prev) != 0)
             use_mask |= 1u << u.stage;
     }
-    bool any_drawn = false;
+    uint32_t drawn_count = 0;
     for (uint32_t vi = 0; vi < visit_count; ++vi) {
         const Visit& v = (*run)[vi];
         const Snapshot& n = g.snapshots[v.snapshot];
-        GinjaVisitDraw& vd = draw->visits[vi];
-        vd.drawn = 0;
         if (!node_drawn(d.drawn_nodes, v.node)) { // the console runs no list of a node its walk does not draw
             out.hidden_sections += v.count;
             continue;
@@ -625,17 +624,26 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         }
         if (!(n.set & snapshot_counts) || !counts_valid(n.counts)) // the compile counted it
             continue;
-        vd = GinjaVisitDraw{};
-
-        GinjaKey& k = vd.key;
+        GinjaKey key{};
         bool logic = false;
-        const Outcome outcome = blend_depth(gx, k, logic);
+        const Outcome outcome = blend_depth(gx, key, logic);
         if (outcome == Outcome::never) {
             out.passed_over += v.count;
             continue;
         }
         if (outcome == Outcome::nothing)
             continue;
+        GinjaVisitDraw& vd = draw->visits[drawn_count];
+        vd.key = key;
+        vd.visit = vi;
+        vd.material = sl_material{};
+        vd.params = sl_combiner_params{};
+        std::memset(vd.matrices, 0, sizeof vd.matrices);
+        vd.binding_count = 0;
+        vd.texture_xform_count = 0;
+        vd.lights = 0;
+        vd.indirect = 0;
+        GinjaKey& k = vd.key;
 
         // The channels, stages and generators the record's parameters set.
         const uint32_t f = n.counts;
@@ -738,7 +746,6 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         }
         if (missing) {
             out.missing_textures += v.count;
-            vd.key = GinjaKey{};
             continue;
         }
         bool emboss = false;
@@ -823,8 +830,7 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
                 }
         }
 
-        vd.drawn = 1;
-        any_drawn = true;
+        ++drawn_count;
         out.sections += v.count;
         out.logic_blends += logic ? v.count : 0u;
         out.extra_stages += extra && !added ? v.count : 0u;
@@ -869,9 +875,8 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
 
     const GinjaKey* last_key = nullptr;
     sl_material last_mat{};
-    for (GinjaVisitDraw& vd : draw->visits) {
-        if (!vd.drawn)
-            continue;
+    for (uint32_t di = 0; di < drawn_count; ++di) {
+        GinjaVisitDraw& vd = draw->visits[di];
         if (vd.indirect) {
             IndirectKey ik;
             ik.base = vd.key;
@@ -896,7 +901,7 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
 
     // The joints: each node's, in world space.
     const uint32_t nodes = d.matrix_count;
-    if (!draw->joints.resize(nodes) || !draw->environments.resize(nodes) || !draw->node_marks.resize(nodes))
+    if (!grow(draw->joints, nodes) || !grow(draw->environments, nodes) || !grow(draw->node_marks, nodes))
         return SL_ERROR_OUT_OF_MEMORY;
     for (uint32_t i = 0; i < nodes; ++i) {
         const sl_mat34 world = multiply(inverse, d.matrices[i]);
@@ -935,17 +940,17 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
 
     // The texture matrices and normal matrices the drawn visits read, each set once.
     sl_xform matrices[texture_matrices] = {};
-    if (!draw->sections.resize(g.sections.size()))
+    const size_t section_count = g.sections.size();
+    if (!grow(draw->sections, section_count))
         return SL_ERROR_OUT_OF_MEMORY;
-    for (sl_instance_section& is : draw->sections) {
-        is = sl_instance_section{};
-        is.flags = SL_INSTANCE_SECTION_SKIP;
+    for (size_t i = 0; i < section_count; ++i) {
+        draw->sections[i] = sl_instance_section{};
+        draw->sections[i].flags = SL_INSTANCE_SECTION_SKIP;
     }
-    for (uint32_t vi = 0; any_drawn && vi < visit_count; ++vi) {
+    for (uint32_t di = 0; di < drawn_count; ++di) {
+        GinjaVisitDraw& vd = draw->visits[di];
+        const uint32_t vi = vd.visit;
         const Visit& v = (*run)[vi];
-        GinjaVisitDraw& vd = draw->visits[vi];
-        if (!vd.drawn)
-            continue;
         uint8_t& marks = draw->node_marks[v.node];
         if (motion && vd.lights && !(marks & node_normal)) {
             const sl_mat34 normal = normal_matrix(inverse, d.matrices[v.node]);
@@ -961,8 +966,10 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
             const uint8_t code = vd.matrices[t];
             const uint8_t* gen = vd.key.texgens[t];
             const bool moved = sum && gen[0] == SL_TEXGEN_MATRIX && gen[1] == SL_TEXGEN_FROM_TEXCOORD0;
-            if (code == matrix_identity && !moved)
+            if (code == matrix_identity && !moved) {
+                vd.texture_xforms[t] = sl_xform{};
                 continue;
+            }
             sl_xform x;
             if (moved) {
                 // The write's steps before the generator's matrix: the coordinates are the compile's, never read

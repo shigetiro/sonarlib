@@ -88,6 +88,9 @@ struct CutoutMask {
 // From a texture's data (Texture's format, sides and levels, data as the sink's texture_created reads it), its words
 // into out. False when out of memory.
 bool cutout_mask(const Texture& texture, const void* data, Vector<uint32_t>& out, CutoutMask& mask);
+// Whether a texture's level 0 is completely opaque (solid), has any alpha below 255 (mask), or cannot be inspected
+// (unknown), without allocating a bitmask.
+CutoutMaskKind cutout_alpha_kind(const Texture& texture, const void* data);
 inline uint32_t cutout_mask_words(const CutoutMask& m) {
     return m.kind == CutoutMaskKind::mask ? (m.width * m.height + 3) / 4 : 0;
 }

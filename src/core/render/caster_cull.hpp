@@ -73,8 +73,9 @@ struct MeshBounds {
     bool boxed = false;
     float lo[3] = {};
     float hi[3] = {};
-    Vector<float> joints; // 6 a joint, its lo then its hi: lo above hi where it moves none
-    bool weighed = false; // with weights or terms: the sums below apply
+    Vector<float> joints;       // 6 a joint, its lo then its hi: lo above hi where it moves none
+    Vector<float> morph_deltas; // 6 a morph target, its lo then its hi position delta across all elements
+    bool weighed = false;       // with weights or terms: the sums below apply
     float sum_lo = 1.0f, sum_hi = 1.0f, sum_abs = 1.0f;
     uint32_t most_terms = 1;
 };
@@ -82,7 +83,7 @@ struct MeshBounds {
 // A mesh's bounds from its data as RenderSink::mesh_created has it; false, out not boxed, when they cannot be known:
 // NULL data, a position format that cannot be read, or a value that is not finite.
 bool mesh_bounds(const Mesh& mesh, const void* vertices, const uint32_t* term_starts, const sl_mesh_term* terms,
-                 MeshBounds& out);
+                 MeshBounds& out, const float* morph_positions = nullptr);
 
 // The boxes a pair's transforms take boxes to at any alpha of the GPU's blend between ticks (GpuSink::pack_inputs,
 // blend_pass.hlsli): a transform's own world, its blend from its previous, a looping motion's held pose or parts, and

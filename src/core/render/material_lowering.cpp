@@ -1984,62 +1984,100 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, bool
     const Value first_hits = g.loop_carry(zero);
     g.loop_next(first_hits, g.add(first_hits, g.sel(trace_any(first, casts), one, zero)));
     g.loop_end();
-    // 2. Once-per-pixel central occluder + indoor-roof checks, executed ONLY when at least one probe tap hit a caster.
+    // 2. Once-per-pixel central occluder + indoor-roof checks, executed ONLY when at least one probe tap hit a caster
+    // and the scene has non-caster prelit occluders (info[3] == 0). Each ray query sits in its own flat 0/1 loop so
+    // sunlit pixels, scenes without prelit blockers, and direct caster hits execute zero extra rayQueryEXT traversals
+    // and keep live register ranges minimal.
     const Value any_first = g.land(has_key, g.gt(first_hits, zero));
-    // 2a. Central ray from receiver toward key against casts | occludes: if nearest hit is a non-caster prelit
-    // occluder (and no coplanar caster lies within ray_blocker_margin), suppress shadow (receiver is blocked by a
-    // closer prelit wall/ceiling).
-    std::array<Value, 4> center_dir{};
-    for (uint32_t c = 0; c < 3; ++c) {
-        center_dir[c] = g.extract(toward, c);
+    const Value has_prelit = g.eq(g.extract(row(shadow_info_row), 3), zero);
+    const Value check_blockers = g.land(any_first, has_prelit);
+    const Value neg_one = g.cf(-1.0f);
+    const Value no = g.cb(false);
+    // 2a-1. Central ray from receiver toward key against casts | occludes.
+    g.loop_begin(g.sel(check_blockers, g.cu(1), g.cu(0)));
+    const Value occ_t = g.loop_carry(neg_one);
+    const Value has_occ = g.loop_carry(no);
+    const Value occ_need_coplanar = g.loop_carry(no);
+    {
+        std::array<Value, 4> center_dir{};
+        for (uint32_t c = 0; c < 3; ++c) {
+            center_dir[c] = g.extract(toward, c);
+        }
+        center_dir[3] = reach;
+        const Value occ_cand = g.ray_candidates(ray_scene_slot, from, g.construct(center_dir), both_mask);
+        const Value occ_pair = g.ray_nearest_hit_end(occ_cand, cutout_candidate_passes(g, occ_cand));
+        const Value t = g.cast(g.extract(occ_pair, 0), f32);
+        const Value cid = g.extract(occ_pair, 1);
+        const Value hit = g.ge(t, zero);
+        const Value direct_cast = g.land(hit, g.ne(g.band(cid, cast_bit), none));
+        g.loop_next(occ_t, t);
+        g.loop_next(has_occ, hit);
+        g.loop_next(occ_need_coplanar, g.land(hit, g.lnot(direct_cast)));
     }
-    center_dir[3] = g.sel(any_first, reach, zero);
-    Value occ_cand = g.ray_candidates(ray_scene_slot, from, g.construct(center_dir), g.sel(any_first, both_mask, none));
-    const Value occ_pair = g.ray_nearest_hit_end(occ_cand, cutout_candidate_passes(g, occ_cand));
-    const Value occ_t = g.cast(g.extract(occ_pair, 0), f32);
-    const Value occ_cid = g.extract(occ_pair, 1);
-    const Value has_occ = g.land(any_first, g.ge(occ_t, zero));
-    const Value occ_direct_cast = g.land(has_occ, g.ne(g.band(occ_cid, cast_bit), none));
-    const Value occ_need_coplanar = g.land(has_occ, g.lnot(occ_direct_cast));
-    std::array<Value, 4> shell_from = {
-        g.extract(from, 0), g.extract(from, 1), g.extract(from, 2),
-        g.max(g.extract(from, 3), g.mul(occ_t, g.cf(static_cast<float>(1.0 - ray_blocker_margin))))};
-    center_dir[3] =
-        g.sel(occ_need_coplanar, g.min(g.mul(occ_t, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), reach), zero);
-    occ_cand = g.ray_candidates(ray_scene_slot, g.construct(shell_from), g.construct(center_dir),
-                                g.sel(occ_need_coplanar, casts, none));
-    const Value occ_coplanar_cast = g.ray_candidates_end(occ_cand, cutout_candidate_passes(g, occ_cand));
+    g.loop_end();
+    // 2a-2. Coplanar caster check around the prelit occluder hit.
+    g.loop_begin(g.sel(occ_need_coplanar, g.cu(1), g.cu(0)));
+    const Value occ_coplanar_cast = g.loop_carry(no);
+    {
+        std::array<Value, 4> shell_from = {
+            g.extract(from, 0), g.extract(from, 1), g.extract(from, 2),
+            g.max(g.extract(from, 3), g.mul(occ_t, g.cf(static_cast<float>(1.0 - ray_blocker_margin))))};
+        std::array<Value, 4> shell_dir{};
+        for (uint32_t c = 0; c < 3; ++c) {
+            shell_dir[c] = g.extract(toward, c);
+        }
+        shell_dir[3] = g.min(g.mul(occ_t, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), reach);
+        const Value sc = g.ray_candidates(ray_scene_slot, g.construct(shell_from), g.construct(shell_dir), casts);
+        g.loop_next(occ_coplanar_cast, g.ray_candidates_end(sc, cutout_candidate_passes(g, sc)));
+    }
+    g.loop_end();
     const Value blocked_by_prelit = g.land(occ_need_coplanar, g.lnot(occ_coplanar_cast));
     const Value hit_ok = g.land(any_first, g.lnot(blocked_by_prelit));
-    // 2b. Central ray inward from sun toward receiver to detect an enclosing prelit roof/ceiling above the caster.
+    // 2b-1. Central ray inward from sun toward receiver to detect an enclosing prelit roof/ceiling above the caster.
     const Value cast_t = g.sel(has_occ, occ_t, zero);
     const Value step = g.add(cast_t, g.max(g.mul(cast_t, g.cf(static_cast<float>(ray_blocker_margin * 2.0))),
                                            g.mul(g.extract(lift, 1), g.cf(0.25f))));
     const Value rem = g.max(g.sub(reach, step), zero);
-    const Value trace_sun = g.land(hit_ok, g.gt(rem, zero));
-    std::array<Value, 4> sun_origin{}, sun_dir{};
-    for (uint32_t c = 0; c < 3; ++c) {
-        const Value tc = g.extract(toward, c);
-        sun_origin[c] = g.add(g.extract(from, c), g.mul(tc, reach));
-        sun_dir[c] = g.neg(tc);
+    const Value trace_sun = g.land(g.land(hit_ok, has_prelit), g.gt(rem, zero));
+    g.loop_begin(g.sel(trace_sun, g.cu(1), g.cu(0)));
+    const Value sun_t = g.loop_carry(neg_one);
+    const Value sun_check_coplanar = g.loop_carry(no);
+    {
+        std::array<Value, 4> sun_origin{}, sun_dir{};
+        for (uint32_t c = 0; c < 3; ++c) {
+            const Value tc = g.extract(toward, c);
+            sun_origin[c] = g.add(g.extract(from, c), g.mul(tc, reach));
+            sun_dir[c] = g.neg(tc);
+        }
+        sun_origin[3] = zero;
+        sun_dir[3] = rem;
+        const Value sun_cand =
+            g.ray_candidates(ray_scene_slot, g.construct(sun_origin), g.construct(sun_dir), both_mask);
+        const Value sun_pair = g.ray_nearest_hit_end(sun_cand, cutout_candidate_passes(g, sun_cand));
+        const Value t = g.cast(g.extract(sun_pair, 0), f32);
+        const Value cid = g.extract(sun_pair, 1);
+        const Value hit = g.ge(t, zero);
+        const Value direct_caster = g.land(hit, g.ne(g.band(cid, cast_bit), none));
+        g.loop_next(sun_t, t);
+        g.loop_next(sun_check_coplanar, g.land(hit, g.lnot(direct_caster)));
     }
-    sun_origin[3] = zero;
-    sun_dir[3] = g.sel(trace_sun, rem, zero);
-    const Value from_sun = g.construct(sun_origin);
-    Value sun_cand =
-        g.ray_candidates(ray_scene_slot, from_sun, g.construct(sun_dir), g.sel(trace_sun, both_mask, none));
-    const Value sun_pair = g.ray_nearest_hit_end(sun_cand, cutout_candidate_passes(g, sun_cand));
-    const Value sun_t = g.cast(g.extract(sun_pair, 0), f32);
-    const Value sun_cid = g.extract(sun_pair, 1);
-    const Value has_sun_hit = g.land(trace_sun, g.ge(sun_t, zero));
-    const Value sun_direct_caster = g.land(has_sun_hit, g.ne(g.band(sun_cid, cast_bit), none));
-    const Value sun_check_coplanar = g.land(has_sun_hit, g.lnot(sun_direct_caster));
-    sun_origin[3] = g.max(zero, g.mul(sun_t, g.cf(static_cast<float>(1.0 - ray_blocker_margin))));
-    sun_dir[3] =
-        g.sel(sun_check_coplanar, g.min(g.mul(sun_t, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), rem), zero);
-    sun_cand = g.ray_candidates(ray_scene_slot, g.construct(sun_origin), g.construct(sun_dir),
-                                g.sel(sun_check_coplanar, casts, none));
-    const Value sun_coplanar_caster = g.ray_candidates_end(sun_cand, cutout_candidate_passes(g, sun_cand));
+    g.loop_end();
+    // 2b-2. Coplanar caster check around the prelit roof hit.
+    g.loop_begin(g.sel(sun_check_coplanar, g.cu(1), g.cu(0)));
+    const Value sun_coplanar_caster = g.loop_carry(no);
+    {
+        std::array<Value, 4> sun_origin{}, sun_dir{};
+        for (uint32_t c = 0; c < 3; ++c) {
+            const Value tc = g.extract(toward, c);
+            sun_origin[c] = g.add(g.extract(from, c), g.mul(tc, reach));
+            sun_dir[c] = g.neg(tc);
+        }
+        sun_origin[3] = g.max(zero, g.mul(sun_t, g.cf(static_cast<float>(1.0 - ray_blocker_margin))));
+        sun_dir[3] = g.min(g.mul(sun_t, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), rem);
+        const Value sc = g.ray_candidates(ray_scene_slot, g.construct(sun_origin), g.construct(sun_dir), casts);
+        g.loop_next(sun_coplanar_caster, g.ray_candidates_end(sc, cutout_candidate_passes(g, sc)));
+    }
+    g.loop_end();
     const Value sun_blocked = g.land(sun_check_coplanar, g.lnot(sun_coplanar_caster));
     // 2c. Indoor character re-probe: only when sun_blocked (indoors under a prelit roof), re-test the 4 probe taps
     // against character casters using fast TerminateOnFirstHitKHR so characters keep a softer 0.45x ambient shadow.

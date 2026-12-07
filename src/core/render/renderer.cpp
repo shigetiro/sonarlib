@@ -500,11 +500,18 @@ bool same_state(const sl_draw_desc& a, const sl_draw_desc& b) {
             std::memcmp(a.morph_weights, b.morph_weights, sizeof(float) * a.morph_weight_count) == 0);
 }
 
-uint64_t state_hash(const sl_draw_desc& d) {
-    const DrawState state = draw_state(d);
-    uint64_t h = sl_hash_xxh3(&state, sizeof state, 0);
+// A hash of a draw's material and its textures with their samplers: the draws of one bind one material's pipelines
+// and the same textures.
+uint64_t material_hash(const sl_draw_desc& d) {
+    uint64_t h = sl_hash_xxh3(&d.material.id, sizeof d.material.id, 0);
     if (d.texture_count)
         h = sl_hash_xxh3(d.textures, sizeof(sl_texture_binding) * d.texture_count, h);
+    return h;
+}
+
+uint64_t state_hash(const sl_draw_desc& d, uint64_t mat_hash) {
+    const DrawState state = draw_state(d);
+    uint64_t h = sl_hash_xxh3(&state, sizeof state, mat_hash);
     if (d.combiner_params)
         h = sl_hash_xxh3(d.combiner_params, sizeof(sl_combiner_params), h);
     if (d.texture_xform_count)
@@ -517,15 +524,6 @@ uint64_t state_hash(const sl_draw_desc& d) {
     return h;
 }
 
-// A hash of a draw's material and its textures with their samplers: the draws of one bind one material's pipelines
-// and the same textures.
-uint64_t material_hash(const sl_draw_desc& d) {
-    uint64_t h = sl_hash_xxh3(&d.material.id, sizeof d.material.id, 0);
-    if (d.texture_count)
-        h = sl_hash_xxh3(d.textures, sizeof(sl_texture_binding) * d.texture_count, h);
-    return h;
-}
-
 bool same_key(const IdIndex& a, const IdIndex& b) { return a.id == b.id && a.index == b.index; }
 bool same_key(const InstanceKey& a, const InstanceKey& b) {
     return a.id == b.id && a.model == b.model && a.section == b.section && a.draw == b.draw;
@@ -535,6 +533,8 @@ bool same_key(const InstanceKey& a, const InstanceKey& b) {
 // and kept.
 template <class T, class Less>
 void sort_kept(T* keys, uint32_t n, PrepareMemo::Sort<T>* kept, Less less) {
+    if (n <= 1 || std::is_sorted(keys, keys + n, less))
+        return;
     if (kept && kept->count == n &&
         std::equal(keys, keys + n, kept->in.data(), [](const T& a, const T& b) { return same_key(a, b); })) {
         std::copy(kept->out.data(), kept->out.data() + n, keys);
@@ -605,8 +605,9 @@ void order_draws(Frame& f, PrepareMemo* memo) {
                     places[k] = {order[k], 1u | uint32_t{f.unseen[order[k]]} << 1, 0, 0};
                     if (run) {
                         const sl_draw_desc& d = f.draws[order[k]].desc;
-                        places[k].material = material_hash(d);
-                        places[k].state = states[order[k]] = state_hash(d) >> 32;
+                        const uint64_t mh = material_hash(d);
+                        places[k].material = mh;
+                        places[k].state = states[order[k]] = state_hash(d, mh) >> 32;
                     }
                 }
             }
@@ -645,8 +646,8 @@ void order_draws(Frame& f, PrepareMemo* memo) {
                         ++b;
                     const uint64_t group = uint64_t{keys[a].index} << 32;
                     for (uint32_t j = a; j < b; ++j)
-                        keys[j].id =
-                            group | (states ? states[keys[j].index] : state_hash(f.draws[keys[j].index].desc) >> 32);
+                        keys[j].id = group | (states ? states[keys[j].index]
+                                                     : state_hash(f.draws[keys[j].index].desc, keys[j].id) >> 32);
                     a = b;
                 }
                 if (f.any_unseen)

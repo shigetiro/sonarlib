@@ -1014,12 +1014,7 @@ bool lit_by_face(const ShaderVariant& variant) {
 
 // The unit normal of the face at a fragment's eye point, from how the point changes across pixels, any surface's,
 // lit or not, with normals or not; turned toward the eye, the origin.
-F3 face_normal(Graph& g, const F3& eye) {
-    std::array<Value, 3> dx{}, dy{};
-    for (uint32_t k = 0; k < 3; ++k) {
-        dx[k] = g.ddx(eye[k]);
-        dy[k] = g.ddy(eye[k]);
-    }
+F3 face_normal_from_derivs(Graph& g, const F3& eye, const F3& dx, const F3& dy) {
     F3 n{};
     for (uint32_t k = 0; k < 3; ++k) {
         const uint32_t a = (k + 1) % 3, b = (k + 2) % 3;
@@ -1037,6 +1032,15 @@ F3 face_normal(Graph& g, const F3& eye) {
         face[k] = g.mul(n[k], scale);
     }
     return face;
+}
+
+F3 face_normal(Graph& g, const F3& eye) {
+    F3 dx{}, dy{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        dx[k] = g.ddx(eye[k]);
+        dy[k] = g.ddy(eye[k]);
+    }
+    return face_normal_from_derivs(g, eye, dx, dy);
 }
 
 // Whether a lighting_vertices_added variant keeps GX's lighting of a record's channels at the vertices and adds the
@@ -1153,6 +1157,9 @@ class ChannelLighting {
     // it, for lit, the color GX gave at the vertices (vertices_keep_lighting()), 0 to 255 or in floats 0 to 1: the
     // material a lit color part's register color, an unlit one's the color itself, which GX gave as it is.
     F4 add_to_lit(uint32_t j, const F4& lit, bool floats);
+    // Channel j's alpha part alone (part 1 of channel_color / channel_color_floats), which never reads shadows,
+    // relief, or added lights, so alpha-tested materials can discard transparent pixels before heavy shading.
+    Value channel_alpha(uint32_t j, const F4& vtx, bool floats);
     // The added lights at eye_position by normal, eye_normal or the face's (lit_by_face), from the header of view in
     // the lights buffer at storage slot 1 (lights.hpp): the light of the point's cell's lights, linear, by their kinds
     // (PlacedLight::kind), which channel_color adds to the color parts of the lit channels and, where scale_unlit, of
@@ -1191,6 +1198,7 @@ class ChannelLighting {
         return light;
     }
     bool has_added_lights() const { return added_on_; }
+    bool has_key_specular() const { return has_key_specular_; }
     // color, the fragment's color parts, 0 to 255 or in floats 0 to 1, with the added lights' specular light on top in
     // linear light, as pso-rewritten's lights give it, the console's own lights giving none: a fixed light's by
     // baked_visibility where channel 0 lights nothing, as the lamp's light is in its colors already. The color as it
@@ -1450,7 +1458,8 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const Value spread = g_.add(one, g_.mul(g_.cf(8.0f), x2));
     const Value falloff = g_.div(g_.mul(window, window), spread);
     const Value near = g_.gt(d2, zero);
-    const Value ndl = g_.mul(dot3(d, normal), g_.rsqrt(g_.max(d2, g_.cf(1e-12f))));
+    const Value inverse = g_.rsqrt(g_.max(d2, g_.cf(1e-12f)));
+    const Value ndl = g_.mul(dot3(d, normal), inverse);
     Value lit_cos = g_.max(zero, ndl);
     if (backlit) {
         const Value back = g_.mul(g_.max(zero, g_.neg(ndl)), g_.cf(0.32f));
@@ -1479,7 +1488,6 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     // at the draw's roughness and Fresnel reflectance (above), the light's source sphere specular_source of its reach
     // across, as pso-rewritten's particles' (1.5 of 50) and lamps' (3 of 110) nearly are. The console's own give
     // none: GX lights with them already, by its own highlights where the game asks for them.
-    const Value inverse = g_.rsqrt(g_.max(d2, g_.cf(1e-12f)));
     F3 l{}, h{};
     for (uint32_t c = 0; c < 3; ++c) {
         l[c] = g_.mul(d[c], inverse);
@@ -1730,6 +1738,26 @@ F4 ChannelLighting::channel_color_floats(uint32_t j, const F4& vtx) {
     return result;
 }
 
+Value ChannelLighting::channel_alpha(uint32_t j, const F4& vtx, bool floats) {
+    const uint32_t c = special_.channels[j + 2];
+    if (floats) {
+        const Value to_levels = g_.cf(255.0f), to_unit = g_.cf(1.0f / 255.0f);
+        F4 vtx255{};
+        for (uint32_t k = 0; k < 4; ++k) {
+            vtx255[k] = g_.mul(vtx[k], to_levels);
+        }
+        const F4 reg = unpack(light_colors_[2 + j]);
+        const Value l = sum(j, 1, vtx255)[3];
+        const Value material = (c & 2) != 0 ? vtx[3] : g_.mul(reg[3], to_unit);
+        return g_.mul(material, g_.clamp(g_.mul(l, to_unit), g_.cf(0.0f), g_.cf(1.0f)));
+    }
+    const Value material = (c & 2) != 0 ? vtx[3] : unpack(light_colors_[2 + j])[3];
+    const Value l = sum(j, 1, vtx)[3];
+    const Value li = g_.to(g_.clamp(l, g_.cf(0.0f), g_.cf(255.0f)), u32);
+    const Value lit = g_.shr(g_.mul(g_.to(material, u32), g_.add(li, g_.shr(li, g_.cu(7)))), g_.cu(8));
+    return g_.to(g_.to(lit, f32), i32);
+}
+
 F4 ChannelLighting::add_to_lit(uint32_t j, const F4& lit, bool floats) {
     const uint32_t c = special_.channels[j];
     if (!adds_to(c, 0)) {
@@ -1914,10 +1942,14 @@ Value ray_start(Graph& g, const F3& eye, const F3& normal) {
 // toward the light turned by taps of the Poisson disc as the maps' taps are turned, against the draws that cast, each
 // met only where no occluder that casts nothing comes first (ray_blocker_margin). 4 rays in a loop, and 12 more in a
 // loop whose count is 0 where the 4 agree; the share none of them meets. 1 where the block traces none.
-Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag) {
+Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, bool has_active = false,
+                     Value active = {}) {
     const Value zero = g.cf(0.0f), one = g.cf(1.0f), none = g.cu(0);
     const auto row = [&g](uint32_t r) { return g.cast(g.uniform_load(0, g.cu(r)), f32); };
-    const Value has_key = g.ne(g.extract(row(shadow_info_row), 0), zero);
+    Value has_key = g.ne(g.extract(row(shadow_info_row), 0), zero);
+    if (has_active) {
+        has_key = g.land(has_key, active);
+    }
     const Value from = ray_start(g, eye, normal);
     const Value lift = row(ray_lift_row);
     const Value toward = row(ray_toward_row), across = row(ray_across_row), up = row(ray_up_row);
@@ -2081,9 +2113,10 @@ Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reac
 // at medium and high, 12 more in a loop whose count is 0 where the 4 agree. Over the last tenth of each cascade but the
 // last, the next is read by 4 taps, in a loop of count 1 there, and the two blended; over the last's, the shadow fades
 // out. 1 where the block has no cascades. At SL_SHADOWS_RAYS, ray_visibility.
-Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, uint32_t level, bool self_blocks) {
+Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, uint32_t level, bool self_blocks,
+                        bool has_active = false, Value active = {}) {
     if (level == shadow_rays) {
-        return ray_visibility(g, eye, normal, frag);
+        return ray_visibility(g, eye, normal, frag, has_active, active);
     }
     const Value zero = g.cf(0.0f), one = g.cf(1.0f), quarter = g.cf(0.25f);
     const auto row = [&g](Value r) { return g.cast(g.uniform_load(0, r), f32); };
@@ -2193,7 +2226,10 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     // per-tap blocker test. Only taps that actually hit a caster (c_open < 1) sample the blocker map, comparing on the
     // receiver's analytical tangent plane so open-air slopes/curbs/walls keep full shadows while intervening roofs and
     // overhangs cleanly block overhead casters with zero edge halo and zero binary popping.
-    const Value has_cascades = g.ne(count, g.cu(0));
+    Value has_cascades = g.ne(count, g.cu(0));
+    if (has_active) {
+        has_cascades = g.land(has_cascades, active);
+    }
     struct TapCoords {
         Value u_tap, v_tap, dd, c_open;
     };
@@ -2232,12 +2268,45 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     };
     const auto outer = [&](const MapPoint& m) { return outer_at(m, m.radius, m.depth, true); };
     const MapPoint here = map_point(cascade);
-    // Issue all 4 outer shadow fetches unrolled in parallel for maximum texture-latency hiding, then gate all 4
-    // unrolled blocker fetches on `drawn && raw4 < 4.0` so sunlit pixels and no-blocker scenes skip them completely.
+    // Issue all 4 outer shadow fetches unrolled in parallel inside a 0-or-1 active guard so back-facing pixels skip
+    // every shadow texture fetch, while front-facing pixels keep full parallel latency hiding.
     TapCoords outer_tc[4];
+    Value outer_c_depth[4];
     for (uint32_t k = 0; k < 4; ++k) {
-        outer_tc[k] = tap_shadow(here, g.cu(k), here.radius, here.depth);
+        const Value r = row(g.add(g.cu(shadow_disc_row), g.shr(g.cu(k), g.cu(1))));
+        const Value odd = g.ne(g.band(g.cu(k), g.cu(1)), g.cu(0));
+        const Value ox = g.mul(g.sel(odd, g.extract(r, 2), g.extract(r, 0)), here.radius);
+        const Value oy = g.mul(g.sel(odd, g.extract(r, 3), g.extract(r, 1)), here.radius);
+        const Value du = g.sub(g.mul(ox, cs), g.mul(oy, sn)), dv = g.add(g.mul(ox, sn), g.mul(oy, cs));
+        outer_tc[k].u_tap = g.add(here.u, du);
+        outer_tc[k].v_tap = g.add(here.v, dv);
+        outer_tc[k].dd = g.clamp(g.add(g.mul(here.dz_du, du), g.mul(here.dz_dv, dv)), g.neg(here.max_dd), here.max_dd);
+        outer_c_depth[k] = g.add(here.depth, g.min(outer_tc[k].dd, zero));
     }
+    g.loop_begin(g.sel(has_cascades, g.cu(1), g.cu(0)));
+    const Value oc0 = g.loop_carry(one);
+    const Value oc1 = g.loop_carry(one);
+    const Value oc2 = g.loop_carry(one);
+    const Value oc3 = g.loop_carry(one);
+    {
+        g.loop_next(oc0, g.sample_compare(shadow_texture_slot,
+                                          g.construct({outer_tc[0].u_tap, outer_tc[0].v_tap, here.layer}),
+                                          outer_c_depth[0]));
+        g.loop_next(oc1, g.sample_compare(shadow_texture_slot,
+                                          g.construct({outer_tc[1].u_tap, outer_tc[1].v_tap, here.layer}),
+                                          outer_c_depth[1]));
+        g.loop_next(oc2, g.sample_compare(shadow_texture_slot,
+                                          g.construct({outer_tc[2].u_tap, outer_tc[2].v_tap, here.layer}),
+                                          outer_c_depth[2]));
+        g.loop_next(oc3, g.sample_compare(shadow_texture_slot,
+                                          g.construct({outer_tc[3].u_tap, outer_tc[3].v_tap, here.layer}),
+                                          outer_c_depth[3]));
+    }
+    g.loop_end();
+    outer_tc[0].c_open = oc0;
+    outer_tc[1].c_open = oc1;
+    outer_tc[2].c_open = oc2;
+    outer_tc[3].c_open = oc3;
     const Value raw4 =
         g.add(g.add(outer_tc[0].c_open, outer_tc[1].c_open), g.add(outer_tc[2].c_open, outer_tc[3].c_open));
     const Value need_outer_blocker = g.land(has_cascades, g.land(drawn, g.lt(raw4, g.cf(4.0f))));
@@ -2427,9 +2496,17 @@ class FragmentLowering {
     Value float_regular(Value a, Value b, Value c, Value d, uint32_t op, uint32_t bias, uint32_t scale);
     Value float_compares(uint32_t comp, Value alpha255, Value ref);
     Value float_fog(Value color);
-    // The draw's row of fragment blocks, and in a variant lit per pixel its light block's row. A receiver's shadow is
-    // read here, ahead of every discard, so that its derivatives and its maps' taps are defined.
-    void read_row();
+    // The draw's row of fragment blocks, and in a variant lit per pixel its light block's row. When defer_heavy is
+    // true, read_row_early() loads only the rows and precomputes screen-space derivatives ahead of an early alpha
+    // discard, leaving relief, added lights, and shadows to read_row_late() so discarded pixels skip them.
+    bool can_early_alpha() const;
+    void read_row() {
+        read_row_early(false);
+        read_row_late();
+    }
+    void read_row_early(bool defer_heavy);
+    void read_row_late();
+    Value pixel_channel_alpha(uint32_t j, uint32_t location);
     // normal, a unit normal in eye space at lighting_'s eye position, tilted by the relief of the draw's paint
     // (reliefs()), as pso-rewritten's surfaceDetailNormal: its first stage read at a matrix's coordinates from the
     // mesh's own is its paint, whose luminance stands relief_texels of its texels high; the normal tilts by the
@@ -2553,6 +2630,16 @@ class FragmentLowering {
     Value share_{};
     bool has_share_ = false;
     Value position_{};
+    // State carried from read_row_early() to read_row_late() when an alpha-tested/cutoff material defers heavy shading.
+    bool deferred_heavy_ = false;
+    bool has_early_dp_ = false;
+    bool has_early_prelit_dp_ = false;
+    bool has_early_relief_ = false;
+    Value view_row_{};
+    F3 early_eye_{}, early_dpdx_{}, early_dpdy_{};
+    Value early_prelit_dx_{}, early_prelit_dy_{};
+    uint32_t early_relief_map_ = 8, early_relief_coord_ = 0;
+    Value early_relief_dims_{}, early_relief_logical_{}, early_relief_at_{}, early_relief_du_{}, early_relief_dv_{};
 };
 
 Value FragmentLowering::test_threshold(TestEdge edge, uint32_t alpha_test, Value w) {
@@ -2632,10 +2719,20 @@ void FragmentLowering::read_prelit(const F3& eye) {
         }
         return out;
     };
-    const Value at = g_.construct({eye[0], eye[1], eye[2]});
-    const Value across = g_.ddx(at);
-    const Value down = g_.ddy(at);
-    const F3 a = parts(across), b = parts(down);
+    F3 a{}, b{};
+    if (has_early_prelit_dp_) {
+        a = parts(early_prelit_dx_);
+        b = parts(early_prelit_dy_);
+    } else if (has_early_dp_) {
+        a = early_dpdx_;
+        b = early_dpdy_;
+    } else {
+        const Value at = g_.construct({eye[0], eye[1], eye[2]});
+        const Value across = g_.ddx(at);
+        const Value down = g_.ddy(at);
+        a = parts(across);
+        b = parts(down);
+    }
     F3 normal{};
     for (uint32_t k = 0; k < 3; ++k) {
         const uint32_t i = (k + 1) % 3, j = (k + 2) % 3;
@@ -2672,7 +2769,20 @@ void FragmentLowering::read_prelit(const F3& eye) {
     const Value amb_term = g_.sub(one, lin_share);
     const Value dir_share = g_.div(key_term, g_.max(g_.add(amb_term, key_term), g_.cf(1e-4f)));
     const Value frag = position();
-    const Value visibility = shadow_visibility(g_, eye, normal, frag, variant_.shadows, true);
+    // Skip shadow evaluation on surfaces that face away from the key light (fade == 0) unless relief, key specular,
+    // or water caustics still read key visibility on this pixel.
+    Value need_vis = g_.gt(fade, zero);
+    if (lighting_ && lighting_->has_key_specular()) {
+        need_vis = g_.lor(need_vis, g_.gt(dot3(relief_detailed_, toward), zero));
+    }
+    if (relieved_) {
+        need_vis = g_.lor(need_vis, g_.gt(dot3(relief_smooth_, toward), g_.cf(0.05f)));
+    }
+    if (variant_.reflects != reflects_none && variant_.reflect_rough == 0) {
+        need_vis = g_.cb(true);
+    }
+    need_vis = g_.land(g_.gt(raw_share, zero), need_vis);
+    const Value visibility = shadow_visibility(g_, eye, normal, frag, variant_.shadows, true, true, need_vis);
     const Value taken = g_.mul(dir_share, fade);
     const Value shadowed = g_.sub(one, visibility);
     const Value linear_keep = g_.sub(one, g_.mul(taken, shadowed));
@@ -2803,17 +2913,22 @@ F3 FragmentLowering::eye_from_clip(uint32_t first) {
 
 F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* cavity, Value* detail_albedo) {
     uint32_t map = 8, coord = 0;
-    const uint32_t count = std::min(constant(special_stage_count), uint32_t{SL_COMBINER_MAX_STAGES});
-    const uint32_t generators = std::min(special_.texgen_count, uint32_t{SL_COMBINER_MAX_TEXGENS});
-    for (uint32_t i = 0; i < count && map == 8; ++i) {
-        const uint32_t misc = constant(special_stages + 4 * i + 2);
-        const uint32_t m = misc & 255, c = (misc >> 8) & 7;
-        const uint32_t gen = c < generators ? special_.texgens[c] : 0;
-        const bool direct = (gen & 3) == static_cast<uint32_t>(SL_TEXGEN_MATRIX) &&
-                            ((gen >> 2) & 15) >= static_cast<uint32_t>(SL_TEXGEN_FROM_TEXCOORD0);
-        if (m < 8 && c < generators && direct) {
-            map = m;
-            coord = c;
+    if (has_early_relief_) {
+        map = early_relief_map_;
+        coord = early_relief_coord_;
+    } else {
+        const uint32_t count = std::min(constant(special_stage_count), uint32_t{SL_COMBINER_MAX_STAGES});
+        const uint32_t generators = std::min(special_.texgen_count, uint32_t{SL_COMBINER_MAX_TEXGENS});
+        for (uint32_t i = 0; i < count && map == 8; ++i) {
+            const uint32_t misc = constant(special_stages + 4 * i + 2);
+            const uint32_t m = misc & 255, c = (misc >> 8) & 7;
+            const uint32_t gen = c < generators ? special_.texgens[c] : 0;
+            const bool direct = (gen & 3) == static_cast<uint32_t>(SL_TEXGEN_MATRIX) &&
+                                ((gen >> 2) & 15) >= static_cast<uint32_t>(SL_TEXGEN_FROM_TEXCOORD0);
+            if (m < 8 && c < generators && direct) {
+                map = m;
+                coord = c;
+            }
         }
     }
     if (map == 8) {
@@ -2823,13 +2938,14 @@ F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* c
     // Symmetric central-difference gradient in perceptual luminance, stepped to half the mip footprint (preventing
     // double attenuation on distant walls while avoiding HD sharpen noise) and scaled to the logical texture's texel
     // size, with linear cavity derived from the same four neighbours.
-    const Value dims = g_.to(texture_dims(map), f32);
+    const Value dims = has_early_relief_ ? early_relief_dims_ : g_.to(texture_dims(map), f32);
     const Value width = g_.extract(dims, 0), rows = g_.extract(dims, 1);
-    const Value logical = g_.to(coord_dims(coord, map), f32);
+    const Value logical = has_early_relief_ ? early_relief_logical_ : g_.to(coord_dims(coord, map), f32);
     const Value logical_w = g_.extract(logical, 0), logical_h = g_.extract(logical, 1);
-    const Value at = g_.mul(coords(coord), g_.div(logical, dims));
+    const Value at = has_early_relief_ ? early_relief_at_ : g_.mul(coords(coord), g_.div(logical, dims));
     const Value bias = fword(8 + map);
-    const Value du = g_.ddx(at), dv = g_.ddy(at);
+    const Value du = has_early_relief_ ? early_relief_du_ : g_.ddx(at);
+    const Value dv = has_early_relief_ ? early_relief_dv_ : g_.ddy(at);
     const Value du_x = g_.extract(du, 0), du_y = g_.extract(du, 1);
     const Value dv_x = g_.extract(dv, 0), dv_y = g_.extract(dv, 1);
     const Value foot_u = g_.mul(g_.cf(0.25f), g_.add(g_.abs(du_x), g_.abs(dv_x)));
@@ -2843,7 +2959,16 @@ F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* c
         const Value rg = g_.add(g_.mul(r, g_.cf(0.2126f)), g_.mul(gr, g_.cf(0.7152f)));
         return g_.add(rg, g_.mul(b, g_.cf(0.0722f)));
     };
-    const auto height = [&](Value uv) { return luma_of(texel(map, g_.sample_bias(map, uv, bias))); };
+    Value grad_u{}, grad_v{};
+    if (has_early_relief_) {
+        const Value bias_scale = g_.exp2(bias);
+        grad_u = g_.mul(du, bias_scale);
+        grad_v = g_.mul(dv, bias_scale);
+    }
+    const auto height = [&](Value uv) {
+        const Value s = has_early_relief_ ? g_.sample_grad(map, uv, grad_u, grad_v) : g_.sample_bias(map, uv, bias);
+        return luma_of(texel(map, s));
+    };
     const Value h_r = height(g_.add(at, g_.construct({step_u, zero})));
     const Value h_l = height(g_.sub(at, g_.construct({step_u, zero})));
     const Value h_d = height(g_.add(at, g_.construct({zero, step_v})));
@@ -2867,7 +2992,8 @@ F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* c
     // under bilinear filtering. Re-sampling the texture's own band-pass luminance at 3.7x rotated by 0.61 rad supplies
     // zero-mean tactile grain and micro-relief ONLY where physical texels are magnified (>1 px/texel) and locally
     // textured; smooth panel interiors (local_var == 0), smooth paint (busy == 0), distant surfaces (mag <= 0), HD
-    // packs (until magnified), and non-mipmapped textures (fine == coarse) stay clean.
+    // packs (until magnified), and non-mipmapped textures (fine == coarse) stay clean. Gate all 4 explicit-gradient
+    // fetches on w_detail > 0 so smooth/distant pixels skip them completely.
     if (detail_albedo != nullptr && lighting_) {
         const Value busy = lighting_->paint_busyness();
         const Value local_var = g_.add(g_.abs(g_.sub(h_r, h_l)), g_.abs(g_.sub(h_d, h_u)));
@@ -2876,48 +3002,63 @@ F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* c
         const Value phys_texels = g_.mul(g_.abs(phys_cross), g_.mul(width, rows));
         const Value mag = g_.mul(g_.cf(-0.5f), g_.log2(g_.max(phys_texels, g_.cf(1e-12f))));
         const Value w_detail = g_.mul(g_.mul(busy, local_busy), g_.clamp(mag, zero, one));
-        constexpr float rot_c = 3.032698f; // cos(0.61) * 3.7
-        constexpr float rot_s = 2.119609f; // sin(0.61) * 3.7
-        const Value at_x = g_.extract(at, 0), at_y = g_.extract(at, 1);
-        const Value fuv_x = g_.sub(g_.mul(at_x, g_.cf(rot_c)), g_.mul(at_y, g_.cf(rot_s)));
-        const Value fuv_y = g_.add(g_.mul(at_x, g_.cf(rot_s)), g_.mul(at_y, g_.cf(rot_c)));
-        const Value fuv = g_.construct({fuv_x, fuv_y});
-        const Value fdu_x = g_.sub(g_.mul(du_x, g_.cf(rot_c)), g_.mul(du_y, g_.cf(rot_s)));
-        const Value fdu_y = g_.add(g_.mul(du_x, g_.cf(rot_s)), g_.mul(du_y, g_.cf(rot_c)));
-        const Value fdv_x = g_.sub(g_.mul(dv_x, g_.cf(rot_c)), g_.mul(dv_y, g_.cf(rot_s)));
-        const Value fdv_y = g_.add(g_.mul(dv_x, g_.cf(rot_s)), g_.mul(dv_y, g_.cf(rot_c)));
-        const Value fdu = g_.construct({fdu_x, fdu_y});
-        const Value fdv = g_.construct({fdv_x, fdv_y});
-        const Value cdu = g_.mul(fdu, g_.cf(6.0f));
-        const Value cdv = g_.mul(fdv, g_.cf(6.0f));
-        const Value h_fine = luma_of(texel(map, g_.sample_grad(map, fuv, fdu, fdv)));
-        const Value h_coarse = luma_of(texel(map, g_.sample_grad(map, fuv, cdu, cdv)));
-        const Value grain = g_.sub(g_.div(h_fine, g_.max(h_coarse, g_.cf(0.04f))), one);
-        const Value mod = g_.add(one, g_.mul(g_.mul(w_detail, g_.cf(0.72f)), grain));
-        *detail_albedo = g_.clamp(mod, g_.cf(0.65f), g_.cf(1.35f));
-        // Fold micro-relief slope from the rotated fine layer into height_x / height_y.
-        const Value ffoot_u = g_.mul(g_.cf(0.25f), g_.add(g_.abs(fdu_x), g_.abs(fdv_x)));
-        const Value ffoot_v = g_.mul(g_.cf(0.25f), g_.add(g_.abs(fdu_y), g_.abs(fdv_y)));
-        const Value fstep_u = g_.clamp(g_.max(g_.div(one, width), ffoot_u), g_.div(one, width), g_.cf(0.0625f));
-        const Value fstep_v = g_.clamp(g_.max(g_.div(one, rows), ffoot_v), g_.div(one, rows), g_.cf(0.0625f));
-        const Value fuv_r = g_.add(fuv, g_.construct({fstep_u, zero}));
-        const Value fuv_d = g_.add(fuv, g_.construct({zero, fstep_v}));
-        const Value h_fr = luma_of(texel(map, g_.sample_grad(map, fuv_r, fdu, fdv)));
-        const Value h_fd = luma_of(texel(map, g_.sample_grad(map, fuv_d, fdu, fdv)));
-        const Value fslope_u = g_.div(g_.sub(h_fr, h_fine), g_.mul(fstep_u, logical_w));
-        const Value fslope_v = g_.div(g_.sub(h_fd, h_fine), g_.mul(fstep_v, logical_h));
-        const Value fux = g_.mul(fdu_x, logical_w), fvx = g_.mul(fdu_y, logical_h);
-        const Value fuy = g_.mul(fdv_x, logical_w), fvy = g_.mul(fdv_y, logical_h);
-        const Value fhx = g_.add(g_.mul(fslope_u, fux), g_.mul(fslope_v, fvx));
-        const Value fhy = g_.add(g_.mul(fslope_u, fuy), g_.mul(fslope_v, fvy));
-        const Value m_scale = g_.mul(w_detail, g_.cf(0.45f));
-        height_x = g_.add(height_x, g_.mul(fhx, m_scale));
-        height_y = g_.add(height_y, g_.mul(fhy, m_scale));
+        g_.loop_begin(g_.sel(g_.gt(w_detail, zero), g_.cu(1), g_.cu(0)));
+        const Value d_albedo = g_.loop_carry(one);
+        const Value d_hx = g_.loop_carry(height_x);
+        const Value d_hy = g_.loop_carry(height_y);
+        {
+            constexpr float rot_c = 3.032698f; // cos(0.61) * 3.7
+            constexpr float rot_s = 2.119609f; // sin(0.61) * 3.7
+            const Value at_x = g_.extract(at, 0), at_y = g_.extract(at, 1);
+            const Value fuv_x = g_.sub(g_.mul(at_x, g_.cf(rot_c)), g_.mul(at_y, g_.cf(rot_s)));
+            const Value fuv_y = g_.add(g_.mul(at_x, g_.cf(rot_s)), g_.mul(at_y, g_.cf(rot_c)));
+            const Value fuv = g_.construct({fuv_x, fuv_y});
+            const Value fdu_x = g_.sub(g_.mul(du_x, g_.cf(rot_c)), g_.mul(du_y, g_.cf(rot_s)));
+            const Value fdu_y = g_.add(g_.mul(du_x, g_.cf(rot_s)), g_.mul(du_y, g_.cf(rot_c)));
+            const Value fdv_x = g_.sub(g_.mul(dv_x, g_.cf(rot_c)), g_.mul(dv_y, g_.cf(rot_s)));
+            const Value fdv_y = g_.add(g_.mul(dv_x, g_.cf(rot_s)), g_.mul(dv_y, g_.cf(rot_c)));
+            const Value fdu = g_.construct({fdu_x, fdu_y});
+            const Value fdv = g_.construct({fdv_x, fdv_y});
+            const Value cdu = g_.mul(fdu, g_.cf(6.0f));
+            const Value cdv = g_.mul(fdv, g_.cf(6.0f));
+            const Value h_fine = luma_of(texel(map, g_.sample_grad(map, fuv, fdu, fdv)));
+            const Value h_coarse = luma_of(texel(map, g_.sample_grad(map, fuv, cdu, cdv)));
+            const Value grain = g_.sub(g_.div(h_fine, g_.max(h_coarse, g_.cf(0.04f))), one);
+            const Value mod = g_.add(one, g_.mul(g_.mul(w_detail, g_.cf(0.72f)), grain));
+            g_.loop_next(d_albedo, g_.clamp(mod, g_.cf(0.65f), g_.cf(1.35f)));
+            // Fold micro-relief slope from the rotated fine layer into height_x / height_y.
+            const Value ffoot_u = g_.mul(g_.cf(0.25f), g_.add(g_.abs(fdu_x), g_.abs(fdv_x)));
+            const Value ffoot_v = g_.mul(g_.cf(0.25f), g_.add(g_.abs(fdu_y), g_.abs(fdv_y)));
+            const Value fstep_u = g_.clamp(g_.max(g_.div(one, width), ffoot_u), g_.div(one, width), g_.cf(0.0625f));
+            const Value fstep_v = g_.clamp(g_.max(g_.div(one, rows), ffoot_v), g_.div(one, rows), g_.cf(0.0625f));
+            const Value fuv_r = g_.add(fuv, g_.construct({fstep_u, zero}));
+            const Value fuv_d = g_.add(fuv, g_.construct({zero, fstep_v}));
+            const Value h_fr = luma_of(texel(map, g_.sample_grad(map, fuv_r, fdu, fdv)));
+            const Value h_fd = luma_of(texel(map, g_.sample_grad(map, fuv_d, fdu, fdv)));
+            const Value fslope_u = g_.div(g_.sub(h_fr, h_fine), g_.mul(fstep_u, logical_w));
+            const Value fslope_v = g_.div(g_.sub(h_fd, h_fine), g_.mul(fstep_v, logical_h));
+            const Value fux = g_.mul(fdu_x, logical_w), fvx = g_.mul(fdu_y, logical_h);
+            const Value fuy = g_.mul(fdv_x, logical_w), fvy = g_.mul(fdv_y, logical_h);
+            const Value fhx = g_.add(g_.mul(fslope_u, fux), g_.mul(fslope_v, fvx));
+            const Value fhy = g_.add(g_.mul(fslope_u, fuy), g_.mul(fslope_v, fvy));
+            const Value m_scale = g_.mul(w_detail, g_.cf(0.45f));
+            g_.loop_next(d_hx, g_.add(height_x, g_.mul(fhx, m_scale)));
+            g_.loop_next(d_hy, g_.add(height_y, g_.mul(fhy, m_scale)));
+        }
+        g_.loop_end();
+        *detail_albedo = d_albedo;
+        height_x = d_hx;
+        height_y = d_hy;
     }
     F3 dpdx{}, dpdy{};
-    for (uint32_t k = 0; k < 3; ++k) {
-        dpdx[k] = g_.ddx(e[k]);
-        dpdy[k] = g_.ddy(e[k]);
+    if (has_early_dp_) {
+        dpdx = early_dpdx_;
+        dpdy = early_dpdy_;
+    } else {
+        for (uint32_t k = 0; k < 3; ++k) {
+            dpdx[k] = g_.ddx(e[k]);
+            dpdy[k] = g_.ddy(e[k]);
+        }
     }
     const auto cross = [&](const F3& a, const F3& b) {
         F3 c{};
@@ -2963,7 +3104,46 @@ F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* c
     return tilted;
 }
 
-void FragmentLowering::read_row() {
+bool FragmentLowering::can_early_alpha() const {
+    const uint32_t alpha_test = constant(special_alpha_test);
+    const uint32_t flags = constant(special_flags);
+    const bool has_test = (alpha_test >> 24) != 0;
+    const bool has_cut = (flags & 2) != 0;
+    if ((!has_test && !has_cut) || variant_.caster || variant_.reflects != reflects_none) {
+        return false;
+    }
+    const bool prelit = prelit_receiver(special_, variant_);
+    const bool eye_point = reads_eye_point(special_, variant_);
+    if (!prelit && !(eye_point && (adds_lights(variant_) || variant_.shadows != 0))) {
+        return false;
+    }
+    // Both alpha_test and cutoff with coverage where alpha_test is non-edged would emit discard_if before cutoff's
+    // edge_share derivatives.
+    if (has_test && has_cut && cutouts_ && test_edge(alpha_test) == TestEdge::none) {
+        return false;
+    }
+    const uint32_t count = std::min(constant(special_stage_count), uint32_t{SL_COMBINER_MAX_STAGES});
+    const uint32_t swap = constant(special_swap);
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t au = constant(special_stages + 4 * i + 1);
+        const uint32_t misc = constant(special_stages + 4 * i + 2);
+        const uint32_t aop = (au >> 16) & 15;
+        if (aop >= 8 && ((aop - 8) >> 1) < 3) {
+            return false;
+        }
+        const uint32_t channel = (misc >> 12) & 15;
+        if (channel == 4 || channel == 5) {
+            const uint32_t ras_swap = (misc >> 26) & 3;
+            if (((swap >> (8 * ras_swap + 6)) & 3) != 3) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void FragmentLowering::read_row_early(bool defer_heavy) {
+    deferred_heavy_ = defer_heavy;
     if (variant_.mirrored) {
         // In the mirror, the main view's pixel: the half-size target's doubled; and its depth, the draw's own clip's,
         // which location 10 holds times its w (MeshVertex::run).
@@ -2975,14 +3155,21 @@ void FragmentLowering::read_row() {
     const bool prelit = prelit_receiver(special_, variant_);
     if (!reads_eye_point(special_, variant_)) {
         base_ = g_.mul(g_.varying(row_location, of(u32), Interpolation::flat), g_.cu(4));
-        if (prelit) {
-            read_prelit(eye_from_clip(shadow_eye_row));
+        if (prelit && defer_heavy) {
+            early_eye_ = eye_from_clip(shadow_eye_row);
+            const Value at = g_.construct({early_eye_[0], early_eye_[1], early_eye_[2]});
+            early_prelit_dx_ = g_.ddx(at);
+            early_prelit_dy_ = g_.ddy(at);
+            has_early_prelit_dp_ = true;
         }
         return;
     }
     const bool added = adds_lights(variant_);
     const Value rows = g_.varying(row_location, of(u32, added ? 3 : 2), Interpolation::flat);
     base_ = g_.mul(g_.extract(rows, 0), g_.cu(4));
+    if (added) {
+        view_row_ = g_.extract(rows, 2);
+    }
     lighting_.emplace(g_, special_);
     lighting_->load(g_.mul(g_.extract(rows, 1), g_.cu(4)));
     const Value p = g_.varying(13, of(f32, 3), Interpolation::smooth);
@@ -2995,11 +3182,71 @@ void FragmentLowering::read_row() {
     if (variant_.made_normals) {
         lighting_->face_eye();
     }
+    if (!defer_heavy) {
+        return;
+    }
+    // Precompute screen-space derivatives ahead of the early alpha discard so relief, face normals, and prelit
+    // shadows remain free of implicit derivatives after discard_if.
+    const bool need_scalar_dp = (added && (lit_by_face(variant_) || reliefs(special_, variant_))) ||
+                                (!prelit && variant_.shadows != 0 && !variant_.caster);
+    if (need_scalar_dp) {
+        for (uint32_t k = 0; k < 3; ++k) {
+            early_dpdx_[k] = g_.ddx(lighting_->eye_position[k]);
+            early_dpdy_[k] = g_.ddy(lighting_->eye_position[k]);
+        }
+        has_early_dp_ = true;
+    } else if (prelit) {
+        const Value at =
+            g_.construct({lighting_->eye_position[0], lighting_->eye_position[1], lighting_->eye_position[2]});
+        early_prelit_dx_ = g_.ddx(at);
+        early_prelit_dy_ = g_.ddy(at);
+        has_early_prelit_dp_ = true;
+    }
+    if (added && reliefs(special_, variant_)) {
+        uint32_t map = 8, coord = 0;
+        const uint32_t count = std::min(constant(special_stage_count), uint32_t{SL_COMBINER_MAX_STAGES});
+        const uint32_t generators = std::min(special_.texgen_count, uint32_t{SL_COMBINER_MAX_TEXGENS});
+        for (uint32_t i = 0; i < count && map == 8; ++i) {
+            const uint32_t misc = constant(special_stages + 4 * i + 2);
+            const uint32_t m = misc & 255, c = (misc >> 8) & 7;
+            const uint32_t gen = c < generators ? special_.texgens[c] : 0;
+            const bool direct = (gen & 3) == static_cast<uint32_t>(SL_TEXGEN_MATRIX) &&
+                                ((gen >> 2) & 15) >= static_cast<uint32_t>(SL_TEXGEN_FROM_TEXCOORD0);
+            if (m < 8 && c < generators && direct) {
+                map = m;
+                coord = c;
+            }
+        }
+        if (map < 8) {
+            early_relief_map_ = map;
+            early_relief_coord_ = coord;
+            early_relief_dims_ = g_.to(texture_dims(map), f32);
+            early_relief_logical_ = g_.to(coord_dims(coord, map), f32);
+            early_relief_at_ = g_.mul(coords(coord), g_.div(early_relief_logical_, early_relief_dims_));
+            early_relief_du_ = g_.ddx(early_relief_at_);
+            early_relief_dv_ = g_.ddy(early_relief_at_);
+            has_early_relief_ = true;
+        }
+    }
+}
+
+void FragmentLowering::read_row_late() {
+    const bool prelit = prelit_receiver(special_, variant_);
+    if (!reads_eye_point(special_, variant_)) {
+        if (prelit) {
+            read_prelit(has_early_prelit_dp_ ? early_eye_ : eye_from_clip(shadow_eye_row));
+        }
+        return;
+    }
+    const bool added = adds_lights(variant_);
     // The normal the added lights light: its own, or its face's where it has none (lit_by_face), the map's with its
     // paint's relief (reliefs()), which its baked light then takes too (relieve); GX's lights keep its own.
     F3 smooth{}, detailed{};
     if (added) {
-        smooth = lit_by_face(variant_) ? face_normal(g_, lighting_->eye_position) : lighting_->eye_normal;
+        smooth = lit_by_face(variant_)
+                     ? (has_early_dp_ ? face_normal_from_derivs(g_, lighting_->eye_position, early_dpdx_, early_dpdy_)
+                                      : face_normal(g_, lighting_->eye_position))
+                     : lighting_->eye_normal;
         const bool water_waves = variant_.reflects != reflects_none && variant_.reflect_rough == 0;
         if (water_waves) {
             water_tilt_ = water_wave_tilt(lighting_->eye_position, smooth, variant_.reflects != reflects_surface);
@@ -3027,8 +3274,8 @@ void FragmentLowering::read_row() {
         relief_detailed_ = detailed;
         const bool backlit = ((constant(special_alpha_test) >> 24) != 0 || (constant(special_flags) & 2) != 0) &&
                              !variant_.blended && !water_waves;
-        lighting_->add_lights(g_.extract(rows, 2), variant_.made_normals || prelit_receives(special_, variant_),
-                              detailed, smooth, ray_receiver(variant_), variant_.relief || water_waves, backlit);
+        lighting_->add_lights(view_row_, variant_.made_normals || prelit_receives(special_, variant_), detailed, smooth,
+                              ray_receiver(variant_), variant_.relief || water_waves, backlit);
     }
     if (prelit) {
         // Lit per pixel by the added lights alone: the key light is none of its channels'.
@@ -3038,7 +3285,8 @@ void FragmentLowering::read_row() {
         // viewer-facing vertex normal only on degenerate slivers) so doors, boxes, and bevelled objects with smoothed
         // or tilted vertex normals never self-shadow along edges or corners, while reusing the same face normal for
         // facing_visibility with no extra derivatives.
-        const F3 face = face_normal(g_, lighting_->eye_position);
+        const F3 face = has_early_dp_ ? face_normal_from_derivs(g_, lighting_->eye_position, early_dpdx_, early_dpdy_)
+                                      : face_normal(g_, lighting_->eye_position);
         Value face_len2 = g_.mul(face[0], face[0]);
         face_len2 = g_.add(face_len2, g_.mul(face[1], face[1]));
         face_len2 = g_.add(face_len2, g_.mul(face[2], face[2]));
@@ -3053,16 +3301,22 @@ void FragmentLowering::read_row() {
             const Value vtx_n = g_.sel(away, flipped, lighting_->eye_normal[k]);
             shadow_normal[k] = g_.sel(has_face, face[k], vtx_n);
         }
-        const Value visibility =
-            shadow_visibility(g_, lighting_->eye_position, shadow_normal, position(), variant_.shadows, false);
-        // The sky's share of the ambient light, where its shadow falls; 0 under a key light.
+        // The sky's share of the ambient light, where its shadow falls; 0 under a key light. When sky == 0 and the
+        // face turns away from the key light (cos <= 0.05), visibility does not affect either ambient or key lighting.
         const Value sky = g_.extract(g_.cast(g_.uniform_load(0, g_.cu(shadow_info_row)), f32), 1);
+        const Value key = g_.cast(g_.uniform_load(0, g_.cu(shadow_key_row)), f32);
+        Value key_cos = g_.mul(face[0], g_.extract(key, 0));
+        key_cos = g_.add(key_cos, g_.mul(face[1], g_.extract(key, 1)));
+        key_cos = g_.add(key_cos, g_.mul(face[2], g_.extract(key, 2)));
+        const Value need_vis = g_.lor(g_.gt(sky, g_.cf(0.0f)), g_.gt(key_cos, g_.cf(0.05f)));
+        const Value visibility = shadow_visibility(g_, lighting_->eye_position, shadow_normal, position(),
+                                                   variant_.shadows, false, true, need_vis);
         const Value ambient = g_.sub(g_.cf(1.0f), g_.mul(sky, g_.sub(g_.cf(1.0f), visibility)));
         const Value seen = facing_visibility(visibility, face);
         lighting_->shadow(seen, stand_in(seen), ambient);
     }
     if (relieved_) {
-        relieve(smooth, detailed, g_.extract(rows, 2));
+        relieve(smooth, detailed, view_row_);
     }
 }
 
@@ -3157,6 +3411,23 @@ Value FragmentLowering::pixel_channel(uint32_t j, uint32_t location) {
                                                               : lighting_->channel_color(j, vtx);
     const Value v = g_.construct(lit);
     return floats_ ? v : g_.to(v, i32);
+}
+
+Value FragmentLowering::pixel_channel_alpha(uint32_t j, uint32_t location) {
+    const Value c = g_.clamp(g_.varying(location, of(f32, 4), Interpolation::smooth), g_.cf(0.0f), g_.cf(1.0f));
+    if (!lighting_) {
+        const Value a = g_.extract(c, 3);
+        return floats_ ? a : g_.to(g_.round_even(g_.mul(a, g_.cf(255.0f))), i32);
+    }
+    if (vertices_keep_lighting(special_, variant_)) {
+        const Value a = g_.extract(c, 3);
+        return floats_ ? a : g_.to(g_.round_even(g_.mul(a, g_.cf(255.0f))), i32);
+    }
+    F4 vtx{};
+    for (uint32_t k = 0; k < 4; ++k) {
+        vtx[k] = floats_ ? g_.extract(c, k) : g_.round_even(g_.mul(g_.extract(c, k), g_.cf(255.0f)));
+    }
+    return lighting_->channel_alpha(j, vtx, floats_);
 }
 
 Value FragmentLowering::coord_dims(uint32_t n, uint32_t map) {
@@ -3398,7 +3669,11 @@ Value FragmentLowering::fog_density(Value ze, Value fog_c) {
 }
 
 void FragmentLowering::run() {
-    read_row();
+    const bool early_alpha = can_early_alpha();
+    read_row_early(early_alpha);
+    if (!early_alpha) {
+        read_row_late();
+    }
     if (variant_.reflects != reflects_none) {
         read_reflection();
     }
@@ -3441,166 +3716,354 @@ void FragmentLowering::run() {
         const Value c = g_.varying(location, of(f32, 4), Interpolation::smooth);
         return g_.to(g_.round_even(g_.mul(g_.clamp(c, g_.cf(0.0f), g_.cf(1.0f)), g_.cf(255.0f))), i32);
     };
-    const Value color0 = rasterized(1, 0), color1 = rasterized(2, 2);
-
-    for (uint32_t r = 0; r < 4; ++r) {
-        reg_[r] = row_i4(4 + r);
-    }
+    const uint32_t count = std::min(constant(special_stage_count), uint32_t{SL_COMBINER_MAX_STAGES});
+    const uint32_t alpha_test = constant(special_alpha_test);
+    const uint32_t fog = constant(special_fog);
+    const uint32_t flags = constant(special_flags);
+    const uint32_t output = (fog >> 8) & 3;
     uint32_t color_dest = 0, alpha_dest = 0;
     Value tevcoord = g_.zero(of(i32, 2));
     Value bump = g_.ci(0);
     Value last_texel = g_.zero(i4);
-    const uint32_t count = std::min(constant(special_stage_count), uint32_t{SL_COMBINER_MAX_STAGES});
-    for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t cu = constant(special_stages + 4 * i), au = constant(special_stages + 4 * i + 1);
-        const uint32_t misc = constant(special_stages + 4 * i + 2), ind = constant(special_stages + 4 * i + 3);
+    Value out_value{};
 
-        // The stage's coordinates, offset by its indirect lookup.
-        const uint32_t map = misc & 255, coord = (misc >> 8) & 7;
-        const Value size = g_.to(map < 8 ? coord_dims(coord, map) : unpacked(word(96 + coord)), f32);
-        const Value uv = coords(coord);
-        const Value fixpoint = g_.to(g_.mul(g_.mul(uv, size), g_.cf(128.0f)), i32);
-        const uint32_t lookup = ind & 3, format = (ind >> 2) & 3, bias = (ind >> 4) & 7;
-        const uint32_t bump_alpha = (ind >> 7) & 3, mtx = (ind >> 9) & 15;
-        Value offset = g_.zero(of(i32, 2));
-        bool moved = ((ind >> 13) & 7) != 0 || ((ind >> 16) & 7) != 0 || ((ind >> 19) & 1) != 0;
-        if (lookup < indirect_count) {
-            const Value l = lookups[lookup];
-            if (bump_alpha != 0) {
-                const int32_t up = format == 0 ? 0 : 6 - static_cast<int32_t>(format);
-                bump = g_.band(g_.shl(g_.extract(l, bump_alpha - 1), g_.ci(up)), g_.ci(248));
+    if (early_alpha) {
+        const Value ras_a0 = (inputs_ & 1) != 0 ? pixel_channel_alpha(0, 0) : g_.ci(0);
+        const Value ras_a1 = (inputs_ & 2) != 0 ? pixel_channel_alpha(1, 2) : g_.ci(0);
+        for (uint32_t r = 0; r < 4; ++r) {
+            reg_[r] = row_i4(4 + r);
+        }
+        std::array<Value, SL_COMBINER_MAX_STAGES> stage_tex{};
+        std::array<Value, SL_COMBINER_MAX_STAGES> stage_bump{};
+        std::array<std::array<Value, 4>, SL_COMBINER_MAX_STAGES> stage_reg_a{};
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t au = constant(special_stages + 4 * i + 1);
+            const uint32_t misc = constant(special_stages + 4 * i + 2), ind = constant(special_stages + 4 * i + 3);
+            const uint32_t map = misc & 255, coord = (misc >> 8) & 7;
+            const Value size = g_.to(map < 8 ? coord_dims(coord, map) : unpacked(word(96 + coord)), f32);
+            const Value uv = coords(coord);
+            const Value fixpoint = g_.to(g_.mul(g_.mul(uv, size), g_.cf(128.0f)), i32);
+            const uint32_t lookup = ind & 3, format = (ind >> 2) & 3, bias = (ind >> 4) & 7;
+            const uint32_t bump_alpha = (ind >> 7) & 3, mtx = (ind >> 9) & 15;
+            Value offset = g_.zero(of(i32, 2));
+            bool moved = ((ind >> 13) & 7) != 0 || ((ind >> 16) & 7) != 0 || ((ind >> 19) & 1) != 0;
+            if (lookup < indirect_count) {
+                const Value l = lookups[lookup];
+                if (bump_alpha != 0) {
+                    const int32_t up = format == 0 ? 0 : 6 - static_cast<int32_t>(format);
+                    bump = g_.band(g_.shl(g_.extract(l, bump_alpha - 1), g_.ci(up)), g_.ci(248));
+                }
+                const uint32_t number = mtx & 3, kind = mtx >> 2;
+                if (number != 0 && kind != 3) {
+                    moved = true;
+                    Value c = g_.shr(l, g_.ci(format == 0 ? 0 : static_cast<int32_t>(format) + 2));
+                    const int32_t step = format == 0 ? -128 : 1;
+                    c = g_.add(c, g_.construct({g_.ci((bias & 1) != 0 ? step : 0), g_.ci((bias & 2) != 0 ? step : 0),
+                                                g_.ci((bias & 4) != 0 ? step : 0)}));
+                    const Value row0 = row_i4(18 + 2 * (number - 1)), row1 = row_i4(18 + 2 * (number - 1) + 1);
+                    if (kind == 0) {
+                        const auto dot = [this, c](Value m) {
+                            return g_.add(g_.add(g_.mul(g_.extract(m, 0), g_.extract(c, 0)),
+                                                 g_.mul(g_.extract(m, 1), g_.extract(c, 1))),
+                                          g_.mul(g_.extract(m, 2), g_.extract(c, 2)));
+                        };
+                        offset = g_.shr(g_.construct({dot(row0), dot(row1)}), g_.ci(3));
+                    } else {
+                        offset = g_.shr(g_.mul(fixpoint, g_.extract(c, kind == 1 ? 0 : 1)), g_.ci(8));
+                    }
+                    const Value w = g_.extract(row0, 3);
+                    offset = g_.sel(g_.ge(w, g_.ci(0)), g_.shr(offset, w), g_.shl(offset, g_.neg(w)));
+                }
             }
-            const uint32_t number = mtx & 3, kind = mtx >> 2;
-            if (number != 0 && kind != 3) {
-                moved = true;
-                Value c = g_.shr(l, g_.ci(format == 0 ? 0 : static_cast<int32_t>(format) + 2));
-                const int32_t step = format == 0 ? -128 : 1;
-                c = g_.add(c, g_.construct({g_.ci((bias & 1) != 0 ? step : 0), g_.ci((bias & 2) != 0 ? step : 0),
-                                            g_.ci((bias & 4) != 0 ? step : 0)}));
-                const Value row0 = row_i4(18 + 2 * (number - 1)), row1 = row_i4(18 + 2 * (number - 1) + 1);
-                if (kind == 0) {
-                    const auto dot = [this, c](Value m) {
-                        return g_.add(g_.add(g_.mul(g_.extract(m, 0), g_.extract(c, 0)),
-                                             g_.mul(g_.extract(m, 1), g_.extract(c, 1))),
-                                      g_.mul(g_.extract(m, 2), g_.extract(c, 2)));
-                    };
-                    offset = g_.shr(g_.construct({dot(row0), dot(row1)}), g_.ci(3));
+            const Value base = g_.construct(
+                {wrapped(g_.extract(fixpoint, 0), (ind >> 13) & 7), wrapped(g_.extract(fixpoint, 1), (ind >> 16) & 7)});
+            tevcoord = ((ind >> 19) & 1) != 0 ? g_.add(g_.add(tevcoord, base), offset) : g_.add(base, offset);
+            tevcoord = g_.shr(g_.shl(tevcoord, g_.ci(8)), g_.ci(8));
+
+            tex_ = g_.splat(g_.ci(255), 4);
+            if (map < 8) {
+                if (variant_.smooth_text) {
+                    const Value p = g_.sub(g_.div(g_.to(tevcoord, f32), g_.cf(128.0f)), g_.cf(0.5f));
+                    last_texel = fixed_texel(map, smooth_sample(map, p));
+                } else if (variant_.gradients || moved) {
+                    const Value grad = g_.div(size, g_.to(texture_dims(map), f32));
+                    last_texel = sample_fixed(map, tevcoord, g_.mul(g_.ddx(uv), grad), g_.mul(g_.ddy(uv), grad));
                 } else {
-                    offset = g_.shr(g_.mul(fixpoint, g_.extract(c, kind == 1 ? 0 : 1)), g_.ci(8));
+                    last_texel = sample_fixed(map, tevcoord);
                 }
-                const Value w = g_.extract(row0, 3);
-                offset = g_.sel(g_.ge(w, g_.ci(0)), g_.shr(offset, w), g_.shl(offset, g_.neg(w)));
-                if (variant_.reflects == reflects_opaque || variant_.reflects == reflects_blended) {
-                    ripple(offset, uv, size);
+                tex_ = swapped(last_texel, (misc >> 28) & 3);
+            }
+            stage_tex[i] = tex_;
+            stage_bump[i] = bump;
+            for (uint32_t r = 0; r < 4; ++r) {
+                stage_reg_a[i][r] = g_.extract(reg_[r], 3);
+            }
+            const uint32_t channel = (misc >> 12) & 15;
+            const Value ras_a = channel == 4   ? ras_a0
+                                : channel == 5 ? ras_a1
+                                : channel == 7 ? bump
+                                : channel == 8 ? g_.bor(bump, g_.shr(bump, g_.ci(5)))
+                                               : g_.ci(0);
+            ras_ = g_.splat(ras_a, 4);
+            konst_a_ = konst_alpha((misc >> 21) & 31);
+            const Value byte = g_.ci(255);
+            const Value aa = g_.band(alpha_input(au & 15), byte), ab = g_.band(alpha_input((au >> 4) & 15), byte);
+            const Value ac = g_.band(alpha_input((au >> 8) & 15), byte), ad = alpha_input((au >> 12) & 15);
+            const uint32_t aop = (au >> 16) & 15;
+            Value alpha;
+            if (aop >= 8) {
+                const bool equal = (aop & 1) != 0;
+                alpha = g_.add(ad, g_.sel(equal ? g_.eq(aa, ab) : g_.gt(aa, ab), ac, g_.ci(0)));
+            } else {
+                alpha = regular(aa, ab, ac, ad, aop, (au >> 20) & 3, (au >> 22) & 3);
+            }
+            alpha = ((au >> 24) & 1) != 0 ? g_.clamp(alpha, g_.ci(0), g_.ci(255))
+                                          : g_.clamp(alpha, g_.ci(-1024), g_.ci(1023));
+            alpha_dest = (au >> 25) & 3;
+            reg_[alpha_dest] = g_.construct({rgb(reg_[alpha_dest]), alpha});
+        }
+        const Value final_a = g_.band(g_.extract(reg_[alpha_dest], 3), g_.ci(255));
+        if ((alpha_test >> 24) != 0) {
+            const Value w = word(5);
+            const uint32_t runtime = 0x00FFFF00u;
+            const Value first = compares(alpha_test & 7, final_a, g_.cast(field(w, alpha_test, runtime, 8, 255), i32));
+            const Value second =
+                compares((alpha_test >> 3) & 7, final_a, g_.cast(field(w, alpha_test, runtime, 16, 255), i32));
+            Value passes;
+            switch ((alpha_test >> 6) & 3) {
+            case 0: passes = g_.land(first, second); break;
+            case 1: passes = g_.lor(first, second); break;
+            case 2: passes = g_.ne(first, second); break;
+            default: passes = g_.eq(first, second); break;
+            }
+            const TestEdge edge = cutouts_ ? test_edge(alpha_test) : TestEdge::none;
+            if (edge != TestEdge::none) {
+                const Value threshold = test_threshold(edge, alpha_test, w);
+                take_share(edge_share(g_.to(final_a, f32), threshold, passes));
+            } else {
+                g_.discard_if(g_.lnot(passes));
+            }
+        }
+        if ((flags & 2) != 0) {
+            Value quant_a = final_a;
+            if (output != 0) {
+                const Value six = g_.shr(final_a, g_.ci(2));
+                quant_a = g_.bor(g_.shl(six, g_.ci(2)), g_.shr(six, g_.ci(4)));
+            }
+            const Value cutoff_alpha = g_.div(g_.to(quant_a, f32), g_.cf(255.0f));
+            const Value cut = g_.lt(cutoff_alpha, fword(4));
+            if (cutouts_) {
+                const Value threshold = g_.mul(fword(4), g_.cf(255.0f));
+                const Value alpha = g_.to(quant_a, f32);
+                take_share(edge_share(alpha, threshold, g_.lnot(cut)));
+            } else {
+                g_.discard_if(cut);
+            }
+        }
+        cover_share();
+        // Transparent pixels are now dead; run relief, added lights, and shadows only on surviving pixels.
+        read_row_late();
+
+        const Value color0 = rasterized(1, 0), color1 = rasterized(2, 2);
+        for (uint32_t r = 0; r < 4; ++r) {
+            reg_[r] = row_i4(4 + r);
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t cu = constant(special_stages + 4 * i);
+            const uint32_t misc = constant(special_stages + 4 * i + 2);
+            for (uint32_t r = 0; r < 4; ++r) {
+                reg_[r] = g_.construct({rgb(reg_[r]), stage_reg_a[i][r]});
+            }
+            tex_ = stage_tex[i];
+            const uint32_t channel = (misc >> 12) & 15;
+            ras_ = channel == 4   ? color0
+                   : channel == 5 ? color1
+                   : channel == 7 ? g_.splat(stage_bump[i], 4)
+                   : channel == 8 ? g_.splat(g_.bor(stage_bump[i], g_.shr(stage_bump[i], g_.ci(5))), 4)
+                                  : g_.zero(i4);
+            ras_ = swapped(ras_, (misc >> 26) & 3);
+            note_rasterized(channel, cu);
+            konst_rgb_ = konst_color((misc >> 16) & 31);
+            const Value byte = g_.ci(255);
+            const Value ca = g_.band(color_input(cu & 15), byte), cb = g_.band(color_input((cu >> 4) & 15), byte);
+            const Value cc = g_.band(color_input((cu >> 8) & 15), byte), cd = color_input((cu >> 12) & 15);
+            const uint32_t cop = (cu >> 16) & 15;
+            Value color;
+            if (cop >= 8) {
+                const uint32_t mode = (cop - 8) >> 1;
+                const bool equal = (cop & 1) != 0;
+                Value compare;
+                if (mode == 3) {
+                    compare = g_.sel(equal ? g_.eq(ca, cb) : g_.gt(ca, cb), cc, g_.zero(i3));
+                } else {
+                    const Value x = compared(ca, mode), y = compared(cb, mode);
+                    compare = g_.sel(equal ? g_.eq(x, y) : g_.gt(x, y), cc, g_.zero(i3));
+                }
+                color = g_.add(cd, compare);
+            } else {
+                color = regular(ca, cb, cc, cd, cop, (cu >> 20) & 3, (cu >> 22) & 3);
+            }
+            color = ((cu >> 24) & 1) != 0 ? g_.clamp(color, g_.ci(0), g_.ci(255))
+                                          : g_.clamp(color, g_.ci(-1024), g_.ci(1023));
+            color_dest = (cu >> 25) & 3;
+            reg_[color_dest] = g_.construct({color, g_.extract(reg_[color_dest], 3)});
+        }
+        out_value = g_.band(g_.construct({rgb(reg_[color_dest]), final_a}), g_.ci(255));
+    } else {
+        const Value color0 = rasterized(1, 0), color1 = rasterized(2, 2);
+
+        for (uint32_t r = 0; r < 4; ++r) {
+            reg_[r] = row_i4(4 + r);
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t cu = constant(special_stages + 4 * i), au = constant(special_stages + 4 * i + 1);
+            const uint32_t misc = constant(special_stages + 4 * i + 2), ind = constant(special_stages + 4 * i + 3);
+
+            // The stage's coordinates, offset by its indirect lookup.
+            const uint32_t map = misc & 255, coord = (misc >> 8) & 7;
+            const Value size = g_.to(map < 8 ? coord_dims(coord, map) : unpacked(word(96 + coord)), f32);
+            const Value uv = coords(coord);
+            const Value fixpoint = g_.to(g_.mul(g_.mul(uv, size), g_.cf(128.0f)), i32);
+            const uint32_t lookup = ind & 3, format = (ind >> 2) & 3, bias = (ind >> 4) & 7;
+            const uint32_t bump_alpha = (ind >> 7) & 3, mtx = (ind >> 9) & 15;
+            Value offset = g_.zero(of(i32, 2));
+            bool moved = ((ind >> 13) & 7) != 0 || ((ind >> 16) & 7) != 0 || ((ind >> 19) & 1) != 0;
+            if (lookup < indirect_count) {
+                const Value l = lookups[lookup];
+                if (bump_alpha != 0) {
+                    const int32_t up = format == 0 ? 0 : 6 - static_cast<int32_t>(format);
+                    bump = g_.band(g_.shl(g_.extract(l, bump_alpha - 1), g_.ci(up)), g_.ci(248));
+                }
+                const uint32_t number = mtx & 3, kind = mtx >> 2;
+                if (number != 0 && kind != 3) {
+                    moved = true;
+                    Value c = g_.shr(l, g_.ci(format == 0 ? 0 : static_cast<int32_t>(format) + 2));
+                    const int32_t step = format == 0 ? -128 : 1;
+                    c = g_.add(c, g_.construct({g_.ci((bias & 1) != 0 ? step : 0), g_.ci((bias & 2) != 0 ? step : 0),
+                                                g_.ci((bias & 4) != 0 ? step : 0)}));
+                    const Value row0 = row_i4(18 + 2 * (number - 1)), row1 = row_i4(18 + 2 * (number - 1) + 1);
+                    if (kind == 0) {
+                        const auto dot = [this, c](Value m) {
+                            return g_.add(g_.add(g_.mul(g_.extract(m, 0), g_.extract(c, 0)),
+                                                 g_.mul(g_.extract(m, 1), g_.extract(c, 1))),
+                                          g_.mul(g_.extract(m, 2), g_.extract(c, 2)));
+                        };
+                        offset = g_.shr(g_.construct({dot(row0), dot(row1)}), g_.ci(3));
+                    } else {
+                        offset = g_.shr(g_.mul(fixpoint, g_.extract(c, kind == 1 ? 0 : 1)), g_.ci(8));
+                    }
+                    const Value w = g_.extract(row0, 3);
+                    offset = g_.sel(g_.ge(w, g_.ci(0)), g_.shr(offset, w), g_.shl(offset, g_.neg(w)));
+                    if (variant_.reflects == reflects_opaque || variant_.reflects == reflects_blended) {
+                        ripple(offset, uv, size);
+                    }
                 }
             }
-        }
-        const Value base = g_.construct(
-            {wrapped(g_.extract(fixpoint, 0), (ind >> 13) & 7), wrapped(g_.extract(fixpoint, 1), (ind >> 16) & 7)});
-        tevcoord = ((ind >> 19) & 1) != 0 ? g_.add(g_.add(tevcoord, base), offset) : g_.add(base, offset);
-        tevcoord = g_.shr(g_.shl(tevcoord, g_.ci(8)), g_.ci(8));
+            const Value base = g_.construct(
+                {wrapped(g_.extract(fixpoint, 0), (ind >> 13) & 7), wrapped(g_.extract(fixpoint, 1), (ind >> 16) & 7)});
+            tevcoord = ((ind >> 19) & 1) != 0 ? g_.add(g_.add(tevcoord, base), offset) : g_.add(base, offset);
+            tevcoord = g_.shr(g_.shl(tevcoord, g_.ci(8)), g_.ci(8));
 
-        tex_ = g_.splat(g_.ci(255), 4);
-        if (map < 8) {
-            // A stage nothing moves samples implicitly, at the level its coordinate's own differences give. A moved
-            // one, which an indirect matrix offsets, a wrap wraps or the previous stage's coordinate adds to, samples
-            // at its coordinate's level before the move, as does every read in a draw whose bias passes the guard.
-            if (variant_.smooth_text) {
-                const Value p = g_.sub(g_.div(g_.to(tevcoord, f32), g_.cf(128.0f)), g_.cf(0.5f));
-                last_texel = fixed_texel(map, smooth_sample(map, p));
-            } else if (variant_.gradients || moved) {
-                const Value grad = g_.div(size, g_.to(texture_dims(map), f32));
-                last_texel = sample_fixed(map, tevcoord, g_.mul(g_.ddx(uv), grad), g_.mul(g_.ddy(uv), grad));
-            } else {
-                last_texel = sample_fixed(map, tevcoord);
+            tex_ = g_.splat(g_.ci(255), 4);
+            if (map < 8) {
+                // A stage nothing moves samples implicitly, at the level its coordinate's own differences give. A moved
+                // one, which an indirect matrix offsets, a wrap wraps or the previous stage's coordinate adds to,
+                // samples at its coordinate's level before the move, as does every read in a draw whose bias passes the
+                // guard.
+                if (variant_.smooth_text) {
+                    const Value p = g_.sub(g_.div(g_.to(tevcoord, f32), g_.cf(128.0f)), g_.cf(0.5f));
+                    last_texel = fixed_texel(map, smooth_sample(map, p));
+                } else if (variant_.gradients || moved) {
+                    const Value grad = g_.div(size, g_.to(texture_dims(map), f32));
+                    last_texel = sample_fixed(map, tevcoord, g_.mul(g_.ddx(uv), grad), g_.mul(g_.ddy(uv), grad));
+                } else {
+                    last_texel = sample_fixed(map, tevcoord);
+                }
+                tex_ = swapped(last_texel, (misc >> 28) & 3);
             }
-            tex_ = swapped(last_texel, (misc >> 28) & 3);
-        }
-        const uint32_t channel = (misc >> 12) & 15;
-        ras_ = channel == 4   ? color0
-               : channel == 5 ? color1
-               : channel == 7 ? g_.splat(bump, 4)
-               : channel == 8 ? g_.splat(g_.bor(bump, g_.shr(bump, g_.ci(5))), 4)
-                              : g_.zero(i4);
-        ras_ = swapped(ras_, (misc >> 26) & 3);
-        note_rasterized(channel, cu);
-        konst_rgb_ = konst_color((misc >> 16) & 31);
-        konst_a_ = konst_alpha((misc >> 21) & 31);
+            const uint32_t channel = (misc >> 12) & 15;
+            ras_ = channel == 4   ? color0
+                   : channel == 5 ? color1
+                   : channel == 7 ? g_.splat(bump, 4)
+                   : channel == 8 ? g_.splat(g_.bor(bump, g_.shr(bump, g_.ci(5))), 4)
+                                  : g_.zero(i4);
+            ras_ = swapped(ras_, (misc >> 26) & 3);
+            note_rasterized(channel, cu);
+            konst_rgb_ = konst_color((misc >> 16) & 31);
+            konst_a_ = konst_alpha((misc >> 21) & 31);
 
-        // Both units read their inputs before either writes; a, b and c take the low 8 bits.
-        const Value byte = g_.ci(255);
-        const Value ca = g_.band(color_input(cu & 15), byte), cb = g_.band(color_input((cu >> 4) & 15), byte);
-        const Value cc = g_.band(color_input((cu >> 8) & 15), byte), cd = color_input((cu >> 12) & 15);
-        const Value aa = g_.band(alpha_input(au & 15), byte), ab = g_.band(alpha_input((au >> 4) & 15), byte);
-        const Value ac = g_.band(alpha_input((au >> 8) & 15), byte), ad = alpha_input((au >> 12) & 15);
+            // Both units read their inputs before either writes; a, b and c take the low 8 bits.
+            const Value byte = g_.ci(255);
+            const Value ca = g_.band(color_input(cu & 15), byte), cb = g_.band(color_input((cu >> 4) & 15), byte);
+            const Value cc = g_.band(color_input((cu >> 8) & 15), byte), cd = color_input((cu >> 12) & 15);
+            const Value aa = g_.band(alpha_input(au & 15), byte), ab = g_.band(alpha_input((au >> 4) & 15), byte);
+            const Value ac = g_.band(alpha_input((au >> 8) & 15), byte), ad = alpha_input((au >> 12) & 15);
 
-        const uint32_t cop = (cu >> 16) & 15;
-        Value color;
-        if (cop >= 8) {
-            const uint32_t mode = (cop - 8) >> 1;
-            const bool equal = (cop & 1) != 0;
-            Value compare;
-            if (mode == 3) {
-                compare = g_.sel(equal ? g_.eq(ca, cb) : g_.gt(ca, cb), cc, g_.zero(i3));
+            const uint32_t cop = (cu >> 16) & 15;
+            Value color;
+            if (cop >= 8) {
+                const uint32_t mode = (cop - 8) >> 1;
+                const bool equal = (cop & 1) != 0;
+                Value compare;
+                if (mode == 3) {
+                    compare = g_.sel(equal ? g_.eq(ca, cb) : g_.gt(ca, cb), cc, g_.zero(i3));
+                } else {
+                    const Value x = compared(ca, mode), y = compared(cb, mode);
+                    compare = g_.sel(equal ? g_.eq(x, y) : g_.gt(x, y), cc, g_.zero(i3));
+                }
+                color = g_.add(cd, compare);
             } else {
-                const Value x = compared(ca, mode), y = compared(cb, mode);
-                compare = g_.sel(equal ? g_.eq(x, y) : g_.gt(x, y), cc, g_.zero(i3));
+                color = regular(ca, cb, cc, cd, cop, (cu >> 20) & 3, (cu >> 22) & 3);
             }
-            color = g_.add(cd, compare);
-        } else {
-            color = regular(ca, cb, cc, cd, cop, (cu >> 20) & 3, (cu >> 22) & 3);
-        }
-        color =
-            ((cu >> 24) & 1) != 0 ? g_.clamp(color, g_.ci(0), g_.ci(255)) : g_.clamp(color, g_.ci(-1024), g_.ci(1023));
-        const uint32_t aop = (au >> 16) & 15;
-        Value alpha;
-        if (aop >= 8) {
-            const uint32_t mode = (aop - 8) >> 1;
-            const bool equal = (aop & 1) != 0;
-            const Value x = mode == 3 ? aa : compared(ca, mode), y = mode == 3 ? ab : compared(cb, mode);
-            alpha = g_.add(ad, g_.sel(equal ? g_.eq(x, y) : g_.gt(x, y), ac, g_.ci(0)));
-        } else {
-            alpha = regular(aa, ab, ac, ad, aop, (au >> 20) & 3, (au >> 22) & 3);
-        }
-        alpha =
-            ((au >> 24) & 1) != 0 ? g_.clamp(alpha, g_.ci(0), g_.ci(255)) : g_.clamp(alpha, g_.ci(-1024), g_.ci(1023));
+            color = ((cu >> 24) & 1) != 0 ? g_.clamp(color, g_.ci(0), g_.ci(255))
+                                          : g_.clamp(color, g_.ci(-1024), g_.ci(1023));
+            const uint32_t aop = (au >> 16) & 15;
+            Value alpha;
+            if (aop >= 8) {
+                const uint32_t mode = (aop - 8) >> 1;
+                const bool equal = (aop & 1) != 0;
+                const Value x = mode == 3 ? aa : compared(ca, mode), y = mode == 3 ? ab : compared(cb, mode);
+                alpha = g_.add(ad, g_.sel(equal ? g_.eq(x, y) : g_.gt(x, y), ac, g_.ci(0)));
+            } else {
+                alpha = regular(aa, ab, ac, ad, aop, (au >> 20) & 3, (au >> 22) & 3);
+            }
+            alpha = ((au >> 24) & 1) != 0 ? g_.clamp(alpha, g_.ci(0), g_.ci(255))
+                                          : g_.clamp(alpha, g_.ci(-1024), g_.ci(1023));
 
-        color_dest = (cu >> 25) & 3;
-        alpha_dest = (au >> 25) & 3;
-        reg_[color_dest] = g_.construct({color, g_.extract(reg_[color_dest], 3)});
-        reg_[alpha_dest] = g_.construct({rgb(reg_[alpha_dest]), alpha});
-    }
-
-    // The last stage's outputs, in their low 8 bits, through the alpha test.
-    const Value out_value = g_.band(g_.construct({rgb(reg_[color_dest]), g_.extract(reg_[alpha_dest], 3)}), g_.ci(255));
-    const uint32_t alpha_test = constant(special_alpha_test);
-    if ((alpha_test >> 24) != 0) {
-        const Value w = word(5), a = g_.extract(out_value, 3);
-        const uint32_t runtime = 0x00FFFF00u;
-        const Value first = compares(alpha_test & 7, a, g_.cast(field(w, alpha_test, runtime, 8, 255), i32));
-        const Value second = compares((alpha_test >> 3) & 7, a, g_.cast(field(w, alpha_test, runtime, 16, 255), i32));
-        Value passes;
-        switch ((alpha_test >> 6) & 3) {
-        case 0: passes = g_.land(first, second); break;
-        case 1: passes = g_.lor(first, second); break;
-        case 2: passes = g_.ne(first, second); break;
-        default: passes = g_.eq(first, second); break;
+            color_dest = (cu >> 25) & 3;
+            alpha_dest = (au >> 25) & 3;
+            reg_[color_dest] = g_.construct({color, g_.extract(reg_[color_dest], 3)});
+            reg_[alpha_dest] = g_.construct({rgb(reg_[alpha_dest]), alpha});
         }
-        const TestEdge edge = cutouts_ ? test_edge(alpha_test) : TestEdge::none;
-        if (edge != TestEdge::none) {
-            const Value threshold = test_threshold(edge, alpha_test, w);
-            take_share(edge_share(g_.to(a, f32), threshold, passes));
-        } else {
-            g_.discard_if(g_.lnot(passes));
+
+        // The last stage's outputs, in their low 8 bits, through the alpha test.
+        out_value = g_.band(g_.construct({rgb(reg_[color_dest]), g_.extract(reg_[alpha_dest], 3)}), g_.ci(255));
+        if ((alpha_test >> 24) != 0) {
+            const Value w = word(5), a = g_.extract(out_value, 3);
+            const uint32_t runtime = 0x00FFFF00u;
+            const Value first = compares(alpha_test & 7, a, g_.cast(field(w, alpha_test, runtime, 8, 255), i32));
+            const Value second =
+                compares((alpha_test >> 3) & 7, a, g_.cast(field(w, alpha_test, runtime, 16, 255), i32));
+            Value passes;
+            switch ((alpha_test >> 6) & 3) {
+            case 0: passes = g_.land(first, second); break;
+            case 1: passes = g_.lor(first, second); break;
+            case 2: passes = g_.ne(first, second); break;
+            default: passes = g_.eq(first, second); break;
+            }
+            const TestEdge edge = cutouts_ ? test_edge(alpha_test) : TestEdge::none;
+            if (edge != TestEdge::none) {
+                const Value threshold = test_threshold(edge, alpha_test, w);
+                take_share(edge_share(g_.to(a, f32), threshold, passes));
+            } else {
+                g_.discard_if(g_.lnot(passes));
+            }
         }
     }
 
     // RGBA6's dither.
-    const uint32_t fog = constant(special_fog);
-    const uint32_t flags = constant(special_flags);
     const Value fog_word = word(6);
     const uint32_t fog_runtime = (flags & 4) != 0 ? 0x03FF1000u : 0x03000000u;
-    const uint32_t output = (fog >> 8) & 3;
     // A prelit receiver's shadow, magnified micro-detail albedo, and added lights' specular light, under dither and
     // fog.
     Value fogged = specular(prelit(relieve_detail(past_clamp(rgb(out_value)))));
@@ -3641,18 +4104,20 @@ void FragmentLowering::run() {
         const Value six = g_.shr(quantized, g_.ci(2));
         quantized = g_.bor(g_.shl(six, g_.ci(2)), g_.shr(six, g_.ci(4)));
     }
-    if ((flags & 2) != 0) {
-        const Value cutoff_alpha = g_.div(g_.to(g_.extract(quantized, 3), f32), g_.cf(255.0f));
-        const Value cut = g_.lt(cutoff_alpha, fword(4));
-        if (cutouts_) {
-            const Value threshold = g_.mul(fword(4), g_.cf(255.0f));
-            const Value alpha = g_.to(g_.extract(quantized, 3), f32);
-            take_share(edge_share(alpha, threshold, g_.lnot(cut)));
-        } else {
-            g_.discard_if(cut);
+    if (!early_alpha) {
+        if ((flags & 2) != 0) {
+            const Value cutoff_alpha = g_.div(g_.to(g_.extract(quantized, 3), f32), g_.cf(255.0f));
+            const Value cut = g_.lt(cutoff_alpha, fword(4));
+            if (cutouts_) {
+                const Value threshold = g_.mul(fword(4), g_.cf(255.0f));
+                const Value alpha = g_.to(g_.extract(quantized, 3), f32);
+                take_share(edge_share(alpha, threshold, g_.lnot(cut)));
+            } else {
+                g_.discard_if(cut);
+            }
         }
+        cover_share();
     }
-    cover_share();
 
     // The write, and the constant alpha.
     Value written = quantized;
@@ -4387,7 +4852,11 @@ Value FragmentLowering::float_fog(Value color) {
 
 void FragmentLowering::run_floats() {
     floats_ = true;
-    read_row();
+    const bool early_alpha = can_early_alpha();
+    read_row_early(early_alpha);
+    if (!early_alpha) {
+        read_row_late();
+    }
     if (variant_.reflects != reflects_none) {
         read_reflection();
     }
@@ -4404,97 +4873,215 @@ void FragmentLowering::run_floats() {
         }
         return saturate(g_.varying(location, f4, Interpolation::smooth));
     };
-    const Value color0 = rasterized(1, 0), color1 = rasterized(2, 2);
-
-    for (uint32_t r = 0; r < 4; ++r) {
-        reg_[r] = unit(row_i4(4 + r));
-    }
-    uint32_t color_dest = 0, alpha_dest = 0;
     const uint32_t count = std::min(constant(special_stage_count), uint32_t{SL_COMBINER_MAX_STAGES});
-    for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t cu = constant(special_stages + 4 * i), au = constant(special_stages + 4 * i + 1);
-        const uint32_t misc = constant(special_stages + 4 * i + 2);
-
-        // The stage's texel, at its coordinate scaled to the texture.
-        const uint32_t map = misc & 255, coord = (misc >> 8) & 7;
-        tex_ = g_.splat(g_.cf(1.0f), 4);
-        if (map < 8) {
-            const Value scale = g_.div(g_.to(coord_dims(coord, map), f32), g_.to(texture_dims(map), f32));
-            const Value at = g_.mul(coords(coord), scale);
-            const Value bias = fword(8 + map);
-            Value s;
-            if (variant_.smooth_text) {
-                const Value p = g_.sub(g_.mul(at, g_.to(texture_dims(map), f32)), g_.cf(0.5f));
-                s = g_.clamp(smooth_sample(map, p), g_.cf(0.0f), g_.cf(1.0f));
-            } else if (variant_.gradients) {
-                const Value b = g_.exp2(bias);
-                s = g_.sample_grad(map, at, g_.mul(g_.ddx(at), b), g_.mul(g_.ddy(at), b));
-            } else {
-                s = g_.sample_bias(map, at, bias);
-            }
-            tex_ = swapped(texel(map, s), (misc >> 28) & 3);
-        }
-        const uint32_t channel = (misc >> 12) & 15;
-        ras_ = channel == 4 ? color0 : channel == 5 ? color1 : g_.zero(f4);
-        ras_ = swapped(ras_, (misc >> 26) & 3);
-        note_rasterized(channel, cu);
-        konst_rgb_ = konst_color((misc >> 16) & 31);
-        konst_a_ = konst_alpha((misc >> 21) & 31);
-
-        // Both units read their inputs before either writes; a, b and c in 0 to 1, as their low 8 bits keep them.
-        const auto in_color = [this, saturate](uint32_t sel) {
-            const Value v = color_input(sel);
-            return sel < 8 ? saturate(v) : v;
-        };
-        const auto in_alpha = [this, saturate](uint32_t sel) {
-            const Value v = alpha_input(sel);
-            return sel < 4 ? saturate(v) : v;
-        };
-        const Value ca = in_color(cu & 15), cb = in_color((cu >> 4) & 15), cc = in_color((cu >> 8) & 15);
-        const Value cd = color_input((cu >> 12) & 15);
-        const Value aa = in_alpha(au & 15), ab = in_alpha((au >> 4) & 15), ac = in_alpha((au >> 8) & 15);
-        const Value ad = alpha_input((au >> 12) & 15);
-
-        const Value low = g_.cf(-1024.0f / 255.0f), high = g_.cf(1023.0f / 255.0f);
-        Value color = float_regular(ca, cb, cc, cd, (cu >> 16) & 15, (cu >> 20) & 3, (cu >> 22) & 3);
-        color = ((cu >> 24) & 1) != 0 ? saturate(color) : g_.clamp(color, low, high);
-        Value alpha = float_regular(aa, ab, ac, ad, (au >> 16) & 15, (au >> 20) & 3, (au >> 22) & 3);
-        alpha = ((au >> 24) & 1) != 0 ? saturate(alpha) : g_.clamp(alpha, low, high);
-
-        color_dest = (cu >> 25) & 3;
-        alpha_dest = (au >> 25) & 3;
-        reg_[color_dest] = g_.construct({color, g_.extract(reg_[color_dest], 3)});
-        reg_[alpha_dest] = g_.construct({rgb(reg_[alpha_dest]), alpha});
-    }
-
-    // The last stage's outputs, 0 to 1, through the alpha test.
-    const Value out_value = saturate(g_.construct({rgb(reg_[color_dest]), g_.extract(reg_[alpha_dest], 3)}));
     const uint32_t alpha_test = constant(special_alpha_test);
-    if ((alpha_test >> 24) != 0) {
-        const Value w = word(5), a = g_.mul(g_.extract(out_value, 3), g_.cf(255.0f));
-        const uint32_t runtime = 0x00FFFF00u;
-        const Value first = float_compares(alpha_test & 7, a, g_.to(field(w, alpha_test, runtime, 8, 255), f32));
-        const Value second =
-            float_compares((alpha_test >> 3) & 7, a, g_.to(field(w, alpha_test, runtime, 16, 255), f32));
-        Value passes;
-        switch ((alpha_test >> 6) & 3) {
-        case 0: passes = g_.land(first, second); break;
-        case 1: passes = g_.lor(first, second); break;
-        case 2: passes = g_.ne(first, second); break;
-        default: passes = g_.eq(first, second); break;
+    const uint32_t fog = constant(special_fog);
+    const uint32_t flags = constant(special_flags);
+    uint32_t color_dest = 0, alpha_dest = 0;
+    Value out_value{};
+
+    if (early_alpha) {
+        const Value ras_a0 = (inputs_ & 1) != 0 ? pixel_channel_alpha(0, 0) : g_.cf(0.0f);
+        const Value ras_a1 = (inputs_ & 2) != 0 ? pixel_channel_alpha(1, 2) : g_.cf(0.0f);
+        for (uint32_t r = 0; r < 4; ++r) {
+            reg_[r] = unit(row_i4(4 + r));
         }
-        const TestEdge edge = cutouts_ ? test_edge(alpha_test) : TestEdge::none;
-        if (edge != TestEdge::none) {
-            const Value threshold = test_threshold(edge, alpha_test, w);
-            take_share(edge_share(a, threshold, passes));
-        } else {
-            g_.discard_if(g_.lnot(passes));
+        std::array<Value, SL_COMBINER_MAX_STAGES> stage_tex{};
+        std::array<std::array<Value, 4>, SL_COMBINER_MAX_STAGES> stage_reg_a{};
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t au = constant(special_stages + 4 * i + 1);
+            const uint32_t misc = constant(special_stages + 4 * i + 2);
+            const uint32_t map = misc & 255, coord = (misc >> 8) & 7;
+            tex_ = g_.splat(g_.cf(1.0f), 4);
+            if (map < 8) {
+                const Value scale = g_.div(g_.to(coord_dims(coord, map), f32), g_.to(texture_dims(map), f32));
+                const Value at = g_.mul(coords(coord), scale);
+                const Value bias = fword(8 + map);
+                Value s;
+                if (variant_.smooth_text) {
+                    const Value p = g_.sub(g_.mul(at, g_.to(texture_dims(map), f32)), g_.cf(0.5f));
+                    s = g_.clamp(smooth_sample(map, p), g_.cf(0.0f), g_.cf(1.0f));
+                } else if (variant_.gradients) {
+                    const Value b = g_.exp2(bias);
+                    s = g_.sample_grad(map, at, g_.mul(g_.ddx(at), b), g_.mul(g_.ddy(at), b));
+                } else {
+                    s = g_.sample_bias(map, at, bias);
+                }
+                tex_ = swapped(texel(map, s), (misc >> 28) & 3);
+            }
+            stage_tex[i] = tex_;
+            for (uint32_t r = 0; r < 4; ++r) {
+                stage_reg_a[i][r] = g_.extract(reg_[r], 3);
+            }
+            const uint32_t channel = (misc >> 12) & 15;
+            const Value ras_a = channel == 4 ? ras_a0 : channel == 5 ? ras_a1 : g_.cf(0.0f);
+            ras_ = g_.splat(ras_a, 4);
+            konst_a_ = konst_alpha((misc >> 21) & 31);
+            const auto in_alpha = [this, saturate](uint32_t sel) {
+                const Value v = alpha_input(sel);
+                return sel < 4 ? saturate(v) : v;
+            };
+            const Value aa = in_alpha(au & 15), ab = in_alpha((au >> 4) & 15), ac = in_alpha((au >> 8) & 15);
+            const Value ad = alpha_input((au >> 12) & 15);
+            const Value low = g_.cf(-1024.0f / 255.0f), high = g_.cf(1023.0f / 255.0f);
+            Value alpha = float_regular(aa, ab, ac, ad, (au >> 16) & 15, (au >> 20) & 3, (au >> 22) & 3);
+            alpha = ((au >> 24) & 1) != 0 ? saturate(alpha) : g_.clamp(alpha, low, high);
+            alpha_dest = (au >> 25) & 3;
+            reg_[alpha_dest] = g_.construct({rgb(reg_[alpha_dest]), alpha});
+        }
+        const Value final_a = saturate(g_.extract(reg_[alpha_dest], 3));
+        if ((alpha_test >> 24) != 0) {
+            const Value w = word(5), a = g_.mul(final_a, g_.cf(255.0f));
+            const uint32_t runtime = 0x00FFFF00u;
+            const Value first = float_compares(alpha_test & 7, a, g_.to(field(w, alpha_test, runtime, 8, 255), f32));
+            const Value second =
+                float_compares((alpha_test >> 3) & 7, a, g_.to(field(w, alpha_test, runtime, 16, 255), f32));
+            Value passes;
+            switch ((alpha_test >> 6) & 3) {
+            case 0: passes = g_.land(first, second); break;
+            case 1: passes = g_.lor(first, second); break;
+            case 2: passes = g_.ne(first, second); break;
+            default: passes = g_.eq(first, second); break;
+            }
+            const TestEdge edge = cutouts_ ? test_edge(alpha_test) : TestEdge::none;
+            if (edge != TestEdge::none) {
+                const Value threshold = test_threshold(edge, alpha_test, w);
+                take_share(edge_share(a, threshold, passes));
+            } else {
+                g_.discard_if(g_.lnot(passes));
+            }
+        }
+        if ((flags & 2) != 0) {
+            const Value cut = g_.lt(final_a, fword(4));
+            if (cutouts_) {
+                const Value threshold = g_.mul(fword(4), g_.cf(255.0f));
+                const Value alpha = g_.mul(final_a, g_.cf(255.0f));
+                take_share(edge_share(alpha, threshold, g_.lnot(cut)));
+            } else {
+                g_.discard_if(cut);
+            }
+        }
+        cover_share();
+        // Transparent pixels are now dead; run relief, added lights, and shadows only on surviving pixels.
+        read_row_late();
+
+        const Value color0 = rasterized(1, 0), color1 = rasterized(2, 2);
+        for (uint32_t r = 0; r < 4; ++r) {
+            reg_[r] = unit(row_i4(4 + r));
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t cu = constant(special_stages + 4 * i);
+            const uint32_t misc = constant(special_stages + 4 * i + 2);
+            for (uint32_t r = 0; r < 4; ++r) {
+                reg_[r] = g_.construct({rgb(reg_[r]), stage_reg_a[i][r]});
+            }
+            tex_ = stage_tex[i];
+            const uint32_t channel = (misc >> 12) & 15;
+            ras_ = channel == 4 ? color0 : channel == 5 ? color1 : g_.zero(f4);
+            ras_ = swapped(ras_, (misc >> 26) & 3);
+            note_rasterized(channel, cu);
+            konst_rgb_ = konst_color((misc >> 16) & 31);
+            const auto in_color = [this, saturate](uint32_t sel) {
+                const Value v = color_input(sel);
+                return sel < 8 ? saturate(v) : v;
+            };
+            const Value ca = in_color(cu & 15), cb = in_color((cu >> 4) & 15), cc = in_color((cu >> 8) & 15);
+            const Value cd = color_input((cu >> 12) & 15);
+            const Value low = g_.cf(-1024.0f / 255.0f), high = g_.cf(1023.0f / 255.0f);
+            Value color = float_regular(ca, cb, cc, cd, (cu >> 16) & 15, (cu >> 20) & 3, (cu >> 22) & 3);
+            color = ((cu >> 24) & 1) != 0 ? saturate(color) : g_.clamp(color, low, high);
+            color_dest = (cu >> 25) & 3;
+            reg_[color_dest] = g_.construct({color, g_.extract(reg_[color_dest], 3)});
+        }
+        out_value = saturate(g_.construct({rgb(reg_[color_dest]), final_a}));
+    } else {
+        const Value color0 = rasterized(1, 0), color1 = rasterized(2, 2);
+
+        for (uint32_t r = 0; r < 4; ++r) {
+            reg_[r] = unit(row_i4(4 + r));
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t cu = constant(special_stages + 4 * i), au = constant(special_stages + 4 * i + 1);
+            const uint32_t misc = constant(special_stages + 4 * i + 2);
+
+            // The stage's texel, at its coordinate scaled to the texture.
+            const uint32_t map = misc & 255, coord = (misc >> 8) & 7;
+            tex_ = g_.splat(g_.cf(1.0f), 4);
+            if (map < 8) {
+                const Value scale = g_.div(g_.to(coord_dims(coord, map), f32), g_.to(texture_dims(map), f32));
+                const Value at = g_.mul(coords(coord), scale);
+                const Value bias = fword(8 + map);
+                Value s;
+                if (variant_.smooth_text) {
+                    const Value p = g_.sub(g_.mul(at, g_.to(texture_dims(map), f32)), g_.cf(0.5f));
+                    s = g_.clamp(smooth_sample(map, p), g_.cf(0.0f), g_.cf(1.0f));
+                } else if (variant_.gradients) {
+                    const Value b = g_.exp2(bias);
+                    s = g_.sample_grad(map, at, g_.mul(g_.ddx(at), b), g_.mul(g_.ddy(at), b));
+                } else {
+                    s = g_.sample_bias(map, at, bias);
+                }
+                tex_ = swapped(texel(map, s), (misc >> 28) & 3);
+            }
+            const uint32_t channel = (misc >> 12) & 15;
+            ras_ = channel == 4 ? color0 : channel == 5 ? color1 : g_.zero(f4);
+            ras_ = swapped(ras_, (misc >> 26) & 3);
+            note_rasterized(channel, cu);
+            konst_rgb_ = konst_color((misc >> 16) & 31);
+            konst_a_ = konst_alpha((misc >> 21) & 31);
+
+            // Both units read their inputs before either writes; a, b and c in 0 to 1, as their low 8 bits keep them.
+            const auto in_color = [this, saturate](uint32_t sel) {
+                const Value v = color_input(sel);
+                return sel < 8 ? saturate(v) : v;
+            };
+            const auto in_alpha = [this, saturate](uint32_t sel) {
+                const Value v = alpha_input(sel);
+                return sel < 4 ? saturate(v) : v;
+            };
+            const Value ca = in_color(cu & 15), cb = in_color((cu >> 4) & 15), cc = in_color((cu >> 8) & 15);
+            const Value cd = color_input((cu >> 12) & 15);
+            const Value aa = in_alpha(au & 15), ab = in_alpha((au >> 4) & 15), ac = in_alpha((au >> 8) & 15);
+            const Value ad = alpha_input((au >> 12) & 15);
+
+            const Value low = g_.cf(-1024.0f / 255.0f), high = g_.cf(1023.0f / 255.0f);
+            Value color = float_regular(ca, cb, cc, cd, (cu >> 16) & 15, (cu >> 20) & 3, (cu >> 22) & 3);
+            color = ((cu >> 24) & 1) != 0 ? saturate(color) : g_.clamp(color, low, high);
+            Value alpha = float_regular(aa, ab, ac, ad, (au >> 16) & 15, (au >> 20) & 3, (au >> 22) & 3);
+            alpha = ((au >> 24) & 1) != 0 ? saturate(alpha) : g_.clamp(alpha, low, high);
+
+            color_dest = (cu >> 25) & 3;
+            alpha_dest = (au >> 25) & 3;
+            reg_[color_dest] = g_.construct({color, g_.extract(reg_[color_dest], 3)});
+            reg_[alpha_dest] = g_.construct({rgb(reg_[alpha_dest]), alpha});
+        }
+
+        // The last stage's outputs, 0 to 1, through the alpha test.
+        out_value = saturate(g_.construct({rgb(reg_[color_dest]), g_.extract(reg_[alpha_dest], 3)}));
+        if ((alpha_test >> 24) != 0) {
+            const Value w = word(5), a = g_.mul(g_.extract(out_value, 3), g_.cf(255.0f));
+            const uint32_t runtime = 0x00FFFF00u;
+            const Value first = float_compares(alpha_test & 7, a, g_.to(field(w, alpha_test, runtime, 8, 255), f32));
+            const Value second =
+                float_compares((alpha_test >> 3) & 7, a, g_.to(field(w, alpha_test, runtime, 16, 255), f32));
+            Value passes;
+            switch ((alpha_test >> 6) & 3) {
+            case 0: passes = g_.land(first, second); break;
+            case 1: passes = g_.lor(first, second); break;
+            case 2: passes = g_.ne(first, second); break;
+            default: passes = g_.eq(first, second); break;
+            }
+            const TestEdge edge = cutouts_ ? test_edge(alpha_test) : TestEdge::none;
+            if (edge != TestEdge::none) {
+                const Value threshold = test_threshold(edge, alpha_test, w);
+                take_share(edge_share(a, threshold, passes));
+            } else {
+                g_.discard_if(g_.lnot(passes));
+            }
         }
     }
 
     // The fog; no RGBA6 steps or dither.
-    const uint32_t fog = constant(special_fog);
-    const uint32_t flags = constant(special_flags);
     const Value fog_word = word(6);
     const uint32_t fog_runtime = (flags & 4) != 0 ? 0x03FF1000u : 0x03000000u;
     const uint32_t output = (fog >> 8) & 3;
@@ -4504,17 +5091,19 @@ void FragmentLowering::run_floats() {
         fogged = float_fog(fogged);
     }
     const Value result = g_.construct({fogged, g_.extract(out_value, 3)});
-    if ((flags & 2) != 0) {
-        const Value cut = g_.lt(g_.extract(result, 3), fword(4));
-        if (cutouts_) {
-            const Value threshold = g_.mul(fword(4), g_.cf(255.0f));
-            const Value alpha = g_.mul(g_.extract(result, 3), g_.cf(255.0f));
-            take_share(edge_share(alpha, threshold, g_.lnot(cut)));
-        } else {
-            g_.discard_if(cut);
+    if (!early_alpha) {
+        if ((flags & 2) != 0) {
+            const Value cut = g_.lt(g_.extract(result, 3), fword(4));
+            if (cutouts_) {
+                const Value threshold = g_.mul(fword(4), g_.cf(255.0f));
+                const Value alpha = g_.mul(g_.extract(result, 3), g_.cf(255.0f));
+                take_share(edge_share(alpha, threshold, g_.lnot(cut)));
+            } else {
+                g_.discard_if(cut);
+            }
         }
+        cover_share();
     }
-    cover_share();
 
     // The write, and the constant alpha.
     Value written = result;

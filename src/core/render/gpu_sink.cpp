@@ -7818,7 +7818,7 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
             full_refresh = true;
     }
     const uint32_t first_face = full_refresh ? 0u : probe_.next_face;
-    const uint32_t last_face = full_refresh ? 5u : std::min(5u, probe_.next_face + 2u);
+    const uint32_t last_face = full_refresh ? 5u : probe_.next_face;
     if (full_refresh || probe_.next_face == 0)
         std::memcpy(probe_.pending_center, reach.camera, sizeof probe_.pending_center);
     const double (&center)[3] = probe_.pending_center;
@@ -11166,7 +11166,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         if (!is_ready)
             view_draws_.clear();
         bool written = begin_records(r, frame.view_count);
-        r.bounded = shadow_level_ && shadow_level_ != shadow_rays; // boxes for the shadow pass's cull
+        r.bounded = (shadow_level_ && shadow_level_ != shadow_rays) || reflections_ || effects_.bounce;
         for (uint32_t v = 0; written && v < views; ++v) {
             const sl_view_desc& view = frame.views[v];
             if (view.target != SL_TARGET_MAIN || !drawable(view))

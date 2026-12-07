@@ -969,7 +969,7 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
             capacity *= 2;
         gpu::AccelerationStructureDesc desc{};
         desc.level = gpu::AccelerationLevel::top;
-        desc.flags = gpu::accel_fast_build;
+        desc.flags = 0; // prefer fast trace: rays spend ~15x more time traversing TLAS than building it
         desc.max_instances = capacity;
         desc.debug_name = "ray top level";
         top_ = device_.create_acceleration_structure(desc);

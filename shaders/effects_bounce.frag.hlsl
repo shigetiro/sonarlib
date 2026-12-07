@@ -35,8 +35,8 @@ SamplerState color_sampler : register(s1, space2);
 Texture2D<float4> surroundings : register(t2, space2);
 SamplerState surroundings_sampler : register(s2, space2);
 
-static const int slices = 8;
-static const int steps = 4;
+static const int slices = 3;
+static const int steps = 3;
 static const float pi = 3.14159265;
 
 float w_at(int2 q) { return depth_w_texture.Load(int3(q, 0)).r; }
@@ -79,55 +79,40 @@ float3 side(int2 q, int2 axis, float3 c, float w) {
     return float3(0.0, 0.0, 0.0);
 }
 
-// Fast 1-ring plane tangent for emitter front-face testing during SSGI horizon stepping.
-float3 side_fast(int2 q, int2 axis, float3 c, float w) {
-    const int2 a = clamp(q + axis, int2(0, 0), half_high);
-    const int2 b = clamp(q - axis, int2(0, 0), half_high);
+float3 view_position_fast(float2 pixel, float w, float2 inv_focal) {
+    return float3((pixel - center) * (w * inv_focal) * float2(1.0, -1.0), w * z_scale);
+}
+
+// Fast 1-tap forward tangent for emitter front-face testing during SSGI horizon stepping.
+float3 side_fast(int2 q, int2 axis, float3 c, float w, float2 inv_focal) {
+    const int2 a = min(q + axis, half_high);
     const float wa = w_at(a);
-    const float wb = w_at(b);
-    const bool use_a = wa > 0.0 && any(a != q) && abs(wa - w) <= 0.08 * w;
-    const bool use_b = wb > 0.0 && any(b != q) && abs(wb - w) <= 0.08 * w;
-    if (use_a && (!use_b || abs(wa - w) <= abs(wb - w)))
-        return view_position(pixel_of(a), wa) - c;
-    if (use_b)
-        return c - view_position(pixel_of(b), wb);
+    if (wa > 0.0 && any(a != q) && abs(wa - w) <= 0.08 * w)
+        return view_position_fast(pixel_of(a), wa, inv_focal) - c;
     return float3(0.0, 0.0, 0.0);
 }
 
+// XeGTAO_FastACos: within 0.0007 radians.
+float fast_acos(float x) {
+    const float ax = abs(x);
+    const float r = (-0.156583 * ax + 1.57079633) * sqrt(max(1.0 - ax, 0.0));
+    return x >= 0.0 ? r : pi - r;
+}
+
 // Antiderivative of sin(theta) * cos(theta - tn) for exact cosine-weighted slice solid-angle integration.
-float slice_integral(float theta, float tn) { return 0.25 * (-cos(2.0 * theta - tn) + 2.0 * theta * sin(tn)); }
+float slice_integral(float theta, float tn, float sin_tn) {
+    return 0.25 * (-cos(2.0 * theta - tn) + 2.0 * theta * sin_tn);
+}
 
-float3 decode_srgb(float3 c) { return pow(max(saturate(c), 0.0), 2.2); }
+float3 decode_srgb(float3 c) {
+    const float3 x = saturate(c);
+    return x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878);
+}
 
-// Cosine-weighted hemispherical irradiance from the live 6-face probe oriented along the bent normal. Skips back-facing
-// probe taps before sampling so all 6 faces contribute smoothly at half the texture fetch cost.
+// Reads pre-convolved cosine-weighted linear hemispherical irradiance from the 3x2 irradiance atlas
+// (effects_probe_irradiance.frag) in a single bilinear lookup along the bent normal.
 float3 sample_probe_irradiance(float3 bent_nw) {
-    static const float pts[4] = {0.14, 0.38, 0.62, 0.86};
-    float3 sum = float3(0.0, 0.0, 0.0);
-    float total = 0.0;
-    [unroll] for (uint face = 0u; face < 6u; ++face) {
-        const float fx = float(face % 3u);
-        const float fy = float(face / 3u);
-        [unroll] for (int y = 0; y < 4; ++y) {
-            [unroll] for (int x = 0; x < 4; ++x) {
-                const float2 st = float2(pts[x], pts[y]) * 2.0 - 1.0;
-                const float3 raw_d = surround_direction(face, st);
-                const float inv_r2 = 1.0 / dot(raw_d, raw_d);
-                const float inv_r = sqrt(inv_r2);
-                const float nd = dot(raw_d, bent_nw) * inv_r;
-                if (nd <= 0.0)
-                    continue;
-                const float2 uv = float2((fx + pts[x]) / 3.0, (fy + pts[y]) * 0.5);
-                const float4 s = surroundings.SampleLevel(surroundings_sampler, uv, 0.0);
-                if (s.a > 0.0) {
-                    const float w_tap = nd * inv_r2 * inv_r;
-                    sum += decode_srgb(s.rgb) * w_tap;
-                    total += w_tap;
-                }
-            }
-        }
-    }
-    return total > 1.0e-5 ? sum / total : float3(0.0, 0.0, 0.0);
+    return surroundings.SampleLevel(surroundings_sampler, surround_place(bent_nw, probe_side), 0.0).rgb;
 }
 
 float4 main(FullscreenVertex v) : SV_Target0 {
@@ -151,6 +136,8 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float bounce_screen = min(radius * 4.5, float(high.y - low.y + 1) * 0.25);
     const float half_radius = max(bounce_screen / max(ratio.y, 1.0e-4), 4.0);
     const float bounce_world = bounce_screen * w / max(abs(focal.y), 1.0e-4);
+    const float bounce_world2 = bounce_world * bounce_world;
+    const float inv_bounce_world = 1.0 / max(bounce_world, 1.0e-5);
     const float min_s = 1.6 / half_radius;
 
     static const uint order[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
@@ -159,6 +146,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
 
     const float inv_fx = 1.0 / max(abs(focal.x), 1.0e-4);
     const float inv_fy = 1.0 / max(abs(focal.y), 1.0e-4);
+    const float2 inv_focal = float2(1.0 / focal.x, 1.0 / focal.y);
     const float n_v = max(dot(n, view_dir), 0.0);
 
     float3 ssgi_sum = float3(0.0, 0.0, 0.0);
@@ -183,9 +171,10 @@ float4 main(FullscreenVertex v) : SV_Target0 {
             const float2 sdir = dir * sign_f;
             const float3 side_t = slice_t * sign_f;
             const float tn = atan2(n_t * sign_f, n_v);
+            const float sin_tn = sin(tn);
             const float h_tan = clamp(tn + 0.5 * pi, 0.02, pi - 0.02);
-            const float i0 = slice_integral(0.0, tn);
-            const float max_arc = max(slice_integral(h_tan, tn) - i0, 0.0);
+            const float i0 = slice_integral(0.0, tn, sin_tn);
+            const float max_arc = max(slice_integral(h_tan, tn, sin_tn) - i0, 0.0);
             float horizon = h_tan;
             float horizon_i = i0 + max_arc;
             // Require emitters to rise slightly above the tangent plane so flat floors do not self-glow.
@@ -200,29 +189,31 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 if (ws <= 0.0)
                     continue;
                 const float2 sp = pixel_of(sq);
-                const float3 ps = view_position(sp, ws);
+                const float3 ps = view_position_fast(sp, ws, inv_focal);
                 const float3 delta = ps - c0;
                 const float dist2 = dot(delta, delta);
-                if (!(dist2 > 1.0e-6) || dist2 >= bounce_world * bounce_world)
+                if (!(dist2 > 1.0e-6) || dist2 >= bounce_world2)
                     continue;
-                const float dist = sqrt(dist2);
-                const float3 L = delta / dist;
-                const float theta_s = acos(clamp(dot(L, view_dir), -1.0, 1.0));
+                const float inv_dist = rsqrt(dist2);
+                const float dist = dist2 * inv_dist;
+                const float3 L = delta * inv_dist;
+                const float theta_s = fast_acos(clamp(dot(L, view_dir), -1.0, 1.0));
                 if (theta_s >= horizon)
                     continue;
                 // Radiance per steradian is invariant along a ray; solid angle dw already accounts for 1/r^2 and
                 // emitter foreshortening, so only taper gently near the finite screen-space search boundary.
-                const float dist_fade = smoothstep(1.0, 0.25, dist / bounce_world);
+                const float dist_fade = smoothstep(1.0, 0.25, dist * inv_bounce_world);
                 const float h_new = lerp(horizon, theta_s, dist_fade);
-                const float new_i = slice_integral(h_new, tn);
+                const float new_i = slice_integral(h_new, tn, sin_tn);
                 const float dw = max(horizon_i - new_i, 0.0) * n_proj;
                 horizon = h_new;
                 horizon_i = new_i;
-                if (theta_s >= emit_floor || dw <= 1.0e-6)
+                if (theta_s >= emit_floor || dw <= 0.005)
                     continue;
                 // Reject back-facing surfaces so light never leaks through the back of a wall, while keeping solid
                 // walls as occluders (horizon already advanced above) and keeping full radiance on front faces.
-                float3 n_emit = cross(side_fast(sq, int2(1, 0), ps, ws), side_fast(sq, int2(0, 1), ps, ws));
+                float3 n_emit =
+                    cross(side_fast(sq, int2(1, 0), ps, ws, inv_focal), side_fast(sq, int2(0, 1), ps, ws, inv_focal));
                 const float ne2 = dot(n_emit, n_emit);
                 float facing = 1.0;
                 if (ne2 > 1.0e-20) {
@@ -233,8 +224,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 }
                 if (facing <= 0.0)
                     continue;
-                const float3 raw_rad =
-                    decode_srgb(color_texture.SampleLevel(color_sampler, (float2(sq) + 0.5) * color_texel, 0.0).rgb);
+                const float3 raw_rad = decode_srgb(color_texture.Load(int3(sq, 0)).rgb);
                 // Soft-compress extreme emitters so bright neon strips or highlights give rich colored bounce without
                 // blowing out nearby geometry.
                 const float luma = dot(raw_rad, float3(0.2126, 0.7152, 0.0722));

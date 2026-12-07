@@ -118,6 +118,14 @@ bool inverse_affine(const Mat34& a, Mat34& out) {
 Trs decompose(const Mat34& m) {
     Trs trs;
     trs.translation = m.column(3);
+    const auto& e = m.m;
+    // Fast path for pure translation / identity 3x3 (most static world nodes and unrotated props).
+    if (e[0][0] == 1.0f && e[1][1] == 1.0f && e[2][2] == 1.0f && e[0][1] == 0.0f && e[0][2] == 0.0f &&
+        e[1][0] == 0.0f && e[1][2] == 0.0f && e[2][0] == 0.0f && e[2][1] == 0.0f) {
+        trs.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
+        trs.scale = {1.0f, 1.0f, 1.0f};
+        return trs;
+    }
 
     Vec3 axes[3] = {m.column(0), m.column(1), m.column(2)};
     float scale[3];
@@ -125,6 +133,12 @@ Trs decompose(const Mat34& m) {
     int present_count = 0;
     for (int i = 0; i < 3; ++i) {
         const float len_sq = length_sq(axes[i]);
+        if (std::fabs(len_sq - 1.0f) <= 1.0e-6f) {
+            present[i] = true;
+            scale[i] = 1.0f;
+            ++present_count;
+            continue;
+        }
         present[i] = len_sq > degenerate_axis_sq;
         scale[i] = std::sqrt(len_sq);
         axes[i] = present[i] ? axes[i] / scale[i] : Vec3{};

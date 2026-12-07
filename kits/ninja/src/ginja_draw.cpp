@@ -8,6 +8,7 @@
 #include "draw.hpp"
 #include "ginja.hpp"
 
+#include <sonar/base/memory.hpp>
 #include <sonar/base/sized.h>
 #include <sonar/fmt/gx/material.h>
 #include <sonar/fmt/gx/texture.h>
@@ -608,7 +609,7 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         const Visit& v = (*run)[vi];
         const Snapshot& n = g.snapshots[v.snapshot];
         GinjaVisitDraw& vd = draw->visits[vi];
-        vd = GinjaVisitDraw{};
+        vd.drawn = 0;
         if (!node_drawn(d.drawn_nodes, v.node)) { // the console runs no list of a node its walk does not draw
             out.hidden_sections += v.count;
             continue;
@@ -624,6 +625,7 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         }
         if (!(n.set & snapshot_counts) || !counts_valid(n.counts)) // the compile counted it
             continue;
+        vd = GinjaVisitDraw{};
 
         GinjaKey& k = vd.key;
         bool logic = false;
@@ -865,6 +867,8 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     if (!sl_render_is_initialized() || g.model.id == 0)
         return SL_ERROR_NOT_INITIALIZED;
 
+    const GinjaKey* last_key = nullptr;
+    sl_material last_mat{};
     for (GinjaVisitDraw& vd : draw->visits) {
         if (!vd.drawn)
             continue;
@@ -879,8 +883,12 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
             }
             stage_uses(d.stage_indirects, d.stage_indirect_count, vd.key.stage_count, ik.stage_indirects);
             vd.material = draw->material(ik);
+        } else if (last_key && *last_key == vd.key) {
+            vd.material = last_mat;
         } else {
             vd.material = draw->material(vd.key);
+            last_key = &vd.key;
+            last_mat = vd.material;
         }
         if (vd.material.id == 0)
             return sl_render_is_initialized() ? SL_ERROR_OUT_OF_MEMORY : SL_ERROR_NOT_INITIALIZED;
@@ -1005,9 +1013,17 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
             xform_count = t + 1;
         }
         vd.texture_xform_count = static_cast<uint8_t>(xform_count);
+        constexpr uint8_t order_block_flags =
+            SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE | SL_MATERIAL_NO_COLOR_WRITE;
+        const bool depth_order_ok = vd.key.depth_compare == SL_DEPTH_LESS ||
+                                    (vd.key.depth_compare == SL_DEPTH_LEQUAL && vd.key.alpha_test != 0);
+        const uint32_t section_flags = vd.key.blend == SL_BLEND_OPAQUE && vd.key.write == 0 &&
+                                               (vd.key.flags & order_block_flags) == 0 && depth_order_ok
+                                           ? SL_INSTANCE_SECTION_ORDER_INDEPENDENT
+                                           : 0u;
         for (uint32_t i = 0; i < v.count; ++i) {
             sl_instance_section& is = draw->sections[g.visit_sections[v.first + i]];
-            is.flags = 0;
+            is.flags = section_flags;
             is.material = vd.material;
             is.combiner_params = &vd.params;
             is.textures = vd.binding_count ? vd.bindings : nullptr;
@@ -1037,3 +1053,114 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         SL_SIZED_WRITE_GROWN(sl_ninja_ginja_result, hidden_sections, result, out);
     return SL_OK;
 }
+
+namespace sonar::ninja {
+
+bool make_ginja_meshes(sl_ninja_model& m) {
+    Ginja& g = *m.ginja;
+    m.textures.clear();
+    for (const Snapshot& n : g.snapshots) {
+        if ((n.set & snapshot_texture) && !m.textures.push_back(n.texture & 0x1FFFu))
+            return false;
+        for (uint32_t map = 0; map < 4; ++map)
+            if ((n.map_set & (1u << map)) && !m.textures.push_back(n.maps[map] & 0x1FFFu))
+                return false;
+    }
+    sort_textures(m.textures);
+    if (g.sections.empty())
+        return true;
+    uint32_t mesh_of[ginja_layouts] = {};
+    for (uint32_t l = 0; l < ginja_layouts; ++l) {
+        const Vector<uint32_t>& indices = g.layout_indices[l];
+        if (indices.empty())
+            continue;
+        const uint32_t normals = l / 4;
+        const bool color = (l & 2) != 0, texcoord = (l & 1) != 0;
+        sl_vertex_attribute attributes[6];
+        uint32_t attribute_count = 0;
+        uint32_t stride = 0;
+        const auto add = [&](uint32_t semantic, uint32_t format, uint32_t size) {
+            attributes[attribute_count++] = sl_vertex_attribute{static_cast<sl_vertex_semantic>(semantic),
+                                                                static_cast<sl_vertex_format>(format), stride};
+            stride += size;
+        };
+        add(SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 12);
+        if (normals >= 1)
+            add(SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12);
+        if (normals == 2) {
+            add(SL_VERTEX_BINORMAL, SL_VERTEX_FLOAT3, 12);
+            add(SL_VERTEX_TANGENT, SL_VERTEX_FLOAT3, 12);
+        }
+        if (color)
+            add(SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 4);
+        if (texcoord)
+            add(SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 8);
+        const auto vertex_count = static_cast<uint32_t>(g.layout_vertices[l].size() / stride);
+        const auto index_count = static_cast<uint32_t>(indices.size());
+
+        sl_mesh_desc mesh{};
+        mesh.vertex_count = vertex_count;
+        mesh.vertex_stride = stride;
+        mesh.attributes = attributes;
+        mesh.attribute_count = attribute_count;
+        mesh.index_count = index_count;
+        mesh.primitive = SL_PRIMITIVE_TRIANGLES;
+        mesh.vertices = g.layout_vertices[l].data();
+        mesh.debug_name = "ginja model";
+        Vector<uint16_t> narrow;
+        if (vertex_count <= 65536) {
+            if (!narrow.resize(index_count))
+                return false;
+            for (uint32_t i = 0; i < index_count; ++i)
+                narrow[i] = static_cast<uint16_t>(indices[i]);
+            mesh.index_format = SL_INDEX_U16;
+            mesh.indices = narrow.data();
+        } else {
+            mesh.index_format = SL_INDEX_U32;
+            mesh.indices = indices.data();
+        }
+        const sl_mesh created = sl_mesh_create(&mesh);
+        if (created.id == 0) {
+            for (uint32_t i = 0; i < g.mesh_count; ++i)
+                sl_mesh_release(g.meshes[i]);
+            g.mesh_count = 0;
+            return true;
+        }
+        mesh_of[l] = g.mesh_count;
+        g.meshes[g.mesh_count++] = created;
+    }
+
+    Vector<sl_model_section> sections;
+    if (!sections.resize(g.sections.size()))
+        return false;
+    for (size_t i = 0; i < g.sections.size(); ++i) {
+        const GinjaSection& from = g.sections[i];
+        sl_model_section& s = sections[i];
+        s.mesh = mesh_of[from.layout];
+        s.range = sl_range{from.first_index, from.index_count};
+        s.joints = g.node_ids.data() + from.node;
+        s.joint_count = 1;
+        s.color = sl_vec4{1.0f, 1.0f, 1.0f, 1.0f};
+        s.cls = SL_DRAW_CLASS_UNKNOWN;
+    }
+    sl_model_desc model{};
+    model.meshes = g.meshes;
+    model.mesh_count = g.mesh_count;
+    model.sections = sections.data();
+    model.section_count = static_cast<uint32_t>(sections.size());
+    model.joint_count = static_cast<uint32_t>(m.nodes.size());
+    model.debug_name = "ginja model";
+    g.model = sl_model_create(&model);
+    return true;
+}
+
+void destroy_ginja(Ginja* ginja) {
+    if (!ginja)
+        return;
+    sl_model_release(ginja->model);
+    for (uint32_t i = 0; i < ginja->mesh_count; ++i)
+        sl_mesh_release(ginja->meshes[i]);
+    mem_delete(ginja);
+}
+
+} // namespace sonar::ninja

@@ -220,12 +220,14 @@ EffectChain::~EffectChain() {
                                      march_,
                                      rays_,
                                      surround_pipeline_,
-                                     probe_pack_pipeline_})
+                                     probe_pack_pipeline_,
+                                     irradiance_pipeline_})
         device_.release(p);
     device_.release(march_shader_);
     device_.release(rays_shader_);
     device_.release(surround_shader_);
     device_.release(probe_pack_shader_);
+    device_.release(irradiance_shader_);
     device_.release(repeat_);
     device_.release(none_);
     device_.release(linear_);
@@ -370,6 +372,10 @@ void EffectChain::release_history() {
     }
     surround_at_ = 0;
     surround_valid_ = false;
+    device_.release(irradiance_);
+    irradiance_ = nullptr;
+    irradiance_dirty_ = true;
+    irradiance_valid_ = false;
 }
 
 bool EffectChain::surround(gpu::CommandBuffer* cmd, const SurroundUniforms& uniforms) {
@@ -405,6 +411,7 @@ bool EffectChain::surround(gpu::CommandBuffer* cmd, const SurroundUniforms& unif
         return false;
     surround_at_ = into;
     surround_valid_ = true;
+    irradiance_dirty_ = true;
     return true;
 }
 
@@ -449,7 +456,40 @@ bool EffectChain::pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::T
     if (finish_cube) {
         surround_at_ = into;
         surround_valid_ = true;
+        irradiance_dirty_ = true;
     }
+    return true;
+}
+
+bool EffectChain::convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* around) {
+    if (!ready_ || !around || irradiance_failed_)
+        return false;
+    static constexpr uint32_t irradiance_side = 16;
+    if (!irradiance_pipeline_) {
+        const sl_shader_blob_set* fs = sl_shader_blob_library_find(&builtin_shaders, "effects_probe_irradiance.frag");
+        irradiance_shader_ = fs ? gpu::create_shader(device_, *fs) : nullptr;
+        gpu::GraphicsPipelineDesc d{};
+        d.vertex = vertex_shader_;
+        d.fragment = irradiance_shader_;
+        d.rasterizer.cull = gpu::CullMode::none;
+        d.color_targets[0].format = bloom_format;
+        d.color_target_count = 1;
+        d.debug_name = "effects probe irradiance";
+        irradiance_pipeline_ = irradiance_shader_ ? device_.create_pipeline(d) : nullptr;
+        irradiance_failed_ = irradiance_pipeline_ == nullptr;
+    }
+    const uint32_t width = 3 * irradiance_side, height = 2 * irradiance_side;
+    if (irradiance_pipeline_ && !irradiance_)
+        irradiance_ = create_target(device_, bloom_format, width, height, "effects probe irradiance");
+    if (!irradiance_pipeline_ || !irradiance_)
+        return false;
+    const float u[4] = {static_cast<float>(irradiance_side), 1.0f / static_cast<float>(irradiance_side), 0.0f, 0.0f};
+    const gpu::TextureSamplerBinding in[1] = {{around, linear_}};
+    const gpu::Rect rect{0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
+    if (!record(cmd, {irradiance_, rect, false, irradiance_pipeline_, in, 1, u, sizeof u}))
+        return false;
+    irradiance_dirty_ = false;
+    irradiance_valid_ = true;
     return true;
 }
 
@@ -512,6 +552,7 @@ bool EffectChain::march(gpu::CommandBuffer* cmd, gpu::Texture* into, gpu::Textur
             logged_);
         return false;
     }
+    gpu::DebugGroup group(device_, cmd, "effects_reflect_ssr");
     gpu::RenderPassDesc desc{};
     desc.color[0].texture = into;
     desc.color[0].load = gpu::LoadOp::clear;
@@ -554,6 +595,7 @@ bool EffectChain::march_rays(gpu::CommandBuffer* cmd, const sl_shader_blob_set* 
                              gpu::Texture* depth, gpu::Format depth_format, gpu::Texture* eye, gpu::Texture* face,
                              uint32_t width, uint32_t height, const ReflectRays& rays,
                              const RayReflectUniforms& uniforms) {
+    gpu::DebugGroup group(device_, cmd, "effects_reflect_rays");
     if (!ready_ || !history_.color || !into || !depth || !eye || !face || !rays.scene || !rays.records ||
         !rays.copies || width == 0 || height == 0)
         return false;
@@ -829,6 +871,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
     };
 
     if (history) {
+        gpu::DebugGroup group(device_, cmd, "effects_history");
         // The color, the region scaled to the first level's part.
         gpu::BlitDesc blit{};
         blit.source = {target.color, 0,  0, static_cast<uint32_t>(region.x), static_cast<uint32_t>(region.y), 0,
@@ -860,6 +903,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
     }
 
     if (bloom) {
+        gpu::DebugGroup group(device_, cmd, "effects_bloom");
         const sl_effects_tuning& t = effects.tuning;
         const gpu::TextureDesc& color = device_.texture_desc(target.color);
         PassUniforms u{};
@@ -950,17 +994,21 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         u.half_high[0] = static_cast<int32_t>(lw) - 1;
         u.half_high[1] = static_cast<int32_t>(lh) - 1;
         // Shared half-res w and coverage texture, computed once for both AO and bounce lighting.
-        const gpu::TextureSamplerBinding w_in[] = {{target.depth, point_}};
-        const KeptWUniforms ku = kept_w_uniforms(region, lw, lh, to);
-        const bool gathers = fragment_shaders_[stage_occlusion_depth] != nullptr;
-        if (!record(cmd, {w_half_, top_left(lw, lh), false, occlusion_depth_, w_in, 1,
-                          gathers ? static_cast<const void*>(&u) : &ku, gathers ? sizeof u : sizeof ku}))
-            return false;
+        {
+            gpu::DebugGroup group(device_, cmd, "effects_w_half");
+            const gpu::TextureSamplerBinding w_in[] = {{target.depth, point_}};
+            const KeptWUniforms ku = kept_w_uniforms(region, lw, lh, to);
+            const bool gathers = fragment_shaders_[stage_occlusion_depth] != nullptr;
+            if (!record(cmd, {w_half_, top_left(lw, lh), false, occlusion_depth_, w_in, 1,
+                              gathers ? static_cast<const void*>(&u) : &ku, gathers ? sizeof u : sizeof ku}))
+                return false;
+        }
         const OcclusionUniforms u_base = u;
         double clip[4][4];
         clip_from_world(p, scene.view, clip);
 
         if (occlusion) {
+            gpu::DebugGroup group(device_, cmd, "effects_gtao");
             // The occlusion the last present kept, blended in where the view continues.
             TemporalUniforms tu{};
             const bool keep = kept_.valid && scene.continues &&
@@ -1028,6 +1076,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         }
 
         if (bounce) {
+            gpu::DebugGroup group(device_, cmd, "effects_bounce");
             // Prefiltered half-res scene color: reuse history_.color when already blitted this frame, else blit into
             // bounce_color_ so SSGI taps never shimmer on sub-pixel edges.
             gpu::Texture* const bounce_src = drawn_.history ? history_.color : bounce_color_;
@@ -1071,23 +1120,32 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
             std::memcpy(bu.high, u_base.high, sizeof bu.high);
             std::memcpy(bu.half_high, u_base.half_high, sizeof bu.half_high);
             gpu::Texture* const around = surroundings();
-            bu.probe_side = around ? static_cast<float>(surround_side) : 0.0f;
+            if (around && (irradiance_dirty_ || !irradiance_valid_))
+                convolve_irradiance(cmd, around);
+            gpu::Texture* const irr_tex = around && irradiance_valid_ ? irradiance_ : nullptr;
+            bu.probe_side = irr_tex ? 16.0f : 0.0f;
             const gpu::TextureSamplerBinding est_in[] = {
-                {w_half_, point_}, {bounce_src, linear_}, {around ? around : bounce_src, linear_}};
-            if (!record(cmd, {bounce_half_[0], top_left(lw, lh), false, bounce_, est_in, 3, &bu, sizeof bu}))
-                return false;
+                {w_half_, point_}, {bounce_src, linear_}, {irr_tex ? irr_tex : bounce_src, linear_}};
+            {
+                gpu::DebugGroup est_group(device_, cmd, "effects_bounce_est");
+                if (!record(cmd, {bounce_half_[0], top_left(lw, lh), false, bounce_, est_in, 3, &bu, sizeof bu}))
+                    return false;
+            }
             // Separable bilateral depth-plane blur across and down.
             OcclusionUniforms ub = u_base;
             ub.low[0] = ub.low[1] = 0;
             ub.high[0] = static_cast<int32_t>(lw) - 1;
             ub.high[1] = static_cast<int32_t>(lh) - 1;
-            for (uint32_t pass = 0; pass < 2; ++pass) {
-                ub.step[0] = pass == 0 ? 1 : 0;
-                ub.step[1] = pass == 0 ? 0 : 1;
-                const gpu::TextureSamplerBinding blur_in[] = {{bounce_half_[pass], point_}};
-                if (!record(cmd, {bounce_half_[pass ^ 1], top_left(lw, lh), false, bounce_blur_, blur_in, 1, &ub,
-                                  sizeof ub}))
-                    return false;
+            {
+                gpu::DebugGroup blur_group(device_, cmd, "effects_bounce_blur");
+                for (uint32_t pass = 0; pass < 2; ++pass) {
+                    ub.step[0] = pass == 0 ? 1 : 0;
+                    ub.step[1] = pass == 0 ? 0 : 1;
+                    const gpu::TextureSamplerBinding blur_in[] = {{bounce_half_[pass], point_}};
+                    if (!record(cmd, {bounce_half_[pass ^ 1], top_left(lw, lh), false, bounce_blur_, blur_in, 1, &ub,
+                                      sizeof ub}))
+                        return false;
+                }
             }
             // Temporal accumulation with previous present's bounce history (variance-clamped per channel).
             TemporalUniforms btu{};
@@ -1109,9 +1167,12 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
             const gpu::TextureSamplerBinding btemp_in[] = {{bounce_half_[0], point_},
                                                            {bounce_kept_[binto ^ 1u], point_}};
             bounce_kept_state_.valid = false;
-            if (!record(cmd, {bounce_kept_[binto], top_left(lw, lh), false, bounce_temporal_, btemp_in, 2, &btu,
-                              sizeof btu}))
-                return false;
+            {
+                gpu::DebugGroup temp_group(device_, cmd, "effects_bounce_temp");
+                if (!record(cmd, {bounce_kept_[binto], top_left(lw, lh), false, bounce_temporal_, btemp_in, 2, &btu,
+                                  sizeof btu}))
+                    return false;
+            }
             const double bsx = u_base.ratio[0], bsy = u_base.ratio[1];
             bounce_kept_state_.valid = true;
             bounce_kept_state_.index = binto;
@@ -1130,8 +1191,11 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
                                                         {bounce_kept_[binto], point_},
                                                         {target.cover ? target.cover : target.depth, point_},
                                                         {target.color, point_}};
-            if (!record(cmd, {bounce_full_, region, false, bounce_upsample_, up_in, 4, &ub, sizeof ub}))
-                return false;
+            {
+                gpu::DebugGroup up_group(device_, cmd, "effects_bounce_up");
+                if (!record(cmd, {bounce_full_, region, false, bounce_upsample_, up_in, 4, &ub, sizeof ub}))
+                    return false;
+            }
             drawn_.bounce = true;
         }
     }

@@ -992,14 +992,18 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
     }
 
     // The fill rule first, by the view's area alone, then the marks; a backdrop keeps its shape.
-    const bool fills =
+    // Reuse the game_2d view_desc when fills is false and place resolves to game_2d so sl_gx_projection_to_core runs
+    // once instead of twice per quad.
+    const bool quad_fill_candidate =
         !is_backdrop(s) && count == 4 &&
-        (p == SL_NINJA_SCREEN_QUADS || p == SL_NINJA_SCREEN_TRIANGLE_FAN || p == SL_NINJA_SCREEN_TRIANGLE_STRIP) &&
-        fills_frame(view_of(s, placed(s, Place::game_2d)), s.position, vertices, screen->frame_width,
-                    screen->frame_height);
+        (p == SL_NINJA_SCREEN_QUADS || p == SL_NINJA_SCREEN_TRIANGLE_FAN || p == SL_NINJA_SCREEN_TRIANGLE_STRIP);
+    const Placed game_2d_where = quad_fill_candidate ? placed(s, Place::game_2d) : Placed{};
+    const sl_view_desc game_2d_view = quad_fill_candidate ? view_of(s, game_2d_where) : sl_view_desc{};
+    const bool fills = quad_fill_candidate &&
+                       fills_frame(game_2d_view, s.position, vertices, screen->frame_width, screen->frame_height);
     const Place place = place_of(s, fills);
-    const Placed where = placed(s, place);
-    const sl_view_desc view = view_of(s, where);
+    const Placed where = (quad_fill_candidate && place == Place::game_2d) ? game_2d_where : placed(s, place);
+    const sl_view_desc view = (quad_fill_candidate && place == Place::game_2d) ? game_2d_view : view_of(s, where);
     const bool text = s.text != 0;
     const bool unordered = s.unordered != 0;
     sl_texture_binding binding{};
@@ -1017,14 +1021,31 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
     }
     const sl_mat34 m =
         in_scene_space(s, where) ? sonar::ninja::multiply(screen->scene_inverse, s.position) : s.position;
+    const bool m_identity = m.m[0][0] == 1.0f && m.m[0][1] == 0.0f && m.m[0][2] == 0.0f && m.m[0][3] == 0.0f &&
+                            m.m[1][0] == 0.0f && m.m[1][1] == 1.0f && m.m[1][2] == 0.0f && m.m[1][3] == 0.0f &&
+                            m.m[2][0] == 0.0f && m.m[2][1] == 0.0f && m.m[2][2] == 1.0f && m.m[2][3] == 0.0f;
     const uint32_t n = expanded(p, count);
     const auto transform_into = [&](sl_ninja_screen_vertex* out) {
+        if (m_identity && !about.on && p == SL_NINJA_SCREEN_QUADS) {
+            static constexpr uint8_t corner[6] = {0, 1, 2, 0, 2, 3};
+            for (uint32_t q = 0; q < count; q += 4, out += 6) {
+                for (int c = 0; c < 6; ++c)
+                    out[c] = vertices[q + corner[c]];
+            }
+            return;
+        }
         for (uint32_t i = 0; i < n; ++i) {
             const sl_ninja_screen_vertex& v = vertices[source_of(p, i)];
             sl_ninja_screen_vertex& o = out[i];
-            for (int r = 0; r < 3; ++r)
-                o.position[r] =
-                    m.m[r][0] * v.position[0] + m.m[r][1] * v.position[1] + m.m[r][2] * v.position[2] + m.m[r][3];
+            if (m_identity) {
+                o.position[0] = v.position[0];
+                o.position[1] = v.position[1];
+                o.position[2] = v.position[2];
+            } else {
+                for (int r = 0; r < 3; ++r)
+                    o.position[r] =
+                        m.m[r][0] * v.position[0] + m.m[r][1] * v.position[1] + m.m[r][2] * v.position[2] + m.m[r][3];
+            }
             if (about.on) {
                 const double z = o.position[2], toward = 1.0 - about.keep;
                 o.position[0] = static_cast<float>(about.keep * o.position[0] + toward * (about.x0 + about.xz * z));

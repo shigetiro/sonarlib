@@ -480,10 +480,14 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
         break;
     }
     case Op::ray_blocked: {
-        // A select on whether the committed intersection's type is not none; the query initialized with Opaque and
-        // TerminateOnFirstHit from the scene after the texture and the storage buffer, then proceeded once.
+        // A select on a Phi merging the active ray path (committed intersection type != none) and the zero-mask /
+        // zero-length skip path (false); the query initialized with Opaque and TerminateOnFirstHit from the scene
+        // after the texture and the storage buffer, then proceeded once.
         CHECK_EQ(value->opcode, spec::Select);
-        const Inst* blocked = m.def((*value)[3]);
+        const Inst* phi = m.def((*value)[3]);
+        REQUIRE(phi != nullptr);
+        REQUIRE_EQ(phi->opcode, spec::Phi);
+        const Inst* blocked = m.def((*phi)[3]);
         REQUIRE(blocked != nullptr);
         CHECK_EQ(blocked->opcode, spec::INotEqual);
         const Inst* kind = m.def((*blocked)[3]);
@@ -518,11 +522,14 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
     case Op::ray_candidates:
     case Op::ray_candidate_barycentrics:
     case Op::ray_candidates_end: {
-        // A select on whether the committed intersection's type is not none after a loop that proceeds the query,
-        // initialized with TerminateOnFirstHit alone; in its body the candidate's custom index, triangle and
-        // barycentrics, and a confirm under a selection.
+        // A select on a Phi merging the active ray path (committed intersection type != none after a proceed loop) and
+        // the skip path (false), initialized with TerminateOnFirstHit alone; in its body the candidate's custom index,
+        // triangle and barycentrics, and a confirm under a selection (plus the outer skip selection).
         CHECK_EQ(value->opcode, spec::Select);
-        const Inst* blocked = m.def((*value)[3]);
+        const Inst* phi = m.def((*value)[3]);
+        REQUIRE(phi != nullptr);
+        REQUIRE_EQ(phi->opcode, spec::Phi);
+        const Inst* blocked = m.def((*phi)[3]);
         REQUIRE(blocked != nullptr);
         CHECK_EQ(blocked->opcode, spec::INotEqual);
         const Inst* kind = m.def((*blocked)[3]);
@@ -537,7 +544,7 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
         REQUIRE(flags != nullptr);
         CHECK_EQ((*flags)[3], 4u);
         CHECK_EQ(m.count(spec::LoopMerge), size_t{1});
-        CHECK_EQ(m.count(spec::SelectionMerge), size_t{1});
+        CHECK_EQ(m.count(spec::SelectionMerge), size_t{2});
         CHECK_EQ(m.body(spec::RayQueryProceed).size(), size_t{1});
         CHECK_EQ(m.body(spec::RayQueryConfirmIntersection).size(), size_t{1});
         for (const uint32_t op :
@@ -552,22 +559,26 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
         break;
     }
     case Op::ray_nearest_end: {
-        // The committed intersection's length where its type is not none, else -1, after a loop that proceeds a query
-        // initialized with no flags, so that every candidate nearer than the one committed runs the body.
-        CHECK_EQ(value->opcode, spec::Select);
-        const Inst* hit = m.def((*value)[3]);
+        // A Phi merging the active ray path (committed intersection's length where type != none, else -1) and the skip
+        // path (-1), after a loop that proceeds a query initialized with no flags, so that every candidate nearer than
+        // the one committed runs the body.
+        REQUIRE_EQ(value->opcode, spec::Phi);
+        const Inst* sel = m.def((*value)[3]);
+        REQUIRE(sel != nullptr);
+        CHECK_EQ(sel->opcode, spec::Select);
+        const Inst* hit = m.def((*sel)[3]);
         REQUIRE(hit != nullptr);
         CHECK_EQ(hit->opcode, spec::INotEqual);
         const Inst* kind = m.def((*hit)[3]);
         REQUIRE(kind != nullptr);
         REQUIRE_EQ(kind->opcode, spec::RayQueryGetIntersectionType);
-        const Inst* length = m.def((*value)[4]);
+        const Inst* length = m.def((*sel)[4]);
         REQUIRE(length != nullptr);
         REQUIRE_EQ(length->opcode, spec::RayQueryGetIntersectionT);
         const Inst* committed = m.def((*length)[4]);
         REQUIRE(committed != nullptr);
         CHECK_EQ((*committed)[3], 1u);
-        const Inst* none = m.def((*value)[5]);
+        const Inst* none = m.def((*sel)[5]);
         REQUIRE(none != nullptr);
         CHECK_EQ((*none)[3], 0xBF800000u);
         const std::vector<const Inst*> inits = m.body(spec::RayQueryInitialize);
@@ -578,6 +589,13 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
         CHECK_EQ(m.count(spec::LoopMerge), size_t{1});
         CHECK_EQ(m.body(spec::RayQueryProceed).size(), size_t{1});
         CHECK_EQ(m.body(spec::RayQueryConfirmIntersection).size(), size_t{1});
+        break;
+    }
+    case Op::ray_nearest_hit_end: {
+        CHECK_EQ(m.body(spec::RayQueryInitialize).size(), size_t{1});
+        CHECK_EQ(m.body(spec::RayQueryProceed).size(), size_t{1});
+        CHECK_EQ(m.body(spec::RayQueryGetIntersectionT).size(), size_t{1});
+        CHECK_EQ(m.body(spec::RayQueryGetIntersectionInstanceCustomIndex).size(), size_t{2});
         break;
     }
     case Op::discard_if: {

@@ -60,7 +60,7 @@ bool is_loop(Op op) {
 }
 bool is_ray_body(Op op) {
     return op == Op::ray_candidates || op == Op::ray_candidate_barycentrics || op == Op::ray_candidates_end ||
-           op == Op::ray_nearest_end;
+           op == Op::ray_nearest_end || op == Op::ray_nearest_hit_end;
 }
 bool is_sample(Op op) {
     return op == Op::sample || op == Op::sample_bias || op == Op::sample_grad || op == Op::sample_level;
@@ -273,6 +273,9 @@ class Graph {
     // the ray, -1 for none.
     Value ray_nearest_end(Value candidate, Value commit) {
         return make(Op::ray_nearest_end, of(f32), {candidate, commit});
+    }
+    Value ray_nearest_hit_end(Value candidate, Value commit) {
+        return make(Op::ray_nearest_hit_end, of(u32, 2), {candidate, commit});
     }
 
     // Inputs and fetches.
@@ -546,7 +549,8 @@ Value Graph::make(Op op, Type t, std::span<const Value> operands, std::span<cons
         const Value v = append(in);
         if (op == Op::ray_candidates) {
             body_ = v.id;
-        } else if ((op == Op::ray_candidates_end || op == Op::ray_nearest_end) && body_ != ir::no_instruction) {
+        } else if ((op == Op::ray_candidates_end || op == Op::ray_nearest_end || op == Op::ray_nearest_hit_end) &&
+                   body_ != ir::no_instruction) {
             if (bodies_ < ir::max_ray_bodies) {
                 ended_bodies_[bodies_++] = {body_, v.id};
             }
@@ -1836,7 +1840,7 @@ Value alpha_product(Graph& g, Value a, Value b) { return g.shr(g.mul(a, g.add(b,
 // read lies in its buffer: one that a record has none of reads word 0 in its place.
 Value cutout_candidate_passes(Graph& g, Value candidate) {
     const Value zero = g.cu(0);
-    const Value record = g.mul(g.extract(candidate, 0), g.cu(cutout_record_words));
+    const Value record = g.mul(g.band(g.extract(candidate, 0), g.cu(0x3FFFFFu)), g.cu(cutout_record_words));
     const Value triangle = g.extract(candidate, 1);
     const Value head = g.load(ray_records_slot, g.add(record, g.cu(cutout_head_word)), 4);
     const Value attributes = g.extract(head, 0), indices = g.extract(head, 1), first = g.extract(head, 2),
@@ -1913,17 +1917,17 @@ Value ray_start(Graph& g, const F3& eye, const F3& normal) {
 Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag) {
     const Value zero = g.cf(0.0f), one = g.cf(1.0f), none = g.cu(0);
     const auto row = [&g](uint32_t r) { return g.cast(g.uniform_load(0, g.cu(r)), f32); };
+    const Value has_key = g.ne(g.extract(row(shadow_info_row), 0), zero);
     const Value from = ray_start(g, eye, normal);
     const Value lift = row(ray_lift_row);
     const Value toward = row(ray_toward_row), across = row(ray_across_row), up = row(ray_up_row);
     const Value reach = g.extract(lift, 2);
-    const Value casts = g.cu(SL_RAY_MASK_CASTS_SHADOWS), occludes = g.cu(SL_RAY_MASK_OCCLUDES);
+    const Value casts = g.cu(SL_RAY_MASK_CASTS_SHADOWS),
+                both_mask = g.cu(SL_RAY_MASK_CASTS_SHADOWS | SL_RAY_MASK_OCCLUDES), chars = g.cu(SL_RAY_MASK_CHARACTER);
+    const Value cast_bit = g.cu(1u << 23);
     const auto [cs, sn] = disc_turn(g, frag);
-    // Ray k of the disc's taps, 1 where it meets a caster no farther than the nearest occluder, by the margin: a ray
-    // that meets a caster is traced again for the nearest occluder, caster or not, then for a caster up to it; past a
-    // ray that meets none, those two are of no length and no mask. Cut-outs are candidates, met where their alpha
-    // passes.
-    const auto blocked = [&](Value k) {
+    // Tap direction k of the Poisson disc.
+    const auto tap_dir = [&](Value k) {
         const Value r = g.cast(g.uniform_load(0, g.add(g.cu(shadow_disc_row), g.shr(k, g.cu(1)))), f32);
         const Value odd = g.ne(g.band(k, g.cu(1)), g.cu(0));
         const Value ox = g.sel(odd, g.extract(r, 2), g.extract(r, 0));
@@ -1934,65 +1938,96 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag) {
             d[c] = g.add(g.add(g.extract(toward, c), g.mul(g.extract(across, c), du)), g.mul(g.extract(up, c), dv));
         }
         d[3] = reach;
-        Value candidate = g.ray_candidates(ray_scene_slot, from, g.construct(d), casts);
-        const Value met = g.ray_candidates_end(candidate, cutout_candidate_passes(g, candidate));
-        d[3] = g.sel(met, reach, zero);
-        candidate = g.ray_candidates(ray_scene_slot, from, g.construct(d), g.sel(met, occludes, none));
-        const Value nearest = g.ray_nearest_end(candidate, cutout_candidate_passes(g, candidate));
-        const Value up_to = g.min(g.mul(nearest, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), reach);
-        d[3] = g.sel(met, g.sel(g.lt(nearest, zero), reach, up_to), zero);
-        candidate = g.ray_candidates(ray_scene_slot, from, g.construct(d), g.sel(met, casts, none));
-        const Value cast_t = g.ray_nearest_end(candidate, cutout_candidate_passes(g, candidate));
-        const Value hit_cast = g.land(met, g.ge(cast_t, zero));
-        // Trace inward from the key light's far reach toward the hit caster to test whether a solid prelit wall or
-        // ceiling blocks the key light from reaching it (matching raster shadow maps' Pass 0 prelit depth): tracing
-        // from the sun inward hits an enclosing roof before the caster's own upper faces, so closed 3D world casters
-        // indoors are suppressed completely while characters indoors keep a softer ambient shadow (0.45x).
-        const Value char_lim = g.min(g.mul(cast_t, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), reach);
-        d[3] = g.sel(hit_cast, char_lim, zero);
-        candidate =
-            g.ray_candidates(ray_scene_slot, from, g.construct(d), g.sel(hit_cast, g.cu(SL_RAY_MASK_CHARACTER), none));
-        const Value is_char = g.ray_candidates_end(candidate, cutout_candidate_passes(g, candidate));
-        const Value step = g.add(cast_t, g.max(g.mul(cast_t, g.cf(static_cast<float>(ray_blocker_margin * 2.0))),
-                                               g.mul(g.extract(lift, 1), g.cf(0.25f))));
-        const Value rem = g.max(g.sub(reach, step), zero);
-        const Value trace_sun = g.land(hit_cast, g.gt(rem, zero));
-        std::array<Value, 4> sun_origin{}, sun_dir{};
-        for (uint32_t c = 0; c < 3; ++c) {
-            sun_origin[c] = g.add(g.extract(from, c), g.mul(d[c], reach));
-            sun_dir[c] = g.neg(d[c]);
-        }
-        sun_origin[3] = zero;
-        sun_dir[3] = g.sel(trace_sun, rem, zero);
-        const Value from_sun = g.construct(sun_origin);
-        candidate = g.ray_candidates(ray_scene_slot, from_sun, g.construct(sun_dir), g.sel(trace_sun, occludes, none));
-        const Value sun_occ = g.ray_nearest_end(candidate, cutout_candidate_passes(g, candidate));
-        const Value has_sun_occ = g.land(trace_sun, g.ge(sun_occ, zero));
-        const Value sun_lim = g.min(g.mul(sun_occ, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), rem);
-        sun_dir[3] = g.sel(has_sun_occ, sun_lim, zero);
-        candidate = g.ray_candidates(ray_scene_slot, from_sun, g.construct(sun_dir), g.sel(has_sun_occ, casts, none));
-        const Value sun_is_caster = g.ray_candidates_end(candidate, cutout_candidate_passes(g, candidate));
-        const Value sun_blocked = g.land(has_sun_occ, g.lnot(sun_is_caster));
-        const Value blocked_weight = g.sel(is_char, g.cf(0.45f), zero);
-        return g.sel(hit_cast, g.sel(sun_blocked, blocked_weight, one), zero);
+        return d;
     };
-    const Value first = g.loop_begin(g.cu(4));
-    const Value hits = g.loop_carry(zero);
-    const Value min_hit = g.loop_carry(one);
-    const Value max_hit = g.loop_carry(zero);
-    const Value w = blocked(first);
-    g.loop_next(hits, g.add(hits, w));
-    g.loop_next(min_hit, g.min(min_hit, w));
-    g.loop_next(max_hit, g.max(max_hit, w));
+    // Fast TerminateOnFirstHitKHR tap against mask: returns boolean hit (1 BVH traversal, stops on first opaque hit).
+    const auto trace_any = [&](Value k, Value mask) {
+        const std::array<Value, 4> d = tap_dir(k);
+        const Value cand = g.ray_candidates(ray_scene_slot, from, g.construct(d), mask);
+        return g.ray_candidates_end(cand, cutout_candidate_passes(g, cand));
+    };
+    // 1. Initial 4-tap probe using fast TerminateOnFirstHitKHR against casts (0 iterations when no key light).
+    // Sunlit pixels (first_hits == 0) finish here with zero closest-hit queries!
+    const Value first = g.loop_begin(g.sel(has_key, g.cu(4), g.cu(0)));
+    const Value first_hits = g.loop_carry(zero);
+    g.loop_next(first_hits, g.add(first_hits, g.sel(trace_any(first, casts), one, zero)));
     g.loop_end();
-    const Value agree = g.le(g.sub(max_hit, min_hit), g.cf(0.01f));
-    const Value i = g.loop_begin(g.sel(agree, g.cu(0), g.cu(shadow_disc_taps - 4)));
+    // 2. Once-per-pixel central occluder + indoor-roof checks, executed ONLY when at least one probe tap hit a caster.
+    const Value any_first = g.land(has_key, g.gt(first_hits, zero));
+    // 2a. Central ray from receiver toward key against casts | occludes: if nearest hit is a non-caster prelit
+    // occluder (and no coplanar caster lies within ray_blocker_margin), suppress shadow (receiver is blocked by a
+    // closer prelit wall/ceiling).
+    std::array<Value, 4> center_dir{};
+    for (uint32_t c = 0; c < 3; ++c) {
+        center_dir[c] = g.extract(toward, c);
+    }
+    center_dir[3] = g.sel(any_first, reach, zero);
+    Value occ_cand = g.ray_candidates(ray_scene_slot, from, g.construct(center_dir), g.sel(any_first, both_mask, none));
+    const Value occ_pair = g.ray_nearest_hit_end(occ_cand, cutout_candidate_passes(g, occ_cand));
+    const Value occ_t = g.cast(g.extract(occ_pair, 0), f32);
+    const Value occ_cid = g.extract(occ_pair, 1);
+    const Value has_occ = g.land(any_first, g.ge(occ_t, zero));
+    const Value occ_direct_cast = g.land(has_occ, g.ne(g.band(occ_cid, cast_bit), none));
+    const Value occ_need_coplanar = g.land(has_occ, g.lnot(occ_direct_cast));
+    std::array<Value, 4> shell_from = {
+        g.extract(from, 0), g.extract(from, 1), g.extract(from, 2),
+        g.max(g.extract(from, 3), g.mul(occ_t, g.cf(static_cast<float>(1.0 - ray_blocker_margin))))};
+    center_dir[3] =
+        g.sel(occ_need_coplanar, g.min(g.mul(occ_t, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), reach), zero);
+    occ_cand = g.ray_candidates(ray_scene_slot, g.construct(shell_from), g.construct(center_dir),
+                                g.sel(occ_need_coplanar, casts, none));
+    const Value occ_coplanar_cast = g.ray_candidates_end(occ_cand, cutout_candidate_passes(g, occ_cand));
+    const Value blocked_by_prelit = g.land(occ_need_coplanar, g.lnot(occ_coplanar_cast));
+    const Value hit_ok = g.land(any_first, g.lnot(blocked_by_prelit));
+    // 2b. Central ray inward from sun toward receiver to detect an enclosing prelit roof/ceiling above the caster.
+    const Value cast_t = g.sel(has_occ, occ_t, zero);
+    const Value step = g.add(cast_t, g.max(g.mul(cast_t, g.cf(static_cast<float>(ray_blocker_margin * 2.0))),
+                                           g.mul(g.extract(lift, 1), g.cf(0.25f))));
+    const Value rem = g.max(g.sub(reach, step), zero);
+    const Value trace_sun = g.land(hit_ok, g.gt(rem, zero));
+    std::array<Value, 4> sun_origin{}, sun_dir{};
+    for (uint32_t c = 0; c < 3; ++c) {
+        const Value tc = g.extract(toward, c);
+        sun_origin[c] = g.add(g.extract(from, c), g.mul(tc, reach));
+        sun_dir[c] = g.neg(tc);
+    }
+    sun_origin[3] = zero;
+    sun_dir[3] = g.sel(trace_sun, rem, zero);
+    const Value from_sun = g.construct(sun_origin);
+    Value sun_cand =
+        g.ray_candidates(ray_scene_slot, from_sun, g.construct(sun_dir), g.sel(trace_sun, both_mask, none));
+    const Value sun_pair = g.ray_nearest_hit_end(sun_cand, cutout_candidate_passes(g, sun_cand));
+    const Value sun_t = g.cast(g.extract(sun_pair, 0), f32);
+    const Value sun_cid = g.extract(sun_pair, 1);
+    const Value has_sun_hit = g.land(trace_sun, g.ge(sun_t, zero));
+    const Value sun_direct_caster = g.land(has_sun_hit, g.ne(g.band(sun_cid, cast_bit), none));
+    const Value sun_check_coplanar = g.land(has_sun_hit, g.lnot(sun_direct_caster));
+    sun_origin[3] = g.max(zero, g.mul(sun_t, g.cf(static_cast<float>(1.0 - ray_blocker_margin))));
+    sun_dir[3] =
+        g.sel(sun_check_coplanar, g.min(g.mul(sun_t, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), rem), zero);
+    sun_cand = g.ray_candidates(ray_scene_slot, g.construct(sun_origin), g.construct(sun_dir),
+                                g.sel(sun_check_coplanar, casts, none));
+    const Value sun_coplanar_caster = g.ray_candidates_end(sun_cand, cutout_candidate_passes(g, sun_cand));
+    const Value sun_blocked = g.land(sun_check_coplanar, g.lnot(sun_coplanar_caster));
+    // 2c. Indoor character re-probe: only when sun_blocked (indoors under a prelit roof), re-test the 4 probe taps
+    // against character casters using fast TerminateOnFirstHitKHR so characters keep a softer 0.45x ambient shadow.
+    const Value ci = g.loop_begin(g.sel(sun_blocked, g.cu(4), g.cu(0)));
+    const Value char_first = g.loop_carry(zero);
+    g.loop_next(char_first, g.add(char_first, g.sel(trace_any(ci, chars), one, zero)));
+    g.loop_end();
+    // 3. Penumbra refinement: trace the remaining 12 taps using fast TerminateOnFirstHitKHR only when the 4 probe taps
+    // disagreed (1, 2, or 3 hits).
+    const Value base_hits = g.sel(hit_ok, g.sel(sun_blocked, char_first, first_hits), zero);
+    const Value need_inner = g.land(hit_ok, g.land(g.gt(base_hits, g.cf(0.5f)), g.lt(base_hits, g.cf(3.5f))));
+    const Value inner_mask = g.sel(sun_blocked, chars, casts);
+    const Value i = g.loop_begin(g.sel(need_inner, g.cu(shadow_disc_taps - 4), g.cu(0)));
     const Value inner = g.loop_carry(zero);
-    g.loop_next(inner, g.add(inner, blocked(g.add(i, g.cu(4)))));
+    g.loop_next(inner, g.add(inner, g.sel(trace_any(g.add(i, g.cu(4)), inner_mask), one, zero)));
     g.loop_end();
-    const Value visibility =
-        g.sub(one, g.sel(agree, g.mul(hits, g.cf(0.25f)), g.mul(g.add(hits, inner), g.cf(1.0f / shadow_disc_taps))));
-    return g.sel(g.eq(g.extract(row(shadow_info_row), 0), zero), one, visibility);
+    const Value raw_share =
+        g.sel(need_inner, g.mul(g.add(base_hits, inner), g.cf(1.0f / shadow_disc_taps)), g.mul(base_hits, g.cf(0.25f)));
+    const Value blocked_share = g.sel(sun_blocked, g.mul(raw_share, g.cf(0.45f)), raw_share);
+    return g.sel(has_key, g.sub(one, blocked_share), one);
 }
 
 void ChannelLighting::start_rays(const F3& normal, Value h4) {
@@ -2158,32 +2193,35 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     // per-tap blocker test. Only taps that actually hit a caster (c_open < 1) sample the blocker map, comparing on the
     // receiver's analytical tangent plane so open-air slopes/curbs/walls keep full shadows while intervening roofs and
     // overhangs cleanly block overhead casters with zero edge halo and zero binary popping.
-    const auto tap_at = [&](const MapPoint& m, Value k, Value radius, Value ref_depth, bool check_blocker) {
+    const Value has_cascades = g.ne(count, g.cu(0));
+    struct TapCoords {
+        Value u_tap, v_tap, dd, c_open;
+    };
+    const auto tap_shadow = [&](const MapPoint& m, Value k, Value radius, Value ref_depth) -> TapCoords {
         const Value r = row(g.add(g.cu(shadow_disc_row), g.shr(k, g.cu(1))));
         const Value odd = g.ne(g.band(k, g.cu(1)), g.cu(0));
         const Value ox = g.mul(g.sel(odd, g.extract(r, 2), g.extract(r, 0)), radius);
         const Value oy = g.mul(g.sel(odd, g.extract(r, 3), g.extract(r, 1)), radius);
         const Value du = g.sub(g.mul(ox, cs), g.mul(oy, sn)), dv = g.add(g.mul(ox, sn), g.mul(oy, cs));
         const Value u_tap = g.add(m.u, du), v_tap = g.add(m.v, dv);
-        // Track the receiver's uphill tangent plane (min(dd, 0)) on the shadow map so vertical doors and steep angled
-        // casters never self-shadow or flicker across PCF taps at grazing sun angles, while never pushing downhill
-        // taps behind recessed frames or adjacent steps. Apply the full clamped tangent plane to the blocker compare.
         const Value dd = g.clamp(g.add(g.mul(m.dz_du, du), g.mul(m.dz_dv, dv)), g.neg(m.max_dd), m.max_dd);
         const Value c_depth = g.add(ref_depth, g.min(dd, zero));
         const Value c_open = g.sample_compare(shadow_texture_slot, g.construct({u_tap, v_tap, m.layer}), c_depth);
-        if (!check_blocker) {
-            return c_open;
-        }
-        const Value inside =
-            g.land(g.land(g.ge(u_tap, zero), g.le(u_tap, one)), g.land(g.ge(v_tap, zero), g.le(v_tap, one)));
-        const Value b_dd = self_blocks ? g.mul(dd, m.slope_trust) : zero;
+        return {u_tap, v_tap, dd, c_open};
+    };
+    const auto tap_blocker = [&](const MapPoint& m, const TapCoords& tc, Value ref_depth) {
+        const Value inside = g.land(g.land(g.ge(tc.u_tap, zero), g.le(tc.u_tap, one)),
+                                    g.land(g.ge(tc.v_tap, zero), g.le(tc.v_tap, one)));
+        const Value b_dd = self_blocks ? g.mul(tc.dd, m.slope_trust) : zero;
         const Value b_depth = g.sub(g.add(ref_depth, b_dd), m.margin);
-        const Value b_open = g.sample_compare(blocker_texture_slot, g.construct({u_tap, v_tap, m.layer}), b_depth);
+        const Value b_open =
+            g.sample_compare(blocker_texture_slot, g.construct({tc.u_tap, tc.v_tap, m.layer}), b_depth);
         const Value blocked_out = g.sel(g.land(drawn, inside), g.sub(one, b_open), zero);
-        // Because a blocker texel is written only where a caster stands in front of it, open caster texels and blocked
-        // texels are mutually exclusive within each 2x2 bilinear footprint, so c_open + blocked_out gives the exact
-        // bilinear sum of max(c_open_i, blocked_out_i) with zero sub-texel leak along caster edges under a roof.
-        return g.min(one, g.add(c_open, blocked_out));
+        return g.min(one, g.add(tc.c_open, blocked_out));
+    };
+    const auto tap_at = [&](const MapPoint& m, Value k, Value radius, Value ref_depth, bool check_blocker) {
+        const TapCoords tc = tap_shadow(m, k, radius, ref_depth);
+        return check_blocker ? tap_blocker(m, tc, ref_depth) : tc.c_open;
     };
     const auto outer_at = [&](const MapPoint& m, Value radius, Value ref_depth, bool check_blocker) {
         Value sum = tap_at(m, g.cu(0), radius, ref_depth, check_blocker);
@@ -2194,63 +2232,94 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     };
     const auto outer = [&](const MapPoint& m) { return outer_at(m, m.radius, m.depth, true); };
     const MapPoint here = map_point(cascade);
+    // Issue all 4 outer shadow fetches unrolled in parallel for maximum texture-latency hiding, then gate all 4
+    // unrolled blocker fetches on `drawn && raw4 < 4.0` so sunlit pixels and no-blocker scenes skip them completely.
+    TapCoords outer_tc[4];
+    for (uint32_t k = 0; k < 4; ++k) {
+        outer_tc[k] = tap_shadow(here, g.cu(k), here.radius, here.depth);
+    }
+    const Value raw4 =
+        g.add(g.add(outer_tc[0].c_open, outer_tc[1].c_open), g.add(outer_tc[2].c_open, outer_tc[3].c_open));
+    const Value need_outer_blocker = g.land(has_cascades, g.land(drawn, g.lt(raw4, g.cf(4.0f))));
+    g.loop_begin(g.sel(need_outer_blocker, g.cu(1), g.cu(0)));
+    const Value sum4 = g.loop_carry(raw4);
+    {
+        Value bsum = tap_blocker(here, outer_tc[0], here.depth);
+        for (uint32_t k = 1; k < 4; ++k) {
+            bsum = g.add(bsum, tap_blocker(here, outer_tc[k], here.depth));
+        }
+        g.loop_next(sum4, bsum);
+    }
+    g.loop_end();
     Value visibility;
     if (level >= 2) {
-        // PCSS-style contact hardening (portable across every GPU via hardware depth-compare probes): keep the outer
-        // search within here.radius (matching the 1-texel normal bias so curved characters never self-shadow speckle),
-        // and on shadow boundary pixels probe blocker distance to tighten contact shadows smoothly down to 0.45x.
-        const Value sum4 = outer_at(here, here.radius, here.depth, true);
-        const Value agree = g.lor(g.le(sum4, zero), g.ge(sum4, g.cf(4.0f)));
+        // PCSS-style contact hardening: reuse raw4 from the unrolled outer probe (saving 4 shadow fetches) and skip
+        // blocker fetches inside the 16-tap loop whenever no outer tap or center tap saw a blocker.
+        const Value agree = g.lor(g.lnot(has_cascades), g.lor(g.le(sum4, zero), g.ge(sum4, g.cf(4.0f))));
         const Value d_near = g.mul(here.texel_depth, g.cf(4.0f));
         const Value d_far = g.mul(here.texel_depth, g.cf(16.0f));
         g.loop_begin(g.sel(agree, g.cu(0), g.cu(1)));
         const Value scaled_radius = g.loop_carry(here.radius);
+        const Value center_blocked = g.loop_carry(zero);
         {
             const Value close_open = outer_at(here, here.radius, g.sub(here.depth, d_near), false);
             const Value far_open = outer_at(here, here.radius, g.sub(here.depth, d_far), false);
-            const Value raw4 = outer_at(here, here.radius, here.depth, false);
             const Value blocked = g.max(g.sub(g.cf(4.0f), raw4), g.cf(1.0e-4f));
             const Value not_close = g.max(g.sub(g.cf(4.0f), close_open), zero);
             const Value is_far = g.max(g.sub(g.cf(4.0f), far_open), zero);
             const Value farness = g.clamp(g.div(g.mul(g.cf(0.5f), g.add(not_close, is_far)), blocked), zero, one);
             const Value scale = g.add(g.cf(0.45f), g.mul(g.cf(0.55f), farness));
             g.loop_next(scaled_radius, g.mul(here.radius, scale));
+            const Value b_c = g.sample_compare(blocker_texture_slot, g.construct({here.u, here.v, here.layer}),
+                                               g.sub(here.depth, here.margin));
+            g.loop_next(center_blocked, g.sel(drawn, g.sub(one, b_c), zero));
         }
         g.loop_end();
-        const Value j = g.loop_begin(g.sel(agree, g.cu(0), g.cu(shadow_disc_taps)));
-        const Value pcss_sum = g.loop_carry(zero);
-        g.loop_next(pcss_sum, g.add(pcss_sum, tap_at(here, j, scaled_radius, here.depth, true)));
+        const Value need_pcss_blocker =
+            g.land(drawn, g.lor(g.gt(g.sub(sum4, raw4), g.cf(1.0e-4f)), g.gt(center_blocked, g.cf(1.0e-4f))));
+        const Value j_nb = g.loop_begin(g.sel(g.lor(agree, need_pcss_blocker), g.cu(0), g.cu(shadow_disc_taps)));
+        const Value pcss_nb = g.loop_carry(zero);
+        g.loop_next(pcss_nb, g.add(pcss_nb, tap_at(here, j_nb, scaled_radius, here.depth, false)));
         g.loop_end();
+        const Value j_b =
+            g.loop_begin(g.sel(g.land(g.lnot(agree), need_pcss_blocker), g.cu(shadow_disc_taps), g.cu(0)));
+        const Value pcss_b = g.loop_carry(zero);
+        g.loop_next(pcss_b, g.add(pcss_b, tap_at(here, j_b, scaled_radius, here.depth, true)));
+        g.loop_end();
+        const Value pcss_sum = g.sel(need_pcss_blocker, pcss_b, pcss_nb);
         visibility = g.sel(agree, g.mul(sum4, quarter), g.mul(pcss_sum, g.cf(1.0f / shadow_disc_taps)));
     } else {
-        visibility = g.mul(outer(here), quarter);
+        visibility = g.mul(sum4, quarter);
     }
     // Over a cascade's last tenth, toward the next cascade's, or toward 1 over the last's.
     const Value from = pick(blends, cascade), end = pick(ends, cascade);
     const Value t = g.clamp(g.div(g.sub(w, from), g.sub(end, from)), zero, one);
     const Value is_last = g.ge(cascade, last);
-    const Value blending = g.land(g.gt(t, zero), g.lnot(is_last));
+    const Value blending = g.land(has_cascades, g.land(g.gt(t, zero), g.lnot(is_last)));
     g.loop_begin(g.sel(blending, g.cu(1), g.cu(0)));
     const Value next = g.loop_carry(one);
     g.loop_next(next, g.mul(outer(map_point(g.add(cascade, g.cu(1)))), quarter));
     g.loop_end();
     const Value toward = g.sel(is_last, one, next);
     visibility = g.add(visibility, g.mul(g.sub(toward, visibility), t));
-    // Indoor/under-roof shadow attenuation: Pass 0's prelit roof depth sits in the upper half of the blocker map
-    // array (layers count..2*count-1) when info[2] > 0.5. Receivers under a solid prelit roof or overhang soften
-    // character shadows to an indoor ambient level (0.45x), matching ray shadows.
+    // Indoor/under-roof shadow attenuation: sample Pass 0's prelit roof depth only when the pixel is actually in
+    // shadow (visibility < 1) and a roof prepass exists.
     const Value has_roof = g.gt(g.extract(info, 2), g.cf(0.5f));
     const Value inside_here =
         g.land(g.land(g.ge(here.u, zero), g.le(here.u, one)), g.land(g.ge(here.v, zero), g.le(here.v, one)));
-    const Value roof_margin = self_blocks ? g.add(here.margin, g.mul(here.texel_depth, g.cf(0.5f))) : here.margin;
-    const Value roof_layer = g.add(here.layer, g.to(count, f32));
-    const Value roof_open = g.sel(g.land(has_roof, inside_here),
-                                  g.sample_compare(blocker_texture_slot, g.construct({here.u, here.v, roof_layer}),
-                                                   g.sub(here.depth, roof_margin)),
-                                  one);
+    const Value need_roof = g.land(has_cascades, g.land(g.land(has_roof, inside_here), g.lt(visibility, one)));
+    g.loop_begin(g.sel(need_roof, g.cu(1), g.cu(0)));
+    const Value roof_open = g.loop_carry(one);
+    {
+        const Value roof_margin = self_blocks ? g.add(here.margin, g.mul(here.texel_depth, g.cf(0.5f))) : here.margin;
+        const Value roof_layer = g.add(here.layer, g.to(count, f32));
+        g.loop_next(roof_open, g.sample_compare(blocker_texture_slot, g.construct({here.u, here.v, roof_layer}),
+                                                g.sub(here.depth, roof_margin)));
+    }
+    g.loop_end();
     const Value roof_scale = g.add(g.cf(0.45f), g.mul(g.cf(0.55f), roof_open));
     visibility = g.sub(one, g.mul(g.sub(one, visibility), roof_scale));
-    return g.sel(g.eq(count, g.cu(0)), one, visibility);
+    return g.sel(has_cascades, visibility, one);
 }
 
 // An alpha test as a threshold its alpha is over (smooths_cutouts()): none, where the test is off or always passes;
@@ -5279,8 +5348,8 @@ bool plan_hoist(const Graph& fs, Hoisted* plan) {
     for (size_t i = 0; i < count; ++i) {
         const ir::Instruction& in = fs.at(static_cast<uint32_t>(i));
         in_loop = (in_loop || in.op == Op::loop_begin) && in.op != Op::loop_end;
-        in_body =
-            (in_body || in.op == Op::ray_candidates) && in.op != Op::ray_candidates_end && in.op != Op::ray_nearest_end;
+        in_body = (in_body || in.op == Op::ray_candidates) && in.op != Op::ray_candidates_end &&
+                  in.op != Op::ray_nearest_end && in.op != Op::ray_nearest_hit_end;
         if (live[i] == 0 || in_loop || in_body) {
             continue;
         }

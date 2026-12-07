@@ -25,12 +25,8 @@ struct Hit {
     vec2 unused2;
 };
 
-layout(set = 0, binding = 0, std430) readonly buffer Rays {
-    Ray rays[];
-};
-layout(set = 1, binding = 0, std430) writeonly buffer Hits {
-    Hit hits[];
-};
+layout(set = 0, binding = 0, std430) readonly buffer Rays { Ray rays[]; };
+layout(set = 1, binding = 0, std430) writeonly buffer Hits { Hit hits[]; };
 layout(set = 2, binding = 0, std140) uniform Params {
     uint count;
     uint mask;
@@ -46,13 +42,13 @@ void main() {
     rayQueryEXT q;
     rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, mask, ray.origin_tmin.xyz, ray.origin_tmin.w,
                           ray.direction_tmax.xyz, ray.direction_tmax.w);
-    while (rayQueryProceedEXT(q)) {
-    }
+    while (rayQueryProceedEXT(q)) {}
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
         hits[i] = Hit(-1.0, 0u, 0u, 0u, vec2(0.0), vec2(0.0));
         return;
     }
-    hits[i] = Hit(rayQueryGetIntersectionTEXT(q, true), uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)),
+    hits[i] = Hit(rayQueryGetIntersectionTEXT(q, true),
+                  uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)) & 0x3FFFFFu,
                   uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true)), 0u,
                   rayQueryGetIntersectionBarycentricsEXT(q, true), vec2(0.0));
 }

@@ -151,7 +151,7 @@ class Writer {
     } loop_{};
     // The open ray body's blocks.
     struct {
-        uint32_t header, next, merge;
+        uint32_t pre, header, next, merge, skip_merge;
     } ray_{};
     bool depth_ = false;
     bool ok_ = true;
@@ -597,9 +597,11 @@ uint32_t Writer::instruction(uint32_t index) {
         return id;
     }
     case Op::ray_blocked: {
-        // The committed intersection after one proceed: every instance is opaque and the first hit ends the
-        // traversal, so it is complete then.
-        const uint32_t f3 = type({Scalar::f32, 3, 1}), f1 = scalar_type(Scalar::f32), u = scalar_type(Scalar::u32);
+        // Skip hardware ray-query initialization and traversal completely when mask's low 8 bits are 0 or max_t <=
+        // min_t. Otherwise the committed intersection after one proceed completes the query (every instance opaque,
+        // terminate on first hit).
+        const uint32_t f3 = type({Scalar::f32, 3, 1}), f1 = scalar_type(Scalar::f32), u = scalar_type(Scalar::u32),
+                       b1 = scalar_type(Scalar::boolean);
         std::array<uint32_t, 4> ray{}; // origin, least length, direction, greatest length
         for (uint32_t k = 0; k < 2; ++k) {
             ray[2 * k] = new_id();
@@ -607,6 +609,15 @@ uint32_t Writer::instruction(uint32_t index) {
             ray[2 * k + 1] = new_id();
             put(function_, spv::Op::OpCompositeExtract, {f1, ray[2 * k + 1], arg(in, k), 3});
         }
+        const uint32_t mask8 = new_id(), mask_nz = new_id(), len_pos = new_id(), active = new_id();
+        put(function_, spv::Op::OpBitwiseAnd, {u, mask8, arg(in, 2), constant(Scalar::u32, 0xFFu)});
+        put(function_, spv::Op::OpINotEqual, {b1, mask_nz, mask8, constant(Scalar::u32, 0)});
+        put(function_, spv::Op::OpFOrdGreaterThan, {b1, len_pos, ray[3], ray[1]});
+        put(function_, spv::Op::OpLogicalAnd, {b1, active, mask_nz, len_pos});
+        const uint32_t pre = label_, trace = new_id(), done = new_id();
+        put(function_, spv::Op::OpSelectionMerge, {done, word(spv::SelectionControlMask::MaskNone)});
+        put(function_, spv::Op::OpBranchConditional, {active, trace, done});
+        put(function_, spv::Op::OpLabel, {trace});
         const uint32_t scene = new_id();
         put(function_, spv::Op::OpLoad, {ray_scene_type_, scene, ray_scenes_[in.literals[0]]});
         const uint32_t flags =
@@ -614,19 +625,23 @@ uint32_t Writer::instruction(uint32_t index) {
         put(function_, spv::Op::OpRayQueryInitializeKHR,
             {ray_query_, scene, flags, arg(in, 2), ray[0], ray[1], ray[2], ray[3]});
         const uint32_t proceed = new_id();
-        put(function_, spv::Op::OpRayQueryProceedKHR, {scalar_type(Scalar::boolean), proceed, ray_query_});
+        put(function_, spv::Op::OpRayQueryProceedKHR, {b1, proceed, ray_query_});
         const uint32_t kind = new_id();
         put(function_, spv::Op::OpRayQueryGetIntersectionTypeKHR, {u, kind, ray_query_, constant(Scalar::u32, 1)});
+        const uint32_t hit = new_id();
+        put(function_, spv::Op::OpINotEqual, {b1, hit, kind, constant(Scalar::u32, 0)}); // 0: none committed
+        put(function_, spv::Op::OpBranch, {done});
+        put(function_, spv::Op::OpLabel, {done});
+        label_ = done;
         const uint32_t id = new_id();
-        put(function_, spv::Op::OpINotEqual,
-            {scalar_type(Scalar::boolean), id, kind, constant(Scalar::u32, 0)}); // 0: none committed
+        put(function_, spv::Op::OpPhi, {b1, id, hit, trace, constant(Scalar::boolean, 0), pre});
         return id;
     }
     case Op::ray_candidates: {
-        // The query initialized as ray_blocked's but for Opaque, and for TerminateOnFirstHit unless ray_nearest_end
-        // ends the body, then a loop that proceeds it while it gives candidates; its body reads the candidate's custom
-        // index and triangle.
-        const uint32_t f3 = type({Scalar::f32, 3, 1}), f1 = scalar_type(Scalar::f32), u = scalar_type(Scalar::u32);
+        // Guard the ray query with (mask & 0xFF) != 0 && max_t > min_t so zero-mask and zero-length rays bypass
+        // OpRayQueryInitializeKHR and hardware BVH traversal completely.
+        const uint32_t f3 = type({Scalar::f32, 3, 1}), f1 = scalar_type(Scalar::f32), u = scalar_type(Scalar::u32),
+                       b1 = scalar_type(Scalar::boolean);
         std::array<uint32_t, 4> ray{};
         for (uint32_t k = 0; k < 2; ++k) {
             ray[2 * k] = new_id();
@@ -634,13 +649,26 @@ uint32_t Writer::instruction(uint32_t index) {
             ray[2 * k + 1] = new_id();
             put(function_, spv::Op::OpCompositeExtract, {f1, ray[2 * k + 1], arg(in, k), 3});
         }
+        const uint32_t mask8 = new_id(), mask_nz = new_id(), len_pos = new_id(), active = new_id();
+        put(function_, spv::Op::OpBitwiseAnd, {u, mask8, arg(in, 2), constant(Scalar::u32, 0xFFu)});
+        put(function_, spv::Op::OpINotEqual, {b1, mask_nz, mask8, constant(Scalar::u32, 0)});
+        put(function_, spv::Op::OpFOrdGreaterThan, {b1, len_pos, ray[3], ray[1]});
+        put(function_, spv::Op::OpLogicalAnd, {b1, active, mask_nz, len_pos});
+        ray_.pre = label_;
+        ray_.skip_merge = new_id();
+        const uint32_t init = new_id();
+        put(function_, spv::Op::OpSelectionMerge, {ray_.skip_merge, word(spv::SelectionControlMask::MaskNone)});
+        put(function_, spv::Op::OpBranchConditional, {active, init, ray_.skip_merge});
+        put(function_, spv::Op::OpLabel, {init});
         const uint32_t scene = new_id();
         put(function_, spv::Op::OpLoad, {ray_scene_type_, scene, ray_scenes_[in.literals[0]]});
         bool nearest = false;
         for (uint32_t k = index + 1; k < instructions_.size(); ++k) {
             const Instruction& end = instructions_[k];
-            if ((end.op == Op::ray_candidates_end || end.op == Op::ray_nearest_end) && end.operands[0] == index) {
-                nearest = end.op == Op::ray_nearest_end;
+            if ((end.op == Op::ray_candidates_end || end.op == Op::ray_nearest_end ||
+                 end.op == Op::ray_nearest_hit_end) &&
+                end.operands[0] == index) {
+                nearest = end.op == Op::ray_nearest_end || end.op == Op::ray_nearest_hit_end;
                 break;
             }
         }
@@ -658,7 +686,7 @@ uint32_t Writer::instruction(uint32_t index) {
         put(function_, spv::Op::OpBranch, {test});
         put(function_, spv::Op::OpLabel, {test});
         const uint32_t proceed = new_id();
-        put(function_, spv::Op::OpRayQueryProceedKHR, {scalar_type(Scalar::boolean), proceed, ray_query_});
+        put(function_, spv::Op::OpRayQueryProceedKHR, {b1, proceed, ray_query_});
         put(function_, spv::Op::OpBranchConditional, {proceed, body, ray_.merge});
         put(function_, spv::Op::OpLabel, {body});
         label_ = body;
@@ -677,9 +705,12 @@ uint32_t Writer::instruction(uint32_t index) {
         return id;
     }
     case Op::ray_candidates_end:
-    case Op::ray_nearest_end: {
+    case Op::ray_nearest_end:
+    case Op::ray_nearest_hit_end: {
         // The candidate confirmed where commit is, the continue block back to the header, then the merge, where the
-        // committed intersection's type tells whether there is one, and ray_nearest_end's its length or -1.
+        // committed intersection's type tells whether there is one, and ray_nearest_end's its length or -1; then merge
+        // with the skipped-ray path via OpPhi.
+        const uint32_t b1 = scalar_type(Scalar::boolean);
         const uint32_t confirm = new_id(), after = new_id();
         put(function_, spv::Op::OpSelectionMerge, {after, word(spv::SelectionControlMask::MaskNone)});
         put(function_, spv::Op::OpBranchConditional, {arg(in, 1), confirm, after});
@@ -691,19 +722,46 @@ uint32_t Writer::instruction(uint32_t index) {
         put(function_, spv::Op::OpLabel, {ray_.next});
         put(function_, spv::Op::OpBranch, {ray_.header});
         put(function_, spv::Op::OpLabel, {ray_.merge});
-        label_ = ray_.merge;
         const uint32_t kind = new_id();
         put(function_, spv::Op::OpRayQueryGetIntersectionTypeKHR,
             {scalar_type(Scalar::u32), kind, ray_query_, constant(Scalar::u32, 1)});
         const uint32_t hit = new_id();
-        put(function_, spv::Op::OpINotEqual,
-            {scalar_type(Scalar::boolean), hit, kind, constant(Scalar::u32, 0)}); // 0: none committed
+        put(function_, spv::Op::OpINotEqual, {b1, hit, kind, constant(Scalar::u32, 0)}); // 0: none committed
         if (in.op == Op::ray_candidates_end) {
-            return hit;
+            put(function_, spv::Op::OpBranch, {ray_.skip_merge});
+            put(function_, spv::Op::OpLabel, {ray_.skip_merge});
+            label_ = ray_.skip_merge;
+            const uint32_t id = new_id();
+            put(function_, spv::Op::OpPhi, {b1, id, hit, ray_.merge, constant(Scalar::boolean, 0), ray_.pre});
+            return id;
         }
-        const uint32_t f1 = scalar_type(Scalar::f32), length = new_id(), id = new_id();
+        const uint32_t f1 = scalar_type(Scalar::f32), length = new_id(), t_hit = new_id();
+        const uint32_t neg_one = constant(Scalar::f32, std::bit_cast<uint32_t>(-1.0f));
         put(function_, spv::Op::OpRayQueryGetIntersectionTKHR, {f1, length, ray_query_, constant(Scalar::u32, 1)});
-        put(function_, spv::Op::OpSelect, {f1, id, hit, length, constant(Scalar::f32, std::bit_cast<uint32_t>(-1.0f))});
+        put(function_, spv::Op::OpSelect, {f1, t_hit, hit, length, neg_one});
+        if (in.op == Op::ray_nearest_end) {
+            put(function_, spv::Op::OpBranch, {ray_.skip_merge});
+            put(function_, spv::Op::OpLabel, {ray_.skip_merge});
+            label_ = ray_.skip_merge;
+            const uint32_t id = new_id();
+            put(function_, spv::Op::OpPhi, {f1, id, t_hit, ray_.merge, neg_one, ray_.pre});
+            return id;
+        }
+        const uint32_t u = scalar_type(Scalar::u32), u2 = type(in.type);
+        const uint32_t t_bits = new_id(), raw_cid = new_id(), cid = new_id();
+        const uint32_t neg_one_u = constant(Scalar::u32, std::bit_cast<uint32_t>(-1.0f));
+        const uint32_t zero_u = constant(Scalar::u32, 0u);
+        put(function_, spv::Op::OpBitcast, {u, t_bits, t_hit});
+        put(function_, spv::Op::OpRayQueryGetIntersectionInstanceCustomIndexKHR,
+            {u, raw_cid, ray_query_, constant(Scalar::u32, 1)});
+        put(function_, spv::Op::OpSelect, {u, cid, hit, raw_cid, zero_u});
+        put(function_, spv::Op::OpBranch, {ray_.skip_merge});
+        put(function_, spv::Op::OpLabel, {ray_.skip_merge});
+        label_ = ray_.skip_merge;
+        const uint32_t t_phi = new_id(), cid_phi = new_id(), id = new_id();
+        put(function_, spv::Op::OpPhi, {u, t_phi, t_bits, ray_.merge, neg_one_u, ray_.pre});
+        put(function_, spv::Op::OpPhi, {u, cid_phi, cid, ray_.merge, zero_u, ray_.pre});
+        put(function_, spv::Op::OpCompositeConstruct, {u2, id, t_phi, cid_phi});
         return id;
     }
     case Op::discard_if: {

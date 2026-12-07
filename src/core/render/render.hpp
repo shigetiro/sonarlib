@@ -116,11 +116,23 @@ struct PrepareMemo {
     std::mutex lock;
     // Each transform's decomposition, by its place: the world and root it was recorded with, the root it left (0
     // where that root could not be inverted), its decomposition and, under a root, its decomposition relative to it.
+    // A small direct-mapped cache by xform id avoids re-decomposing static transforms when an earlier spawn shifts
+    // transform indices.
+    struct XformSlot {
+        uint64_t id = 0;
+        sl_mat34 world{};
+        Trs trs{};
+        sl_mat34 local_mat{};
+        Trs local{};
+        bool has_local = false;
+    };
+    static constexpr uint32_t xform_cache_size = 4096;
     uint32_t xforms = 0;
     Vector<sl_mat34> world;
     Vector<uint32_t> root, root_left;
     Vector<Trs> trs, local;
     Vector<uint8_t> same; // the frame being prepared's: each transform's world is the kept one at its place
+    Vector<XformSlot> xform_cache;
     Sort<IdIndex> xform_ids;
     Sort<InstanceKey> instance_keys;
     Sort<IdIndex> mesh_ids;

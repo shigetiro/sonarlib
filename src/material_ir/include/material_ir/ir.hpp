@@ -155,8 +155,10 @@ enum class Op : uint8_t {
                         // commit is true; once every candidate has run, whether a hit was committed
     ray_nearest_end,    // the open body's ray_candidates, commit B → F: as ray_candidates_end, of a body that keeps the
                         // nearest committed hit; once every candidate has run, its length along the ray, -1 for none
+    ray_nearest_hit_end, // the open body's ray_candidates, commit B → U×2: as ray_nearest_end, returning the bitcast
+                         // length (or -1.0f) in x and the committed instance's custom index (0 for none) in y
 };
-inline constexpr uint32_t op_count = 73;
+inline constexpr uint32_t op_count = 74;
 
 enum class Interpolation : uint32_t { smooth, flat };
 

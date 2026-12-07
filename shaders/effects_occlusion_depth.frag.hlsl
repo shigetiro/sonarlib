@@ -21,7 +21,7 @@
 Texture2D<float4> depth_texture : register(t0, space2);
 SamplerState depth_sampler : register(s0, space2);
 
-static const float layer = 0.05; // a share of the nearest w, within which a pixel is of its surface
+static const float layer = 0.05;              // a share of the nearest w, within which a pixel is of its surface
 static const float radius_multiplier = 1.457; // the estimator's, which its reach is from
 
 // The two pixel corners along one axis that the gathers are centered on, a quarter of the footprint either side of
@@ -41,6 +41,25 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     uint width, height;
     depth_texture.GetDimensions(width, height);
     const float2 pixel = 1.0 / float2(width, height);
+    // At <= 2x downscale (all targets up to 2560px wide), the two corners collapse to one 2x2 quad: issue a single
+    // GatherRed instead of four redundant gathers over identical pixels.
+    if (x.x == x.y && y.x == y.y) {
+        const float4 d = depth_texture.GatherRed(depth_sampler, float2(x.x, y.x) * pixel);
+        const float w4[4] = {w_of(d.x), w_of(d.y), w_of(d.z), w_of(d.w)};
+        float nearest = 3.0e38;
+        [unroll] for (int k = 0; k < 4; ++k) nearest = w4[k] > 0.0 ? min(nearest, w4[k]) : nearest;
+        if (nearest >= 3.0e38)
+            return float4(0.0, 0.0, 0.0, 0.0);
+        const float reach = max(radius_multiplier * radius * nearest / abs(focal.y), nearest * layer);
+        float sum = 0.0, count = 0.0, cover = 0.0;
+        [unroll] for (int j = 0; j < 4; ++j) {
+            const bool in_layer = w4[j] > 0.0 && w4[j] <= nearest * (1.0 + layer);
+            sum += in_layer ? w4[j] : 0.0;
+            count += in_layer ? 1.0 : 0.0;
+            cover += w4[j] > 0.0 ? saturate(2.0 - (w4[j] - nearest) / reach) : 0.0;
+        }
+        return float4(sum / count, cover * 0.25, 0.0, 0.0);
+    }
     float w[16];
     [unroll] for (int i = 0; i < 4; ++i) {
         const float2 corner = float2((i & 1) != 0 ? x.y : x.x, (i >> 1) != 0 ? y.y : y.x);
@@ -51,8 +70,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
         w[i * 4 + 3] = w_of(d.w);
     }
     float nearest = 3.0e38;
-    [unroll] for (int k = 0; k < 16; ++k)
-        nearest = w[k] > 0.0 ? min(nearest, w[k]) : nearest;
+    [unroll] for (int k = 0; k < 16; ++k) nearest = w[k] > 0.0 ? min(nearest, w[k]) : nearest;
     if (nearest >= 3.0e38)
         return float4(0.0, 0.0, 0.0, 0.0);
     // The estimator's reach at the nearest w, and at least the nearest's layer.

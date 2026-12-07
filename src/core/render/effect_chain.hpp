@@ -226,6 +226,7 @@ class EffectChain {
     void release_w_half();
     void release_occlusion();
     void release_bounce();
+    bool convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* around);
     bool record(gpu::CommandBuffer* cmd, const Pass& pass);
     void fail(const char* message, bool& logged);
 
@@ -312,10 +313,16 @@ class EffectChain {
     gpu::Shader* surround_shader_ = nullptr;
     gpu::GraphicsPipeline* surround_pipeline_ = nullptr;
     bool surround_failed_ = false;
-    // The live 6-face probe packer (effects_probe_pack.frag).
+    // The live 6-face probe packer (effects_probe_pack.frag) and its pre-convolved irradiance atlas.
     gpu::Shader* probe_pack_shader_ = nullptr;
     gpu::GraphicsPipeline* probe_pack_pipeline_ = nullptr;
     bool probe_pack_failed_ = false;
+    gpu::Texture* irradiance_ = nullptr;
+    gpu::Shader* irradiance_shader_ = nullptr;
+    gpu::GraphicsPipeline* irradiance_pipeline_ = nullptr;
+    bool irradiance_failed_ = false;
+    bool irradiance_dirty_ = true;
+    bool irradiance_valid_ = false;
     bool logged_ = false, depth_logged_ = false, composite_logged_ = false;
 };
 

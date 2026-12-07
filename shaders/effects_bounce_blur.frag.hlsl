@@ -13,8 +13,10 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float4 c = source_texture.Load(int3(p, 0));
     if (c.a <= 0.0)
         return c;
-    const float wa = source_texture.Load(int3(clamp(p + blur_step, low, high), 0)).a;
-    const float wb = source_texture.Load(int3(clamp(p - blur_step, low, high), 0)).a;
+    const float4 sa = source_texture.Load(int3(clamp(p + blur_step, low, high), 0));
+    const float4 sb = source_texture.Load(int3(clamp(p - blur_step, low, high), 0));
+    const float wa = sa.a;
+    const float wb = sb.a;
     float slope = 0.0;
     if (wa > 0.0 && (wb <= 0.0 || abs(wa - c.a) <= abs(wb - c.a)))
         slope = wa - c.a;
@@ -22,13 +24,30 @@ float4 main(FullscreenVertex v) : SV_Target0 {
         slope = c.a - wb;
     if (wa > 0.0 && wb > 0.0 && (wa - c.a) * (wb - c.a) > 0.0 && min(abs(wa - c.a), abs(wb - c.a)) > 0.05 * c.a)
         slope = 0.0;
-    float3 sum = float3(0.0, 0.0, 0.0);
-    float total = 0.0;
-    [unroll] for (int k = -3; k <= 3; ++k) {
-        const float4 s = source_texture.Load(int3(clamp(p + k * blur_step, low, high), 0));
-        if (s.a > 0.0) {
-            const float weight = gauss[abs(k)] * max(0.0, 1.0 - abs(s.a - (c.a + float(k) * slope)) * 20.0 / c.a);
-            sum += s.rgb * weight;
+    const float inv_ca = 20.0 / c.a;
+    float3 sum = c.rgb;
+    float total = 1.0;
+    if (wa > 0.0) {
+        const float weight = gauss[1] * max(0.0, 1.0 - abs(wa - (c.a + slope)) * inv_ca);
+        sum += sa.rgb * weight;
+        total += weight;
+    }
+    if (wb > 0.0) {
+        const float weight = gauss[1] * max(0.0, 1.0 - abs(wb - (c.a - slope)) * inv_ca);
+        sum += sb.rgb * weight;
+        total += weight;
+    }
+    [unroll] for (int k = 2; k <= 3; ++k) {
+        const float4 sp = source_texture.Load(int3(clamp(p + k * blur_step, low, high), 0));
+        if (sp.a > 0.0) {
+            const float weight = gauss[k] * max(0.0, 1.0 - abs(sp.a - (c.a + float(k) * slope)) * inv_ca);
+            sum += sp.rgb * weight;
+            total += weight;
+        }
+        const float4 sm = source_texture.Load(int3(clamp(p - k * blur_step, low, high), 0));
+        if (sm.a > 0.0) {
+            const float weight = gauss[k] * max(0.0, 1.0 - abs(sm.a - (c.a - float(k) * slope)) * inv_ca);
+            sum += sm.rgb * weight;
             total += weight;
         }
     }

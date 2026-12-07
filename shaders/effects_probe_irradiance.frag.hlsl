@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Pre-convolves the 6-face surroundings atlas (surround.hlsli) into a small 3x2 linear hemispherical irradiance atlas
+// (16x16 texels per face, 48x32 total). Run once per surroundings/probe update so effects_bounce.frag reads smooth
+// cosine-weighted probe irradiance in a single bilinear lookup instead of integrating 96 taps per half-res pixel.
+#include "fullscreen.hlsli"
+#include "surround.hlsli"
+
+cbuffer ProbeIrradiance : register(b0, space3) {
+    float4 params; // irradiance_face_side, inv_irradiance_face_side, 0, 0
+};
+
+Texture2D<float4> surroundings : register(t0, space2);
+SamplerState surroundings_sampler : register(s0, space2);
+
+float3 decode_srgb(float3 c) {
+    const float3 x = saturate(c);
+    return x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878);
+}
+
+float4 main(FullscreenVertex v) : SV_Target0 {
+    const float side = params.x;
+    const float inv_side = params.y;
+    const uint col = min(uint(v.position.x * inv_side), 2u);
+    const uint row = min(uint(v.position.y * inv_side), 1u);
+    const uint out_face = row * 3u + col;
+    const float2 local = float2(v.position.x - float(col) * side, v.position.y - float(row) * side) * inv_side;
+    const float3 bent_nw = normalize(surround_direction(out_face, local * 2.0 - 1.0));
+
+    static const float pts[5] = {0.10, 0.30, 0.50, 0.70, 0.90};
+    float3 sum = float3(0.0, 0.0, 0.0);
+    float total = 0.0;
+    [unroll] for (uint face = 0u; face < 6u; ++face) {
+        const float fx = float(face % 3u);
+        const float fy = float(face / 3u);
+        [unroll] for (int y = 0; y < 5; ++y) {
+            [unroll] for (int x = 0; x < 5; ++x) {
+                const float2 st = float2(pts[x], pts[y]) * 2.0 - 1.0;
+                const float3 raw_d = surround_direction(face, st);
+                const float inv_r2 = 1.0 / dot(raw_d, raw_d);
+                const float inv_r = sqrt(inv_r2);
+                const float nd = dot(raw_d, bent_nw) * inv_r;
+                if (nd <= 0.0)
+                    continue;
+                const float2 uv = float2((fx + pts[x]) / 3.0, (fy + pts[y]) * 0.5);
+                const float4 s = surroundings.SampleLevel(surroundings_sampler, uv, 0.0);
+                if (s.a > 0.0) {
+                    const float w_tap = nd * inv_r2 * inv_r;
+                    sum += decode_srgb(s.rgb) * w_tap;
+                    total += w_tap;
+                }
+            }
+        }
+    }
+    const float3 irr = total > 1.0e-5 ? sum / total : float3(0.0, 0.0, 0.0);
+    return float4(irr, 1.0);
+}

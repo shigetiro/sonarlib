@@ -147,5 +147,8 @@ bool cascade_cull(const sl_mat44& world_clip, const float (&matrix)[4][4], bool 
                   CascadeCull& out);
 // Whether what box holds can draw into the cascade's map: true for a box not bounded, and for any that is not finite.
 bool cascade_reaches(const CascadeCull& cull, const CullBox& box);
+// Conservative light-clip NDC bounds [x_lo, x_hi] and [y_lo, y_hi] of a box that reached cascade `cull`; returns
+// false when the box is unbounded or non-finite (meaning it may cover the entire cascade).
+bool cascade_ndc_bounds(const CascadeCull& cull, const CullBox& box, double (&x_ndc)[2], double (&y_ndc)[2]);
 
 } // namespace sonar::render

@@ -1694,8 +1694,8 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
             }
         }
         // Each shadowed tap compares with the blocker map on its own coordinates (4 outer + 4 cascade blend + 1 roof
-        // occlusion check at low, plus 1 inner PCF loop tap at medium/high).
-        const size_t expected_blockers = c.variant.shadows >= 2 ? 10u : 9u;
+        // occlusion check at low, plus 1 center blocker check and 1 inner PCF loop tap at medium/high).
+        const size_t expected_blockers = c.variant.shadows >= 2 ? 11u : 9u;
         CHECK(rays || !compares || blocker_reads == expected_blockers);
         CHECK(blocker_reads < count_of(f, Op::sample_compare) || blocker_reads == 0);
         // Other blocks' words may sit at the same offsets from their bases: the loads the plain record makes there.

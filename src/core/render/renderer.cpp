@@ -684,11 +684,12 @@ bool PrepareMemo::allocate(const Capacities& caps) {
     views = 0;
     return world.resize(caps.xforms) && root.resize(caps.xforms) && root_left.resize(caps.xforms) &&
            trs.resize(caps.xforms) && local.resize(caps.xforms) && same.resize(caps.xforms) &&
-           xform_ids.in.resize(caps.xforms) && xform_ids.out.resize(caps.xforms) &&
-           instance_keys.in.resize(caps.draws) && instance_keys.out.resize(caps.draws) &&
-           mesh_ids.in.resize(caps.frame_meshes) && mesh_ids.out.resize(caps.frame_meshes) &&
-           view_first.resize(size_t{caps.views} + 1) && places.resize(caps.draws) && order.resize(caps.draws) &&
-           new_places.resize(caps.draws) && states.resize(caps.draws);
+           xform_cache.resize(xform_cache_size) && xform_ids.in.resize(caps.xforms) &&
+           xform_ids.out.resize(caps.xforms) && instance_keys.in.resize(caps.draws) &&
+           instance_keys.out.resize(caps.draws) && mesh_ids.in.resize(caps.frame_meshes) &&
+           mesh_ids.out.resize(caps.frame_meshes) && view_first.resize(size_t{caps.views} + 1) &&
+           places.resize(caps.draws) && order.resize(caps.draws) && new_places.resize(caps.draws) &&
+           states.resize(caps.draws);
 }
 
 sl_result Renderer::init(const sl_render_desc& asked) {
@@ -1907,8 +1908,19 @@ void Renderer::prepare(Frame& f) {
         for (uint32_t i = 0; i < f.xform_count; ++i)
             same[i] = i < kept && std::memcmp(&memo->world[i], &f.xforms[i].world, sizeof(sl_mat34)) == 0;
     }
+    uint32_t cached_root = 0;
+    bool cached_root_ok = false;
+    Mat34 cached_to_root;
+    PrepareMemo::XformSlot* const xcache =
+        memo && memo->xform_cache.size() == PrepareMemo::xform_cache_size ? memo->xform_cache.data() : nullptr;
     for (uint32_t i = 0; i < f.xform_count; ++i) {
         XformRecord& x = f.xforms[i];
+        if (x.id == 0) {
+            // Nameless transforms never match across frames and never blend by TRS.
+            x.root = 0;
+            cause[i] = SL_SNAP_NONE;
+            continue;
+        }
         if (same && same[i] && memo->root[i] == x.root && (x.root == 0 || same[x.root - 1])) {
             // The kept decomposition: its world, its root and its root's world are the kept ones.
             f.trs[i] = memo->trs[i];
@@ -1917,13 +1929,44 @@ void Renderer::prepare(Frame& f) {
                 f.local[i] = memo->local[i];
         } else {
             const uint32_t root = x.root;
-            f.trs[i] = decompose(x.world);
+            PrepareMemo::XformSlot* const slot = xcache ? &xcache[(x.id * 11400714819323198485ULL) >> 52] : nullptr;
+            if (slot && slot->id == x.id && std::memcmp(&slot->world, &x.world, sizeof(sl_mat34)) == 0) {
+                f.trs[i] = slot->trs;
+            } else {
+                f.trs[i] = decompose(x.world);
+                if (slot) {
+                    if (slot->id != x.id)
+                        slot->has_local = false;
+                    slot->id = x.id;
+                    slot->world = x.world;
+                    slot->trs = f.trs[i];
+                }
+            }
             // A root that cannot be inverted leaves its joints in world space, as recorded from here on.
-            Mat34 to_root;
-            if (x.root && inverse_affine(f.xforms[x.root - 1].world, to_root))
-                f.local[i] = decompose(to_root * Mat34(x.world));
-            else
-                x.root = 0;
+            // Cache the inverse across sibling joints sharing the same root, and cache the local TRS by local matrix.
+            if (x.root) {
+                if (x.root != cached_root) {
+                    cached_root = x.root;
+                    cached_root_ok = inverse_affine(f.xforms[x.root - 1].world, cached_to_root);
+                }
+                if (cached_root_ok) {
+                    const Mat34 local_m = cached_to_root * Mat34(x.world);
+                    const sl_mat34 local_raw = local_m;
+                    if (slot && slot->id == x.id && slot->has_local &&
+                        std::memcmp(&slot->local_mat, &local_raw, sizeof(sl_mat34)) == 0) {
+                        f.local[i] = slot->local;
+                    } else {
+                        f.local[i] = decompose(local_m);
+                        if (slot && slot->id == x.id) {
+                            slot->local_mat = local_raw;
+                            slot->local = f.local[i];
+                            slot->has_local = true;
+                        }
+                    }
+                } else {
+                    x.root = 0;
+                }
+            }
             if (memo) {
                 memo->world[i] = x.world;
                 memo->root[i] = root;
@@ -1934,8 +1977,7 @@ void Renderer::prepare(Frame& f) {
             }
         }
         cause[i] = SL_SNAP_NONE;
-        if (x.id)
-            sorted[n++] = {x.id, i};
+        sorted[n++] = {x.id, i};
     }
     if (memo)
         memo->xforms = f.xform_count;
@@ -1996,27 +2038,37 @@ void Renderer::prepare(Frame& f) {
         problems_.fetch_add(repeated + repeated_meshes, std::memory_order_relaxed);
         f.problems += repeated + repeated_meshes;
     }
-    for (uint32_t d = 0; d < f.draw_count; ++d) {
-        const sl_resolved_draw& draw = f.draws[d];
-        if (!f.cut[draw.view.id - 1])
-            continue;
-        for (uint32_t r = 0; r < draw.desc.xform_count; ++r)
-            cause[draw.desc.xforms[r].id - 1] = SL_SNAP_CUT;
-        for (uint32_t r = 0; r < draw.desc.texture_xform_count; ++r)
-            if (draw.desc.texture_xforms[r].id)
-                cause[draw.desc.texture_xforms[r].id - 1] = SL_SNAP_CUT;
-        for (uint32_t r = 0; r < draw.desc.light_count; ++r)
-            if (draw.desc.lights[r].id)
-                cause[f.lights[draw.desc.lights[r].id - 1].xform.id - 1] = SL_SNAP_CUT;
-        if (is_frame_mesh(draw.desc.mesh.id) && draw.desc.mesh.id <= f.mesh_count)
-            mesh_cause[draw.desc.mesh.id - 1] = SL_SNAP_CUT;
+    bool any_cut = false;
+    for (uint32_t v = 0; v < f.view_count; ++v)
+        any_cut = any_cut || f.cut[v] != 0;
+    if (any_cut) {
+        for (uint32_t d = 0; d < f.draw_count; ++d) {
+            const sl_resolved_draw& draw = f.draws[d];
+            if (!f.cut[draw.view.id - 1])
+                continue;
+            for (uint32_t r = 0; r < draw.desc.xform_count; ++r)
+                cause[draw.desc.xforms[r].id - 1] = SL_SNAP_CUT;
+            for (uint32_t r = 0; r < draw.desc.texture_xform_count; ++r)
+                if (draw.desc.texture_xforms[r].id)
+                    cause[draw.desc.texture_xforms[r].id - 1] = SL_SNAP_CUT;
+            for (uint32_t r = 0; r < draw.desc.light_count; ++r)
+                if (draw.desc.lights[r].id)
+                    cause[f.lights[draw.desc.lights[r].id - 1].xform.id - 1] = SL_SNAP_CUT;
+            if (is_frame_mesh(draw.desc.mesh.id) && draw.desc.mesh.id <= f.mesh_count)
+                mesh_cause[draw.desc.mesh.id - 1] = SL_SNAP_CUT;
+        }
     }
     // The transforms that place a draw in a perspective view: its own, and their roots. Only they snap by distance
     // (match): the distance is the world's, and an orthographic view's units are its own.
     uint8_t* places = f.places.data();
     std::fill(places, places + f.xform_count, uint8_t{0});
+    uint64_t ortho_mask = 0;
+    for (uint32_t v = 0; v < f.view_count && v < 64; ++v)
+        if (orthographic(f.views[v].camera.projection))
+            ortho_mask |= uint64_t{1} << v;
     for (uint32_t d = 0; d < f.draw_count; ++d) {
-        if (orthographic(f.views[f.draws[d].view.id - 1].camera.projection))
+        const uint32_t v = f.draws[d].view.id - 1;
+        if (v < 64 ? ((ortho_mask >> v) & 1u) != 0 : orthographic(f.views[v].camera.projection))
             continue;
         const sl_draw_desc& draw = f.draws[d].desc;
         for (uint32_t r = 0; r < draw.xform_count; ++r) {
@@ -2056,30 +2108,36 @@ void Renderer::prepare(Frame& f) {
             keys[r].repeated = 1;
     }
     f.instance_sorted_count = k;
-    const uint64_t* snaps = f.snaps.data();
-    const uint64_t* owner_snaps = f.owner_snaps.data();
-    const uint64_t* forgets = f.forgets.data();
-    const auto snapped = [&](uint64_t id) {
-        return std::binary_search(snaps, snaps + f.snap_count, id) ||
-               std::binary_search(owner_snaps, owner_snaps + f.owner_snap_count, owner_prefix(id));
-    };
-    for (uint32_t i = 0; i < f.xform_count; ++i) {
-        const XformRecord& x = f.xforms[i];
-        if (x.id && std::binary_search(forgets, forgets + f.forget_count, owner_prefix(x.id)))
-            cause[i] = SL_SNAP_FORGET;
-        if ((x.flags & SL_XFORM_SNAP) || (x.id && snapped(x.id)))
-            cause[i] = SL_SNAP_EXPLICIT;
-        if (f.snap_all)
-            cause[i] = SL_SNAP_ALL;
-    }
-    for (uint32_t i = 0; i < f.mesh_count; ++i) {
-        const uint64_t id = f.mesh_ids[i];
-        if (id && std::binary_search(forgets, forgets + f.forget_count, owner_prefix(id)))
-            mesh_cause[i] = SL_SNAP_FORGET;
-        if (id && snapped(id))
-            mesh_cause[i] = SL_SNAP_EXPLICIT;
-        if (f.snap_all)
-            mesh_cause[i] = SL_SNAP_ALL;
+    if (f.snap_all) {
+        std::fill(cause, cause + f.xform_count, static_cast<uint8_t>(SL_SNAP_ALL));
+        std::fill(mesh_cause, mesh_cause + f.mesh_count, static_cast<uint8_t>(SL_SNAP_ALL));
+    } else if (f.forget_count || f.snap_count || f.owner_snap_count) {
+        const uint64_t* snaps = f.snaps.data();
+        const uint64_t* owner_snaps = f.owner_snaps.data();
+        const uint64_t* forgets = f.forgets.data();
+        const auto snapped = [&](uint64_t id) {
+            return (f.snap_count && std::binary_search(snaps, snaps + f.snap_count, id)) ||
+                   (f.owner_snap_count &&
+                    std::binary_search(owner_snaps, owner_snaps + f.owner_snap_count, owner_prefix(id)));
+        };
+        for (uint32_t i = 0; i < f.xform_count; ++i) {
+            const XformRecord& x = f.xforms[i];
+            if (f.forget_count && x.id && std::binary_search(forgets, forgets + f.forget_count, owner_prefix(x.id)))
+                cause[i] = SL_SNAP_FORGET;
+            if ((x.flags & SL_XFORM_SNAP) || (x.id && snapped(x.id)))
+                cause[i] = SL_SNAP_EXPLICIT;
+        }
+        for (uint32_t i = 0; i < f.mesh_count; ++i) {
+            const uint64_t id = f.mesh_ids[i];
+            if (f.forget_count && id && std::binary_search(forgets, forgets + f.forget_count, owner_prefix(id)))
+                mesh_cause[i] = SL_SNAP_FORGET;
+            if (id && snapped(id))
+                mesh_cause[i] = SL_SNAP_EXPLICIT;
+        }
+    } else {
+        for (uint32_t i = 0; i < f.xform_count; ++i)
+            if (f.xforms[i].flags & SL_XFORM_SNAP)
+                cause[i] = SL_SNAP_EXPLICIT;
     }
     order_draws(f, memo);
     if (held.owns_lock())

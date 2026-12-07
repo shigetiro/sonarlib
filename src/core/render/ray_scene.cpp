@@ -771,6 +771,7 @@ bool RayScene::skin(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t t
     device_.end_copy_pass(copy);
     if (!uploaded)
         return false;
+    gpu::DebugGroup group(device_, cmd, "ray_skin_compute");
     const gpu::WriteBufferBinding written{skin_out_, true};
     gpu::ComputePass* pass = device_.begin_compute_pass(cmd, &written, 1);
     if (!pass)
@@ -905,7 +906,9 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
         }
         gpu::AccelerationInstance* in = instances_.emplace_back();
         std::memcpy(in->transform, r.transform, sizeof in->transform);
-        in->id = d;
+        // Low 22 bits: draw index (up to 4M draws); bit 23: casts shadows; bit 22: character caster.
+        in->id = (d & 0x3FFFFFu) | ((r.mask & SL_RAY_MASK_CASTS_SHADOWS) ? (1u << 23) : 0u) |
+                 ((r.mask & SL_RAY_MASK_CHARACTER) ? (1u << 22) : 0u);
         in->mask = r.mask;
         in->flags = instance_flags(r);
         in->bottom = b->structure;
@@ -937,7 +940,8 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
         }
         gpu::AccelerationInstance* in = instances_.emplace_back();
         std::memcpy(in->transform, r.transform, sizeof in->transform);
-        in->id = s.draw;
+        in->id = (s.draw & 0x3FFFFFu) | ((r.mask & SL_RAY_MASK_CASTS_SHADOWS) ? (1u << 23) : 0u) |
+                 ((r.mask & SL_RAY_MASK_CHARACTER) ? (1u << 22) : 0u);
         in->mask = r.mask;
         in->flags = instance_flags(r);
         in->bottom = k->structure;
@@ -1023,14 +1027,19 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
                               "(logged once)");
         }
         for (gpu::AccelerationInstance& in : instances_)
-            if (in.id < draws_.size() && draws_[in.id].cover == RayCover::cutout)
+            if ((in.id & 0x3FFFFFu) < draws_.size() && draws_[in.id & 0x3FFFFFu].cover == RayCover::cutout) {
                 in.mask = static_cast<uint8_t>(in.mask & ~(SL_RAY_MASK_CASTS_SHADOWS | SL_RAY_MASK_OCCLUDES));
+                in.id &= ~(1u << 23);
+            }
     }
-    if (!device_.build_acceleration_structures(cmd, builds_.data(), static_cast<uint32_t>(builds_.size()))) {
-        // The records copied are this build's, which the top level traced until now does not match.
-        top_valid_.store(false, std::memory_order_relaxed);
-        hits_built_ = false;
-        return undo();
+    {
+        gpu::DebugGroup group(device_, cmd, "ray_accel_build");
+        if (!device_.build_acceleration_structures(cmd, builds_.data(), static_cast<uint32_t>(builds_.size()))) {
+            // The records copied are this build's, which the top level traced until now does not match.
+            top_valid_.store(false, std::memory_order_relaxed);
+            hits_built_ = false;
+            return undo();
+        }
     }
     top_pending_ = true;
     empty_pending_ = empty;

@@ -134,6 +134,8 @@ float4 estimate(float2 position) {
     const float screen_radius = radius_multiplier * radius;
     const float half_radius = screen_radius / ratio.y; // in half-size texels
     const float effect_radius = screen_radius * w / abs(focal.y);
+    const float inv_effect_radius = 1.0 / max(effect_radius, 1.0e-6);
+    const float2 inv_focal = float2(1.0 / focal.x, -1.0 / focal.y);
     const float falloff_mul = -1.0 / (falloff * effect_radius);
     const float falloff_add = (1.0 - falloff) / falloff + 1.0;
     static const uint order[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
@@ -171,17 +173,19 @@ float4 estimate(float2 position) {
             const float2 s0 = texel_at(t0);
             const float2 s1 = texel_at(t1);
             const float w0 = s0.x, w1 = s1.x;
-            const float3 d0 = view_position(pixel_of(t0), w0) - c;
-            const float3 d1 = view_position(pixel_of(t1), w1) - c;
-            const float l0 = length(d0), l1 = length(d1);
-            const float c0_view = dot(d0, view) / max(l0, 1.0e-20);
-            const float c1_view = dot(d1, view) / max(l1, 1.0e-20);
+            const float3 d0 = float3((pixel_of(t0) - center) * (w0 * inv_focal), w0 * z_scale) - c;
+            const float3 d1 = float3((pixel_of(t1) - center) * (w1 * inv_focal), w1 * z_scale) - c;
+            const float d0_2 = dot(d0, d0), d1_2 = dot(d1, d1);
+            const float inv_l0 = rsqrt(max(d0_2, 1.0e-20)), inv_l1 = rsqrt(max(d1_2, 1.0e-20));
+            const float l0 = d0_2 * inv_l0, l1 = d1_2 * inv_l1;
+            const float c0_view = dot(d0, view) * inv_l0;
+            const float c1_view = dot(d1, view) * inv_l1;
             // Thin-occluder compensation: attenuate samples that float well in front of the surface toward the eye
             // (foreground silhouettes against distant walls) while keeping tight contact creases at full strength.
-            const float thin0 = 1.0 - 0.65 * smoothstep(0.55, 0.95, l0 / max(effect_radius, 1.0e-6)) *
-                                          smoothstep(0.45, 0.85, c0_view);
-            const float thin1 = 1.0 - 0.65 * smoothstep(0.55, 0.95, l1 / max(effect_radius, 1.0e-6)) *
-                                          smoothstep(0.45, 0.85, c1_view);
+            const float thin0 =
+                1.0 - 0.65 * smoothstep(0.55, 0.95, l0 * inv_effect_radius) * smoothstep(0.45, 0.85, c0_view);
+            const float thin1 =
+                1.0 - 0.65 * smoothstep(0.55, 0.95, l1 * inv_effect_radius) * smoothstep(0.45, 0.85, c1_view);
             const float wt0 = w0 > 0.0 ? saturate(l0 * falloff_mul + falloff_add) * s0.y * thin0 : 0.0;
             const float wt1 = w1 > 0.0 ? saturate(l1 * falloff_mul + falloff_add) * s1.y * thin1 : 0.0;
             h0c = max(h0c, lerp(low0, c0_view, wt0));
@@ -191,8 +195,9 @@ float4 estimate(float2 position) {
         // The horizons as angles from the view, each then measured from the tangent plane and biased.
         const float h0 = an - half_pi + biased(-fast_acos(h1c) - (an - half_pi));
         const float h1 = an + half_pi - biased(an + half_pi - fast_acos(h0c));
-        const float a0 = (cos_n + 2.0 * h0 * sin(an) - cos(2.0 * h0 - an)) / 4.0;
-        const float a1 = (cos_n + 2.0 * h1 * sin(an) - cos(2.0 * h1 - an)) / 4.0;
+        const float sin_an = sin(an);
+        const float a0 = (cos_n + 2.0 * h0 * sin_an - cos(2.0 * h0 - an)) * 0.25;
+        const float a1 = (cos_n + 2.0 * h1 * sin_an - cos(2.0 * h1 - an)) * 0.25;
         visibility += projected_length * (a0 + a1);
     }
     visibility /= float(slices);

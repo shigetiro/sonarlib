@@ -694,6 +694,8 @@ sl_result sl_ninja_draw_chunk(sl_ninja_draw* draw, sl_frame* frame, sl_view view
             continue;
         }
         const bool cpu = (section.bits & strip_cpu) != 0;
+        if (!st.key.blend && st.key.write && st.key.early)
+            is.flags = SL_INSTANCE_SECTION_ORDER_INDEPENDENT;
         is.material = draw->materials[i];
 
         sl_combiner_params& p = draw->params[i];

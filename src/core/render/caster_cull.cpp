@@ -551,4 +551,27 @@ bool cascade_reaches(const CascadeCull& cull, const CullBox& box) {
     return true;
 }
 
+bool cascade_ndc_bounds(const CascadeCull& cull, const CullBox& box, double (&x_ndc)[2], double (&y_ndc)[2]) {
+    if (!box.bounded)
+        return false;
+    double mid[3], half[3];
+    for (int k = 0; k < 3; ++k) {
+        mid[k] = (double{box.lo[k]} + box.hi[k]) * 0.5;
+        half[k] = (double{box.hi[k]} - box.lo[k]) * 0.5;
+    }
+    for (int i = 0; i < 2; ++i) {
+        const double (&row)[4] = cull.rows[i];
+        const double c = row[3] + row[0] * mid[0] + row[1] * mid[1] + row[2] * mid[2];
+        const double r = std::fabs(row[0]) * half[0] + std::fabs(row[1]) * half[1] + std::fabs(row[2]) * half[2];
+        const double margin = cull.scale[i] * box.g + cull.fixed[i];
+        const double lo = c - r - margin, hi = c + r + margin;
+        if (!(lo == lo) || !(hi == hi))
+            return false;
+        double (&out)[2] = i == 0 ? x_ndc : y_ndc;
+        out[0] = lo;
+        out[1] = hi;
+    }
+    return true;
+}
+
 } // namespace sonar::render

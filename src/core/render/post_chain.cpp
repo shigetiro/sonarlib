@@ -333,72 +333,85 @@ bool PostChain::draw(gpu::CommandBuffer* cmd, gpu::Texture* image, uint32_t box_
     ++draws_;
     const Stage stage = upscale == SL_UPSCALE_FSR1 ? stage_easu : stage_upscale;
     const gpu::Format target_format = device_.texture_desc(target).format;
+    // At 1:1 with SMAA and no sharpening, blend directly into the target to skip smaa_.output and the 1:1 copy pass.
+    const bool smaa_direct =
+        antialias && !sharpen && upscale == SL_UPSCALE_BILINEAR && box.width == sw && box.height == sh;
 
     // Everything is made before anything is drawn, so a failure leaves the window to the swapchain.
-    gpu::GraphicsPipeline* first = pipeline(stage, sharpen ? intermediate_format : target_format);
+    gpu::GraphicsPipeline* first =
+        smaa_direct ? nullptr : pipeline(stage, sharpen ? intermediate_format : target_format);
     gpu::GraphicsPipeline* rcas = sharpen ? pipeline(stage_rcas, target_format) : nullptr;
     gpu::Texture* upscaled = sharpen ? intermediate(box.width, box.height) : nullptr;
-    if (!first || (sharpen && (!rcas || !upscaled)))
+    if ((!smaa_direct && !first) || (sharpen && (!rcas || !upscaled)))
         return false;
     gpu::GraphicsPipeline* smaa[3] = {};
     if (antialias) {
         smaa[0] = pipeline(ultra ? stage_smaa_edges_ultra : stage_smaa_edges, smaa_edges_format);
         smaa[1] = pipeline(ultra ? stage_smaa_weights_ultra : stage_smaa_weights, intermediate_format);
-        smaa[2] = pipeline(stage_smaa_blend, intermediate_format);
+        smaa[2] = pipeline(stage_smaa_blend, smaa_direct ? target_format : intermediate_format);
         if (!smaa[0] || !smaa[1] || !smaa[2] || !smaa_textures(sw, sh) || !smaa_lookups(cmd))
             return false;
     }
 
     const auto fw = static_cast<float>(sw), fh = static_cast<float>(sh);
     const auto bw = static_cast<float>(box.width), bh = static_cast<float>(box.height);
+    const gpu::Rect boxed = {static_cast<int32_t>(box.x), static_cast<int32_t>(box.y), static_cast<int32_t>(box.width),
+                             static_cast<int32_t>(box.height)};
     if (antialias) {
+        gpu::DebugGroup group(device_, cmd, "post_smaa");
         const gpu::Rect whole = {0, 0, static_cast<int32_t>(sw), static_cast<int32_t>(sh)};
         const SmaaUniforms u = {{1.0f / fw, 1.0f / fh, fw, fh}};
         gpu::Texture* const edges_in[] = {image};
         gpu::Texture* const weights_in[] = {smaa_.edges, smaa_area_, smaa_search_};
         gpu::Texture* const blend_in[] = {image, smaa_.weights};
         if (!record(cmd, target, {smaa_.edges, whole, zero, smaa[0], edges_in, 1, &u, sizeof u}) ||
-            !record(cmd, target, {smaa_.weights, whole, zero, smaa[1], weights_in, 3, &u, sizeof u}) ||
-            !record(cmd, target, {smaa_.output, whole, black, smaa[2], blend_in, 2, &u, sizeof u}))
+            !record(cmd, target, {smaa_.weights, whole, zero, smaa[1], weights_in, 3, &u, sizeof u}))
+            return false;
+        if (smaa_direct)
+            return record(cmd, target, {target, boxed, black, smaa[2], blend_in, 2, &u, sizeof u});
+        if (!record(cmd, target, {smaa_.output, whole, black, smaa[2], blend_in, 2, &u, sizeof u}))
             return false;
         image = smaa_.output;
     }
 
     // The upscale draws the letterbox, into the window or, to sharpen, at the origin of the texture.
-    const gpu::Rect boxed = {static_cast<int32_t>(box.x), static_cast<int32_t>(box.y), static_cast<int32_t>(box.width),
-                             static_cast<int32_t>(box.height)};
     const gpu::Rect origin = {0, 0, boxed.width, boxed.height};
     gpu::Texture* const scaled_in[] = {image};
     bool recorded;
-    if (stage == stage_easu) {
-        // ffxFsrPopulateEasuConstants's con0, for the whole source.
-        EasuUniforms u{};
-        u.scale[0] = fw / bw;
-        u.scale[1] = fh / bh;
-        u.offset[0] = 0.5f * u.scale[0] - 0.5f;
-        u.offset[1] = 0.5f * u.scale[1] - 0.5f;
-        u.source[0] = fw;
-        u.source[1] = fh;
-        u.output[0] = bw;
-        u.output[1] = bh;
-        recorded =
-            record(cmd, target,
-                   {sharpen ? upscaled : target, sharpen ? origin : boxed, black, first, scaled_in, 1, &u, sizeof u});
-    } else {
-        UpscaleUniforms u{};
-        u.mode = filter(upscale);
-        u.source[0] = fw;
-        u.source[1] = fh;
-        u.output[0] = bw;
-        u.output[1] = bh;
-        u.prescale[0] = static_cast<float>(std::max(1u, box.width / sw));
-        u.prescale[1] = static_cast<float>(std::max(1u, box.height / sh));
-        recorded =
-            record(cmd, target,
-                   {sharpen ? upscaled : target, sharpen ? origin : boxed, black, first, scaled_in, 1, &u, sizeof u});
+    {
+        gpu::DebugGroup group(device_, cmd, stage == stage_easu ? "post_fsr_easu" : "post_upscale");
+        if (stage == stage_easu) {
+            // ffxFsrPopulateEasuConstants's con0, for the whole source.
+            EasuUniforms u{};
+            u.scale[0] = fw / bw;
+            u.scale[1] = fh / bh;
+            u.offset[0] = 0.5f * u.scale[0] - 0.5f;
+            u.offset[1] = 0.5f * u.scale[1] - 0.5f;
+            u.source[0] = fw;
+            u.source[1] = fh;
+            u.output[0] = bw;
+            u.output[1] = bh;
+            recorded = record(
+                cmd, target,
+                {sharpen ? upscaled : target, sharpen ? origin : boxed, black, first, scaled_in, 1, &u, sizeof u});
+        } else {
+            UpscaleUniforms u{};
+            u.mode = filter(upscale);
+            u.source[0] = fw;
+            u.source[1] = fh;
+            u.output[0] = bw;
+            u.output[1] = bh;
+            u.prescale[0] = static_cast<float>(std::max(1u, box.width / sw));
+            u.prescale[1] = static_cast<float>(std::max(1u, box.height / sh));
+            recorded = record(
+                cmd, target,
+                {sharpen ? upscaled : target, sharpen ? origin : boxed, black, first, scaled_in, 1, &u, sizeof u});
+        }
     }
     if (!recorded || !sharpen)
         return recorded;
+
+    gpu::DebugGroup group(device_, cmd, "post_rcas");
 
     RcasUniforms u{};
     u.sharpness = post_.sharpness > 0.0f ? post_.sharpness : std::exp2(-0.2f); // FSR 1's default, 0.2 stops

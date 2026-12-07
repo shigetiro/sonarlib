@@ -104,9 +104,18 @@ vec2 surround_place(vec3 d, float side) {
     return vec2((float(face % 3u) + local.x) / 3.0, (float(face / 3u) + local.y) * 0.5);
 }
 
-// Display levels and light: a color part from 0 to 1 decoded to linear light by the power 2.2, and back.
-vec3 decode(vec3 x) { return exp2(log2(max(x, vec3(1e-6))) * 2.2); }
-vec3 encode(vec3 y) { return exp2(log2(max(y, vec3(1e-12))) * (1.0 / 2.2)); }
+// Display levels and light: fast polynomial sRGB <-> linear approximations matching effects_bounce.frag.
+vec3 decode(vec3 x) {
+    const vec3 c = clamp(x, 0.0, 1.0);
+    return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
+}
+vec3 encode(vec3 y) {
+    const vec3 lin = max(y, vec3(0.0));
+    const vec3 s1 = sqrt(lin);
+    const vec3 s2 = sqrt(s1);
+    const vec3 s3 = sqrt(s2);
+    return clamp(0.662002687 * s1 + 0.684122060 * s2 - 0.323583601 * s3 - 0.0225411470 * lin, 0.0, 1.0);
+}
 
 // A vertex's position in the world: a rigid mesh's from the attributes through the instance's place, a skinned one's
 // from the skinned positions, which are the world's.
@@ -157,7 +166,7 @@ bool trace_any_hit(vec3 orig, vec3 dir, float tmax, uint mask) {
     rayQueryInitializeEXT(sq, scene, gl_RayFlagsTerminateOnFirstHitEXT, mask, orig, 0.0, dir, tmax);
     while (rayQueryProceedEXT(sq)) {
         if (rayQueryGetIntersectionTypeEXT(sq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-            const uint cr = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(sq, false)) * record_words;
+            const uint cr = (uint(rayQueryGetIntersectionInstanceCustomIndexEXT(sq, false)) & 0x3FFFFFu) * record_words;
             const uint ct = uint(rayQueryGetIntersectionPrimitiveIndexEXT(sq, false));
             const vec2 cb = rayQueryGetIntersectionBarycentricsEXT(sq, false);
             if (candidate_cutout_passes(cr, ct, cb))
@@ -167,15 +176,17 @@ bool trace_any_hit(vec3 orig, vec3 dir, float tmax, uint mask) {
     return rayQueryGetIntersectionTypeEXT(sq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 }
 
-// Returns distance t >= 0 of the nearest opaque or alpha-passing cutout hit of mask along [0, tmax], or -1.
-float trace_nearest(vec3 orig, vec3 dir, float tmax, uint mask) {
+// Returns distance t >= 0 of the nearest opaque or alpha-passing cutout hit of mask along [0, tmax], or -1,
+// and writes its full custom index (including bit 23 = CASTS_SHADOWS, bit 22 = CHARACTER) to out_cid.
+float trace_nearest_hit(vec3 orig, vec3 dir, float tmax, uint mask, out uint out_cid) {
+    out_cid = 0u;
     if (!(tmax > 0.0))
         return -1.0;
     rayQueryEXT sq;
     rayQueryInitializeEXT(sq, scene, gl_RayFlagsNoneEXT, mask, orig, 0.0, dir, tmax);
     while (rayQueryProceedEXT(sq)) {
         if (rayQueryGetIntersectionTypeEXT(sq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-            const uint cr = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(sq, false)) * record_words;
+            const uint cr = (uint(rayQueryGetIntersectionInstanceCustomIndexEXT(sq, false)) & 0x3FFFFFu) * record_words;
             const uint ct = uint(rayQueryGetIntersectionPrimitiveIndexEXT(sq, false));
             const vec2 cb = rayQueryGetIntersectionBarycentricsEXT(sq, false);
             if (candidate_cutout_passes(cr, ct, cb))
@@ -184,35 +195,46 @@ float trace_nearest(vec3 orig, vec3 dir, float tmax, uint mask) {
     }
     if (rayQueryGetIntersectionTypeEXT(sq, true) == gl_RayQueryCommittedIntersectionNoneEXT)
         return -1.0;
+    out_cid = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(sq, true));
     return rayQueryGetIntersectionTEXT(sq, true);
 }
 
 // Dynamic key-light visibility [0, 1] at a reflected hit point, matching ray_visibility's blocker and indoor-roof
-// rules.
+// rules using packed TLAS customIndex flags (bit 23 = CASTS_SHADOWS, bit 22 = CHARACTER).
 float key_visibility_at(vec3 hit, vec3 normal, vec3 L_key, float key_dist, float t_hit) {
     const float lift = max(t_hit * 0.002, 0.02);
     const vec3 s_orig = hit + normal * lift;
     const float max_d = min(key_dist, cone.y);
     if (!trace_any_hit(s_orig, L_key, max_d, shadow_casts_mask))
         return 1.0;
-    const float occ_t = trace_nearest(s_orig, L_key, max_d, shadow_occludes_mask);
-    const float lim = occ_t >= 0.0 ? min(occ_t * (1.0 + blocker_margin), max_d) : max_d;
-    const float cast_t = trace_nearest(s_orig, L_key, lim, shadow_casts_mask);
-    if (cast_t < 0.0)
+    const uint both_mask = shadow_casts_mask | shadow_occludes_mask;
+    const uint cast_bit = 1u << 23u;
+    const uint char_bit = 1u << 22u;
+    uint occ_cid;
+    const float occ_t = trace_nearest_hit(s_orig, L_key, max_d, both_mask, occ_cid);
+    if (occ_t < 0.0)
         return 1.0;
+    bool is_char = (occ_cid & char_bit) != 0u;
+    if ((occ_cid & cast_bit) == 0u) {
+        // Nearest hit was a non-caster occluder: check razor-thin coplanar shell for a caster.
+        const float lo = max(0.0, occ_t * (1.0 - blocker_margin));
+        const float hi = min(occ_t * (1.0 + blocker_margin), max_d);
+        if (!trace_any_hit(s_orig + L_key * lo, L_key, hi - lo, shadow_casts_mask))
+            return 1.0;
+        is_char = trace_any_hit(s_orig + L_key * lo, L_key, hi - lo, shadow_char_mask);
+    }
     // Check whether an enclosing non-caster roof blocks the sun from reaching the caster.
-    const float step_out = cast_t + max(cast_t * (2.0 * blocker_margin), lift * 0.25);
+    const float step_out = occ_t + max(occ_t * (2.0 * blocker_margin), lift * 0.25);
     const float rem = max_d - step_out;
     if (rem > 0.0) {
         const vec3 sun_orig = s_orig + L_key * max_d;
-        const float sun_occ = trace_nearest(sun_orig, -L_key, rem, shadow_occludes_mask);
-        if (sun_occ >= 0.0) {
-            const float sun_lim = min(sun_occ * (1.0 + blocker_margin), rem);
-            if (!trace_any_hit(sun_orig, -L_key, sun_lim, shadow_casts_mask)) {
-                const bool is_char =
-                    trace_any_hit(s_orig, L_key, min(cast_t * (1.0 + blocker_margin), max_d), shadow_char_mask);
+        uint sun_cid;
+        const float sun_t = trace_nearest_hit(sun_orig, -L_key, rem, both_mask, sun_cid);
+        if (sun_t >= 0.0 && (sun_cid & cast_bit) == 0u) {
+            const float slo = max(0.0, sun_t * (1.0 - blocker_margin));
+            const float shi = min(sun_t * (1.0 + blocker_margin), rem);
+            if (!trace_any_hit(sun_orig - L_key * slo, -L_key, shi - slo, shadow_casts_mask))
                 return is_char ? 0.55 : 1.0;
-            }
         }
     }
     return 0.0;
@@ -287,7 +309,8 @@ void main() {
     rayQueryInitializeEXT(q, scene, gl_RayFlagsNoneEXT, reflect_opaque_mask, origin, t_min, direction, cone.y);
     while (rayQueryProceedEXT(q)) {
         if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-            const uint crecord = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, false)) * record_words;
+            const uint crecord =
+                (uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, false)) & 0x3FFFFFu) * record_words;
             const uint ctri = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false));
             const vec2 cbary = rayQueryGetIntersectionBarycentricsEXT(q, false);
             if (candidate_cutout_passes(crecord, ctri, cbary))
@@ -302,7 +325,7 @@ void main() {
     } else {
         const float t = rayQueryGetIntersectionTEXT(q, true);
         t_opaque = t;
-        const uint record = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)) * record_words;
+        const uint record = (uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)) & 0x3FFFFFu) * record_words;
         const uint triangle = uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
         const vec2 bary = rayQueryGetIntersectionBarycentricsEXT(q, true);
         const mat4x3 to_world = rayQueryGetIntersectionObjectToWorldEXT(q, true);
@@ -461,7 +484,8 @@ void main() {
             if (rayQueryGetIntersectionTypeEXT(qb, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
                 if (++visits > 48u)
                     break;
-                const uint cr = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(qb, false)) * record_words;
+                const uint cr =
+                    (uint(rayQueryGetIntersectionInstanceCustomIndexEXT(qb, false)) & 0x3FFFFFu) * record_words;
                 const uint cattr = records[cr], cind = records[cr + 1u], cfirst = records[cr + 2u],
                            cpos = records[cr + 3u];
                 const uint clayer = records[cr + 4u], cflags = records[cr + 14u], csamp = records[cr + 15u];

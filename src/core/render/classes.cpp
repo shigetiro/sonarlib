@@ -991,10 +991,13 @@ struct MeshPlace {
 };
 
 uint32_t mesh_place_count(const Vector<MeshPlace>& list, uint32_t mesh, const float (&t)[3]) {
-    const MeshPlace* at =
-        std::lower_bound(list.begin(), list.end(), mesh, [](const MeshPlace& p, uint32_t m) { return p.mesh < m; });
+    const float min_x = t[0] - moved_distance;
+    const float max_x = t[0] + moved_distance;
+    const MeshPlace* at = std::lower_bound(list.begin(), list.end(), mesh, [min_x](const MeshPlace& p, uint32_t m) {
+        return p.mesh != m ? p.mesh < m : p.t[0] < min_x;
+    });
     uint32_t total = 0;
-    for (; at != list.end() && at->mesh == mesh; ++at)
+    for (; at != list.end() && at->mesh == mesh && at->t[0] <= max_x; ++at)
         if (!differs(t, at->t, 3, moved_distance))
             total += at->count;
     return total;
@@ -1600,6 +1603,31 @@ void Classes::classify(Frame& f, Resources& r) {
         }
         const sl_view_desc& view = f.views[v];
         const Material* material = r.material(d.material.id, f.serial);
+        // Fast path for HUD/2D and game shadow-map views: skips all motion/texture/shape hash-table lookups.
+        if (view.flags & (SL_VIEW_SHADOW_MAP | SL_VIEW_2D) || orthographic(view.camera.projection)) {
+            const bool is_shadow = (view.flags & SL_VIEW_SHADOW_MAP) != 0;
+            uint32_t flags = d.flags & (SL_DRAW_ORDER_INDEPENDENT | SL_DRAW_GIVES_LIGHT);
+            if (material && material->has_combiner)
+                for (uint32_t c = 0; c < material->combiner.channel_count && c < 2; ++c)
+                    if (material->combiner.lighting[c].lit || material->combiner.lighting[c + 2].lit)
+                        flags |= SL_DRAW_LIT;
+            const XformRecord* xf = first_xform(d);
+            const sl_mesh_desc* own = frame_mesh(d);
+            if (!xf && !own)
+                flags |= SL_DRAW_STATIC;
+            if (is_shadow)
+                flags &= SL_DRAW_ORDER_INDEPENDENT;
+            out.cls = static_cast<uint8_t>(is_shadow ? SL_DRAW_CLASS_BLOB_SHADOW : SL_DRAW_CLASS_HUD);
+            out.reason = static_cast<uint8_t>(is_shadow                   ? ClassReason::shadow_map
+                                              : (view.flags & SL_VIEW_2D) ? ClassReason::view_2d
+                                                                          : ClassReason::orthographic);
+            out.flags = flags;
+            if (shadows && is_shadow) {
+                f.draw_ok[i] = 0;
+                ++blobs_hidden;
+            }
+            continue;
+        }
         const bool blended = material && material->blend != SL_BLEND_OPAQUE;
         const bool no_depth_write = material && (material->flags & SL_MATERIAL_NO_DEPTH_WRITE);
         const XformRecord* xf = first_xform(d);
@@ -1634,10 +1662,13 @@ void Classes::classify(Frame& f, Resources& r) {
                     const bool raw_moved = previous && !s.view_cut[v] && differs(t, m.t, 3, moved_distance);
                     bool shifted = false;
                     if (raw_moved && xf->id != 0 && !own && s.mesh_places_prev_frame + 1 == frame) {
-                        const uint32_t prev_at_t = mesh_place_count(s.mesh_places_prev, d.mesh.id, t);
-                        const uint32_t prev_at_mt = mesh_place_count(s.mesh_places_prev, d.mesh.id, m.t);
-                        const uint32_t curr_at_mt = mesh_place_count(s.mesh_places_curr, d.mesh.id, m.t);
-                        shifted = prev_at_t > 0 || (prev_at_mt > 0 && curr_at_mt >= prev_at_mt);
+                        if (mesh_place_count(s.mesh_places_prev, d.mesh.id, t) > 0) {
+                            shifted = true;
+                        } else {
+                            const uint32_t prev_at_mt = mesh_place_count(s.mesh_places_prev, d.mesh.id, m.t);
+                            shifted =
+                                prev_at_mt > 0 && mesh_place_count(s.mesh_places_curr, d.mesh.id, m.t) >= prev_at_mt;
+                        }
                     }
                     m.moved = raw_moved && !shifted;
                     m.ever = !entry.inserted && (m.ever || m.moved);

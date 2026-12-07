@@ -2,7 +2,8 @@
 # GX formats: display lists, textures, meshes, materials, copies and FIFO logs, and the texture cache. Depends on
 # base, and on core for the texture cache's native textures and the copies' descriptions.
 add_library(sonar_fmt_gx STATIC src/copy.cpp src/dff.cpp src/display_list.cpp src/fog.cpp src/light.cpp
-    src/material.cpp src/mesh.cpp src/pack_name.cpp src/projection.cpp src/texture.cpp src/texture_cache.cpp)
+    src/material.cpp src/mesh.cpp src/pack_name.cpp src/projection.cpp src/texture.cpp src/texture_cache.cpp
+    src/triangulate.cpp)
 add_library(sonar::fmt_gx ALIAS sonar_fmt_gx)
 target_include_directories(sonar_fmt_gx PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
                                               "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")

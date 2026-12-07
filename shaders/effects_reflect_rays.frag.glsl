@@ -270,7 +270,8 @@ void main() {
         return;
     }
     const vec4 faced = texelFetch(face_texture, texel, 0);
-    const vec3 face = faced.xyz;
+    const float face_len = length(faced.xyz);
+    const vec3 face = face_len > 1e-6 ? faced.xyz / face_len : vec3(0.0, 0.0, 1.0);
     const vec3 view_dir = eye.xyz / distance;
     // Clamp the view angle against relief-tilted normals so steep bumps at grazing angles never bounce rays into the
     // surface itself.
@@ -458,7 +459,7 @@ void main() {
         uint visits = 0u;
         while (rayQueryProceedEXT(qb)) {
             if (rayQueryGetIntersectionTypeEXT(qb, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-                if (++visits > 32u)
+                if (++visits > 48u)
                     break;
                 const uint cr = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(qb, false)) * record_words;
                 const uint cattr = records[cr], cind = records[cr + 1u], cfirst = records[cr + 2u],

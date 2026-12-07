@@ -120,7 +120,7 @@ float4 surrounding_filtered(float3 lookup, float roughness) {
 // precision), or in its direction where it lands nowhere, w 1 where they saw something there, else 0.
 float4 surrounded(float3 origin, float3 direction, float roughness, float noise) {
     float3 lookup = direction;
-    const uint steps = max(8u, uint(surround.y * (1.0 - 0.45 * roughness)));
+    const uint steps = max(24u, uint(surround.y * (1.0 - 0.35 * roughness)));
     // Skip hits within a few probe texels of the starting point so a surface present in the probe (such as a floor)
     // cannot self-intersect against its own interpolated probe depth.
     const float min_t = max(length(origin) * (2.5 / max(surround.w, 1.0)), 0.05);
@@ -174,19 +174,21 @@ float4 marched(float3 start, float3 ray, float distance, float roughness, float 
     // way there.
     const float toward = 0.75 * c0.z / max(-dc.z, 1e-6);
     const float reach = dc.z < 0.0 ? min(trace.y * distance, toward) : trace.y * distance;
-    // pso-rewritten's fewer steps on a rougher surface: the steps less 0.6 times its roughness of them, at least 8.
-    const uint steps = max(8u, uint(trace.x * (1.0 - 0.6 * roughness)));
-    const float step = reach / float(steps);
+    // Progressive quadratic step distribution: keep fine spacing near the surface for crisp contact reflections while
+    // reaching distant overhead sky vehicles, ceilings, signs, and towers on screen.
+    const uint steps = max(16u, uint(trace.x * (1.0 - 0.45 * roughness)));
     float hit = 0.0, before = 0.0, last = 0.0;
     bool found = false;
     bool prev_front = true;
     [loop] for (uint i = 0; i < steps; ++i) {
-        const float t = (float(i) + noise) * step;
+        const float s = (float(i) + noise) / float(steps);
+        const float t = reach * (0.35 * s + 0.65 * s * s);
+        const float step_len = max(t - last, 1e-4);
         const Probe p = probe(c0, dc, t);
         // Scale thickness by both depth change and world step length so steep upward rays toward overhead ceilings,
         // emitters, and arches do not punch through geometry when dc.z is small, while guarding against giant depth
         // jumps behind foreground silhouettes.
-        const float thickness = min(0.15 * p.scene, max(trace.z * p.scene, max(abs(dc.z * step), 0.35 * step)));
+        const float thickness = min(0.15 * p.scene, max(trace.z * p.scene, max(abs(dc.z * step_len), 0.35 * step_len)));
         if (p.inside && p.behind > 0.0 && p.behind < thickness && prev_front) {
             found = true;
             hit = t;
@@ -227,7 +229,8 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     if (!(eye.w > 0.0) || !(distance > 0.0))
         return 0.0;
     const float4 faced = face_texture.Load(texel);
-    const float3 face = faced.xyz;
+    const float face_len = length(faced.xyz);
+    const float3 face = face_len > 1e-6 ? faced.xyz / face_len : float3(0.0, 0.0, 1.0);
     const float3 view_dir = eye.xyz / distance;
     float3 ray = view_dir - 2.0 * dot(view_dir, face) * face;
     const float above = dot(ray, face);

@@ -7733,7 +7733,7 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
             full_refresh = true;
     }
     const uint32_t first_face = full_refresh ? 0u : probe_.next_face;
-    const uint32_t last_face = full_refresh ? 5u : std::min(5u, probe_.next_face + 1u);
+    const uint32_t last_face = full_refresh ? 5u : std::min(5u, probe_.next_face + 2u);
     if (full_refresh || probe_.next_face == 0)
         std::memcpy(probe_.pending_center, reach.camera, sizeof probe_.pending_center);
     const double (&center)[3] = probe_.pending_center;

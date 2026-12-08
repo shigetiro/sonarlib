@@ -80,11 +80,17 @@ bool host_thread_start(HostThread& thread, void (*fn)(void* arg), void* arg, siz
     if (pthread_attr_init(&attr) != 0)
         return false;
     if (stack_size) {
+#if defined(_SC_PAGESIZE)
         const long page = sysconf(_SC_PAGESIZE);
         const size_t page_size = page > 0 ? static_cast<size_t>(page) : 4096;
+#else
+        const size_t page_size = 4096;
+#endif
         size_t size = (stack_size + page_size - 1) / page_size * page_size;
+#if defined(PTHREAD_STACK_MIN)
         if (size < static_cast<size_t>(PTHREAD_STACK_MIN))
             size = static_cast<size_t>(PTHREAD_STACK_MIN);
+#endif
         (void)pthread_attr_setstacksize(&attr, size);
     }
     pthread_t handle;

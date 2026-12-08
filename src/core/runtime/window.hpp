@@ -310,6 +310,10 @@ class WindowSystem {
     // Live backend switch: detaches swapchains from every window without creating temporary software surfaces,
     // right before the old GPU device is destroyed and replaced.
     void detach_gpu_for_switch();
+    // Direct-to-backbuffer presentation hook for FixedSink (legacy consoles / GL 1.2 without FBOs or SwapchainTarget).
+    void set_custom_present_target(PresentTarget* target);
+    // Native platform handle of the first open non-virtual window, or nullptr.
+    void* primary_native_window() const;
 
     // Input's rumble request for one of the devices: ignored unless the handle and backend id are a device this
     // system added, so a stale or foreign handle never reaches a pad. hard_stop as the backend's (input.h).
@@ -539,6 +543,7 @@ class WindowSystem {
     gpu::Device* image_device_ = nullptr; // set_gpu_image's
     gpu::Texture* image_ = nullptr;
     SwapchainOverlay* overlay_ = nullptr;
+    PresentTarget* custom_present_ = nullptr;
 };
 
 // The library's window system; null while sl_window_init has not run. For core's internals and tests.

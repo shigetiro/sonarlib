@@ -12,6 +12,12 @@ namespace sonar::render {
 // Each channel widens by repeating its top bits, so 0 stays 0 and the largest value becomes 255.
 void rgb565_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out);
 
+// One level of width x height RGBA4444 texels (R4 G4 B4 A4 from top to bottom, little-endian) into RGBA8.
+void rgba4444_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out);
+
+// One level of width x height RGB5A1 texels (R5 G5 B5 A1 from top to bottom, little-endian) into RGBA8.
+void rgb5a1_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out);
+
 // One level of width x height BC1 texels into RGBA8. The input is the level's whole 4 x 4 blocks, row by row; the
 // texels of edge blocks past the level's sides are dropped. Each block holds two RGB565 endpoints, then 2 bits per
 // texel, row by row, the first texel in the lowest bits. When the first endpoint is larger, the other two colors

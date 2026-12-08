@@ -84,10 +84,11 @@ typedef enum sl_index_format {
 /** What a mesh's vertices draw, taken in the order its indices or, unindexed, its vertices give them. PARTICLES is a
     particle set's (sl_frame_particles) alone: its vertices are sl_particle records, one quad each. */
 typedef enum sl_primitive {
-    SL_PRIMITIVE_TRIANGLES = 0, /**< a triangle from each three vertices */
-    SL_PRIMITIVE_LINES = 1,     /**< a line from each two vertices, one pixel of the main target wide */
-    SL_PRIMITIVE_POINTS = 2,    /**< a point of one pixel of the main target from each vertex */
-    SL_PRIMITIVE_PARTICLES = 3  /**< a quad from each sl_particle record; sl_mesh_create refuses it */
+    SL_PRIMITIVE_TRIANGLES = 0,     /**< a triangle from each three vertices */
+    SL_PRIMITIVE_LINES = 1,         /**< a line from each two vertices, one pixel of the main target wide */
+    SL_PRIMITIVE_POINTS = 2,        /**< a point of one pixel of the main target from each vertex */
+    SL_PRIMITIVE_PARTICLES = 3,     /**< a quad from each sl_particle record; sl_mesh_create refuses it */
+    SL_PRIMITIVE_TRIANGLE_STRIP = 4 /**< a connected triangle strip (native hardware primitive on DC/GC/PSP/3DS) */
 } sl_primitive;
 
 /** One term of a mesh's vertex (sl_mesh_desc::terms): what one joint makes of it, times a weight. */
@@ -262,14 +263,16 @@ typedef struct sl_material_desc {
     6, have no format here: 5 to 7 here are BC2, BC3 and BC7, which no GX decoder writes. A device that cannot sample
     BC2, BC3 or BC7 draws a texture in them untextured, and logs it. */
 typedef enum sl_texture_format {
-    SL_TEXTURE_RGBA8 = 0,  /**< R, G, B, A bytes */
-    SL_TEXTURE_R8 = 1,     /**< one byte, sampled in every channel, alpha included */
-    SL_TEXTURE_RG8 = 2,    /**< two bytes, sampled as r, r, r, g */
-    SL_TEXTURE_RGB565 = 3, /**< 16 bits, little-endian, red in the top 5 and blue in the bottom 5; alpha 1 */
-    SL_TEXTURE_BC1 = 4,    /**< rows of 4 x 4 blocks of 8 bytes each (BC1, also called DXT1) */
-    SL_TEXTURE_BC2 = 5,    /**< rows of 4 x 4 blocks of 16 bytes each (BC2, also called DXT3) */
-    SL_TEXTURE_BC3 = 6,    /**< rows of 4 x 4 blocks of 16 bytes each (BC3, also called DXT5) */
-    SL_TEXTURE_BC7 = 7     /**< rows of 4 x 4 blocks of 16 bytes each (BC7) */
+    SL_TEXTURE_RGBA8 = 0,    /**< R, G, B, A bytes */
+    SL_TEXTURE_R8 = 1,       /**< one byte, sampled in every channel, alpha included */
+    SL_TEXTURE_RG8 = 2,      /**< two bytes, sampled as r, r, r, g */
+    SL_TEXTURE_RGB565 = 3,   /**< 16 bits, little-endian, red in the top 5 and blue in the bottom 5; alpha 1 */
+    SL_TEXTURE_BC1 = 4,      /**< rows of 4 x 4 blocks of 8 bytes each (BC1, also called DXT1) */
+    SL_TEXTURE_BC2 = 5,      /**< rows of 4 x 4 blocks of 16 bytes each (BC2, also called DXT3) */
+    SL_TEXTURE_BC3 = 6,      /**< rows of 4 x 4 blocks of 16 bytes each (BC3, also called DXT5) */
+    SL_TEXTURE_BC7 = 7,      /**< rows of 4 x 4 blocks of 16 bytes each (BC7) */
+    SL_TEXTURE_RGBA4444 = 8, /**< 16 bits, little-endian, R4 G4 B4 A4 from top to bottom (console native) */
+    SL_TEXTURE_RGB5A1 = 9    /**< 16 bits, little-endian, R5 G5 B5 A1 from top to bottom (punch-through alpha) */
 } sl_texture_format;
 
 /** @name sl_texture_desc.flags */

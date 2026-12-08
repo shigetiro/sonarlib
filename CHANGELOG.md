@@ -103,6 +103,13 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - Native MSL 2.1 material IR writer (`material_ir::write_msl`) for Metal, optional runtime `SDL3_shadercross`
   (`SONAR_WITH_SHADERCROSS`) for SPIR-V to DXIL/MSL conversion in `sdlgpu`, and cross-platform CI presets (`ci-macos`,
   `ci-windows-dx12`, `ci-windows-clang`).
+- Shared legacy console fixed-function sink (`SL_GPU_BACKEND_GL1`, `FixedSink`, `Gl1Driver`, `GlStateCache`) with
+  direct-to-backbuffer rendering (zero FBOs, zero shaders), native triangle strips (`SL_PRIMITIVE_TRIANGLE_STRIP`),
+  16-bit console texture formats (`SL_TEXTURE_RGBA4444`, `SL_TEXTURE_RGB5A1`, and automatic low-VRAM RGBA8 packing),
+  Opaque → Punch-Through → Translucent draw bucketing, CPU skinning and morphing, hardware antialiasing
+  (`SL_RENDER_FEATURE_MSAA`), FBO-less RmlUi overlay rendering (`FixedUiRenderer`) with compact console fonts
+  (`SONAR_UI_COMPACT_FONTS`), a Dreamcast KallistiOS platform backend and CMake toolchain (`dreamcast-kos`,
+  `legacy-gl1`), and the `console_first` example.
 
 ### Changed
 

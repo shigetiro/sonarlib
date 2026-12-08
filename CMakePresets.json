@@ -142,6 +142,30 @@
         "SONAR_WARNINGS_AS_ERRORS": "ON"
       },
       "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin"}
+    },
+    {
+      "name": "legacy-gl1",
+      "displayName": "Legacy Console Profile (FixedSink, zero shaders, compact RmlUi fonts)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "SONAR_GPU_PROFILE": "legacy",
+        "SONAR_WITH_SDL3": "OFF",
+        "SONAR_BUILD_SHADERS": "OFF",
+        "SONAR_WITH_UI": "ON",
+        "SONAR_UI_COMPACT_FONTS": "ON",
+        "SONAR_BUILD_TOOLS": "OFF",
+        "SONAR_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "dreamcast-kos",
+      "displayName": "Sega Dreamcast (KallistiOS + GLdc, FixedSink, compact RmlUi)",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/dreamcast-kos.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
     }
   ],
   "buildPresets": [
@@ -165,7 +189,9 @@
     {"name": "ci-msvc", "configurePreset": "ci-msvc"},
     {"name": "ci-windows-dx12", "configurePreset": "ci-windows-dx12"},
     {"name": "ci-windows-clang", "configurePreset": "ci-windows-clang"},
-    {"name": "ci-macos", "configurePreset": "ci-macos"}
+    {"name": "ci-macos", "configurePreset": "ci-macos"},
+    {"name": "legacy-gl1", "configurePreset": "legacy-gl1"},
+    {"name": "dreamcast-kos", "configurePreset": "dreamcast-kos"}
   ],
   "testPresets": [
     {"name": "dev", "configurePreset": "dev", "output": {"outputOnFailure": true}},
@@ -187,6 +213,7 @@
     {"name": "ci-msvc", "configurePreset": "ci-msvc", "output": {"outputOnFailure": true}},
     {"name": "ci-windows-dx12", "configurePreset": "ci-windows-dx12", "output": {"outputOnFailure": true}},
     {"name": "ci-windows-clang", "configurePreset": "ci-windows-clang", "output": {"outputOnFailure": true}},
-    {"name": "ci-macos", "configurePreset": "ci-macos", "output": {"outputOnFailure": true}}
+    {"name": "ci-macos", "configurePreset": "ci-macos", "output": {"outputOnFailure": true}},
+    {"name": "legacy-gl1", "configurePreset": "legacy-gl1", "output": {"outputOnFailure": true}}
   ]
 }

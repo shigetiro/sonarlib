@@ -18,6 +18,27 @@
 #define SL_PLATFORM_WINDOWS 1
 #elif defined(__APPLE__)
 #define SL_PLATFORM_MACOS 1
+#elif defined(_arch_dreamcast) || defined(__DREAMCAST__)
+#define SL_PLATFORM_DREAMCAST 1
+#define SL_PLATFORM_CONSOLE 1
+#elif defined(__PSP__)
+#define SL_PLATFORM_PSP 1
+#define SL_PLATFORM_CONSOLE 1
+#elif defined(__vita__)
+#define SL_PLATFORM_VITA 1
+#define SL_PLATFORM_CONSOLE 1
+#elif defined(__3DS__) || defined(_3DS)
+#define SL_PLATFORM_3DS 1
+#define SL_PLATFORM_CONSOLE 1
+#elif defined(__wii__) || defined(HW_RVL)
+#define SL_PLATFORM_WII 1
+#define SL_PLATFORM_CONSOLE 1
+#elif defined(__gamecube__) || defined(HW_DOL) || defined(GEKKO)
+#define SL_PLATFORM_GAMECUBE 1
+#define SL_PLATFORM_CONSOLE 1
+#elif defined(_EE)
+#define SL_PLATFORM_PS2 1
+#define SL_PLATFORM_CONSOLE 1
 #elif defined(__linux__)
 #define SL_PLATFORM_LINUX 1
 #endif

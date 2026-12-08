@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/capture.hpp"
+#include "render/fixed_sink.hpp"
 #include "render/gpu_sink.hpp"
 #include "render/lights.hpp"
 #include "render/null_sink.hpp"
@@ -96,8 +97,11 @@ bool valid_indices(const sl_mesh_desc& desc) {
 }
 
 bool valid_mesh(const sl_mesh_desc& desc) {
+    const uint32_t prim = raw(desc.primitive);
+    const bool is_tri = prim == SL_PRIMITIVE_TRIANGLES || prim == SL_PRIMITIVE_TRIANGLE_STRIP;
     if (desc.vertex_count == 0 || desc.vertex_stride == 0 || !desc.attributes || desc.attribute_count == 0 ||
-        desc.attribute_count > SL_MESH_MAX_ATTRIBUTES || raw(desc.primitive) > SL_PRIMITIVE_POINTS)
+        desc.attribute_count > SL_MESH_MAX_ATTRIBUTES || prim > SL_PRIMITIVE_TRIANGLE_STRIP ||
+        prim == SL_PRIMITIVE_PARTICLES)
         return false;
     bool joints = false, weights = false;
     for (uint32_t i = 0; i < desc.attribute_count; ++i) {
@@ -105,9 +109,8 @@ bool valid_mesh(const sl_mesh_desc& desc) {
         const uint32_t size = vertex_format_size(raw(a.format));
         if (raw(a.semantic) > SL_VERTEX_TANGENT || size == 0 || uint64_t{a.offset} + size > desc.vertex_stride)
             return false;
-        // Joints are UINT8X4, of triangles alone.
-        if (a.semantic == SL_VERTEX_JOINTS &&
-            (a.format != SL_VERTEX_UINT8X4 || desc.primitive != SL_PRIMITIVE_TRIANGLES))
+        // Joints are UINT8X4, of triangles or triangle strips alone.
+        if (a.semantic == SL_VERTEX_JOINTS && (a.format != SL_VERTEX_UINT8X4 || !is_tri))
             return false;
         // Weights are a weights format.
         if (a.semantic == SL_VERTEX_WEIGHTS && !weights_format(raw(a.format)))
@@ -118,14 +121,14 @@ bool valid_mesh(const sl_mesh_desc& desc) {
     // Weights blend joints, so need them.
     if (weights && !joints)
         return false;
-    // Terms take the place of joints and weights, on triangles; their starts run from 0 up to the term count, and
-    // their joints are a byte's.
+    // Terms take the place of joints and weights, on triangles or triangle strips; their starts run from 0 up to the
+    // term count, and their joints are a byte's.
     if (!desc.term_starts) {
         if (desc.term_count != 0 || desc.terms)
             return false;
     } else {
-        if (joints || weights || desc.primitive != SL_PRIMITIVE_TRIANGLES || (desc.term_count != 0 && !desc.terms) ||
-            desc.term_starts[0] != 0 || desc.term_starts[desc.vertex_count] != desc.term_count)
+        if (joints || weights || !is_tri || (desc.term_count != 0 && !desc.terms) || desc.term_starts[0] != 0 ||
+            desc.term_starts[desc.vertex_count] != desc.term_count)
             return false;
         for (uint32_t v = 0; v < desc.vertex_count; ++v)
             if (desc.term_starts[v + 1] < desc.term_starts[v])
@@ -347,12 +350,14 @@ bool valid_texture(const sl_texture_desc& desc) {
     const bool dynamic = (desc.flags & SL_TEXTURE_DYNAMIC) != 0;
     if (copy_target && dynamic)
         return false;
+    const uint32_t fmt = raw(desc.format);
+    const bool uncompressed = fmt <= SL_TEXTURE_RGB565 || fmt == SL_TEXTURE_RGBA4444 || fmt == SL_TEXTURE_RGB5A1;
     return desc.width > 0 && desc.width <= max_side && desc.height > 0 && desc.height <= max_side &&
-           raw(desc.format) <= SL_TEXTURE_BC7 && desc.mip_count <= texture_max_levels(desc.width, desc.height) &&
+           fmt <= SL_TEXTURE_RGB5A1 && desc.mip_count <= texture_max_levels(desc.width, desc.height) &&
            (desc.flags & ~(SL_TEXTURE_COPY_TARGET | SL_TEXTURE_DYNAMIC)) == 0 &&
            (desc.data || copy_target || dynamic) &&
-           (!copy_target || (raw(desc.format) == SL_TEXTURE_RGBA8 && desc.mip_count <= 1)) &&
-           (!dynamic || (raw(desc.format) <= SL_TEXTURE_RGB565 && desc.mip_count <= 1));
+           (!copy_target || (fmt == SL_TEXTURE_RGBA8 && desc.mip_count <= 1)) &&
+           (!dynamic || (uncompressed && desc.mip_count <= 1));
 }
 
 // A view, transform or light handle of frame f: its number in the frame, from 1, in a handle's index bits, and the
@@ -770,8 +775,8 @@ sl_result Renderer::init(const sl_render_desc& asked) {
     const sl_post_desc post_defaults{};
     if (!desc.post)
         desc.post = &post_defaults;
-    if (raw(desc.sink) > SL_RENDER_SINK_GPU || raw(desc.backend) > SL_GPU_BACKEND_GL || !(desc.snap_distance >= 0.0f) ||
-        !std::isfinite(desc.snap_distance) || desc.render_scale > 16 ||
+    if (raw(desc.sink) > SL_RENDER_SINK_GPU || raw(desc.backend) > SL_GPU_BACKEND_GL1 ||
+        !(desc.snap_distance >= 0.0f) || !std::isfinite(desc.snap_distance) || desc.render_scale > 16 ||
         (desc.aspect_width == 0) != (desc.aspect_height == 0) || !valid_post(*desc.post) ||
         !valid_samples(desc.samples) || desc.max_pipelines > gpu_max_pipelines ||
         desc.max_samplers > gpu_max_samplers || desc.max_specializations > gpu_max_specializations ||
@@ -863,7 +868,18 @@ sl_result Renderer::init(const sl_render_desc& asked) {
     max_textures_ = max_textures;
     hash_ = hash;
     if (on_gpu_) {
-        const sl_result result = create_gpu_sink(desc, max_meshes, max_materials, max_textures, hash, &sink_);
+        const char* env_backend = std::getenv("SONAR_GPU_BACKEND");
+        const bool want_gl1 =
+            desc.backend == SL_GPU_BACKEND_GL1 ||
+            (desc.backend == SL_GPU_BACKEND_AUTO && env_backend && std::strcmp(env_backend, "gl1") == 0);
+        sl_result result = SL_ERROR_UNSUPPORTED;
+        if (want_gl1) {
+            result = create_fixed_sink(desc, max_meshes, max_materials, max_textures, hash, &sink_);
+        } else {
+            result = create_gpu_sink(desc, max_meshes, max_materials, max_textures, hash, &sink_);
+            if (result == SL_ERROR_UNSUPPORTED && desc.backend == SL_GPU_BACKEND_AUTO && gpu::has_gl1_driver())
+                result = create_fixed_sink(desc, max_meshes, max_materials, max_textures, hash, &sink_);
+        }
         if (result != SL_OK)
             return result;
     } else {
@@ -918,6 +934,8 @@ sl_result Renderer::switch_backend(sl_gpu_backend backend, const char* driver) {
         const char* const cur_driver = sink_->backend_driver();
         if (backend == SL_GPU_BACKEND_GL && cur_backend == SL_GPU_BACKEND_GL)
             return SL_OK;
+        if (backend == SL_GPU_BACKEND_GL1 && cur_backend == SL_GPU_BACKEND_GL1)
+            return SL_OK;
         if (backend == SL_GPU_BACKEND_SDLGPU && cur_backend == SL_GPU_BACKEND_SDLGPU &&
             (!want_driver || (cur_driver && std::strcmp(cur_driver, want_driver) == 0)))
             return SL_OK;
@@ -956,18 +974,27 @@ sl_result Renderer::switch_backend(sl_gpu_backend backend, const char* driver) {
         desc.backend = backend;
 
         RenderSink* new_sink = nullptr;
-        switch_result = create_gpu_sink(desc, max_meshes_, max_materials_, max_textures_, hash_, &new_sink, want_driver,
-                                        /*ignore_env=*/true);
+        if (backend == SL_GPU_BACKEND_GL1) {
+            switch_result = create_fixed_sink(desc, max_meshes_, max_materials_, max_textures_, hash_, &new_sink);
+        } else {
+            switch_result =
+                create_gpu_sink(desc, max_meshes_, max_materials_, max_textures_, hash_, &new_sink, want_driver,
+                                /*ignore_env=*/true);
+        }
         if (switch_result != SL_OK) {
             // Roll back onto the previous working backend so the game keeps rendering uninterrupted.
             desc.backend = prev_backend;
-            const char* const rollback_driver =
-                prev_backend == SL_GPU_BACKEND_SDLGPU && prev_driver[0] ? prev_driver : nullptr;
-            if (create_gpu_sink(desc, max_meshes_, max_materials_, max_textures_, hash_, &new_sink, rollback_driver,
-                                /*ignore_env=*/true) != SL_OK) {
-                desc.backend = SL_GPU_BACKEND_AUTO;
-                (void)create_gpu_sink(desc, max_meshes_, max_materials_, max_textures_, hash_, &new_sink, nullptr,
-                                      /*ignore_env=*/true);
+            if (prev_backend == SL_GPU_BACKEND_GL1) {
+                (void)create_fixed_sink(desc, max_meshes_, max_materials_, max_textures_, hash_, &new_sink);
+            } else {
+                const char* const rollback_driver =
+                    prev_backend == SL_GPU_BACKEND_SDLGPU && prev_driver[0] ? prev_driver : nullptr;
+                if (create_gpu_sink(desc, max_meshes_, max_materials_, max_textures_, hash_, &new_sink, rollback_driver,
+                                    /*ignore_env=*/true) != SL_OK) {
+                    desc.backend = SL_GPU_BACKEND_AUTO;
+                    (void)create_gpu_sink(desc, max_meshes_, max_materials_, max_textures_, hash_, &new_sink, nullptr,
+                                          /*ignore_env=*/true);
+                }
             }
             if (!new_sink) {
                 SL_ERROR("render", "failed to restore previous GPU backend after failed switch");

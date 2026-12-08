@@ -433,9 +433,10 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
     extras = extras && (made || vector_fits(key.normal_format, key.normal_offset)) &&
              vector_fits(key.binormal_format, key.binormal_offset) &&
              vector_fits(key.tangent_format, key.tangent_offset);
+    const bool is_tri = key.primitive == SL_PRIMITIVE_TRIANGLES || key.primitive == SL_PRIMITIVE_TRIANGLE_STRIP;
     // Only a triangle mesh, never a frame mesh, has joints.
     extras = extras && (key.joints_offset == no_joints ||
-                        (key.primitive == SL_PRIMITIVE_TRIANGLES && key.vertex_blend == 0 &&
+                        (is_tri && key.vertex_blend == 0 &&
                          uint32_t{key.joints_offset} + vertex_format_size(SL_VERTEX_UINT8X4) <= key.stride));
     // A caster draws a combiner's triangles, lines or points opaquely into the maps, unlit, without a constant depth;
     // a blocker (Pass 0/Pass 2, double-sided, unbiased) or world caster (Pass 1, preserving its draw's culling, biased)
@@ -449,8 +450,8 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
                                     key.depth == 0 && key.writes == 0));
     // Weights blend joints; terms take the place of both, a retained triangle mesh's without made normals.
     extras = extras && key.weights <= key_terms && (key.weights != 1 || key.joints_offset != no_joints) &&
-             (key.weights != key_terms || (key.joints_offset == no_joints && key.primitive == SL_PRIMITIVE_TRIANGLES &&
-                                           key.vertex_blend == 0 && key.normal_format != made_normal));
+             (key.weights != key_terms ||
+              (key.joints_offset == no_joints && is_tri && key.vertex_blend == 0 && key.normal_format != made_normal));
     // The coverage is an opaque cutout's, whose depth is tested after its alpha. A reflective surface's blend is
     // opaque's or by its alpha; the surface pass draws its surface opaquely, unlit, writing its own depth alone.
     const uint32_t reflects = (key.shadows & key_reflects) >> key_reflects_shift;
@@ -480,11 +481,11 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
     extras = extras && (!mirror || (key.shadows == 0 && key.combiner != 0 && specialized &&
                                     shader != combiner_writes_depth && key.primitive != SL_PRIMITIVE_PARTICLES &&
                                     (key.combiner & (combiner_added_lights | combiner_edges)) == 0));
-    return key.primitive <= SL_PRIMITIVE_PARTICLES &&
+    return key.primitive <= SL_PRIMITIVE_TRIANGLE_STRIP &&
            (key.primitive != SL_PRIMITIVE_PARTICLES || key.vertex_blend == 1) && key.blend <= SL_BLEND_CUSTOM &&
            equation && (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
            (key.target == 0 || caster || mirror || surfaced || layer_format(key.target)) && key.vertex_blend <= 3 &&
-           key.cull <= SL_CULL_NONE && (key.primitive == SL_PRIMITIVE_TRIANGLES || key.cull == SL_CULL_NONE) &&
+           key.cull <= SL_CULL_NONE && (is_tri || key.cull == SL_CULL_NONE) &&
            (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE | depth_compare_bits)) == 0 &&
            key.depth >> depth_compare_shift <= SL_DEPTH_NEVER && key.stride <= max_stride &&
            fits(key.position_format, key.position_offset) && color_fits(key.color_format, key.color_offset) &&
@@ -1627,6 +1628,7 @@ gpu::VertexFormat vertex_format(uint32_t format) {
 
 gpu::Primitive primitive(uint32_t p) {
     switch (p) {
+    case SL_PRIMITIVE_TRIANGLE_STRIP: return gpu::Primitive::triangle_strip;
     case SL_PRIMITIVE_LINES: return gpu::Primitive::line_list;
     case SL_PRIMITIVE_POINTS: return gpu::Primitive::point_list;
     default: return gpu::Primitive::triangle_list;
@@ -2301,7 +2303,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         key.blend = material.blend;
         key.equation = material.equation;
         key.writes = material.writes;
-        key.cull = mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES ? material.cull : uint8_t{SL_CULL_NONE};
+        key.cull =
+            (mesh.layout.primitive == SL_PRIMITIVE_TRIANGLES || mesh.layout.primitive == SL_PRIMITIVE_TRIANGLE_STRIP)
+                ? material.cull
+                : uint8_t{SL_CULL_NONE};
         key.depth = material.depth;
         return key;
     }
@@ -5167,6 +5172,11 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
         convert = !caps.texture_b5g6r5;
         format = convert ? gpu::Format::rgba8_unorm : gpu::Format::b5g6r5_unorm;
         break;
+    case SL_TEXTURE_RGBA4444:
+    case SL_TEXTURE_RGB5A1:
+        convert = true;
+        format = gpu::Format::rgba8_unorm;
+        break;
     case SL_TEXTURE_BC1:
         convert = !caps.texture_bc || texture.width % 4 != 0 || texture.height % 4 != 0;
         format = convert ? gpu::Format::rgba8_unorm : gpu::Format::bc1_unorm;
@@ -5253,6 +5263,10 @@ void GpuSink::texture_updated(uint32_t id, const Texture& logical, const void* d
                 const auto* in = static_cast<const uint8_t*>(data);
                 if (t.format == gpu::Format::rgba8_unorm && logical.format == SL_TEXTURE_RGB565)
                     rgb565_to_rgba8(in, logical.width, logical.height, dst);
+                else if (t.format == gpu::Format::rgba8_unorm && logical.format == SL_TEXTURE_RGBA4444)
+                    rgba4444_to_rgba8(in, logical.width, logical.height, dst);
+                else if (t.format == gpu::Format::rgba8_unorm && logical.format == SL_TEXTURE_RGB5A1)
+                    rgb5a1_to_rgba8(in, logical.width, logical.height, dst);
                 else
                     std::memcpy(
                         dst, in,
@@ -5405,6 +5419,10 @@ bool GpuSink::stage_texture(uint32_t id, gpu::Texture* made, const Texture& text
         if (in) {
             if (format == gpu::Format::rgba8_unorm && texture.format == SL_TEXTURE_RGB565)
                 rgb565_to_rgba8(in, w, h, bytes + offset);
+            else if (format == gpu::Format::rgba8_unorm && texture.format == SL_TEXTURE_RGBA4444)
+                rgba4444_to_rgba8(in, w, h, bytes + offset);
+            else if (format == gpu::Format::rgba8_unorm && texture.format == SL_TEXTURE_RGB5A1)
+                rgb5a1_to_rgba8(in, w, h, bytes + offset);
             else if (format == gpu::Format::rgba8_unorm && texture.format == SL_TEXTURE_BC1)
                 bc1_to_rgba8(in, w, h, bytes + offset);
             else

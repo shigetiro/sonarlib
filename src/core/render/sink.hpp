@@ -173,7 +173,9 @@ inline uint64_t texture_level_bytes(sl_texture_format format, uint32_t width, ui
     case SL_TEXTURE_RGBA8: return w * h * 4;
     case SL_TEXTURE_R8: return w * h;
     case SL_TEXTURE_RG8:
-    case SL_TEXTURE_RGB565: return w * h * 2;
+    case SL_TEXTURE_RGB565:
+    case SL_TEXTURE_RGBA4444:
+    case SL_TEXTURE_RGB5A1: return w * h * 2;
     case SL_TEXTURE_BC1: return ((w + 3) / 4) * ((h + 3) / 4) * 8;
     case SL_TEXTURE_BC2:
     case SL_TEXTURE_BC3:

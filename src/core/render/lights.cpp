@@ -168,7 +168,9 @@ uint32_t texture_mean(const Texture& t, const void* data, uint8_t* alpha, uint32
     case SL_TEXTURE_RGBA8:
     case SL_TEXTURE_R8:
     case SL_TEXTURE_RG8:
-    case SL_TEXTURE_RGB565: {
+    case SL_TEXTURE_RGB565:
+    case SL_TEXTURE_RGBA4444:
+    case SL_TEXTURE_RGB5A1: {
         const uint64_t texels = uint64_t{w} * h;
         const uint64_t samples = std::min<uint64_t>(texels, mean_samples);
         const uint64_t step = texels > mean_samples ? texels / mean_samples : 1;
@@ -182,6 +184,10 @@ uint32_t texture_mean(const Texture& t, const void* data, uint8_t* alpha, uint32
             } else if (t.format == SL_TEXTURE_RG8) {
                 c[0] = c[1] = c[2] = bytes[i * 2];
                 c[3] = bytes[i * 2 + 1];
+            } else if (t.format == SL_TEXTURE_RGBA4444) {
+                rgba4444_to_rgba8(bytes + i * 2, 1, 1, c);
+            } else if (t.format == SL_TEXTURE_RGB5A1) {
+                rgb5a1_to_rgba8(bytes + i * 2, 1, 1, c);
             } else {
                 rgb565_to_rgba8(bytes + i * 2, 1, 1, c);
             }

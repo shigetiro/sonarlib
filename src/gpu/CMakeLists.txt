@@ -2,9 +2,10 @@
 # gpu: the render hardware interface (RHI) and its backends. Private to core: its headers name no backend type, and only
 # core and the gpu tests link it. The sdlgpu backend builds with SDL3; without it, creating a device fails with
 # SL_ERROR_UNSUPPORTED.
-add_library(sonar_gpu STATIC device.cpp format.cpp)
+add_library(sonar_gpu STATIC device.cpp format.cpp gl/gl1_driver.cpp)
 if(SONAR_WITH_SDL3)
     target_sources(sonar_gpu PRIVATE sdlgpu/sdlgpu_device.cpp)
+    target_compile_definitions(sonar_gpu PRIVATE SONAR_WITH_SDL3=1)
     if(SONAR_WITH_GL)
         target_sources(sonar_gpu PRIVATE gl/gl_device.cpp)
         target_compile_definitions(sonar_gpu PRIVATE SONAR_WITH_GL=1)
@@ -22,6 +23,19 @@ if(SONAR_WITH_SDL3)
     endif()
 else()
     target_sources(sonar_gpu PRIVATE null_gpu.cpp)
+    if(SONAR_TARGET_CONSOLE STREQUAL "dreamcast")
+        target_link_libraries(sonar_gpu PRIVATE GL)
+    elseif(SONAR_TARGET_CONSOLE STREQUAL "gamecube" OR SONAR_TARGET_CONSOLE STREQUAL "wii")
+        target_link_libraries(sonar_gpu PRIVATE opengx)
+    elseif(SONAR_TARGET_CONSOLE STREQUAL "psp")
+        target_link_libraries(sonar_gpu PRIVATE pspgl)
+    elseif(SONAR_TARGET_CONSOLE STREQUAL "3ds")
+        target_link_libraries(sonar_gpu PRIVATE picaGL)
+    elseif(SONAR_TARGET_CONSOLE STREQUAL "vita")
+        target_link_libraries(sonar_gpu PRIVATE vitaGL)
+    elseif(SONAR_TARGET_CONSOLE STREQUAL "ps2")
+        target_link_libraries(sonar_gpu PRIVATE ps2gl)
+    endif()
 endif()
 target_include_directories(sonar_gpu
     PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"

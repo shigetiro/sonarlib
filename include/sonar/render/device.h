@@ -18,12 +18,16 @@ typedef enum sl_render_sink {
     SL_RENDER_SINK_GPU = 1   /**< draws on a GPU device into the main target, which windows show */
 } sl_render_sink;
 
-/** The GPU sink's backend. SDL_GPU is primary; OpenGL 4.3/3.3 Core or GLES 3.1/3.0 is the backup backend. */
+/** The GPU sink's backend. SDL_GPU is primary; OpenGL 4.3/3.3 Core or GLES 3.1/3.0 is the modern backup backend;
+    GL1 is the lightweight fixed-function console sink (Dreamcast GLdc, GameCube/Wii opengx, PSP pspgl, 3DS picaGL,
+    PS2 ps2gl, PS Vita vitaGL, and desktop OpenGL 1.2 compatibility). */
 typedef enum sl_gpu_backend {
-    SL_GPU_BACKEND_AUTO = 0,   /**< SDL_GPU when available, falling back to the OpenGL backup backend */
+    SL_GPU_BACKEND_AUTO = 0,   /**< SDL_GPU when available, falling back to GL 3.3+ or GL1 fixed-function */
     SL_GPU_BACKEND_SDLGPU = 1, /**< Vulkan, Direct3D 12 or Metal, through SDL_GPU */
-    SL_GPU_BACKEND_GL = 2      /**< OpenGL 4.3/3.3 Core or OpenGL ES 3.1/3.0 backup backend (SL_ERROR_UNSUPPORTED when
+    SL_GPU_BACKEND_GL = 2,     /**< OpenGL 4.3/3.3 Core or OpenGL ES 3.1/3.0 backup backend (SL_ERROR_UNSUPPORTED when
                                     built with SONAR_WITH_GL=OFF) */
+    SL_GPU_BACKEND_GL1 = 3     /**< Fixed-function OpenGL 1.2 legacy console sink (GLdc, opengx, pspgl, picaGL, ps2gl,
+                                    vitaGL, or desktop GL 1.2 compatibility; zero FBOs, zero shaders) */
 } sl_gpu_backend;
 
 /** @name sl_render_desc.flags */

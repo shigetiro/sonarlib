@@ -334,6 +334,8 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
     rml_ = true;
     for (const Face& face : faces) {
         const EmbeddedFile* file = find_embedded(face.file);
+        if (!file)
+            file = find_embedded("Figtree-Regular.ttf");
         if (!file || !Rml::LoadFontFace(Rml::Span<const Rml::byte>(file->data, file->size), face.family,
                                         Rml::Style::FontStyle::Normal, Rml::Style::FontWeight(face.weight), false))
             return SL_ERROR_OUT_OF_MEMORY;

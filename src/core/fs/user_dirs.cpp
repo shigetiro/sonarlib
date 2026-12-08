@@ -134,6 +134,26 @@ sl_result compute_user_dirs(const char* org, const char* app, const char* root, 
         if (!join_app(out.data, org, app) || !join_app(out.cache, org, app) || !out.cache.join("cache") ||
             !out.config.assign(out.data.c_str()))
             return SL_ERROR_INVALID_ARGUMENT;
+#elif defined(SL_PLATFORM_CONSOLE)
+        (void)result;
+#if defined(SL_PLATFORM_DREAMCAST)
+        const char* base = "/vmu/a1";
+#elif defined(SL_PLATFORM_PSP)
+        const char* base = "ms0:/PSP/SAVEDATA";
+#elif defined(SL_PLATFORM_VITA)
+        const char* base = "ux0:data";
+#elif defined(SL_PLATFORM_3DS)
+        const char* base = "sdmc:/3ds";
+#elif defined(SL_PLATFORM_GAMECUBE) || defined(SL_PLATFORM_WII)
+        const char* base = "sd:/";
+#elif defined(SL_PLATFORM_PS2)
+        const char* base = "mc0:/";
+#else
+        const char* base = ".";
+#endif
+        if (!out.data.assign(base) || !join_app(out.data, org, app) || !out.config.assign(out.data.c_str()) ||
+            !out.cache.assign(out.data.c_str()) || !out.cache.join("cache"))
+            return SL_ERROR_INVALID_ARGUMENT;
 #else
         (void)result;
         return SL_ERROR_UNSUPPORTED;

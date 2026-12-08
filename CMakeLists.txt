@@ -41,9 +41,29 @@ if(SONAR_BUILD_SHARED)
     set(CMAKE_CXX_VISIBILITY_PRESET hidden)
     set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 endif()
+set(SONAR_TARGET_CONSOLE "none" CACHE STRING
+    "Target legacy console SDK: none, dreamcast, psp, vita, gamecube, wii, 3ds, or ps2")
+set_property(CACHE SONAR_TARGET_CONSOLE PROPERTY STRINGS none dreamcast psp vita gamecube wii 3ds ps2)
+
+if(NOT SONAR_TARGET_CONSOLE STREQUAL "none")
+    set(_sl_gpu_profile_default "legacy")
+    set(_sl_sdl3_default OFF)
+    set(_sl_tools_default OFF)
+    set(_sl_compact_fonts_default ON)
+else()
+    set(_sl_gpu_profile_default "modern")
+    set(_sl_sdl3_default ON)
+    set(_sl_tools_default ON)
+    set(_sl_compact_fonts_default OFF)
+endif()
+
+set(SONAR_GPU_PROFILE "${_sl_gpu_profile_default}" CACHE STRING
+    "GPU stack profile: modern (GpuSink + FixedSink), legacy (FixedSink only, zero shaders), or both")
+set_property(CACHE SONAR_GPU_PROFILE PROPERTY STRINGS modern legacy both)
+
 option(SONAR_BUILD_TOOLS
        "Build sonarlib's host tools: the package's Tools component and the development tools (tools/CMakeLists.txt)"
-       ON)
+       ${_sl_tools_default})
 set(SONAR_TEST_TIERS "unit;synthetic" CACHE STRING
     "Test tiers to run (unit, synthetic, gpu, corpus, port, dolphin); check-tests fails if any of their tests did not run")
 option(SONAR_PERF_BUDGETS "Fail the budget tests when a performance budget is exceeded (the reference machine profile)"
@@ -53,7 +73,8 @@ if(SONAR_PERF_BUDGETS AND (CMAKE_BUILD_TYPE MATCHES "^(Debug|)$" OR CMAKE_CXX_FL
     message(FATAL_ERROR "SONAR_PERF_BUDGETS needs an optimized build without sanitizers or a profile's counting")
 endif()
 
-option(SONAR_WITH_SDL3 "Build the SDL3 backends: windows, displays, devices and the GPU (OFF: headless only)" ON)
+option(SONAR_WITH_SDL3 "Build the SDL3 backends: windows, displays, devices and the GPU (OFF: headless or console)"
+       ${_sl_sdl3_default})
 option(SONAR_WITH_GL "Build the backup OpenGL 3.3 / GLES 3.0 GPU backend (requires SONAR_WITH_SDL3)" ON)
 option(SONAR_FETCH_SDL3 "Build a pinned SDL3 release from source when no installed SDL 3.4 is found" ON)
 option(SONAR_SDL3_RAYS
@@ -63,11 +84,16 @@ set(SONAR_WITH_SHADERCROSS AUTO CACHE STRING
     "Use an installed SDL3_shadercross for runtime SPIR-V to DXIL/MSL conversion in sdlgpu: AUTO, ON or OFF")
 set_property(CACHE SONAR_WITH_SHADERCROSS PROPERTY STRINGS AUTO ON OFF)
 option(SONAR_WITH_UI "Build the overlay (the ui module) on RmlUi (OFF: no overlay)" ON)
+option(SONAR_UI_COMPACT_FONTS
+       "Embed only Figtree Regular, Bold and Lucide icons (saves ~383 KB RAM/ROM on legacy consoles)"
+       ${_sl_compact_fonts_default})
 option(SONAR_FETCH_RMLUI "Download the pinned RmlUi release the overlay builds on" ON)
 option(SONAR_FETCH_FREETYPE "Build a pinned FreeType release from source when no installed FreeType is found" ON)
 
-# Shaders. The GPU sink draws with them, as do the tests and examples, so any of these turns the shader build on.
-if(SONAR_WITH_SDL3 OR SONAR_BUILD_TESTS OR SONAR_BUILD_EXAMPLES)
+# Shaders. The modern GPU sink draws with them; the legacy fixed-function profile needs none.
+if(SONAR_GPU_PROFILE STREQUAL "legacy")
+    set(_sl_shaders_default OFF)
+elseif(SONAR_WITH_SDL3 OR SONAR_BUILD_TESTS OR SONAR_BUILD_EXAMPLES)
     set(_sl_shaders_default ON)
 else()
     set(_sl_shaders_default OFF)

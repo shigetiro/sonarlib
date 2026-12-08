@@ -77,6 +77,31 @@ void rgb565_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t
         store(out + i * 4, expand565(load_le16(in + i * 2)));
 }
 
+void rgba4444_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out) {
+    const size_t count = size_t{width} * height;
+    for (size_t i = 0; i < count; ++i) {
+        const uint16_t v = load_le16(in + i * 2);
+        const auto r = static_cast<uint8_t>(((v >> 12) & 0xFu) * 17u);
+        const auto g = static_cast<uint8_t>(((v >> 8) & 0xFu) * 17u);
+        const auto b = static_cast<uint8_t>(((v >> 4) & 0xFu) * 17u);
+        const auto a = static_cast<uint8_t>((v & 0xFu) * 17u);
+        store(out + i * 4, {r, g, b, a});
+    }
+}
+
+void rgb5a1_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out) {
+    const size_t count = size_t{width} * height;
+    for (size_t i = 0; i < count; ++i) {
+        const uint16_t v = load_le16(in + i * 2);
+        const uint32_t r = (uint32_t{v} >> 11) & 31u;
+        const uint32_t g = (uint32_t{v} >> 6) & 31u;
+        const uint32_t b = (uint32_t{v} >> 1) & 31u;
+        const uint8_t a = (v & 1u) ? 255 : 0;
+        store(out + i * 4, {static_cast<uint8_t>((r << 3) | (r >> 2)), static_cast<uint8_t>((g << 3) | (g >> 2)),
+                            static_cast<uint8_t>((b << 3) | (b >> 2)), a});
+    }
+}
+
 void bc1_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out) {
     decode_blocks(in, 8, width, height, out,
                   [](const uint8_t* block, Rgba* texels) { color_block(block, false, texels); });

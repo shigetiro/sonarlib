@@ -59,6 +59,7 @@ add_library(sonar_core STATIC
     render/caster_cull.cpp
     render/classes.cpp
     render/dds.cpp
+    render/fixed_sink.cpp
     render/hit_records.cpp
     render/hit_textures.cpp
     render/lights.cpp
@@ -120,15 +121,24 @@ sl_target_defaults(sonar_core)
 # ui: the overlay (include/sonar/ui.h), over RmlUi (cmake/SonarRmlUi.cmake), its fonts, markup and stylesheet built
 # into the library (ui/embedded.hpp).
 if(SONAR_WITH_UI)
-    set(_sl_ui_embedded
-        "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/Figtree-Regular.ttf"
-        "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/Figtree-Medium.ttf"
-        "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/Figtree-SemiBold.ttf"
-        "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/Figtree-Bold.ttf"
-        "${PROJECT_SOURCE_DIR}/third_party/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"
-        "${PROJECT_SOURCE_DIR}/third_party/fonts/lucide/lucide-sonar.ttf"
-        "${CMAKE_CURRENT_SOURCE_DIR}/ui/rml/overlay.rml"
-        "${CMAKE_CURRENT_SOURCE_DIR}/ui/rml/overlay.rcss")
+    if(SONAR_UI_COMPACT_FONTS)
+        set(_sl_ui_embedded
+            "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/Figtree-Regular.ttf"
+            "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/Figtree-Bold.ttf"
+            "${PROJECT_SOURCE_DIR}/third_party/fonts/lucide/lucide-sonar.ttf"
+            "${CMAKE_CURRENT_SOURCE_DIR}/ui/rml/overlay.rml"
+            "${CMAKE_CURRENT_SOURCE_DIR}/ui/rml/overlay.rcss")
+    else()
+        set(_sl_ui_embedded
+            "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/Figtree-Regular.ttf"
+            "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/Figtree-Medium.ttf"
+            "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/Figtree-SemiBold.ttf"
+            "${PROJECT_SOURCE_DIR}/third_party/fonts/figtree/Figtree-Bold.ttf"
+            "${PROJECT_SOURCE_DIR}/third_party/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"
+            "${PROJECT_SOURCE_DIR}/third_party/fonts/lucide/lucide-sonar.ttf"
+            "${CMAKE_CURRENT_SOURCE_DIR}/ui/rml/overlay.rml"
+            "${CMAKE_CURRENT_SOURCE_DIR}/ui/rml/overlay.rcss")
+    endif()
     string(REPLACE ";" "|" _sl_ui_inputs "${_sl_ui_embedded}")
     set(_sl_ui_out "${CMAKE_CURRENT_BINARY_DIR}/ui_embedded.cpp")
     add_custom_command(OUTPUT "${_sl_ui_out}"
@@ -139,6 +149,7 @@ if(SONAR_WITH_UI)
         VERBATIM)
     target_sources(sonar_core PRIVATE
         "${_sl_ui_out}"
+        render/fixed_ui_renderer.cpp
         ui/classes_page.cpp
         ui/graph.cpp
         ui/hud.cpp

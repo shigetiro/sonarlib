@@ -238,7 +238,10 @@ constexpr uint32_t draw_distance_count = std::size(draw_distance_names);
 static_assert(std::size(draw_distance_factors) == draw_distance_count);
 
 // sonar.video.backend's choices per platform: Auto first, then the platform's native SDL_GPU drivers, then OpenGL.
-#if defined(_WIN32)
+#if defined(SL_PLATFORM_CONSOLE)
+constexpr const char* backend_names[] = {"auto", "gl1"};
+constexpr const char* backend_labels[] = {"Auto", "Fixed GL1"};
+#elif defined(_WIN32)
 constexpr const char* backend_names[] = {"auto", "direct3d12", "vulkan", "opengl"};
 constexpr const char* backend_labels[] = {"Auto", "D3D12", "Vulkan", "OpenGL"};
 #elif defined(__APPLE__)
@@ -260,6 +263,12 @@ const char* driver_display_name(const char* driver) {
         return "Direct3D 12";
     if (std::strcmp(driver, "metal") == 0)
         return "Metal";
+    if (std::strcmp(driver, "gldc") == 0)
+        return "Dreamcast GLdc";
+    if (std::strcmp(driver, "vitagl") == 0)
+        return "PS Vita vitaGL";
+    if (std::strcmp(driver, "gl1") == 0)
+        return "OpenGL 1.2";
     if (std::strcmp(driver, "opengl") == 0)
         return "OpenGL";
     if (std::strcmp(driver, "opengles") == 0)
@@ -1742,9 +1751,10 @@ void WindowSystem::refresh_display(Window& w, bool force) {
 }
 
 void WindowSystem::replan(Window& w) {
-    const Pacer::Plan plan = Pacer::plan(w.pacing, w.target().swap_modes(), w.frame_limit, w.refresh);
+    PresentTarget& target = custom_present_ ? *custom_present_ : w.target();
+    const Pacer::Plan plan = Pacer::plan(w.pacing, target.swap_modes(), w.frame_limit, w.refresh);
     if (plan.swap != w.swap) {
-        if (!w.target().set_swap(plan.swap))
+        if (!target.set_swap(plan.swap))
             SL_WARN(log_module, "window %u: the target refused swap mode %u", w.id, plan.swap);
         w.swap = plan.swap;
     }
@@ -2436,6 +2446,8 @@ void WindowSystem::apply_video_backend() {
     const char* want_driver = nullptr;
     if (std::strcmp(name, "opengl") == 0) {
         want_backend = SL_GPU_BACKEND_GL;
+    } else if (std::strcmp(name, "gl1") == 0) {
+        want_backend = SL_GPU_BACKEND_GL1;
     } else if (std::strcmp(name, "vulkan") == 0) {
         want_backend = SL_GPU_BACKEND_SDLGPU;
         want_driver = "vulkan";
@@ -2643,7 +2655,7 @@ sl_result WindowSystem::present(sl_window window, float alpha) {
         return SL_ERROR_INVALID_ARGUMENT;
     const uint64_t submit = w->pacer.clock().now();
     w->swapchain.set_follows(window.id == bound_.id && following_);
-    PresentTarget& target = w->target();
+    PresentTarget& target = custom_present_ ? *custom_present_ : w->target();
     const bool ok = target.present();
     w->pacer.presented(submit, w->pacer.clock().now(), alpha, ok && target.shown(), render_gpu_frame_ns());
     return ok ? SL_OK : SL_ERROR_IO;
@@ -2821,6 +2833,24 @@ void WindowSystem::detach_gpu_for_switch() {
     image_device_ = nullptr;
     image_ = nullptr;
     overlay_ = nullptr;
+    custom_present_ = nullptr;
+}
+
+void WindowSystem::set_custom_present_target(PresentTarget* target) {
+    custom_present_ = target;
+    windows_.for_each([&](uint32_t, Window& w) {
+        w.swap = 0;
+        replan(w);
+    });
+}
+
+void* WindowSystem::primary_native_window() const {
+    void* found = nullptr;
+    windows_.for_each([&](uint32_t, const Window& w) {
+        if (!found && !w.is_virtual && w.id)
+            found = platform::native_window(w.id);
+    });
+    return found;
 }
 
 } // namespace sonar

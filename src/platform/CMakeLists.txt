@@ -2,7 +2,9 @@
 # platform: the SDL3 backend for windows, displays, events and gamepads. Private to core: its header names no SDL type,
 # and only core links it, and tests that read the platform back or act behind core's back (core_audio_device,
 # core_window). Without SDL3 it builds as the null platform, and core runs headless.
-if(SONAR_WITH_SDL3)
+if(SONAR_TARGET_CONSOLE STREQUAL "dreamcast")
+    add_library(sonar_platform STATIC dreamcast/dreamcast_platform.cpp)
+elseif(SONAR_WITH_SDL3)
     add_library(sonar_platform STATIC sdl3/sdl3_platform.cpp)
     target_link_libraries(sonar_platform PRIVATE ${SONAR_SDL3_TARGET})
 else()

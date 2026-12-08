@@ -9,6 +9,19 @@
 #include <cstring>
 #include <string_view>
 
+#if defined(SL_PLATFORM_CONSOLE)
+
+namespace sonar {
+
+bool crash_install(const CrashInfo*) { return false; }
+void crash_uninstall() {}
+void crash_thread_begin() {}
+void crash_thread_end() {}
+
+} // namespace sonar
+
+#else
+
 #if defined(SL_PLATFORM_WINDOWS)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -1063,3 +1076,5 @@ void crash_thread_end() {
 #endif
 
 } // namespace sonar
+
+#endif // SL_PLATFORM_CONSOLE

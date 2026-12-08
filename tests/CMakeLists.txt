@@ -256,6 +256,8 @@ sl_add_test(core_mem_image TIER unit SOURCES unit/core/mem_image_test.cpp LIBRAR
 sl_add_test(core_pacer TIER unit SOURCES unit/core/pacer_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_dynamic_resolution TIER unit SOURCES unit/core/dynamic_resolution_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_letterbox TIER unit SOURCES unit/core/letterbox_test.cpp LIBRARIES sonar_core_internal)
+sl_add_test(core_fixed_sink TIER unit SOURCES unit/core/fixed_sink_test.cpp
+            LIBRARIES sonar_core_internal sonar_gpu $<$<BOOL:${SONAR_WITH_UI}>:sonar_rmlui>)
 if(SONAR_WITH_UI)
     sl_add_test(core_ui TIER unit SOURCES unit/core/ui_test.cpp unit/core/ui_c.c
                 LIBRARIES sonar_core_internal sonar_rmlui)

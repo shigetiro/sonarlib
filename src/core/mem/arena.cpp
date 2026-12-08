@@ -25,7 +25,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#else
+#elif !defined(SL_PLATFORM_CONSOLE)
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -136,6 +136,8 @@ size_t page_size() {
     SYSTEM_INFO info;
     GetSystemInfo(&info);
     return info.dwPageSize;
+#elif defined(SL_PLATFORM_CONSOLE)
+    return 4096;
 #else
     const long page = sysconf(_SC_PAGESIZE);
     return page > 0 ? static_cast<size_t>(page) : 4096;
@@ -153,6 +155,9 @@ void release(unsigned char* reserved, size_t reserved_size) {
 #if defined(SL_PLATFORM_WINDOWS)
     (void)reserved_size;
     VirtualFree(reserved, 0, MEM_RELEASE);
+#elif defined(SL_PLATFORM_CONSOLE)
+    (void)reserved;
+    (void)reserved_size;
 #else
     munmap(reserved, reserved_size);
 #endif
@@ -165,6 +170,14 @@ enum class Place { placed, too_narrow, refused };
 // Windows keeps them reserved, as it releases a reservation only whole. too_narrow when the host's addresses cannot
 // hold the reservation, refused when the host would not make it.
 Place place_block(size_t block_size, size_t guard, uint64_t align, uint64_t offset, Placed& out) {
+#if defined(SL_PLATFORM_CONSOLE)
+    (void)block_size;
+    (void)guard;
+    (void)align;
+    (void)offset;
+    (void)out;
+    return Place::refused;
+#else
     const size_t page = page_size();
     if (align > SIZE_MAX / 2 || block_size > SIZE_MAX / 2 - static_cast<size_t>(align) - 2 * page)
         return Place::too_narrow;
@@ -203,6 +216,7 @@ Place place_block(size_t block_size, size_t guard, uint64_t align, uint64_t offs
     out = {block, commit, committed};
 #endif
     return Place::placed;
+#endif
 }
 
 // The first byte in [p, p + size) that is not the guard pattern, or nullptr.

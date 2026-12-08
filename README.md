@@ -53,6 +53,14 @@ A frame goes to a sink. The GPU sink draws it on SDL_GPU, Vulkan today:
 The null sink takes the same frames with no GPU and hashes them. Runs are deterministic: tests, recorded input replayed
 and frame and state hashes run headless and give the same result each time.
 
+For legacy fixed-function consoles (Dreamcast KOS + GLdc, GameCube/Wii opengx, PSP pspgl, 3DS picaGL, PS2 ps2gl,
+PS Vita vitaGL) and desktop OpenGL 1.2 testing (`SL_GPU_BACKEND_GL1` / `SONAR_GPU_BACKEND=gl1`), sonarlib also provides
+a shared fixed-function sink (`FixedSink`) that draws directly to the backbuffer with zero FBOs and zero shaders,
+preserves native triangle strips (`SL_PRIMITIVE_TRIANGLE_STRIP`), buckets draws into Opaque → Punch-Through →
+Translucent passes, packs textures into 16-bit console formats (`RGB565`, `RGB5A1`, `RGBA4444`), supports hardware
+antialiasing (`SL_RENDER_FEATURE_MSAA`), and keeps the full RmlUi overlay working via `FixedUiRenderer` with optional
+compact console fonts (`SONAR_UI_COMPACT_FONTS`).
+
 ## Measured on Animal Crossing
 
 A port of Animal Crossing runs on sonarlib, and the renderer's speed work was measured on it: on an RTX 3090 on

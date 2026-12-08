@@ -6,7 +6,7 @@
 #   game_thread  game-thread mode, as a source port runs: the game's main on a game thread, the main thread presents
 #   saves        the file system and the save store, with a section migrated from an older version
 
-foreach(example IN ITEMS first game_thread saves)
+foreach(example IN ITEMS first game_thread saves console_first)
     add_executable(sonar_example_${example} ${example}/main.c)
     set_target_properties(sonar_example_${example} PROPERTIES OUTPUT_NAME ${example})
     target_link_libraries(sonar_example_${example} PRIVATE sonar::sonar)

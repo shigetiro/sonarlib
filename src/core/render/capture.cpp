@@ -941,10 +941,16 @@ uint64_t texture_hash(const Texture& texture, const void* data) {
         case SL_TEXTURE_R8:
         case SL_TEXTURE_RG8:
         case SL_TEXTURE_RGB565:
+        case SL_TEXTURE_RGBA4444:
+        case SL_TEXTURE_RGB5A1:
             for (uint64_t first = 0; first < texels; first += piece) {
                 const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(piece, texels - first));
                 if (texture.format == SL_TEXTURE_RGB565) {
                     rgb565_to_rgba8(in + first * 2, n, 1, out);
+                } else if (texture.format == SL_TEXTURE_RGBA4444) {
+                    rgba4444_to_rgba8(in + first * 2, n, 1, out);
+                } else if (texture.format == SL_TEXTURE_RGB5A1) {
+                    rgb5a1_to_rgba8(in + first * 2, n, 1, out);
                 } else {
                     // R8 as r, r, r, r and RG8 as r, r, r, g.
                     const bool rg = texture.format == SL_TEXTURE_RG8;

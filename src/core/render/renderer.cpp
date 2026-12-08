@@ -340,14 +340,19 @@ bool glows(const Material& m) {
 }
 
 // A texture's sides, format and levels; its data is read as data_bytes() of them. A copy target is RGBA8 with one
-// level, and may have no data.
+// level, and may have no data. A dynamic texture is uncompressed (RGBA8..RGB565) with one level, and may have no data.
 bool valid_texture(const sl_texture_desc& desc) {
     constexpr uint32_t max_side = 16384;
     const bool copy_target = (desc.flags & SL_TEXTURE_COPY_TARGET) != 0;
+    const bool dynamic = (desc.flags & SL_TEXTURE_DYNAMIC) != 0;
+    if (copy_target && dynamic)
+        return false;
     return desc.width > 0 && desc.width <= max_side && desc.height > 0 && desc.height <= max_side &&
            raw(desc.format) <= SL_TEXTURE_BC7 && desc.mip_count <= texture_max_levels(desc.width, desc.height) &&
-           (desc.flags & ~SL_TEXTURE_COPY_TARGET) == 0 && (desc.data || copy_target) &&
-           (!copy_target || (raw(desc.format) == SL_TEXTURE_RGBA8 && desc.mip_count <= 1));
+           (desc.flags & ~(SL_TEXTURE_COPY_TARGET | SL_TEXTURE_DYNAMIC)) == 0 &&
+           (desc.data || copy_target || dynamic) &&
+           (!copy_target || (raw(desc.format) == SL_TEXTURE_RGBA8 && desc.mip_count <= 1)) &&
+           (!dynamic || (raw(desc.format) <= SL_TEXTURE_RGB565 && desc.mip_count <= 1));
 }
 
 // A view, transform or light handle of frame f: its number in the frame, from 1, in a handle's index bits, and the
@@ -676,10 +681,16 @@ void order_draws(Frame& f, PrepareMemo* memo) {
         if (kept)
             std::copy(memo->order.data(), memo->order.data() + f.draw_count, order);
     }
-    // Whether the draw at position k is the HUD's, while the frame is classed: a batch's draws are all the HUD's or
-    // none, as the GPU sink draws the HUD's at the effect point (effects.hpp, hud_at_point).
+    // Whether the draw at position k shares HUD and shadow/blocker class bits while classed: a batch's draws must agree
+    // on HUD placement, shadow casting, sky-caster routing, and flat-layer exclusion.
     const bool classed = f.classes.size() >= f.draw_count;
-    const auto hud = [&](uint32_t k) { return classed && f.classes[order[k]].cls == SL_DRAW_CLASS_HUD; };
+    const auto class_tag = [&](uint32_t k) -> uint32_t {
+        if (!classed)
+            return 0u;
+        const DrawClass& c = f.classes[order[k]];
+        return (c.cls == SL_DRAW_CLASS_HUD ? 1u : 0u) | (c.sky_casts ? 2u : 0u) | (c.layer ? 4u : 0u) |
+               ((c.flags & SL_DRAW_CASTS_SHADOWS) ? 8u : 0u) | (c.soft_particle ? 16u : 0u);
+    };
     for (uint32_t v = 0; v < f.view_count; ++v) {
         for (uint32_t k = first[v]; k < first[v + 1];) {
             if (!independent(k)) {
@@ -714,9 +725,10 @@ void order_draws(Frame& f, PrepareMemo* memo) {
                     order[j] = keys[j].index;
             }
             while (k < end) {
+                const uint32_t tag = class_tag(k);
                 uint32_t n = 1;
                 while (k + n < end && same_state(f.draws[order[k]].desc, f.draws[order[k + n]].desc) &&
-                       hud(k + n) == hud(k) && unseen[order[k + n]] == unseen[order[k]])
+                       class_tag(k + n) == tag && unseen[order[k + n]] == unseen[order[k]])
                     ++n;
                 f.batch[k] = n;
                 k += n;
@@ -1047,18 +1059,23 @@ sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
     t.mip_count = desc.mip_count ? desc.mip_count : 1;
     t.flags = desc.flags;
     copy_name(t.name, desc.debug_name);
+    const bool dynamic = (desc.flags & SL_TEXTURE_DYNAMIC) != 0;
     if (capture_frames_)
         t.hash = texture_hash(t, desc.data);
     // Its means, from which a draw that gives light without a rule's color finds the color it shows (lights.hpp).
     // And its paint's busyness, from which a flat, level floor is found polished (reflections.hpp). Both are made of
-    // every texture, each from a bounded sample of its texels, as its data is at hand only now: added lights, shadows
-    // and reflections turned on later find them on the textures made before.
-    t.mean_color = texture_mean(t, desc.data, &t.mean_alpha, &t.glow_color);
-    t.paint_detail = paint_detail(t, desc.data);
-    // A pack's entry counts only while its packs are in use, and never for a copy target (sl_texture_desc.pack).
+    // every static texture, each from a bounded sample of its texels, as its data is at hand only now: added lights,
+    // shadows and reflections turned on later find them on the textures made before. Dynamic textures skip this work.
+    if (!dynamic) {
+        t.mean_color = texture_mean(t, desc.data, &t.mean_alpha, &t.glow_color);
+        t.paint_detail = paint_detail(t, desc.data);
+    } else {
+        t.paint_detail = detail_unmeasured;
+    }
+    // A pack's entry counts only while its packs are in use, and never for a copy target or dynamic texture.
     t.pack = 0;
     if (const uint32_t generation = texture_pack_generation();
-        generation != 0 && (desc.flags & SL_TEXTURE_COPY_TARGET) == 0) {
+        generation != 0 && (desc.flags & (SL_TEXTURE_COPY_TARGET | SL_TEXTURE_DYNAMIC)) == 0) {
         packs_.count_made();
         if (desc.pack && texture_pack_entry_generation(desc.pack) == generation)
             t.pack = desc.pack;
@@ -1068,6 +1085,18 @@ sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
         packs_.texture_made(id, t, serial_);
     textures_.fetch_add(1, std::memory_order_relaxed);
     return {id};
+}
+
+sl_result Renderer::texture_update(sl_texture texture, const void* data) {
+    if (!data)
+        return SL_ERROR_INVALID_ARGUMENT;
+    Texture* t = resources_.textures.get(texture.id);
+    if (!t || t->released || (t->flags & SL_TEXTURE_DYNAMIC) == 0)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (capture_frames_)
+        t->hash = texture_hash(*t, data);
+    sink_->texture_updated(texture.id, *t, data);
+    return SL_OK;
 }
 
 void Renderer::texture_set_pack(sl_texture texture, uint64_t pack) {

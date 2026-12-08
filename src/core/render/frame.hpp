@@ -160,6 +160,11 @@ struct DrawClass {
     // 1: a flat cut-out of the world laid on a flat solid part of it (classes.cpp), which rays pass: its marks would
     // shadow the surface it lies on, which stops them itself. 0 for any other.
     uint8_t layer;
+    // 1: casts via shadow_target (characters and elevated/long-travel moving world objects like aerial ships) so
+    // overhead domes/ribs never discard their shadows and sky lighting keeps them casting. 0 for ground world casters.
+    uint8_t sky_casts;
+    // 1: non-floor-flat blended depth-tested non-depth-writing effect draw eligible for soft-particle depth fade.
+    uint8_t soft_particle;
     // The added lights' highlight on it (material_lowering.cpp, ChannelLighting::add_lights), while lights are
     // wanted, or, of a reflective one, reflections: its roughness, then its Fresnel reflectance at normal incidence in
     // red, green and blue, in 255ths (classes.cpp); all 0 for none, which the shaders take as a surface of no metal

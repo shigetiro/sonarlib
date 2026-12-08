@@ -974,12 +974,14 @@ namespace {
 // A transform's moves: by its id, or for one with no id by its draw's mesh, range, material and place.
 struct Motion {
     float t[3];
-    float rel[3]; // from its view's camera
+    float rel[3];   // from its view's camera
+    float start[3]; // initial world position when first seen (or after a cut)
     uint64_t seen;
-    uint16_t still; // ticks the camera moved while rel held
-    uint8_t moved;  // since the previous classed frame
-    uint8_t ever;   // since it was first seen
-    uint8_t since;  // classed frames since it last moved, held at moving_frames
+    uint16_t still;     // ticks the camera moved while rel held
+    uint8_t moved;      // since the previous classed frame
+    uint8_t ever;       // since it was first seen
+    uint8_t since;      // classed frames since it last moved, held at moving_frames
+    uint8_t free_moved; // 1 once it moved independently of the camera (not camera-locked)
 };
 
 // A retained mesh's world translation and multiplicity on a frame (for named transforms), to distinguish a
@@ -1649,6 +1651,7 @@ void Classes::classify(Frame& f, Resources& r) {
         // The transform's moves.
         bool moved = false, ever = false, still = false, held = false;
         bool tracked = false;
+        float travel_sq = 0.0f;
         if (xf) {
             const uint64_t motion_key = xf->id ? hash_combine(3, xf->id) : hash_combine(4, key);
             const auto entry = s.motions.try_emplace(motion_key, Motion{});
@@ -1659,6 +1662,11 @@ void Classes::classify(Frame& f, Resources& r) {
                 const float* camera = &s.view_camera[size_t{v} * 3];
                 const float rel[3] = {t[0] - camera[0], t[1] - camera[1], t[2] - camera[2]};
                 if (m.seen != frame) {
+                    if (entry.inserted || s.view_cut[v]) {
+                        std::memcpy(m.start, t, sizeof m.start);
+                        if (entry.inserted)
+                            m.free_moved = 0;
+                    }
                     // Its jump at a cut is no move: the camera's cut put it at its place anew, as a scene load
                     // puts the world. Likewise, if static instances of a retained mesh swap slots or shift ordinals
                     // when sorted or culled, either t was already occupied by that mesh last frame or none of the
@@ -1680,8 +1688,13 @@ void Classes::classify(Frame& f, Resources& r) {
                     m.since = m.moved ? 0 : m.since < moving_frames ? uint8_t(m.since + 1) : moving_frames;
                     // A sky follows the camera: its place from the camera holds from where the count began, not
                     // from the last tick, through ticks in which the camera and it both moved. A still draw holds
-                    // from tick to tick under a slow camera, and never moves.
-                    if (!previous || s.view_cut[v] || shifted || !holds(m.rel, rel)) {
+                    // from tick to tick under a slow camera, and never moves. Once a draw has moved independently of
+                    // the camera (free_moved), a single coincidental frame of matching camera velocity does not drop
+                    // its shadow casting.
+                    const bool rel_held = holds(m.rel, rel);
+                    if (m.moved && !rel_held)
+                        m.free_moved = 1;
+                    if (!previous || s.view_cut[v] || shifted || !rel_held) {
                         m.still = 0;
                         std::memcpy(m.rel, rel, sizeof m.rel);
                     } else if (s.view_moved[v] && m.moved && m.still < UINT16_MAX) {
@@ -1695,7 +1708,9 @@ void Classes::classify(Frame& f, Resources& r) {
                 moved = m.moved || (m.ever && m.since < moving_frames);
                 ever = m.ever;
                 still = m.still >= sky_ticks;
-                held = m.still != 0 || s.view_cut[v];
+                held = (!m.free_moved && m.still != 0) || m.still >= sky_ticks || s.view_cut[v];
+                const float dx = m.t[0] - m.start[0], dy = m.t[1] - m.start[1], dz = m.t[2] - m.start[2];
+                travel_sq = dx * dx + dy * dy + dz * dz;
             }
         }
 
@@ -1856,7 +1871,7 @@ void Classes::classify(Frame& f, Resources& r) {
                 (color_src == SL_BLEND_FACTOR_DST_ALPHA || color_src == SL_BLEND_FACTOR_INV_DST_ALPHA ||
                  color_dst == SL_BLEND_FACTOR_DST_ALPHA || color_dst == SL_BLEND_FACTOR_INV_DST_ALPHA);
             const uint64_t owner = xf ? owner_prefix(xf->id) : 0;
-            if ((scroll_water && blended && scrolled && !moved) ||
+            if ((scroll_water && blended && !additive && scrolled && !moved) ||
                 (cycled && !own && flat && level && !additive && !moved))
                 cls = SL_DRAW_CLASS_WATER, reason = ClassReason::scrolling;
             else if (warped && !own)
@@ -1933,7 +1948,11 @@ void Classes::classify(Frame& f, Resources& r) {
             flags |= SL_DRAW_CASTS_SHADOWS;
         // A prelit part of the world stops the added lights all the same: its maker shaded none of them.
         bool occludes = solid && !sky_shell && !blended && !no_depth_write;
-        if ((solid && !sky_shell) || cls == SL_DRAW_CLASS_WATER)
+        // Receive shadows on solid world/characters, liquids, and flat level frame-mesh ground decals (blood/oil
+        // corpse pools, footprints, scorch marks that are not additive glows or hidden blob shadows).
+        const bool ground_decal = cls == SL_DRAW_CLASS_EFFECT && own != nullptr &&
+                                  primitive != SL_PRIMITIVE_PARTICLES && !additive && flat && level;
+        if ((solid && !sky_shell) || cls == SL_DRAW_CLASS_WATER || ground_decal)
             flags |= SL_DRAW_RECEIVES_SHADOWS;
         // Its textures' means (lights.hpp, TextureMean), the colors they show or, as a light, their glows': each
         // texture reads the color its bright texels add, at full alpha, so that a glow sprite lights with its core's
@@ -2004,14 +2023,15 @@ void Classes::classify(Frame& f, Resources& r) {
             flags |= SL_DRAW_REFLECTIVE;
         if (tracked ? !ever : !xf && !own)
             flags |= SL_DRAW_STATIC;
-        // What glows: an additive draw whose material lights no channel. Of effects, every one, a frame mesh's and
-        // particles' too; of the world, one that moves, an object's glow (a door's panel, a switch), and a static one
-        // its material fogs, the glows a map's maker set in it (a lamp's halo, a panel's light). A static unfogged one
-        // is left out: a beam or a shaft seen from afar, which lights nothing near it.
+        // What glows: an additive draw whose material lights no channel. Of effects and characters (photon weapons,
+        // mags, energy cores), every one; of the world, one that moves, scrolls its UVs (laser fences, teleporters,
+        // animated energy strips), or is fogged (map lamp halos and panels). A static non-scrolling unfogged one is
+        // left out: a distant godray/shaft that lights nothing near it.
         if (additive && !(flags & SL_DRAW_LIT) &&
-            (cls == SL_DRAW_CLASS_EFFECT ||
+            (cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_CHARACTER ||
              (cls == SL_DRAW_CLASS_WORLD &&
-              (!(flags & SL_DRAW_STATIC) || (material->has_combiner && material->combiner.fog != SL_FOG_NONE)))))
+              (!(flags & SL_DRAW_STATIC) || (scrolled_coords != 0 && reason != ClassReason::kit) ||
+               (material->has_combiner && material->combiner.fog != SL_FOG_NONE)))))
             flags |= SL_DRAW_GIVES_LIGHT;
         if (rule_index != UINT32_MAX) {
             const ClassRule& rule = s.rules.rules[rule_index];
@@ -2024,9 +2044,26 @@ void Classes::classify(Frame& f, Resources& r) {
             occludes = false;
         }
         out.occludes = (occludes || (flags & SL_DRAW_CASTS_SHADOWS)) ? 1 : 0;
-        // A flat part of the world that stops rays, while the scene of rays is kept: a layer laid on another is found
-        // once the frame's are known.
-        if (rays && out.occludes && cls == SL_DRAW_CLASS_WORLD && flat) {
+        // Elevated or long-travel moving world casters (aerial spaceships, birds, flying platforms) cast via
+        // shadow_target just like characters so overhead station domes/ribs never discard their shadows in Pass 0/1
+        // and sky-shadow scenes keep them casting consistently on every frame.
+        bool aerial_world = false;
+        if (cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_CASTS_SHADOWS) && ever && !held) {
+            float world_y = xf ? xf->world.m[1][3] : 0.0f;
+            if (shape.ok) {
+                world_y = xf ? xf->world.m[1][0] * shape.center[0] + xf->world.m[1][1] * shape.center[1] +
+                                   xf->world.m[1][2] * shape.center[2] + xf->world.m[1][3]
+                             : shape.center[1];
+            }
+            const float elev_thresh = world_meter_ > 0.0f ? 0.5f * world_meter_ : 5.0f;
+            const float travel_thresh = world_meter_ > 0.0f ? 3.0f * world_meter_ : 30.0f;
+            aerial_world = (world_y > s.view_camera[size_t{v} * 3 + 1] + elev_thresh) ||
+                           (travel_sq >= travel_thresh * travel_thresh);
+        }
+        out.sky_casts = (cls == SL_DRAW_CLASS_CHARACTER || aerial_world) ? 1 : 0;
+        // A flat part of the world that stops rays or shadow blockers: a layer laid on another is found once the
+        // frame's are known so flat floor/wall cutout layers never punch holes in shadows or rays.
+        if ((rays || shadows) && out.occludes && cls == SL_DRAW_CLASS_WORLD && flat) {
             const uint8_t a = static_cast<uint8_t>((shape.axis + 1) % 3),
                           b = static_cast<uint8_t>((shape.axis + 2) % 3);
             const bool cutout = material && (material->alpha_cutoff > 0.0f ||
@@ -2146,6 +2183,12 @@ void Classes::classify(Frame& f, Resources& r) {
             }
         }
         out.flags = flags;
+        // Upright or volumetric blended depth-tested, non-depth-writing effects (fireballs, explosions, smoke, spell
+        // blasts) fade smoothly where they intersect opaque world geometry instead of clipping along hard lines;
+        // floor-flat rings/runes/decals (flat && level) keep full crispness against the ground they lie on.
+        if (cls == SL_DRAW_CLASS_EFFECT && blended && no_depth_write && material &&
+            !(material->flags & SL_MATERIAL_NO_DEPTH_TEST) && !(flat && level) && lights_view(view))
+            out.soft_particle = 1;
         // Its plane, while reflections are wanted: a reflective draw's that has one (DrawClass::plane) in a view of the
         // world and is not unseen (sl_frame_unseen), at its level along its thin axis, a piece at a time: a pooled
         // triangle mesh's range's flat pieces, found once (find_reflect_pieces), else its whole box.
@@ -2228,11 +2271,12 @@ void Classes::classify(Frame& f, Resources& r) {
             !(shown_luminance(shown(false, shape_ras)) > 0.5f))
             (void)s.ground_shades.push_back(i);
 
-        // Actively moving, unlit, depth-non-writing alpha-blended effects whose color is bright and vividly saturated
-        // (energy bolts, photon bullets, blaster shots, fireballs) also emit dynamic light; pale smoke, mist, dust,
-        // water spray, and dark debris stay unlit.
-        if (cls == SL_DRAW_CLASS_EFFECT && blended && !additive && !(flags & SL_DRAW_LIT) && no_depth_write && moved &&
-            !(flags & SL_DRAW_GIVES_LIGHT) &&
+        // Actively moving or UV-scrolling unlit, depth-non-writing alpha-blended glows whose color is bright and
+        // vividly saturated (energy bolts, photon bullets, teleporter rings, laser fence beams, fireballs) also emit
+        // dynamic light; pale smoke, mist, dust, water spray, and static non-scrolling banners stay unlit.
+        if ((cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER) && blended &&
+            !additive && !(flags & SL_DRAW_LIT) && no_depth_write &&
+            (moved || (scrolled_coords != 0 && reason != ClassReason::kit)) && !(flags & SL_DRAW_GIVES_LIGHT) &&
             (rule_index == UINT32_MAX || !(s.rules.rules[rule_index].remove & SL_DRAW_GIVES_LIGHT))) {
             const uint32_t c_glow = shown(true, shape_ras);
             if (c_glow != 0) {
@@ -2330,27 +2374,59 @@ void Classes::classify(Frame& f, Resources& r) {
                 if (peak < fixed_least_peak)
                     continue;
                 reach *= std::clamp(std::sqrt(peak / fixed_intensity), fixed_least_reach, 1.0f);
-            } else if (!fixed && !rule_reach && meter_reach > 0.0f && side > reach) {
-                continue;
+            } else if (!fixed && !rule_reach && meter_reach > 0.0f) {
+                // Reject only massive screen/weather volumes (> 3.5x moving reach); keep wide light-emitting objects
+                // such as teleporters (~6-7m) and laser fence beams (~6-7m), extending their reach past their own
+                // radius.
+                if (side > 3.5f * reach)
+                    continue;
+                if (side > 0.5f * reach)
+                    reach = std::max(reach, 0.5f * side + 0.75f * meter_reach);
             }
             const float area = pieces == &whole ? side * side : pieces[p].area * scale * scale;
             const float cover = coverage_side * reach;
             const float area_cov = std::isfinite(area) ? std::min(area / (cover * cover), 1.0f) : 1.0f;
-            // Compact moving effects (projectiles, bolts, sparks) scale by diameter rather than area squared so a
-            // small vivid bolt still visibly illuminates surfaces along its flight path.
-            const float coverage = !fixed && cls == SL_DRAW_CLASS_EFFECT ? std::sqrt(area_cov) : area_cov;
-            FrameLight light{i,
-                             xf ? d.xforms[0].id - 1 : UINT32_MAX,
-                             {pieces[p].center[0], pieces[p].center[1], pieces[p].center[2]},
-                             reach,
-                             {light_color[0], light_color[1], light_color[2]},
-                             coverage,
-                             fixed ? LightKind::fixed : LightKind::moving,
-                             v};
-            // A glow is an area light, the sphere around its piece: half its box's diagonal, or its quad's.
-            light.size = std::max(pieces[p].half_diagonal * scale, shape.quad_half_diagonal);
-            if (!f.given_lights.push_back(light))
-                ++unshaped_lights;
+            // Compact moving glows (projectiles, bolts, sparks, photon weapons, teleporter rings, laser beams) scale
+            // by diameter rather than area squared so they visibly illuminate nearby surfaces.
+            const float coverage = !fixed ? std::sqrt(area_cov) : area_cov;
+            // For elongated single-piece glows (such as laser fence beams or neon light bars), place three lights along
+            // the long axis so both ends and the middle illuminate nearby walls, pillars, and ground evenly.
+            int long_axis = -1;
+            if (piece_count == 1 && side > 0.5f * reach && world_meter_ > 0.0f) {
+                const float h[3] = {shape.half[0], shape.half[1], shape.half[2]};
+                int a0 = 0, a1 = 1, a2 = 2;
+                if (h[a0] < h[a1])
+                    std::swap(a0, a1);
+                if (h[a0] < h[a2])
+                    std::swap(a0, a2);
+                if (h[a1] < h[a2])
+                    std::swap(a1, a2);
+                if (h[a0] > 0.0f && h[a0] >= 2.2f * std::max(h[a1], 1e-4f))
+                    long_axis = a0;
+            }
+            const uint32_t taps = long_axis >= 0 ? 3u : 1u;
+            const float tap_scale = taps > 1u ? 0.72f : 1.0f;
+            const float tap_size =
+                std::max(pieces[p].half_diagonal * scale / static_cast<float>(taps), shape.quad_half_diagonal);
+            for (uint32_t tap = 0; tap < taps; ++tap) {
+                float at[3] = {pieces[p].center[0], pieces[p].center[1], pieces[p].center[2]};
+                if (long_axis >= 0) {
+                    const float frac = tap == 0 ? -0.36f : tap == 1 ? 0.0f : 0.36f;
+                    at[long_axis] += frac * 2.0f * shape.half[long_axis];
+                }
+                FrameLight light{i,
+                                 xf ? d.xforms[0].id - 1 : UINT32_MAX,
+                                 {at[0], at[1], at[2]},
+                                 reach,
+                                 {light_color[0] * tap_scale, light_color[1] * tap_scale, light_color[2] * tap_scale},
+                                 coverage,
+                                 fixed ? LightKind::fixed : LightKind::moving,
+                                 v};
+                // A glow is an area light, the sphere around its piece: half its box's diagonal, or its quad's.
+                light.size = tap_size;
+                if (!f.given_lights.push_back(light))
+                    ++unshaped_lights;
+            }
         }
     }
     unshaped_.fetch_add(s.unshaped, std::memory_order_relaxed);

@@ -797,11 +797,41 @@ TEST_CASE("copy targets are RGBA8 of one level, and need no data") {
     desc.format = SL_TEXTURE_R8;
     CHECK_EQ(sl_texture_create(&desc).id, 0u);
     desc.format = SL_TEXTURE_RGBA8;
-    desc.flags = 0x2;
+    desc.flags = 0x4;
     CHECK_EQ(sl_texture_create(&desc).id, 0u); // an unknown flag
     desc.flags = 0;
     desc.data = nullptr;
-    CHECK_EQ(sl_texture_create(&desc).id, 0u); // only a copy target goes without data
+    CHECK_EQ(sl_texture_create(&desc).id, 0u); // only copy targets and dynamic textures go without data
+}
+
+TEST_CASE("dynamic textures update in place and validate their flags") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    sl_texture_desc desc = texture_desc(8, 8, SL_TEXTURE_RGBA8);
+    desc.flags = SL_TEXTURE_DYNAMIC;
+    desc.data = nullptr;
+    const sl_texture dyn = sl_texture_create(&desc);
+    REQUIRE(dyn.id != 0);
+    uint8_t pixels[8 * 8 * 4] = {};
+    pixels[0] = 255;
+    CHECK_EQ(sl_texture_update(dyn, pixels), SL_OK);
+    CHECK_EQ(sl_texture_update(dyn, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    // Static and copy-target textures cannot be updated in place.
+    const sl_texture stat = make_texture();
+    CHECK_EQ(sl_texture_update(stat, pixels), SL_ERROR_INVALID_ARGUMENT);
+    const sl_texture copy = make_copy_target(8, 8);
+    CHECK_EQ(sl_texture_update(copy, pixels), SL_ERROR_INVALID_ARGUMENT);
+    // Cannot combine copy target and dynamic, or use mips or compressed formats.
+    desc.flags = SL_TEXTURE_COPY_TARGET | SL_TEXTURE_DYNAMIC;
+    CHECK_EQ(sl_texture_create(&desc).id, 0u);
+    desc.flags = SL_TEXTURE_DYNAMIC;
+    desc.mip_count = 2;
+    CHECK_EQ(sl_texture_create(&desc).id, 0u);
+    desc.mip_count = 1;
+    desc.format = SL_TEXTURE_BC1;
+    CHECK_EQ(sl_texture_create(&desc).id, 0u);
+    sl_texture_release(dyn);
+    CHECK_EQ(sl_texture_update(dyn, pixels), SL_ERROR_INVALID_ARGUMENT);
 }
 
 TEST_CASE("copies record within max_copies and refuse what GX cannot do") {

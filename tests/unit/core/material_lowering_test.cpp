@@ -1456,7 +1456,8 @@ TEST_CASE("the map's made normals take its paint's relief, a lit record's none")
     };
     // Where its paint tilts its normal, its baked light takes the relief too, by the world's up and key direction in
     // the view's lights-buffer header: five central-difference + cavity samples, one up-row load, and two key-light
-    // header loads for key specular on every opaque relief-enabled draw (blended layers take none).
+    // header loads for key specular on every opaque relief-enabled draw and every color-lit draw (blended prelit
+    // layers take none).
     const auto painted = map_record(5, 0);
     CHECK_EQ(painted[0], painted[1] + 5);
     CHECK_EQ(painted[2], painted[3] + 3);
@@ -1465,7 +1466,7 @@ TEST_CASE("the map's made normals take its paint's relief, a lit record's none")
     CHECK_EQ(placed[2], placed[3] + 2);
     const auto lit_map = map_record(5, 1);
     CHECK_EQ(lit_map[0], lit_map[1]);
-    CHECK_EQ(lit_map[2], lit_map[3] + 2);
+    CHECK_EQ(lit_map[2], lit_map[3]);
     const auto layer = map_record(5, 0, false);
     CHECK_EQ(layer[0], layer[1]);
     CHECK_EQ(layer[2], layer[3]);
@@ -2522,5 +2523,29 @@ TEST_CASE("smoothed text reads each map sixteen times at level 0, and its indire
         const Specialization moved = staged(indirect_use(0, 0, 0, 1, 1));
         CHECK((samples(moved, false, floats, false)[2] == 0));
         CHECK((samples(moved, false, floats, true) == Counts{1, 0, 16}));
+    }
+}
+
+TEST_CASE("soft_particle variants lower cleanly and sample reflect_texture_slot") {
+    for (uint8_t mode : {uint8_t{1}, uint8_t{2}}) {
+        for (uint8_t lighting : {uint8_t{0}, static_cast<uint8_t>(lighting_added)}) {
+            Specialization s = modulated();
+            if (lighting != 0) {
+                s.channel_count = 1;
+                s.channels[0] = channel(1, 1, 1, 2, 2, 1);
+            }
+            Lowered c{"soft_particle", s, variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)};
+            c.variant.lighting = lighting;
+            c.variant.soft_particle = mode;
+            LoweredPrograms programs;
+            REQUIRE(lower(c, &programs));
+            const ir::Program& f = programs.fragment;
+            CHECK(f.textures() >= sonar::render::reflect_texture_slot + 1);
+            size_t depth_reads = 0;
+            for (const ir::Instruction& in : f.instructions()) {
+                depth_reads += in.op == Op::sample_level && in.literals[0] == sonar::render::reflect_texture_slot;
+            }
+            CHECK_EQ(depth_reads, size_t{1});
+        }
     }
 }

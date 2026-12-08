@@ -217,6 +217,7 @@ class Renderer {
     sl_material material_create(const sl_material_desc& desc);
     void material_release(sl_material material);
     sl_texture texture_create(const sl_texture_desc& desc);
+    sl_result texture_update(sl_texture texture, const void* data);
     void texture_release(sl_texture texture);
     sl_model model_create(const sl_model_desc& desc);
     void model_release(sl_model model);

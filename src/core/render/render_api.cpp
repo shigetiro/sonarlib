@@ -408,6 +408,11 @@ sl_texture sl_texture_create(const sl_texture_desc* desc) {
                                                                                 : sl_texture{0};
 }
 
+sl_result sl_texture_update(sl_texture texture, const void* data) {
+    Use r;
+    return r ? r->texture_update(texture, data) : SL_ERROR_NOT_INITIALIZED;
+}
+
 void sl_texture_release(sl_texture texture) {
     if (Use r; r)
         r->texture_release(texture);

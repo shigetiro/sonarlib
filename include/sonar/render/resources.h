@@ -278,6 +278,10 @@ typedef enum sl_texture_format {
 #define SL_TEXTURE_COPY_TARGET                                                                                         \
     0x1u /* copies write it (sl_frame_copy): RGBA8, one level; its data may be NULL, which                             \
             starts it at zero */
+/** Updated in place by sl_texture_update: one level, uncompressed (RGBA8, R8, RG8 or RGB565); its data may be NULL,
+    which starts it at zero. Skips mip generation, texture packs and scene-lighting/ray analysis so dynamic 2D atlases
+    (such as font caches) upload without allocating new GPU images or stalling the game thread. */
+#define SL_TEXTURE_DYNAMIC 0x2u
 /** @} */
 
 /** A 2D texture's size, format and texels. The data is read only during sl_texture_create: the GPU sink copies it
@@ -376,6 +380,9 @@ SL_API void sl_material_cache_advance(sl_material_cache* cache);
     above 16384, an unknown format or flag, more levels than the sides halve to, no data, or a copy target of another
     format or more than one level) or max_textures are alive or awaiting destruction. Game thread. */
 SL_API sl_texture sl_texture_create(const sl_texture_desc* desc);
+/** Replaces the texels of a live SL_TEXTURE_DYNAMIC texture in place, reading data during the call only. Coalesces
+    repeated updates staged before the next present. Game thread. */
+SL_API sl_result sl_texture_update(sl_texture texture, const void* data);
 /** Releases a texture, as sl_mesh_release does a mesh. Game thread. */
 SL_API void sl_texture_release(sl_texture texture);
 

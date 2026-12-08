@@ -136,9 +136,25 @@ constexpr uint8_t combiner_variant_bits = combiner_gradients | combiner_floats |
 // (ShaderVariant::reflect_rough), its reflect mode (reflect_mode()).
 constexpr uint8_t key_shadow_levels = 0x07;
 constexpr uint8_t key_coverage = 0x08;
-constexpr uint8_t key_reflects_shift = 4, key_reflects = 15u << key_reflects_shift;
+constexpr uint8_t key_reflects_shift = 4, key_reflects = 7u << key_reflects_shift;
+constexpr uint8_t key_soft_particle = 0x80;
 // A reflect mode: the blend of the mirror in its low 2 bits, 1 above them for a rough surface.
 constexpr uint32_t reflect_mode(uint32_t blend, uint32_t rough) { return blend == 0 ? 0u : blend | rough << 2; }
+// Soft-particle depth fade mode for a blend equation: 0 unsupported, 1 fade alpha (SRC_ALPHA blends), 2 fade
+// color+alpha (ONE-source additive/premultiplied blends).
+uint8_t soft_particle_mode(uint32_t blend, const sl_blend_equation& equation) {
+    if (blend == SL_BLEND_ALPHA || blend == SL_BLEND_ADD)
+        return 1;
+    if (blend != SL_BLEND_CUSTOM || equation.color_op != SL_BLEND_OP_ADD)
+        return 0;
+    if (equation.color_src == SL_BLEND_FACTOR_SRC_ALPHA &&
+        (equation.color_dst == SL_BLEND_FACTOR_INV_SRC_ALPHA || equation.color_dst == SL_BLEND_FACTOR_ONE))
+        return 1;
+    if (equation.color_src == SL_BLEND_FACTOR_ONE &&
+        (equation.color_dst == SL_BLEND_FACTOR_ONE || equation.color_dst == SL_BLEND_FACTOR_INV_SRC_ALPHA))
+        return 2;
+    return 0;
+}
 
 struct PipelineKey {
     uint8_t primitive = 0;       // sl_primitive
@@ -265,7 +281,7 @@ constexpr uint32_t key_record_size = 62;
 constexpr uint32_t special_counts = special_constants + 3; // where the generators' words start
 constexpr uint32_t specialization_words = special_counts + SL_COMBINER_MAX_TEXGENS + SL_COMBINER_LIGHTING_CHANNELS;
 constexpr PipelineListHeader list_header{
-    14, 2, {{4 * specialization_words, gpu_max_specializations}, {key_record_size + 2, gpu_max_pipelines}, {}, {}}};
+    15, 2, {{4 * specialization_words, gpu_max_specializations}, {key_record_size + 2, gpu_max_pipelines}, {}, {}}};
 static_assert(sizeof(Specialization) == 4 * specialization_words);
 
 void encode_specialization(const Specialization& special, uint8_t* out) {
@@ -435,12 +451,16 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
     // The coverage is an opaque cutout's, whose depth is tested after its alpha. A reflective surface's blend is
     // opaque's or by its alpha; the surface pass draws its surface opaquely, unlit, writing its own depth alone.
     const uint32_t reflects = (key.shadows & key_reflects) >> key_reflects_shift;
+    const bool soft_particle = (key.shadows & key_soft_particle) != 0;
     const bool surfaced = key.target == surface_target;
-    extras = extras && (key.shadows & ~(key_shadow_levels | key_coverage | key_reflects)) == 0 &&
+    extras = extras && (key.shadows & ~(key_shadow_levels | key_coverage | key_reflects | key_soft_particle)) == 0 &&
              (key.shadows & key_shadow_levels) <= shadow_rays &&
              (key.shadows == 0 ||
               ((key.target == 0 || surfaced) && key.combiner != 0 && key.primitive != SL_PRIMITIVE_PARTICLES)) &&
              (!(key.shadows & key_coverage) || (key.blend == SL_BLEND_OPAQUE && shader != combiner_early_depth)) &&
+             (!soft_particle ||
+              (key.target == 0 && reflects == 0 && (key.shadows & (key_shadow_levels | key_coverage)) == 0 &&
+               shader != combiner_writes_depth && soft_particle_mode(key.blend, key.equation) != 0)) &&
              (surfaced ? (reflects & 3u) == reflects_surface && (key.shadows & ~key_reflects) == 0
                        : (reflects & 3u) <= reflects_blended) &&
              ((reflects & 3u) != 0 || reflects == 0) && (reflects == 0 || shader != combiner_writes_depth);
@@ -916,7 +936,7 @@ struct CombinerUniforms {
     // divided by their q.
     uint32_t inputs;
     uint32_t swap;     // swap table t's source for channel c in bits 8t + 2c
-    uint32_t swizzles; // each texture's Swizzle in bits 2n
+    uint32_t swizzles; // each texture's Swizzle in bits 2n; bit 16+n: repeats in both U and V with mips
     float alpha_cutoff;
     // The alpha test: the comparisons in 3 bits each from bit 0, the op in 2 from bit 6, the references in 8 each
     // from bit 8 and the enable at bit 24.
@@ -1053,6 +1073,7 @@ struct PreparedBatch {
     // discard or depth texture, non-particle triangles. zprepass_pipe is the SL_DEPTH_LEQUAL variant for LESS draws.
     gpu::GraphicsPipeline* zprepass_pipe = nullptr;
     bool opaque_depth = false;
+    bool soft_particle = false;
     bool blended = false;
     uint8_t cull = SL_CULL_NONE;
 };
@@ -1939,6 +1960,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void material_created(uint32_t id, const Material& material) override;
     void material_destroyed(uint32_t id) override { materials_[handle_index(id)] = {}; }
     void texture_created(uint32_t id, const Texture& texture, const void* data) override;
+    void texture_updated(uint32_t id, const Texture& texture, const void* data) override;
     void texture_destroyed(uint32_t id) override;
     void texture_replaced(uint32_t id, const Texture& replacement, const void* data, bool levels_made) override;
     void texture_kept(uint32_t id) override;
@@ -2223,7 +2245,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     static constexpr uint32_t own_smooth_text = 1u << 24;
     static constexpr uint32_t own_edges = 1u << 25;
     static constexpr uint32_t own_coverage = 1u << 26;
-    static constexpr uint32_t own_reflects_shift = 27, own_reflects = 15u << own_reflects_shift;
+    static constexpr uint32_t own_reflects_shift = 27, own_reflects = 7u << own_reflects_shift;
+    static constexpr uint32_t own_soft_particle = 1u << 30;
     static_assert(shadow_rays <= own_shadows >> own_shadows_shift, "a shadows level fits own_shadows");
     // A draw's own pipeline: its material's specialization, 0 with specialized shaders off, own_gradients where a
     // texture's bias passes the guard, own_floats while materials are drawn in floats, own_pixel_lighting while the
@@ -2306,17 +2329,21 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     // Whether a material's color covers what is behind it, wholly or by its alpha, so that a darker color leaves the
     // picture darker there: opaque, alpha, or an equation that adds its color, whole or by its alpha, to the picture's
-    // times 0 or the rest of its alpha. One that adds to the picture or multiplies it does not, nor one that writes
-    // no color, a constant, or its value inverted (SL_COMBINER_WRITE_VALUE alone; prelit_receiver()).
-    static bool covers(const MaterialMirror& material) {
+    // times 0 or the rest of its alpha. On water, additive highlight/foam layers also dim in shadow.
+    static bool covers(const MaterialMirror& material, uint8_t cls = SL_DRAW_CLASS_UNKNOWN) {
         if ((material.writes & SL_MATERIAL_NO_COLOR_WRITE) || ((material.fog >> 13) & 3) != SL_COMBINER_WRITE_VALUE)
             return false;
         if (material.blend != SL_BLEND_CUSTOM)
-            return material.blend == SL_BLEND_OPAQUE || material.blend == SL_BLEND_ALPHA;
+            return material.blend == SL_BLEND_OPAQUE || material.blend == SL_BLEND_ALPHA ||
+                   (cls == SL_DRAW_CLASS_WATER && material.blend == SL_BLEND_ADD);
         const sl_blend_equation& e = material.equation;
-        return e.color_op == SL_BLEND_OP_ADD &&
-               (e.color_src == SL_BLEND_FACTOR_ONE || e.color_src == SL_BLEND_FACTOR_SRC_ALPHA) &&
-               (e.color_dst == SL_BLEND_FACTOR_ZERO || e.color_dst == SL_BLEND_FACTOR_INV_SRC_ALPHA);
+        if (e.color_op != SL_BLEND_OP_ADD)
+            return false;
+        const bool src_alpha_or_one = e.color_src == SL_BLEND_FACTOR_ONE || e.color_src == SL_BLEND_FACTOR_SRC_ALPHA;
+        const bool dst_covers = e.color_dst == SL_BLEND_FACTOR_ZERO || e.color_dst == SL_BLEND_FACTOR_INV_SRC_ALPHA ||
+                                e.color_dst == SL_BLEND_FACTOR_INV_SRC_COLOR ||
+                                (cls == SL_DRAW_CLASS_WATER && e.color_dst == SL_BLEND_FACTOR_ONE);
+        return src_alpha_or_one && dst_covers;
     }
     // A shadow receiver's level, once its classes are made; 0 for none. Shadows are on, its flags have
     // receives_shadows, its view is of the world (lights_view), and its specialized material draws no particles. One
@@ -2335,8 +2362,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
             return 0;
         if (material.lit)
             return (frame.classes[i].flags & SL_DRAW_LIT) ? sl : 0;
-        return covers(material) && (anchor_column(raw(frame.views[view].anchor)) != SL_ANCHOR_STRETCH ||
-                                    anchor_column(raw(d.desc.anchor)) == SL_ANCHOR_CENTER)
+        return covers(material, frame.classes[i].cls) &&
+                       (anchor_column(raw(frame.views[view].anchor)) != SL_ANCHOR_STRETCH ||
+                        anchor_column(raw(d.desc.anchor)) == SL_ANCHOR_CENTER)
                    ? sl
                    : 0;
     }
@@ -2364,7 +2392,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         if (!sl || sl == shadow_rays || i >= frame.classes.size() || material.specialization == 0 ||
             mesh.layout.primitive == SL_PRIMITIVE_PARTICLES || material.depth_offset != 0.0f ||
             material.combiner_shader == combiner_writes_depth || !frame.classes[i].occludes ||
-            frame.classes[i].cls != SL_DRAW_CLASS_WORLD || (frame.classes[i].flags & SL_DRAW_CASTS_SHADOWS))
+            frame.classes[i].layer != 0 || frame.classes[i].cls != SL_DRAW_CLASS_WORLD ||
+            (frame.classes[i].flags & SL_DRAW_CASTS_SHADOWS))
             return false;
         const sl_resolved_draw& d = frame.draws[i];
         const uint32_t view = d.view.id - 1;
@@ -2417,6 +2446,17 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                        (e.color_dst == SL_BLEND_FACTOR_INV_SRC_ALPHA || (water && e.color_dst == SL_BLEND_FACTOR_ONE))
                    ? reflect_mode(reflects_blended, rough)
                    : uint32_t{reflects_none};
+    }
+    bool soft_particle_eligible(const Frame& frame, uint32_t i, const MeshMirror& mesh, const MaterialMirror& material,
+                                const PipelineKey& key, int known_world = -1, uint32_t lighting = UINT32_MAX) const {
+        const uint32_t lit_flags = lighting == UINT32_MAX ? lighting_ : lighting;
+        if (!depth_samplable_ || !(lit_flags & SL_LIGHTING_ADDED) || i >= frame.classes.size() ||
+            material.specialization == 0 || !material.combiner || mesh.layout.primitive == SL_PRIMITIVE_PARTICLES ||
+            material.combiner_shader == combiner_writes_depth || !frame.classes[i].soft_particle ||
+            (key.writes & SL_MATERIAL_NO_COLOR_WRITE) || !soft_particle_mode(key.blend, key.equation))
+            return false;
+        const uint32_t view = frame.draws[i].view.id - 1;
+        return view < frame.view_count && (known_world >= 0 ? known_world != 0 : lights_view(frame.views[view]));
     }
     // A caster's key: its pass's general key drawn opaquely into the maps, both faces (matching ray shadows and
     // preventing hollow shadows on open or single-sided geometry), and the draw's own pipeline unlit by pixels, as its
@@ -2488,6 +2528,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
             key.shadows |= key_coverage;
         if (key.target == 0 || key.target == surface_target)
             key.shadows |= static_cast<uint8_t>(((own & own_reflects) >> own_reflects_shift) << key_reflects_shift);
+        if ((own & own_soft_particle) && key.target == 0)
+            key.shadows |= key_soft_particle;
         if (own & own_gradients)
             key.combiner |= combiner_gradients;
         if (own & own_floats)
@@ -2936,7 +2978,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // and its samples when multisampled.
     gpu::RenderPass* begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep, gpu::Texture* image = nullptr,
                                      gpu::Texture* image_depth = nullptr);
-    gpu::GraphicsPipeline* main_zprepass_pipeline(const MeshMirror& mesh, uint8_t cull);
+    gpu::GraphicsPipeline* main_zprepass_pipeline(const MeshMirror& mesh, uint8_t cull, bool depth_only = false);
+    void draw_soft_depth(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current, uint32_t views,
+                         const PreparedDraws& prepared);
     // Runs a copy that passed the checks, outside any pass, from its source moved right by offset logical pixels.
     // Main thread.
     void run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, const Place& copied, const Mapping& map);
@@ -3889,6 +3933,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint8_t color_format = 0;
         uint8_t attachments = 0;
         uint32_t samples = 1;
+        bool depth_only = false;
         bool operator==(const ZPrepassKey&) const = default;
     };
     struct ZPrepassEntry {
@@ -3897,6 +3942,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     };
     gpu::Shader* main_zprepass_fs_ = nullptr;
     Vector<ZPrepassEntry> main_zprepass_pipes_;
+    gpu::Texture* soft_depth_ = nullptr;
+    gpu::Sampler* soft_depth_sampler_ = nullptr;
+    uint32_t soft_depth_width_ = 0, soft_depth_height_ = 0;
+    bool soft_depth_drawn_ = false;
+    uint32_t soft_depth_view_ = UINT32_MAX;
     struct ZPrepassItem {
         uint32_t k;
         uint32_t run;
@@ -4099,6 +4149,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         bool ready = false;
         uint32_t next_face = 0;
         double pending_center[3] = {};
+        double far = 0.0;
+        uint32_t draws = 0;
         bool logged = false;
     } probe_;
     bool screen_kept() const {
@@ -4304,6 +4356,8 @@ GpuSink::~GpuSink() {
     for (const ZPrepassEntry& z : main_zprepass_pipes_)
         device_->release(z.pipeline);
     device_->release(main_zprepass_fs_);
+    device_->release(soft_depth_);
+    device_->release(soft_depth_sampler_);
     for (gpu::GraphicsPipeline* p : layer_clears_)
         device_->release(p);
     device_->release(copy_pipeline_);
@@ -4964,11 +5018,12 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
                                                     : gpu::Format::bc7_unorm;
         break;
     }
-    // Made levels are for a texture of one level, held in a format the device draws into: its own, or RGBA8 for a
-    // block-compressed one where the device's blit decodes it.
+    const bool dynamic = (logical.flags & SL_TEXTURE_DYNAMIC) != 0;
+    // Made levels are for a static texture of one level, held in a format the device draws into: its own, or RGBA8 for
+    // a block-compressed one where the device's blit decodes it.
     t.format = format;
     t.mips = static_cast<uint8_t>(std::min(texture.mip_count, 255u));
-    t.levels_fit = !t.copy_target && texture.mip_count <= 1 && (texture.width > 1 || texture.height > 1) &&
+    t.levels_fit = !t.copy_target && !dynamic && texture.mip_count <= 1 && (texture.width > 1 || texture.height > 1) &&
                    (levels_format(format) == format || levels_decode_) &&
                    (levels_formats_ >> static_cast<uint32_t>(levels_format(format)) & 1) != 0;
 
@@ -4993,6 +5048,10 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
         return;
     }
     t.texture = made;
+    if (dynamic) {
+        t.alpha_kind = CutoutMaskKind::unknown;
+        return;
+    }
     if (const uint64_t serial = levels_serial_.load(std::memory_order_acquire); serial && t.levels_fit)
         queue_levels(t, serial);
     if (hits_fed_) {
@@ -5005,6 +5064,36 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
         t.alpha_kind = ray_masks_[idx].mask.kind;
     else
         t.alpha_kind = cutout_alpha_kind(logical, given);
+}
+
+void GpuSink::texture_updated(uint32_t id, const Texture& logical, const void* data) {
+    TextureMirror& t = textures_[handle_index(id)];
+    if (t.id != id || !t.texture || !data)
+        return;
+    const uint64_t total = upload_bytes(t.format, logical);
+    if (total > UINT32_MAX)
+        return;
+    {
+        const std::lock_guard<std::mutex> lock(staged_.mutex);
+        // Coalesce with any unrecorded upload already queued for this texture so multiple updates in one frame stage
+        // once without allocating extra transfer bytes or GPU copies.
+        for (size_t i = staged_.copies.size(); i-- > staged_.recorded;) {
+            const StagedCopy& c = staged_.copies[i];
+            if (c.id == id && c.texture == t.texture && c.level == 0 && c.width == logical.width &&
+                c.height == logical.height) {
+                uint8_t* dst = staged_.bytes.data() + c.from;
+                const auto* in = static_cast<const uint8_t*>(data);
+                if (t.format == gpu::Format::rgba8_unorm && logical.format == SL_TEXTURE_RGB565)
+                    rgb565_to_rgba8(in, logical.width, logical.height, dst);
+                else
+                    std::memcpy(
+                        dst, in,
+                        static_cast<size_t>(texture_level_bytes(logical.format, logical.width, logical.height)));
+                return;
+            }
+        }
+    }
+    (void)stage_texture(id, t.texture, logical, t.format, static_cast<uint32_t>(total), data);
 }
 
 void GpuSink::texture_destroyed(uint32_t id) {
@@ -6184,6 +6273,8 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
         main || key.target == surface_target ? (key.shadows & key_reflects) >> key_reflects_shift : 0u;
     v.reflects = static_cast<uint8_t>(reflects & 3u);
     v.reflect_rough = static_cast<uint8_t>(reflects >> 2);
+    v.soft_particle =
+        main && (key.shadows & key_soft_particle) != 0 ? soft_particle_mode(key.blend, key.equation) : uint8_t{0};
     // A smoothed cutout covers the main target's samples, a count baked as its pipeline's is.
     v.coverage =
         (key.shadows & key_coverage) != 0 && main && samples_ > 1 ? static_cast<uint8_t>(samples_) : uint8_t{0};
@@ -8110,8 +8201,14 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
         probe_.next_face = 0;
         surround_ = {};
     }
-    // Check whether the camera jumped far enough to require a full 6-face refresh immediately.
-    bool full_refresh = !probe_.ready || !surround_.kept;
+    // Check whether the camera jumped, the far plane changed, or the scene draw count shifted substantially (e.g.
+    // draw_distance switch or room reveal), requiring an immediate full 6-face probe refresh.
+    const uint32_t max_draws = std::max(frame.draw_count, probe_.draws);
+    const uint32_t diff_draws =
+        frame.draw_count > probe_.draws ? frame.draw_count - probe_.draws : probe_.draws - frame.draw_count;
+    bool full_refresh = !probe_.ready || !surround_.kept || probe_.far <= 0.0 ||
+                        std::fabs(reach.far - probe_.far) > 0.25 * std::max(reach.far, probe_.far) ||
+                        (max_draws > 0 && diff_draws * 4u > max_draws);
     if (!full_refresh) {
         const double dx = reach.camera[0] - surround_.center[0];
         const double dy = reach.camera[1] - surround_.center[1];
@@ -8340,6 +8437,8 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
             std::memcpy(surround_.center, center, sizeof surround_.center);
             probe_.ready = true;
             probe_.next_face = 0;
+            probe_.far = reach.far;
+            probe_.draws = frame.draw_count;
         } else {
             probe_.next_face = face + 1;
         }
@@ -9357,7 +9456,7 @@ void GpuSink::classified(const Frame& frame) {
     uint32_t last_own = 0;
     bool have_last = false;
     // Before any, keys no caster, mirror, reflects or surface pipeline has.
-    PipelineKey last_caster, last_blocker, last_mirror, last_reflect, last_surface;
+    PipelineKey last_caster, last_blocker, last_mirror, last_reflect, last_surface, last_soft;
     uint64_t world_views = 0, edges_views = 0;
     for (uint32_t v = 0; v < frame.view_count && v < 64; ++v) {
         if (lights_view(frame.views[v]))
@@ -9418,7 +9517,8 @@ void GpuSink::classified(const Frame& frame) {
             (seen_draw ? (1u << 18) : 0u) | (probe_seen ? (1u << 19) : 0u) | (text_smooth ? (1u << 20) : 0u) |
             (over_scene ? (1u << 21) : 0u) | (centered_anchor ? (1u << 22) : 0u) | (grad ? (1u << 23) : 0u) |
             ((!material.combiner && d.texture_count && d.textures[0].texture.id) ? (1u << 24) : 0u);
-        const uint8_t tex_flags = static_cast<uint8_t>((dc.occludes ? 1u : 0u) | (dc.layer ? 2u : 0u));
+        const uint8_t tex_flags = static_cast<uint8_t>((dc.occludes ? 1u : 0u) | (dc.layer ? 2u : 0u) |
+                                                       (dc.sky_casts ? 4u : 0u) | (dc.soft_particle ? 8u : 0u));
         const uintptr_t mh = reinterpret_cast<uintptr_t>(&mesh) >> 4;
         const uintptr_t math = reinterpret_cast<uintptr_t>(&material) >> 4;
         const uint32_t cslot =
@@ -9440,7 +9540,9 @@ void GpuSink::classified(const Frame& frame) {
         // behind or beside the camera (unseen == 1, not light-only 2) still render into the 360-degree probe.
         const bool mirror = probing && probe_seen && mirrored(frame, i, mesh, material, true, known_world);
         const bool reflective = reflecting && seen_draw && (dc.flags & SL_DRAW_REFLECTIVE);
-        if (!lights && !shadows && !caster && !blocker && !mirror && !reflective)
+        const bool soft = seen_draw && depth_samplable_ && (lighting & SL_LIGHTING_ADDED) && dc.soft_particle &&
+                          !reflective && !shadows;
+        if (!lights && !shadows && !caster && !blocker && !mirror && !reflective && !soft)
             continue;
         const uint32_t own = own_pipeline(d, mesh, material, lights, shadows, is_edges, lighting, coverage_chosen_);
         const bool textured = !material.combiner && draw_texture(d, mesh) != nullptr;
@@ -9482,8 +9584,8 @@ void GpuSink::classified(const Frame& frame) {
             }
         }
         if (caster && own && pass_count == 1) {
-            const bool character = cls == SL_DRAW_CLASS_CHARACTER;
-            const PipelineKey key = character ? caster_key(passes[0].key, own) : world_caster_key(passes[0].key, own);
+            const bool sky_caster = dc.sky_casts != 0;
+            const PipelineKey key = sky_caster ? caster_key(passes[0].key, own) : world_caster_key(passes[0].key, own);
             if (!(key == last_caster)) {
                 last_caster = key;
                 claim_once(key);
@@ -9521,6 +9623,13 @@ void GpuSink::classified(const Frame& frame) {
             if (!(surface == last_surface)) {
                 last_surface = surface;
                 claim_once(surface);
+            }
+        } else if (soft && own && pass_count == 1 &&
+                   soft_particle_eligible(frame, i, mesh, material, passes[0].key, known_world, lighting)) {
+            const PipelineKey key = specialized_key(passes[0].key, own | own_soft_particle);
+            if (!(key == last_soft)) {
+                last_soft = key;
+                claim_once(key);
             }
         }
     }
@@ -10067,7 +10176,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
     // And the caster's pipeline last looked up; before any, a key no caster has, its target 0. And the same for the
     // mirrored, the reflects and the surface pass's pipelines.
     PipelineKey last_caster_key, last_blocker_key, last_mirror_key, last_reflect_key, last_surface_key,
-        last_zprepass_key;
+        last_zprepass_key, last_soft_key;
     gpu::GraphicsPipeline* last_caster = nullptr;
     gpu::GraphicsPipeline* last_prepass = nullptr;
     gpu::GraphicsPipeline* last_blocker = nullptr;
@@ -10075,6 +10184,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
     gpu::GraphicsPipeline* last_reflect = nullptr;
     gpu::GraphicsPipeline* last_surface = nullptr;
     gpu::GraphicsPipeline* last_zprepass = nullptr;
+    gpu::GraphicsPipeline* last_soft = nullptr;
     bool have_last_zprepass = false;
     LastSampler last_sampler;
     const MeshMirror* last_dp_mesh = nullptr;
@@ -10210,7 +10320,18 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                     reflects = reflects_none;
             }
         }
-        gpu::GraphicsPipeline* const pipelines[2] = {reflects != reflects_none ? last_reflect : taken[0],
+        bool soft_particle = false;
+        if (reflects == reflects_none && specialized && !unseen && !(own & own_shadows) && pass_count == 1 &&
+            soft_particle_eligible(frame, order[head], mesh, material, passes[0].key, known_world)) {
+            const PipelineKey key = specialized_key(passes[0].key, own | own_soft_particle);
+            if (!(key == last_soft_key)) {
+                last_soft_key = key;
+                last_soft = lookup_pipeline(key);
+            }
+            soft_particle = last_soft != nullptr;
+        }
+        gpu::GraphicsPipeline* const pipelines[2] = {reflects != reflects_none ? last_reflect
+                                                                               : (soft_particle ? last_soft : taken[0]),
                                                      pass_count == 2 ? taken[1] : nullptr};
         if (!pipelines[0] || (pass_count == 2 && !pipelines[1]))
             continue;
@@ -10312,6 +10433,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                 effective_alpha_tested = false;
         }
         batch->blended = material.blend != SL_BLEND_OPAQUE;
+        batch->soft_particle = soft_particle;
         batch->cull = material.cull;
         const uint32_t depth_cmp = material.depth >> depth_compare_shift;
         const bool want_opaque_depth =
@@ -10351,14 +10473,14 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         batch->unseen = unseen;
         batch->shadow_textured = alpha_tested;
         if (shadowed && own && pass_count == 1 && casts(frame, order[head], mesh, material, UINT32_MAX, known_world)) {
-            const bool character = frame.classes[order[head]].cls == SL_DRAW_CLASS_CHARACTER;
-            const PipelineKey key = character ? caster_key(passes[0].key, own) : world_caster_key(passes[0].key, own);
+            const bool sky_caster = frame.classes[order[head]].sky_casts != 0;
+            const PipelineKey key = sky_caster ? caster_key(passes[0].key, own) : world_caster_key(passes[0].key, own);
             if (!(key == last_caster_key)) {
                 last_caster_key = key;
                 last_caster = lookup_pipeline(key);
             }
             batch->casts = true;
-            batch->sky_casts = character;
+            batch->sky_casts = sky_caster;
             batch->caster = last_caster;
         } else if (shadowed && own && pass_count == 1 &&
                    blocks(frame, order[head], mesh, material, UINT32_MAX, known_world)) {
@@ -11048,14 +11170,23 @@ void GpuSink::tell_blend_hook(const Records& r, bool layer, uint32_t transform_c
                           transforms.size(), previous.data(), previous.size());
 }
 
-gpu::GraphicsPipeline* GpuSink::main_zprepass_pipeline(const MeshMirror& mesh, uint8_t cull) {
+gpu::GraphicsPipeline* GpuSink::main_zprepass_pipeline(const MeshMirror& mesh, uint8_t cull, bool depth_only) {
     if ((device_->caps().shader_formats & gpu::shader_spirv) == 0)
         return nullptr;
     const PipelineKey& l = mesh.layout;
-    const uint8_t attachments = (motion_ ? 1u : 0u) | (depth_color_ms_ ? 2u : 0u) | (cover_ ? 4u : 0u);
-    const ZPrepassKey key{l.position_format, l.position_offset, l.stride, l.joints_offset,
-                          l.weights,         l.vertex_blend,    cull,     static_cast<uint8_t>(color_format_),
-                          attachments,       samples_};
+    const uint8_t attachments =
+        depth_only ? 0u : ((motion_ ? 1u : 0u) | (depth_color_ms_ ? 2u : 0u) | (cover_ ? 4u : 0u));
+    const ZPrepassKey key{l.position_format,
+                          l.position_offset,
+                          l.stride,
+                          l.joints_offset,
+                          l.weights,
+                          l.vertex_blend,
+                          cull,
+                          depth_only ? uint8_t{0} : static_cast<uint8_t>(color_format_),
+                          attachments,
+                          depth_only ? 1u : samples_,
+                          depth_only};
     for (const ZPrepassEntry& e : main_zprepass_pipes_)
         if (e.key == key)
             return e.pipeline;
@@ -11099,17 +11230,24 @@ gpu::GraphicsPipeline* GpuSink::main_zprepass_pipeline(const MeshMirror& mesh, u
     d.depth_stencil.depth_test = true;
     d.depth_stencil.depth_write = true;
     d.depth_stencil.depth_compare = gpu::CompareOp::less_equal;
-    d.color_targets[0] = color_target(SL_BLEND_OPAQUE, {}, SL_MATERIAL_NO_COLOR_WRITE, color_format_);
-    d.color_target_count = 1;
-    if (motion_)
-        d.color_targets[d.color_target_count++] = motion_target(false);
-    if (depth_color_ms_)
-        d.color_targets[d.color_target_count++] = depth_color_target(false);
-    if (cover_)
-        d.color_targets[d.color_target_count++] = cover_target(cover_none);
-    d.depth_format = depth_format_;
-    d.samples = samples_;
-    d.debug_name = "main_zprepass";
+    if (depth_only) {
+        d.color_target_count = 0;
+        d.depth_format = depth_format_;
+        d.samples = 1;
+        d.debug_name = "soft_depth";
+    } else {
+        d.color_targets[0] = color_target(SL_BLEND_OPAQUE, {}, SL_MATERIAL_NO_COLOR_WRITE, color_format_);
+        d.color_target_count = 1;
+        if (motion_)
+            d.color_targets[d.color_target_count++] = motion_target(false);
+        if (depth_color_ms_)
+            d.color_targets[d.color_target_count++] = depth_color_target(false);
+        if (cover_)
+            d.color_targets[d.color_target_count++] = cover_target(cover_none);
+        d.depth_format = depth_format_;
+        d.samples = samples_;
+        d.debug_name = "main_zprepass";
+    }
     gpu::GraphicsPipeline* pipe = device_->create_pipeline(d);
     if (pipe && !main_zprepass_pipes_.push_back({key, pipe})) {
         device_->release(pipe);
@@ -11934,6 +12072,11 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         if (reflections_ && recorded &&
             (screen_kept() || (surround_.kept && effects_chain_ && effects_chain_->surroundings())))
             draw_surfaces(cmd, frame, current, views, prepared, map);
+        // Opaque scene depth snapshot (1x) for soft-particle depth fade, drawn only when a 3D view has soft effects.
+        soft_depth_drawn_ = false;
+        soft_depth_view_ = UINT32_MAX;
+        if (recorded && depth_samplable_ && (lighting_ & SL_LIGHTING_ADDED))
+            draw_soft_depth(cmd, frame, current, views, prepared);
         // The main pass, kept for record_main_pass: held for the bound window's present, which may draw it straight
         // into its image, or recorded here.
         main_pass_ = {frame, &current, &prepared, views, recorded, keep, draw_scale_, map, effects, effects_at};
@@ -12773,15 +12916,34 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                 constexpr float far = 1e30f;
                 const EdgesPlace& e = out.area.edges;
                 const bool edges = (view.flags & (SL_VIEW_2D | SL_VIEW_EDGES)) == (SL_VIEW_2D | SL_VIEW_EDGES);
-                const float pixels[8] = {vp.width * 0.5f,
-                                         vp.height * -0.5f,
-                                         std::bit_cast<float>(tag * frame.view_count + v),
-                                         0.0f,
-                                         out.area.edged ? e.left : -far,
-                                         out.area.edged ? e.right : far,
-                                         out.area.edged ? e.pixel : 0.0f,
-                                         0.0f};
-                view_row = add_rows(pixels, edges ? sizeof pixels : sizeof pixels / 2);
+                const bool soft_view = !edges && target == 0 && (lighting_ & SL_LIGHTING_ADDED) && lights_view(view);
+                if (soft_view) {
+                    const DepthToW to = depth_to_w(current.views[v].camera.projection, vp.min_depth, vp.max_depth);
+                    const float fade = (to.valid && world_meter_ > 0.0f) ? 0.45f * world_meter_ : 0.0f;
+                    const float pixels[12] = {vp.width * 0.5f,
+                                              vp.height * -0.5f,
+                                              std::bit_cast<float>(tag * frame.view_count + v),
+                                              0.0f,
+                                              target_width_ ? 1.0f / static_cast<float>(target_width_) : 0.0f,
+                                              target_height_ ? 1.0f / static_cast<float>(target_height_) : 0.0f,
+                                              fade,
+                                              to.valid ? to.scale : 1.0f,
+                                              to.valid ? to.numerator : 0.0f,
+                                              to.valid ? to.p32 : 0.0f,
+                                              to.valid ? to.p22 : 0.0f,
+                                              to.valid ? to.min_depth : 0.0f};
+                    view_row = add_rows(pixels, sizeof pixels);
+                } else {
+                    const float pixels[8] = {vp.width * 0.5f,
+                                             vp.height * -0.5f,
+                                             std::bit_cast<float>(tag * frame.view_count + v),
+                                             0.0f,
+                                             out.area.edged ? e.left : -far,
+                                             out.area.edged ? e.right : far,
+                                             out.area.edged ? e.pixel : 0.0f,
+                                             0.0f};
+                    view_row = add_rows(pixels, edges ? sizeof pixels : sizeof pixels / 2);
+                }
                 if (view_row == UINT32_MAX)
                     return UINT32_MAX;
             }
@@ -13255,6 +13417,170 @@ bool GpuSink::upload_records(Records& r, gpu::CommandBuffer* cmd, bool written) 
     return ok;
 }
 
+void GpuSink::draw_soft_depth(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current,
+                              uint32_t views, const PreparedDraws& prepared) {
+    if ((device_->caps().shader_formats & gpu::shader_spirv) == 0 || !target_width_ || !target_height_)
+        return;
+    const Records& r = records_;
+    uint32_t chosen = UINT32_MAX;
+    for (uint32_t v = 0; v < views; ++v) {
+        const sl_view_desc& view = frame.views[v];
+        if (view.target != SL_TARGET_MAIN || !drawable(view) || !lights_view(view) || !r.views[v].written)
+            continue;
+        bool has_soft = false, has_opaque = false;
+        const ViewRecords& vr = r.views[v];
+        for (uint32_t k = vr.first; k < vr.end;) {
+            const RecordCall& call = r.calls[k];
+            const PreparedBatch& entry = prepared.batches[call.batch];
+            const uint32_t run = std::max(call.run, 1u);
+            if (!entry.unseen && call.pass == 0) {
+                has_soft = has_soft || entry.soft_particle;
+                has_opaque = has_opaque || entry.opaque_depth;
+                if (has_soft && has_opaque)
+                    break;
+            }
+            k += run;
+        }
+        if (has_soft && has_opaque) {
+            chosen = v;
+            break;
+        }
+    }
+    if (chosen == UINT32_MAX)
+        return;
+    if (!soft_depth_ || soft_depth_width_ != target_width_ || soft_depth_height_ != target_height_) {
+        device_->release(soft_depth_);
+        gpu::TextureDesc desc{};
+        desc.type = gpu::TextureType::tex2d;
+        desc.format = depth_format_;
+        desc.usage = gpu::texture_depth_target | gpu::texture_sampler;
+        desc.width = target_width_;
+        desc.height = target_height_;
+        desc.mip_levels = 1;
+        desc.samples = 1;
+        desc.debug_name = "soft_depth";
+        soft_depth_ = device_->create_texture(desc);
+        soft_depth_width_ = soft_depth_ ? target_width_ : 0;
+        soft_depth_height_ = soft_depth_ ? target_height_ : 0;
+    }
+    if (!soft_depth_sampler_) {
+        gpu::SamplerDesc sd{};
+        sd.min_filter = sd.mag_filter = gpu::Filter::nearest;
+        sd.mipmap_mode = gpu::MipmapMode::nearest;
+        sd.address_u = sd.address_v = sd.address_w = gpu::AddressMode::clamp_to_edge;
+        sd.debug_name = "soft_depth";
+        soft_depth_sampler_ = device_->create_sampler(sd);
+    }
+    if (!soft_depth_ || !soft_depth_sampler_)
+        return;
+    const ViewRecords& vr = r.views[chosen];
+    zprepass_sort_.clear();
+    for (uint32_t k = vr.first; k < vr.end;) {
+        const RecordCall& call = r.calls[k];
+        const PreparedBatch& entry = prepared.batches[call.batch];
+        const uint32_t run = std::max(call.run, 1u);
+        if (call.pass == 0 && entry.opaque_depth && !entry.unseen && !entry.hud) {
+            if (gpu::GraphicsPipeline* pipe = main_zprepass_pipeline(*entry.mesh, entry.cull, true))
+                (void)zprepass_sort_.push_back({k, run, pipe, entry.mesh->vertices, entry.mesh->indices});
+        }
+        k += run;
+    }
+    if (zprepass_sort_.empty())
+        return;
+    std::sort(zprepass_sort_.begin(), zprepass_sort_.end(), [](const ZPrepassItem& a, const ZPrepassItem& b) {
+        if (a.pipe != b.pipe)
+            return a.pipe < b.pipe;
+        if (a.vb != b.vb)
+            return a.vb < b.vb;
+        if (a.ib != b.ib)
+            return a.ib < b.ib;
+        return a.k < b.k;
+    });
+    gpu::RenderPassDesc desc{};
+    desc.color_count = 0;
+    desc.depth = {soft_depth_,
+                  gpu::LoadOp::clear,
+                  gpu::StoreOp::store,
+                  gpu::LoadOp::dont_care,
+                  gpu::StoreOp::dont_care,
+                  1.0f,
+                  0,
+                  true,
+                  0};
+    gpu::RenderPass* pass = device_->begin_render_pass(cmd, desc);
+    if (!pass)
+        return;
+    gpu::DebugGroup group(*device_, cmd, "soft_depth");
+    device_->set_viewport(pass, vr.area.viewport);
+    device_->set_scissor(pass, vr.area.scissor);
+    const SkinRefs& refs = skin_refs_[current.slot];
+    const bool skins = r.skins_ready && refs.count != 0;
+    const gpu::BufferBinding table{r.data, r.table};
+    const auto same = [](const gpu::BufferBinding& a, const gpu::BufferBinding& b) {
+        return a.buffer == b.buffer && a.offset == b.offset;
+    };
+    gpu::GraphicsPipeline* bound = nullptr;
+    gpu::BufferBinding vb[3] = {};
+    uint32_t vb_count = 0;
+    gpu::BufferBinding ib = {};
+    gpu::IndexSize ib_size = gpu::IndexSize::u16;
+    bool storage = false;
+    gpu::Buffer* weights = nullptr;
+    for (const ZPrepassItem& item : zprepass_sort_) {
+        const RecordCall& call = r.calls[item.k];
+        const PreparedBatch& entry = prepared.batches[call.batch];
+        const MeshMirror& mesh = *entry.mesh;
+        if (item.pipe != bound) {
+            device_->bind_pipeline(pass, item.pipe);
+            bound = item.pipe;
+        }
+        if (!storage) {
+            gpu::Buffer* const buffers[3] = {r.data, r.skins, refs.data};
+            device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers, skins ? 3u : 1u);
+            storage = true;
+        }
+        if (mesh.weights && mesh.weights != weights && skins) {
+            device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 3, &mesh.weights, 1);
+            weights = mesh.weights;
+        }
+        gpu::BufferBinding bindings[3] = {{mesh.vertices, mesh.vertex_offset}, table, table};
+        uint32_t vertex_count = 2;
+        if (mesh.layout.vertex_blend) {
+            bindings[1] = previous_vertices(mesh);
+            vertex_count = 3;
+        }
+        bool differs = vertex_count != vb_count;
+        for (uint32_t i = 0; !differs && i < vertex_count; ++i)
+            differs = !same(bindings[i], vb[i]);
+        if (differs) {
+            device_->bind_vertex_buffers(pass, 0, bindings, vertex_count);
+            std::memcpy(vb, bindings, sizeof bindings);
+            vb_count = vertex_count;
+        }
+        const gpu::BufferBinding indices{mesh.indices, mesh.index_offset};
+        if (mesh.indices && (!same(indices, ib) || mesh.index_size != ib_size)) {
+            device_->bind_index_buffer(pass, indices, mesh.index_size);
+            ib = indices;
+            ib_size = mesh.index_size;
+        }
+        if (item.run > 1) {
+            const uint32_t offset = r.command_offset + call.command;
+            if (mesh.indices)
+                device_->draw_indexed_indirect(pass, r.data, offset, item.run);
+            else
+                device_->draw_indirect(pass, r.data, offset, item.run);
+        } else if (mesh.indices) {
+            device_->draw_indexed(pass, entry.elements, call.instances, entry.first + mesh.first_index,
+                                  static_cast<int32_t>(mesh.base_vertex), call.first);
+        } else {
+            device_->draw(pass, entry.elements, call.instances, entry.first + mesh.base_vertex, call.first);
+        }
+    }
+    device_->end_render_pass(pass);
+    soft_depth_drawn_ = true;
+    soft_depth_view_ = chosen;
+}
+
 void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame,
                         const Frame& current, uint32_t v, uint8_t target, const PreparedDraws& prepared,
                         const Records& r, const ViewRecords& records, Calls calls, bool allow_zprepass) {
@@ -13427,7 +13753,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     // What the maps' slot holds: 0 nothing yet, 1 the maps, 2 white; a receiver's reads the maps as a shadow
     // texture, a reflective draw's that receives none declares it as any other.
     uint8_t bound_shadow = 0;
-    bool bound_reflects = false;
+    uint8_t bound_reflects = 0;
     const auto same = [](const gpu::BufferBinding& a, const gpu::BufferBinding& b) {
         return a.buffer == b.buffer && a.offset == b.offset;
     };
@@ -13524,9 +13850,11 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         // A receiver binds the maps after it, whatever its set.
         const bool maps = shadowed && entry.receives && shadow_level_ != shadow_rays; // a receiver of the maps
         const bool reflects = reflecting && entry.reflects != 0 && call.pass == 0;
-        const uint8_t at_shadow = maps ? 1 : reflects ? 2 : 0;
+        const bool soft = entry.soft_particle && call.pass == 0;
+        const uint8_t at_shadow = maps ? 1 : (reflects || soft) ? 2 : 0;
+        const uint8_t at_reflect = reflects ? 1 : soft ? 2 : 0;
         if ((entry.has_samplers && entry.samplers != bound_set) || (at_shadow && at_shadow != bound_shadow) ||
-            (reflects && !bound_reflects)) {
+            (at_reflect && at_reflect != bound_reflects)) {
             gpu::TextureSamplerBinding bindings[march_result_slot + 1];
             uint32_t count = 0;
             if (entry.has_samplers) {
@@ -13538,7 +13866,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                                    set.samplers[t]};
                 count = set.count;
             }
-            if (maps || reflects) {
+            if (maps || reflects || soft) {
                 for (uint32_t t = count; t < shadow_slot; ++t)
                     bindings[t] = {white_, white_sampler_};
                 bindings[shadow_slot] = maps ? gpu::TextureSamplerBinding{shadow_.maps, shadow_.sampler}
@@ -13554,6 +13882,12 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                                                   ? gpu::TextureSamplerBinding{surfaces_.result, reflect_sampler_}
                                                   : gpu::TextureSamplerBinding{white_, white_sampler_};
                 count = march_result_slot + 1;
+            } else if (soft) {
+                bindings[mirror_slot] =
+                    (soft_depth_drawn_ && soft_depth_view_ == v && soft_depth_ && soft_depth_sampler_)
+                        ? gpu::TextureSamplerBinding{soft_depth_, soft_depth_sampler_}
+                        : gpu::TextureSamplerBinding{white_, white_sampler_};
+                count = mirror_slot + 1;
             }
             if (std::memcmp(bindings, bound_samplers, count * sizeof bindings[0]) != 0) {
                 device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, bindings, count);
@@ -13563,7 +13897,8 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             bound_set = entry.has_samplers ? entry.samplers : UINT32_MAX;
             if (at_shadow)
                 bound_shadow = at_shadow;
-            bound_reflects = bound_reflects || reflects;
+            if (at_reflect)
+                bound_reflects = at_reflect;
         }
         if (particles) {
             const uint32_t rows[4] = {call.first, call.fragment, 0, 0};
@@ -13755,6 +14090,9 @@ bool GpuSink::combiner_bindings(const sl_draw_desc& d, SamplerSet& out, uint32_t
         out.replaced |= uint32_t{replaced} << t;
         out.levels |= uint32_t{binding.stand_in == stand_in_levels} << t;
         swizzles |= (replaced ? uint32_t{swizzle_rgba} : texture.swizzle) << (2 * t);
+        if (d.textures[t].sampler.wrap_u == SL_WRAP_REPEAT && d.textures[t].sampler.wrap_v == SL_WRAP_REPEAT &&
+            (texture.mips > 1 || binding.stand_in == stand_in_levels || binding.stand_in == stand_in_pack_levels))
+            swizzles |= uint32_t{1} << (16u + t);
         sizes[t] = texture.size;
     }
     return true;

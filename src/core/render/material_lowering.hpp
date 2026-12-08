@@ -159,6 +159,9 @@ struct ShaderVariant {
     // lights nothing), its normal tilts by a share of it, the roughness widens by its change across the pixel and the
     // mirror moves with the tilt. 0 where it does not reflect.
     uint8_t reflect_rough;
+    // Soft-particle depth fade for blended effects: 0 none, 1 fade alpha (SRC_ALPHA blends), 2 fade color+alpha
+    // (ONE-source additive/premultiplied blends). Mutually exclusive with reflects != reflects_none.
+    uint8_t soft_particle;
     // A blended variant's color 0 blends with the previous frame's as its position does, read at color 1's location,
     // 3, and color 1 is 0: a combiner's frame mesh with no color 1 that a kit marks SL_DRAW_SMOOTH_2D, while smooth
     // motion is on (gpu_sink.cpp, PipelineKey::vertex_blend 2). Never skinned, a particle set's or a point list's.

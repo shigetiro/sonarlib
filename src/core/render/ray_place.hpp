@@ -155,7 +155,7 @@ bool place_ray_draws(const sl_resolved_frame& frame, const Frame& current, const
             const DrawClass& c = current.classes[d];
             if (c.flags & SL_DRAW_CASTS_SHADOWS) {
                 mask = static_cast<uint8_t>(mask | SL_RAY_MASK_CASTS_SHADOWS);
-                if (cls == SL_DRAW_CLASS_CHARACTER)
+                if (cls == SL_DRAW_CLASS_CHARACTER || c.sky_casts)
                     mask = static_cast<uint8_t>(mask | SL_RAY_MASK_CHARACTER);
             }
             if (c.occludes)

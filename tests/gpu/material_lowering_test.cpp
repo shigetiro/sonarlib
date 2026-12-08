@@ -2991,10 +2991,11 @@ TEST_CASE("material lowering: a prelit floor's shadow by numbers") {
         int slack;
     };
     std::vector<uint8_t> unlamped; // the first scene's frame without shadows, in GX's steps with no lamp
-    // With made normals and added lights on (lamp), the directional key light adds a small specular highlight to the
-    // unshadowed floor that deep shadow removes completely (not scaled by 1 - share), up to 2 sRGB levels.
+    // With made normals and added lights on (lamp), the directional key light adds a specular + grazing Fresnel rim
+    // highlight to the unshadowed floor that deep shadow removes completely (not scaled by 1 - share), up to 4 sRGB
+    // levels.
     for (const Run& run : {Run{"GX's steps", true, false, 0}, Run{"floats", false, false, 1},
-                           Run{"GX's steps, lit at each pixel beside a lamp", true, true, 2}}) {
+                           Run{"GX's steps, lit at each pixel beside a lamp", true, true, 4}}) {
         const ShadowFrames frames = draw_shadows(scenes, run.exact, run.lamp);
         REQUIRE_EQ(frames.pixels.size(), scenes.size());
         std::printf("  %s: %llu presents with shadows, %llu without a key, %llu caster batches, %llu lights added\n",

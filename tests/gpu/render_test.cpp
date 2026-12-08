@@ -7391,7 +7391,7 @@ TEST_CASE("gpu render: a list of key version 12 is not read, and the run writes 
     const std::string path = (dir / "pipelines.slpc").string();
     const Listed a = list_scene(path);
     ListFile list(path);
-    REQUIRE_EQ(list.key_version, 14u);
+    REQUIRE_EQ(list.key_version, 15u);
     list.key_version = 12;
     list.write(path);
     {
@@ -7413,7 +7413,7 @@ TEST_CASE("gpu render: a list of key version 12 is not read, and the run writes 
     }
     // Its shutdown wrote version 13 with every key.
     const ListFile rewritten(path);
-    CHECK_EQ(rewritten.key_version, 14u);
+    CHECK_EQ(rewritten.key_version, 15u);
     CHECK_EQ(rewritten.count(1), a.stats.pipelines + a.stats.made);
     std::filesystem::remove_all(dir);
 }
@@ -7449,7 +7449,7 @@ TEST_CASE("gpu render: a record naming no valid specialization is refused") {
     const Listed a = list_scene(path);
     const ListFile list(path);
     REQUIRE_EQ(list.format, 2u);
-    REQUIRE_EQ(list.key_version, 14u);
+    REQUIRE_EQ(list.key_version, 15u);
     REQUIRE_EQ(list.sizes.size(), size_t{2});
     REQUIRE_EQ(list.sizes[0], 364u);
     REQUIRE_EQ(list.sizes[1], 64u);

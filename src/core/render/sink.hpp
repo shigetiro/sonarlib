@@ -385,6 +385,11 @@ class RenderSink {
     // A texture's data is read during the call only: every level, as Texture::data_bytes() counts them. A copy
     // target's may be null: it starts at zero.
     virtual void texture_created(uint32_t id, const Texture& texture, const void* data) = 0;
+    virtual void texture_updated(uint32_t id, const Texture& texture, const void* data) {
+        (void)id;
+        (void)texture;
+        (void)data;
+    }
     virtual void texture_destroyed(uint32_t id) = 0;
     // Its texture pack's replacement for an alive texture given an entry (Texture::pack), in a format the sink samples
     // (can_sample): drawn in its place, with its own channels whatever the texture's format, from a present after the

@@ -3680,9 +3680,12 @@ TEST_CASE("classes: overhead moving world objects keep casting shadows") {
     const sl_mesh ship = make_mesh(cube_desc());
     const sl_material opaque = make_material(SL_BLEND_OPAQUE);
 
-    for (uint32_t tick = 0; tick <= 1; ++tick) {
+    for (uint32_t tick = 0; tick <= 2; ++tick) {
         Recorder r;
-        const sl_view w = r.view(world_view(0.0f));
+        // Tick 2 moves the camera by the exact same delta as the ship (simulating coincidental camera-matched pan):
+        // once the ship has proven independent world travel (free_moved), it must keep casting and stay sky_casts.
+        const float cam_x = tick == 2 ? 5.0f : 0.0f;
+        const sl_view w = r.view(world_view(cam_x));
         // Overhead flying ship moving well above the camera deck (10 meters above camera).
         const sl_xform ship_xf[1] = {r.place(xid(810), 5.0f * static_cast<float>(tick), 100.0f, -20.0f)};
         r.draw_at(0, w, draw_of(ship, opaque, ship_xf, 1));
@@ -3692,6 +3695,70 @@ TEST_CASE("classes: overhead moving world objects keep casting shadows") {
         REQUIRE(r.f->classes.size() >= size_t{1});
         CHECK_EQ(r.f->classes[0].cls, SL_DRAW_CLASS_WORLD);
         CHECK((r.f->classes[0].flags & SL_DRAW_CASTS_SHADOWS) != 0);
+        CHECK_EQ(r.f->classes[0].sky_casts, uint8_t{1});
     }
     classes_want(classes_want_shadows, false);
+}
+
+TEST_CASE("classes: wide and elongated glows emit lights and upright effects get soft_particle") {
+    Scene scene("classes_wide_glows_and_soft_effects", "GAFE01", 10.0f);
+    classes_want(classes_want_lights, true);
+    classes_want(classes_want_shadows, true);
+    // Elongated laser fence beam (60u wide x 4u tall x 4u deep) — wider than a single 40u reach.
+    const float beam_verts[8][3] = {
+        {-30.0f, -2.0f, -2.0f}, {30.0f, -2.0f, -2.0f}, {-30.0f, 2.0f, -2.0f}, {30.0f, 2.0f, -2.0f},
+        {-30.0f, -2.0f, 2.0f},  {30.0f, -2.0f, 2.0f},  {-30.0f, 2.0f, 2.0f},  {30.0f, 2.0f, 2.0f},
+    };
+    sl_mesh_desc beam_desc = cube_desc();
+    beam_desc.vertices = beam_verts;
+    const sl_mesh beam = make_mesh(beam_desc);
+    const sl_mesh flat = make_mesh(square_desc(flat_square_vertices));
+    const sl_material add_mat = make_material(SL_BLEND_ADD, SL_MATERIAL_NO_DEPTH_WRITE);
+    const sl_material alpha_mat = make_material(SL_BLEND_ALPHA, SL_MATERIAL_NO_DEPTH_WRITE);
+    const uint8_t orange[4] = {255, 110, 20, 255};
+    const sl_texture glow_tex = make_texels(orange, 1);
+    const sl_texture_binding glow_bind[1] = {binding(glow_tex)};
+
+    for (uint32_t tick = 0; tick <= 1; ++tick) {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        const sl_xform beam_xf[1] = {r.place(xid(820), 0.0f, 5.0f, -25.0f)};
+        const sl_xform scroll[1] = {r.place(xid(821), 0.2f * static_cast<float>(tick), 0.0f, 0.0f, SL_XFORM_LERP)};
+        // 0: elongated scrolling additive laser beam -> 3 lights along its long axis.
+        sl_draw_desc d0 = draw_of(beam, add_mat, beam_xf, 1);
+        d0.textures = glow_bind;
+        d0.texture_count = 1;
+        d0.texture_xforms = scroll;
+        d0.texture_xform_count = 1;
+        r.draw_at(0, w, d0);
+        // 1: upright additive moving fireball effect -> soft_particle == 1.
+        const sl_xform fire_xf[1] = {r.place(xid(822), 2.0f * static_cast<float>(tick), 5.0f, -15.0f)};
+        sl_draw_desc d1 = draw_of(make_mesh(cube_desc()), add_mat, fire_xf, 1);
+        d1.cls = SL_DRAW_CLASS_EFFECT;
+        r.draw_at(1, w, d1);
+        // 2: floor-flat level effect -> soft_particle == 0 (never fades out against the floor it sits on).
+        const sl_xform floor_xf[1] = {r.place(xid(823), 0.0f, 0.0f, -15.0f)};
+        sl_draw_desc d2 = draw_of(flat, alpha_mat, floor_xf, 1);
+        d2.cls = SL_DRAW_CLASS_EFFECT;
+        r.draw_at(2, w, d2);
+        // 3: frame-mesh flat ground decal (blood/oil pool) -> receives shadows, soft_particle == 0.
+        sl_mesh_desc decal_desc = square_desc(flat_square_vertices);
+        const sl_mesh decal_mesh = sl_frame_mesh(r.f, xid(824), &decal_desc);
+        sl_draw_desc d3 = draw_of(decal_mesh, alpha_mat, floor_xf, 1);
+        r.draw_at(3, w, d3);
+        r.submit();
+        if (tick == 0)
+            continue;
+        REQUIRE(r.f->classes.size() >= size_t{4});
+        CHECK((r.f->classes[0].flags & SL_DRAW_GIVES_LIGHT) != 0);
+        CHECK_EQ(r.f->classes[1].soft_particle, uint8_t{1});
+        CHECK_EQ(r.f->classes[2].soft_particle, uint8_t{0});
+        CHECK_EQ(r.f->classes[3].cls, SL_DRAW_CLASS_EFFECT);
+        CHECK((r.f->classes[3].flags & SL_DRAW_RECEIVES_SHADOWS) != 0);
+        CHECK_EQ(r.f->classes[3].soft_particle, uint8_t{0});
+        // Laser beam emits 3 taps along its 60u span.
+        CHECK(r.f->given_lights.size() >= size_t{3});
+    }
+    classes_want(classes_want_shadows, false);
+    classes_want(classes_want_lights, false);
 }

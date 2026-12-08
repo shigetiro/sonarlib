@@ -609,6 +609,20 @@ void merge_lights(Vector<PlacedLight>& lights) {
             const PlacedLight& first = lights[kept_first[g]];
             if (first.view != light.view || first.kind != light.kind || first.owner != light.owner)
                 continue;
+            // Keep adjacent fixed map fixtures of distinct hues (e.g. cyan teleporter panels beside amber corridor
+            // lamps) separate so they preserve crisp contrasting colors instead of averaging toward muddy white.
+            if (light.kind == 1.0f) {
+                const float g2 = groups[g].color[0] * groups[g].color[0] + groups[g].color[1] * groups[g].color[1] +
+                                 groups[g].color[2] * groups[g].color[2];
+                const float l2 =
+                    light.color[0] * light.color[0] + light.color[1] * light.color[1] + light.color[2] * light.color[2];
+                if (g2 > 0.0f && l2 > 0.0f) {
+                    const float dot = groups[g].color[0] * light.color[0] + groups[g].color[1] * light.color[1] +
+                                      groups[g].color[2] * light.color[2];
+                    if (dot * dot < 0.64f * g2 * l2)
+                        continue;
+                }
+            }
             const Vec3 at = place(groups[g], kept_first[g]);
             const float dx = light.position[0] - at.x, dy = light.position[1] - at.y, dz = light.position[2] - at.z;
             const float join = 0.5f * std::min(light.reach, groups[g].least);

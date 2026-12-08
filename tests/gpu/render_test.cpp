@@ -4786,11 +4786,11 @@ TEST_CASE("gpu render: the reach outside the view is the added lights' from the 
     specialize();
     CHECK_EQ(sl_render_get_reach(1.0f), 0.0f); // the frame recording keeps its own
     frame();
-    CHECK_EQ(sl_render_get_reach(1.0f), 140.0f); // a fixed light's 14 m
+    CHECK_EQ(sl_render_get_reach(1.0f), 110.0f); // a fixed light's 11 m
     // Shadows with no key light yet throw none, and leave the lights' reach.
     REQUIRE_EQ(sl_render_set_shadows(SL_SHADOWS_LOW), SL_OK);
     frame();
-    CHECK_EQ(sl_render_get_reach(1.0f), 140.0f);
+    CHECK_EQ(sl_render_get_reach(1.0f), 110.0f);
     float way[3] = {1.0f, 1.0f, 1.0f};
     CHECK_EQ(sl_render_get_shadow_throw(way), 0.0f);
     CHECK_EQ(way[1], 0.0f);

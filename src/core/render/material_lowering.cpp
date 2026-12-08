@@ -1332,12 +1332,27 @@ class ChannelLighting {
     // colors: the lights add to it as they are, the lights that move in full, the fixed ones by seen (baked_seen),
     // and the console's positional ones, which GX gave the lit channels alone. An unlit channel's color takes the
     // map's relief (relieve()) first.
-    Value added_color(Value color, Value material, uint32_t k, bool unlit, Value seen, bool painted = false,
-                      bool prelit_chan = false) {
+    Value raw_added_light(Value material, uint32_t k, bool unlit, Value seen, bool painted = false) {
         const Value lit_light = g_.add(moving_[k], fixed_[k]);
-        const Value light = unlit     ? g_.add(g_.add(moving_[k], console_[k]), g_.mul(fixed_[k], seen))
-                            : painted ? lit_light
-                                      : g_.mul(decode(material), lit_light);
+        return unlit     ? g_.add(g_.add(moving_[k], console_[k]), g_.mul(fixed_[k], seen))
+               : painted ? lit_light
+                         : g_.mul(decode(material), lit_light);
+    }
+    // Hue-preserving soft exposure shoulder across the three color channels of incoming local lights so overlapping
+    // lamps and close glows stay vividly saturated instead of linearly piling past 1.0 into flat clipped white.
+    Value light_shoulder_scale(const F4& material01, bool unlit, Value seen, bool painted = false) {
+        const Value l0 = raw_added_light(material01[0], 0, unlit, seen, painted);
+        const Value l1 = raw_added_light(material01[1], 1, unlit, seen, painted);
+        const Value l2 = raw_added_light(material01[2], 2, unlit, seen, painted);
+        const Value peak = g_.max(l0, g_.max(l1, l2));
+        return g_.div(g_.cf(1.0f), g_.add(g_.cf(1.0f), g_.mul(g_.cf(0.55f), peak)));
+    }
+    Value added_color(Value color, Value material, uint32_t k, bool unlit, Value seen, bool painted = false,
+                      bool prelit_chan = false, Value shoulder = Value{}) {
+        Value light = raw_added_light(material, k, unlit, seen, painted);
+        if (shoulder.id != 0) {
+            light = g_.mul(light, shoulder);
+        }
         // Apply relief, prelit key shadow (before local lights), and added lights in linear light; where none changes
         // the color, keep it to the bit.
         const Value zero = g_.cf(0.0f);
@@ -1369,7 +1384,7 @@ class ChannelLighting {
         return g_.sel(has_light, encode(g_.add(decode(color), light)), color);
     }
     // How far a fixed light reaches a point whose channel lights nothing, by its colors' luminance in linear light
-    // (material01, 0 to 1): 0 where its maker baked pure black void, ramping rapidly out of black with a 0.40 floor
+    // (material01, 0 to 1): 0 where its maker baked pure black void, ramping rapidly out of black with a 0.45 floor
     // on shaded metal/stone/consoles up to 1.0 at 0.25+ so real colored lamps and neon strips visibly wash nearby
     // dark geometry without lighting pitch-black space void.
     Value baked_visibility(const F4& material01) {
@@ -1378,23 +1393,25 @@ class ChannelLighting {
         luma = g_.add(luma, g_.mul(decode(material01[2]), g_.cf(0.0722f)));
         const Value non_void = g_.clamp(g_.div(luma, g_.cf(0.02f)), g_.cf(0.0f), g_.cf(1.0f));
         const Value ramp =
-            g_.add(g_.cf(0.40f), g_.mul(g_.cf(0.60f), g_.clamp(g_.div(luma, g_.cf(0.25f)), g_.cf(0.0f), g_.cf(1.0f))));
+            g_.add(g_.cf(0.45f), g_.mul(g_.cf(0.55f), g_.clamp(g_.div(luma, g_.cf(0.25f)), g_.cf(0.0f), g_.cf(1.0f))));
         return g_.mul(non_void, ramp);
     }
-    // How much of a fixed light's diffuse light an unlit channel takes: 0.85 of its baked_visibility so lamps,
-    // teleporters, neon strips, and glowing consoles clearly paint nearby walls and floors with colored light.
+    // How much of a fixed light's diffuse light an unlit channel takes: peaks in dark and mid-tone surfaces while
+    // smoothly rolling off on already-bright baked floors/walls (headroom) so colored lights stay rich and vivid
+    // without blowing bright rooms out to flat clipped white.
     Value baked_seen(uint32_t j, const F4& material01) {
         const Value visibility = baked_visibility(material01);
+        Value luma = g_.mul(decode(material01[0]), g_.cf(0.2126f));
+        luma = g_.add(luma, g_.mul(decode(material01[1]), g_.cf(0.7152f)));
+        luma = g_.add(luma, g_.mul(decode(material01[2]), g_.cf(0.0722f)));
         if (j == 0) {
             specular_seen_ = visibility;
             has_specular_seen_ = true;
-            Value luma = g_.mul(decode(material01[0]), g_.cf(0.2126f));
-            luma = g_.add(luma, g_.mul(decode(material01[1]), g_.cf(0.7152f)));
-            luma = g_.add(luma, g_.mul(decode(material01[2]), g_.cf(0.0722f)));
             shadow_baked_vis_ = g_.clamp(g_.div(luma, g_.cf(0.3f)), g_.cf(0.0f), g_.cf(1.0f));
             has_shadow_baked_vis_ = true;
         }
-        return g_.mul(g_.cf(0.85f), visibility);
+        const Value headroom = g_.div(g_.cf(1.0f), g_.add(g_.cf(1.0f), g_.mul(g_.cf(1.35f), luma)));
+        return g_.mul(g_.cf(0.68f), g_.mul(visibility, headroom));
     }
     bool adds_to(uint32_t c, uint32_t part) const { return added_on_ && part == 0 && ((c & 1) != 0 || scale_unlit_); }
     // At SL_SHADOWS_RAYS, before add_lights' loop: where its rays start, the eye position moved along normal as
@@ -1574,11 +1591,11 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     for (uint32_t c = 0; c < 3; ++c) {
         fresnel[c] = g_.add(f0[c], g_.mul(g_.sub(one, f0[c]), schlick));
     }
-    const Value specular = g_.mul(g_.mul(g_.mul(distribution, visibility), nl), g_.cf(1.55f));
+    const Value specular = g_.mul(g_.mul(g_.mul(distribution, visibility), nl), g_.cf(1.50f));
     // Colored grazing Fresnel rim from local light sources so characters, armor, hair, consoles, and metallic rails
     // catch crisp colored edge highlights revealing every nearby teleporter, lamp, beam, or explosion.
     const Value lrim_g = g_.sub(one, nv);
-    const Value lrim_w = g_.mul(g_.mul(g_.mul(lrim_g, lrim_g), lrim_g), g_.mul(nl, g_.cf(0.22f)));
+    const Value lrim_w = g_.mul(g_.mul(g_.mul(lrim_g, lrim_g), lrim_g), g_.mul(nl, g_.cf(0.25f)));
     const Value spec_f =
         g_.construct({g_.add(g_.mul(fresnel[0], specular), lrim_w), g_.add(g_.mul(fresnel[1], specular), lrim_w),
                       g_.add(g_.mul(fresnel[2], specular), lrim_w)});
@@ -1667,14 +1684,18 @@ Value ChannelLighting::add_specular(Value color, bool floats) {
         return color;
     }
     const Value levels = g_.cf(255.0f);
+    const Value one = g_.cf(1.0f);
+    std::array<Value, 3> raw_spec{specular_light(0), specular_light(1), specular_light(2)};
+    const Value spec_peak = g_.max(raw_spec[0], g_.max(raw_spec[1], raw_spec[2]));
+    const Value spec_shoulder = g_.div(one, g_.add(one, g_.mul(g_.cf(0.45f), spec_peak)));
     std::array<Value, 3> parts{};
     for (uint32_t k = 0; k < 3; ++k) {
         const Value part = g_.extract(color, k);
-        const Value light = specular_light(k);
+        const Value light = g_.mul(raw_spec[k], spec_shoulder);
         const Value unit = floats ? part : g_.div(g_.to(part, f32), levels);
         const Value total = encode(g_.add(decode(unit), light));
         const Value shown =
-            floats ? g_.min(total, g_.cf(1.0f)) : g_.to(g_.min(g_.round_even(g_.mul(total, levels)), levels), i32);
+            floats ? g_.min(total, one) : g_.to(g_.min(g_.round_even(g_.mul(total, levels)), levels), i32);
         parts[k] = g_.sel(g_.gt(light, g_.cf(0.0f)), shown, part);
     }
     return g_.construct(parts);
@@ -1791,9 +1812,11 @@ F4 ChannelLighting::channel_color(uint32_t j, const F4& vtx) {
         }
         const bool unlit = (c & 1) == 0;
         const Value seen = unlit ? baked_seen(j, material01) : Value{};
+        const Value shoulder = light_shoulder_scale(material01, unlit, seen, (c & 2) != 0);
         for (uint32_t k = 0; k < 3; ++k) {
             const Value total = g_.mul(
-                added_color(g_.mul(result[k], to_unit), material01[k], k, unlit, seen, (c & 2) != 0, j == 0), levels);
+                added_color(g_.mul(result[k], to_unit), material01[k], k, unlit, seen, (c & 2) != 0, j == 0, shoulder),
+                levels);
             result[k] = g_.min(g_.round_even(total), levels);
             if (j == 0) {
                 past_[k] = g_.max(g_.div(total, levels), g_.cf(1.0f));
@@ -1825,8 +1848,9 @@ F4 ChannelLighting::channel_color_floats(uint32_t j, const F4& vtx) {
         }
         const bool unlit = (c & 1) == 0;
         const Value seen = unlit ? baked_seen(j, material) : Value{};
+        const Value shoulder = light_shoulder_scale(material, unlit, seen, (c & 2) != 0);
         for (uint32_t k = 0; k < 3; ++k) {
-            const Value total = added_color(result[k], material[k], k, unlit, seen, (c & 2) != 0, j == 0);
+            const Value total = added_color(result[k], material[k], k, unlit, seen, (c & 2) != 0, j == 0, shoulder);
             result[k] = g_.min(total, g_.cf(1.0f));
             if (j == 0) {
                 past_[k] = g_.max(total, g_.cf(1.0f));
@@ -1871,9 +1895,10 @@ F4 ChannelLighting::add_to_lit(uint32_t j, const F4& lit, bool floats) {
         material01[k] = unlit ? color01[k] : g_.mul(reg[k], to_unit);
     }
     const Value seen = unlit ? baked_seen(j, material01) : Value{};
+    const Value shoulder = light_shoulder_scale(material01, unlit, seen, false);
     F4 result = lit;
     for (uint32_t k = 0; k < 3; ++k) {
-        const Value total = added_color(color01[k], material01[k], k, unlit, seen, false, j == 0);
+        const Value total = added_color(color01[k], material01[k], k, unlit, seen, false, j == 0, shoulder);
         if (floats) {
             result[k] = g_.min(total, one);
         } else {
@@ -3053,8 +3078,18 @@ Value FragmentLowering::past_clamp(Value color) {
     if (past == nullptr || !reads_color0_) {
         return color;
     }
-    const Value scale = g_.construct({(*past)[0], (*past)[1], (*past)[2]});
-    const Value top = g_.max(color, floats_ ? g_.cf(1.0f) : g_.ci(255));
+    // Softly compress over-bright past-clamp multipliers uniformly by their peak excess so intensely lit surfaces
+    // keep vivid color saturation and texture detail instead of hard-clipping to flat white.
+    const Value one = g_.cf(1.0f);
+    const Value peak = g_.max((*past)[0], g_.max((*past)[1], (*past)[2]));
+    const Value excess = g_.max(g_.sub(peak, one), g_.cf(0.0f));
+    const Value comp_ratio = g_.div(one, g_.add(one, g_.mul(g_.cf(1.6f), excess)));
+    std::array<Value, 3> comp{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        comp[k] = g_.add(one, g_.mul(g_.sub((*past)[k], one), comp_ratio));
+    }
+    const Value scale = g_.construct({comp[0], comp[1], comp[2]});
+    const Value top = g_.max(color, floats_ ? one : g_.ci(255));
     Value scaled;
     if (floats_) {
         scaled = g_.mul(color, scale);

@@ -194,13 +194,15 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 if (facing <= 0.0)
                     continue;
                 const float3 raw_rad = decode_srgb(color_texture.Load(int3(sq, mip)).rgb);
-                // Expand bright saturated screen emitters (teleporters, neon beams, lamps, laser fences, spells, signs)
-                // into virtual HDR radiance so 8-bit sRGB light sources radiate rich colored GI onto nearby geometry.
+                // Strongly prioritize vivid chromatic emitters (cyan teleporters, blue spotlights, golden lamps,
+                // orange laser fences, neon signs, green sabers, spells) so saturated lights radiate lush colored
+                // GI bounce while neutral white floors and bright rooms stay grounded and never wash out.
                 const float peak = max(raw_rad.r, max(raw_rad.g, raw_rad.b));
                 const float lo = min(raw_rad.r, min(raw_rad.g, raw_rad.b));
                 const float chroma = peak > 1.0e-4 ? (peak - lo) / peak : 0.0;
-                const float emissive = smoothstep(0.32, 0.85, peak) * (0.35 + 1.15 * chroma);
-                const float3 rad = raw_rad * (1.0 + 3.4 * emissive);
+                const float chroma_boost = chroma * (0.55 + 1.15 * chroma);
+                const float emissive = smoothstep(0.28, 0.80, peak) * (0.12 + 1.85 * chroma_boost);
+                const float3 rad = raw_rad * (1.0 + 3.8 * emissive);
                 ssgi_sum += rad * (dw * facing);
             }
 
@@ -215,9 +217,10 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float inv_total = 1.0 / max(total_weight, 1.0e-4);
     const float hemi_vis = saturate(vis_sum * inv_total);
     float3 ssgi = ssgi_sum * (5.5 * inv_total);
-    ssgi = ssgi / (1.0 + 0.30 * ssgi);
+    const float ssgi_peak = max(ssgi.r, max(ssgi.g, ssgi.b));
+    ssgi = ssgi / (1.0 + 0.42 * ssgi_peak);
     const float ssgi_luma = dot(ssgi, float3(0.2126, 0.7152, 0.0722));
-    ssgi = max(lerp(float3(ssgi_luma, ssgi_luma, ssgi_luma), ssgi, 1.42), 0.0);
+    ssgi = max(lerp(float3(ssgi_luma, ssgi_luma, ssgi_luma), ssgi, 1.50), 0.0);
 
     // 2. Visibility-occluded 360-degree live probe bounce sampled along the bent normal, so crevices and undersides of
     // overhangs stay grounded while open surfaces catch vibrant directional color from overhead lights, skies, and rooms.
@@ -231,7 +234,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
         const float hemi_luma = dot(hemi, float3(0.2126, 0.7152, 0.0722));
         hemi = hemi / (1.0 + 0.45 * hemi_luma);
         const float comp_luma = dot(hemi, float3(0.2126, 0.7152, 0.0722));
-        env_bounce = max(lerp(float3(comp_luma, comp_luma, comp_luma), hemi, 1.35), 0.0) * (0.30 * hemi_vis);
+        env_bounce = max(lerp(float3(comp_luma, comp_luma, comp_luma), hemi, 1.45), 0.0) * (0.28 * hemi_vis);
     }
 
     const float far_fade = far_w > 0.0 ? smoothstep(far_w, fade * far_w, w) : 1.0;

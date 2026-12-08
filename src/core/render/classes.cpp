@@ -64,8 +64,8 @@ constexpr uint32_t frame_glow_samples = 512; // the same for a frame mesh's, fou
 // a glow wider than that, a flash across the screen, its texture's glow in linear light times its tint as it is (the
 // color it shows over a white texture), as pso-rewritten's particle lights take it. Its coverage is its glow's area
 // against a fifth of its reach squared, so many small sparks light as much as one glow of their area (merge_lights).
-constexpr float fixed_reach_meters = 14.0f, moving_reach_meters = 7.5f;
-constexpr float fixed_intensity = 1.10f, moving_intensity = 1.75f;
+constexpr float fixed_reach_meters = 11.0f, moving_reach_meters = 6.5f;
+constexpr float fixed_intensity = 0.72f, moving_intensity = 1.35f;
 constexpr float fixed_least_peak = 0.01f, fixed_least_reach = 0.4f;
 constexpr float coverage_side = 0.2f;
 // An effect's glow near grey (spray, mist, rain, ripples) shows the light around it rather than giving its own: its
@@ -2281,9 +2281,14 @@ void Classes::classify(Frame& f, Resources& r) {
         const bool rule_no_light =
             rule_index != UINT32_MAX && (s.rules.rules[rule_index].remove & SL_DRAW_GIVES_LIGHT) != 0;
         if ((cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER) && blended &&
-            !additive && !(flags & SL_DRAW_LIT) && no_depth_write && !sky_shell &&
-            (moved || (scrolled_coords != 0 && ((material && material->has_combiner) || reason != ClassReason::kit)) ||
-             (cls == SL_DRAW_CLASS_WORLD && material && material->has_combiner && d.texture_count > 0 &&
+            !additive && no_depth_write && !sky_shell &&
+            ((!(flags & SL_DRAW_LIT) &&
+              (moved ||
+               (scrolled_coords != 0 && ((material && material->has_combiner) || reason != ClassReason::kit)) ||
+               (cls == SL_DRAW_CLASS_WORLD && material && material->has_combiner && d.texture_count > 0 &&
+                world_meter_ > 0.0f && shape.ok &&
+                shape.largest * (xf ? largest_scale(xf->world) : 1.0f) <= 22.0f * world_meter_))) ||
+             (cls == SL_DRAW_CLASS_EFFECT && material && material->has_combiner && d.texture_count > 0 &&
               world_meter_ > 0.0f && shape.ok &&
               shape.largest * (xf ? largest_scale(xf->world) : 1.0f) <= 22.0f * world_meter_)) &&
             !(flags & SL_DRAW_GIVES_LIGHT) && !rule_no_light) {
@@ -2292,17 +2297,38 @@ void Classes::classify(Frame& f, Resources& r) {
                 const uint32_t r8 = c_glow >> 16 & 255u, g8 = c_glow >> 8 & 255u, b8 = c_glow & 255u;
                 const uint32_t hi = std::max({r8, g8, b8});
                 const uint32_t lo = std::min({r8, g8, b8});
-                const uint32_t min_hi = moved || scrolled_coords != 0 ? 140u : 175u;
+                const uint32_t min_hi = (flags & SL_DRAW_LIT) != 0        ? 175u
+                                        : (moved || scrolled_coords != 0) ? 140u
+                                                                          : 175u;
                 if (hi >= min_hi && (hi - lo) * 2u >= hi) {
                     flags |= SL_DRAW_GIVES_LIGHT;
                     out.flags = flags;
                 }
             }
         }
-        // Opaque unlit map light fixtures (yellow walkway floor lamps, cyan neon ceiling/rail beams, teleporter
-        // console strips, glowing wall switches/panels): high-luminance, vividly saturated textures on prelit world
-        // geometry emit local colored light at each of their pieces via find_glow_pieces, while ordinary painted walls,
-        // dark metal floors, and natural foliage stay below the brightness and saturation thresholds.
+        // Compact vivid additive glows drawn with scene fog disabled (begin_effect_render: static teleporter pads and
+        // emitters, warp rings, laser beams) or with GX lighting left enabled (Rico message cones, lit additive
+        // panels).
+        if ((cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER) && additive &&
+            !sky_shell && material && material->has_combiner && d.texture_count > 0 && world_meter_ > 0.0f &&
+            shape.ok && !(flags & SL_DRAW_GIVES_LIGHT) && !rule_no_light &&
+            (cls != SL_DRAW_CLASS_WORLD ||
+             shape.largest * (xf ? largest_scale(xf->world) : 1.0f) <= 22.0f * world_meter_)) {
+            const uint32_t c_glow = shown(true, shape_ras);
+            if (c_glow != 0) {
+                const uint32_t r8 = c_glow >> 16 & 255u, g8 = c_glow >> 8 & 255u, b8 = c_glow & 255u;
+                const uint32_t hi = std::max({r8, g8, b8});
+                const uint32_t lo = std::min({r8, g8, b8});
+                if (hi >= 150u && (hi - lo) * 2u >= hi) {
+                    flags |= SL_DRAW_GIVES_LIGHT;
+                    out.flags = flags;
+                }
+            }
+        }
+        // Opaque unlit compact map light fixtures (yellow walkway floor lamps, cyan teleporter ceiling emitters and
+        // console strips, neon rail beams, glowing wall switches): require a bright, vividly saturated luminance-core
+        // glow while filtering out large painted architectural walls per-piece below so rooms never flood or blow out.
+        bool opaque_fixture = false;
         if (cls == SL_DRAW_CLASS_WORLD && !blended && !(flags & SL_DRAW_LIT) && !sky_shell && material &&
             material->has_combiner && d.texture_count > 0 && world_meter_ > 0.0f && shape.ok &&
             !(flags & SL_DRAW_GIVES_LIGHT) && !rule_no_light) {
@@ -2313,8 +2339,9 @@ void Classes::classify(Frame& f, Resources& r) {
                 const uint32_t m_hi = std::max({mr, mg, mb}), m_lo = std::min({mr, mg, mb});
                 const uint32_t gr = c_glow >> 16 & 255u, gg = c_glow >> 8 & 255u, gb = c_glow & 255u;
                 const uint32_t g_hi = std::max({gr, gg, gb}), g_lo = std::min({gr, gg, gb});
-                if (m_hi >= 190u && g_hi >= 215u && (m_hi - m_lo) * 20u >= m_hi * 9u &&
-                    (g_hi - g_lo) * 20u >= g_hi * 9u) {
+                if (m_hi >= 125u && g_hi >= 225u && (m_hi - m_lo) * 5u >= m_hi * 2u &&
+                    (g_hi - g_lo) * 20u >= g_hi * 11u) {
+                    opaque_fixture = true;
                     flags |= SL_DRAW_GIVES_LIGHT;
                     out.flags = flags;
                 }
@@ -2359,11 +2386,17 @@ void Classes::classify(Frame& f, Resources& r) {
         }
         const float scale = xf ? largest_scale(xf->world) : 1.0f;
         const bool fixed = cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_STATIC) != 0;
-        const float intensity = fixed ? fixed_intensity : moving_intensity;
+        const float intensity = fixed ? (opaque_fixture ? 0.75f * fixed_intensity : fixed_intensity) : moving_intensity;
         const bool rule_reach = rule && rule->reach > 0.0f;
         const float meter_reach = world_meter_ * (fixed ? fixed_reach_meters : moving_reach_meters);
         for (uint32_t p = 0; p < piece_count; ++p) {
             const float side = std::max(pieces[p].largest * scale, shape.quad);
+            const float piece_area = pieces == &whole ? side * side : pieces[p].area * scale * scale;
+            // Skip oversized painted architectural wall/floor slabs from the opaque-fixture heuristic; keep compact
+            // ceiling emitters, console glow strips, walkway floor lamps, and narrow neon bars.
+            if (opaque_fixture && world_meter_ > 0.0f &&
+                (side > 9.0f * world_meter_ || piece_area > 36.0f * world_meter_ * world_meter_))
+                continue;
             float reach = rule_reach           ? rule->reach
                           : meter_reach > 0.0f ? meter_reach
                                                : (fixed ? fixture_reach_sides : light_reach_sides) * side;

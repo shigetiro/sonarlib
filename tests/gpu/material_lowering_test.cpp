@@ -1674,12 +1674,12 @@ struct LampLight {
 LampLight lamp_light(uint32_t color, bool fixed) {
     LampLight out{};
     double peak = 0.0;
-    const double intensity = fixed ? 1.10 : 1.75;
+    const double intensity = fixed ? 0.72 : 1.35;
     for (int k = 0; k < 3; ++k) {
         out.color[k] = intensity * std::pow(lamp_glows[color][k] / 255.0, 2.2);
         peak = std::max(peak, out.color[k]);
     }
-    out.reach = fixed ? 10.0 * std::clamp(std::sqrt(peak / 1.10), 0.4, 1.0) : 2.0;
+    out.reach = fixed ? 10.0 * std::clamp(std::sqrt(peak / 0.72), 0.4, 1.0) : 2.0;
     const double cover = 0.2 * out.reach;
     const double area_cov = std::min(1.5 / (cover * cover), 1.0);
     const double coverage =
@@ -1740,8 +1740,8 @@ std::array<double, 3> lamps_specular(double x, double y, const std::vector<Lamp>
         const double lobe = nh * nh * (sphere2 - 1.0) + 1.0;
         const double visibility = 0.5 / std::max(nl * smith(nv) + nv * smith(nl), 1e-5);
         const double fresnel = 0.04 + 0.96 * std::pow(1.0 - vh, 5.0);
-        const double specular = sphere2 / (lobe * lobe) * visibility * fresnel * nl * 1.55;
-        const double rim = std::pow(1.0 - nv, 3.0) * nl * 0.22;
+        const double specular = sphere2 / (lobe * lobe) * visibility * fresnel * nl * 1.50;
+        const double rim = std::pow(1.0 - nv, 3.0) * nl * 0.25;
         for (size_t k = 0; k < 3; ++k)
             added[k] += light.color[k] * lamp_falloff(d2, light.reach) * (specular + rim);
     }
@@ -1771,11 +1771,15 @@ std::array<int, 4> facing_by_hand(uint32_t px, uint32_t py, const std::vector<La
         return {0, 0, 0, 255};
     const std::array<double, 3> added = lamps_at(x, y, lamps, false);
     const std::array<double, 3> specular = lamps_specular(x, y, lamps, false);
+    const double peak = std::max({added[0], added[1], added[2]});
+    const double shoulder = 1.0 / (1.0 + 0.55 * peak);
+    const double spec_peak = std::max({specular[0], specular[1], specular[2]});
+    const double spec_shoulder = 1.0 / (1.0 + 0.45 * spec_peak);
     std::array<int, 4> out{0, 0, 0, 255};
     for (size_t k = 0; k < 3; ++k) {
         const int lit = (255 * (20 + (20 >> 7))) >> 8;
-        const double total = 255.0 * encode(decode(lit / 255.0) + added[k]);
-        out[k] = with_specular(static_cast<int>(std::min(255.0, std::nearbyint(total))), specular[k]);
+        const double total = 255.0 * encode(decode(lit / 255.0) + added[k] * shoulder);
+        out[k] = with_specular(static_cast<int>(std::min(255.0, std::nearbyint(total))), specular[k] * spec_shoulder);
     }
     return out;
 }
@@ -1843,16 +1847,27 @@ std::array<int, 4> prelit_by_hand(uint32_t px, uint32_t py, const std::vector<La
     const double m = options.level / 255.0;
     const double dm = decode(m);
     const double visibility =
-        baked ? std::clamp(dm / 0.02, 0.0, 1.0) * (0.40 + 0.60 * std::clamp(dm / 0.25, 0.0, 1.0)) : 1.0;
-    const double seen = baked ? 0.85 * visibility : 1.0;
+        baked ? std::clamp(dm / 0.02, 0.0, 1.0) * (0.45 + 0.55 * std::clamp(dm / 0.25, 0.0, 1.0)) : 1.0;
+    const double headroom = 1.0 / (1.0 + 1.35 * dm);
+    const double seen = baked ? 0.68 * visibility * headroom : 1.0;
+    const double peak = std::max({added[0], added[1], added[2]}) * seen;
+    const double shoulder = 1.0 / (1.0 + 0.55 * peak);
+    const double spec_peak = std::max({specular[0], specular[1], specular[2]}) * visibility;
+    const double spec_shoulder = 1.0 / (1.0 + 0.45 * spec_peak);
+    double totals[3];
+    for (size_t k = 0; k < 3; ++k)
+        totals[k] = encode(decode(m) + added[k] * seen * shoulder);
+    const double past_peak = std::max({totals[0], totals[1], totals[2], 1.0});
+    const double past_ratio = 1.0 / (1.0 + 1.6 * (past_peak - 1.0));
     std::array<int, 4> out{0, 0, 0, 255};
     for (size_t k = 0; k < 3; ++k) {
         const int konst = options.konst;
-        const double total = encode(decode(m) + added[k] * seen);
-        const double shone = specular[k] * visibility;
+        const double total = totals[k];
+        const double past = 1.0 + (std::max(total, 1.0) - 1.0) * past_ratio;
+        const double shone = specular[k] * visibility * spec_shoulder;
         if (floats) {
             const double tev = konst != 0 ? konst / 255.0 * std::min(1.0, total) : std::min(1.0, total);
-            const double v = konst != 0 ? std::min(tev * std::max(total, 1.0), std::max(tev, 1.0)) : tev;
+            const double v = konst != 0 ? std::min(tev * past, std::max(tev, 1.0)) : tev;
             out[k] = static_cast<int>(std::lround(std::min(1.0, with_specular(v, shone)) * 255.0));
             continue;
         }
@@ -1862,7 +1877,6 @@ std::array<int, 4> prelit_by_hand(uint32_t px, uint32_t py, const std::vector<La
             continue;
         }
         const int tev = (konst * (ras + (ras >> 7)) + 128) >> 8;
-        const double past = std::max(total, 1.0);
         out[k] = with_specular(std::min(static_cast<int>(std::nearbyint(tev * past)), std::max(tev, 255)), shone);
     }
     return out;

@@ -1408,8 +1408,8 @@ struct WantLight {
 // glow's, 0.6 of it in linear light; a moving one's, its glow's light times its tint as it is (the color it shows over
 // white), so the glow in linear light where its texture's glow sets the color over white, and the color as it is where
 // no texture does.
-constexpr float test_fixed_intensity = 1.10f;
-constexpr float test_moving_intensity = 1.75f;
+constexpr float test_fixed_intensity = 0.72f;
+constexpr float test_moving_intensity = 1.35f;
 float fixed_part(float shown) { return test_fixed_intensity * std::pow(shown / 255.0f, 2.2f); }
 float linear_part(float shown) { return test_moving_intensity * std::pow(shown / 255.0f, 2.2f); }
 float tinted_part(float shown) { return test_moving_intensity * (shown / 255.0f); }
@@ -3767,5 +3767,76 @@ TEST_CASE("classes: wide and elongated glows emit lights and upright effects get
         CHECK(r.f->given_lights.size() >= size_t{3});
     }
     classes_want(classes_want_shadows, false);
+    classes_want(classes_want_lights, false);
+}
+
+TEST_CASE("classes: static unfogged teleporter glows, lit vivid effects, and distinct fixed hues") {
+    Scene scene("classes_teleporter_and_rico_lights", "GAFE01", 10.0f);
+    classes_want(classes_want_lights, true);
+    const sl_mesh quad = make_mesh(square_desc(upright_square_vertices));
+    const sl_material m_warp = glow_material(SL_FOG_NONE);
+    // Lit alpha-blended combiner material (Rico message cone effect with GX lighting enabled).
+    sl_combiner_desc comb_lit{};
+    comb_lit.stage_count = 1;
+    comb_lit.stages[0].color = {SL_CC_ZERO, SL_CC_TEXC,    SL_CC_RASC, SL_CC_ZERO, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    comb_lit.stages[0].alpha = {SL_CA_ZERO, SL_CA_TEXA,    SL_CA_RASA, SL_CA_ZERO, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    comb_lit.stages[0].texture = 0;
+    comb_lit.stages[0].texcoord = 0;
+    comb_lit.stages[0].channel = SL_COLOR0A0;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t ch = 0; ch < 4; ++ch)
+            comb_lit.swap[t][ch] = ch;
+    comb_lit.channel_count = 1;
+    comb_lit.lighting[0].lit = 1;
+    comb_lit.lighting[0].material_source = comb_lit.lighting[2].material_source = SL_CHANNEL_FROM_VERTEX;
+    comb_lit.fog = SL_FOG_NONE;
+    sl_material_desc alpha_lit{};
+    alpha_lit.blend = SL_BLEND_ALPHA;
+    alpha_lit.cull = SL_CULL_NONE;
+    alpha_lit.flags = no_depth_write;
+    alpha_lit.combiner = &comb_lit;
+    const sl_material m_rico = sl_material_create(&alpha_lit);
+
+    const uint8_t cyan[4] = {40, 235, 255, 255};
+    const uint8_t gold[4] = {255, 220, 30, 255};
+    const sl_texture t_cyan = make_texels(cyan, 1);
+    const sl_texture t_gold = make_texels(gold, 1);
+    const sl_texture_binding b_cyan[1] = {binding(t_cyan)};
+    const sl_texture_binding b_gold[1] = {binding(t_gold)};
+
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    const sl_xform xf0[1] = {r.place(xid(840), 0.0f, 5.0f, -20.0f)};
+    sl_draw_desc d_warp = draw_of(quad, m_warp, xf0, 1);
+    d_warp.cls = SL_DRAW_CLASS_WORLD;
+    d_warp.textures = b_cyan;
+    d_warp.texture_count = 1;
+    r.draw_at(0, w, d_warp);
+
+    const sl_xform xf1[1] = {r.place(xid(841), 15.0f, 5.0f, -20.0f)};
+    sl_draw_desc d_rico = draw_of(quad, m_rico, xf1, 1);
+    d_rico.cls = SL_DRAW_CLASS_EFFECT;
+    d_rico.textures = b_gold;
+    d_rico.texture_count = 1;
+    r.draw_at(1, w, d_rico);
+    r.submit();
+
+    REQUIRE(r.f->classes.size() >= size_t{2});
+    CHECK((r.f->classes[0].flags & SL_DRAW_GIVES_LIGHT) != 0);
+    CHECK((r.f->classes[1].flags & SL_DRAW_GIVES_LIGHT) != 0);
+    CHECK_EQ(r.f->given_lights.size(), size_t{2});
+
+    // Adjacent fixed map fixtures of contrasting hues stay distinct in merge_lights instead of averaging to white.
+    using sonar::render::merge_lights;
+    using sonar::render::PlacedLight;
+    sonar::Vector<PlacedLight> fixed_pair;
+    REQUIRE(
+        fixed_pair.push_back(PlacedLight{{0.0f, 0.0f, 0.0f}, 110.0f, {0.05f, 0.70f, 0.72f}, 1.0f, 0, 1.0f, 0, 2.0f}));
+    REQUIRE(
+        fixed_pair.push_back(PlacedLight{{20.0f, 0.0f, 0.0f}, 110.0f, {0.72f, 0.45f, 0.02f}, 1.0f, 0, 1.0f, 0, 2.0f}));
+    merge_lights(fixed_pair);
+    CHECK_EQ(fixed_pair.size(), size_t{2});
     classes_want(classes_want_lights, false);
 }

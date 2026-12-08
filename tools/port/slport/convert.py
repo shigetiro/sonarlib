@@ -135,7 +135,7 @@ class Walk:
             self.targets.update(dict.fromkeys((T.CHAR_S, T.SCHAR, T.SHORT, T.INT, T.LONG, T.CHAR_U, T.UCHAR,
                                                T.USHORT), FCTIWZ))
         self.names = {conf[KINDS[kind][0]]: kind for kind in KINDS if conf[KINDS[kind][0]]}
-        self.floats = {T.FLOAT, T.DOUBLE, T.LONGDOUBLE, T.HALF, T.FLOAT16}
+        self.floats = {t for t in (T.FLOAT, T.DOUBLE, T.LONGDOUBLE, T.HALF, getattr(T, "FLOAT16", None)) if t is not None}
         _, self.functions, self.named = _scopes(ci)
         self.records = {K.STRUCT_DECL, K.CLASS_DECL, K.UNION_DECL, K.CLASS_TEMPLATE,
                         K.CLASS_TEMPLATE_PARTIAL_SPECIALIZATION}

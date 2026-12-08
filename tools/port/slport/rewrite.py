@@ -17,6 +17,7 @@ import os
 import re
 import shlex
 import sqlite3
+import struct
 import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor
@@ -86,6 +87,20 @@ def load():
     lib.clang_EvalResult_getKind.restype = ctypes.c_int
     lib.clang_EvalResult_dispose.argtypes = [ctypes.c_void_p]
     lib.clang_EvalResult_dispose.restype = None
+    if hasattr(lib, "clang_isVirtualBase"):
+        lib.clang_isVirtualBase.argtypes = [ci.Cursor]
+        lib.clang_isVirtualBase.restype = ctypes.c_uint
+    if not hasattr(ci.Cursor, "is_function_inlined") and hasattr(lib, "clang_Cursor_isFunctionInlined"):
+        lib.clang_Cursor_isFunctionInlined.argtypes = [ci.Cursor]
+        lib.clang_Cursor_isFunctionInlined.restype = ctypes.c_uint
+        ci.Cursor.is_function_inlined = lambda self: bool(lib.clang_Cursor_isFunctionInlined(self))
+    if not hasattr(ci.Cursor, "is_anonymous_record_decl") and hasattr(lib, "clang_Cursor_isAnonymousRecordDecl"):
+        lib.clang_Cursor_isAnonymousRecordDecl.argtypes = [ci.Cursor]
+        lib.clang_Cursor_isAnonymousRecordDecl.restype = ctypes.c_uint
+        ci.Cursor.is_anonymous_record_decl = lambda self: bool(lib.clang_Cursor_isAnonymousRecordDecl(self))
+    if getattr(lib.clang_getClangVersion, "errcheck", None) is None:
+        lib.clang_getClangVersion.argtypes = []
+        lib.clang_getClangVersion.restype = ci._CXString
     version = lib.clang_getClangVersion()
     version = version if isinstance(version, str) else ci._CXString.from_result(version)
     _loaded = (ci, version, _resource_dir(version, getattr(lib, "_name", None)))
@@ -180,6 +195,61 @@ def read_entries(path):
         raise Error(f"cannot read {path}: {error}")
 
 
+_cross_cache = {}
+
+
+def _cross_args(compiler, language, resource):
+    """Extra libclang flags when a compile command invokes a 32-bit cross-compiler (such as kos-cc/sh-elf-gcc):
+    a matching 32-bit little-endian target triple and the cross-compiler's own system include search path."""
+    key = (compiler, language)
+    if key in _cross_cache:
+        return _cross_cache[key]
+    host_bits = struct.calcsize("P") * 8
+    lang_flag = "c++" if language == "c++" else "c"
+    try:
+        proc = subprocess.run([compiler, "-E", "-Wp,-v", "-dM", "-x", lang_flag, os.devnull],
+                              capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        _cross_cache[key] = ()
+        return ()
+    if proc.returncode != 0:
+        _cross_cache[key] = ()
+        return ()
+    ptr_size = re.search(r"^#define __SIZEOF_POINTER__ (\d+)$", proc.stdout, re.M)
+    if not ptr_size or int(ptr_size.group(1)) * 8 == host_bits:
+        _cross_cache[key] = ()
+        return ()
+    big_align = re.search(r"^#define __BIGGEST_ALIGNMENT__ (\d+)$", proc.stdout, re.M)
+    align = int(big_align.group(1)) if big_align else 8
+    triple = "i386-unknown-linux-gnu" if align <= 4 else "armv7-unknown-linux-gnueabihf"
+    dirs = []
+    in_search = False
+    for line in proc.stderr.splitlines():
+        if line.startswith("#include <...> search starts here:"):
+            in_search = True
+        elif line.startswith("End of search list."):
+            break
+        elif in_search:
+            path = os.path.normpath(line.strip())
+            if path and os.path.isdir(path):
+                dirs.append(path)
+    extra = ["-target", triple, "-nostdinc"]
+    if language == "c++":
+        extra.append("-nostdinc++")
+    # Put clang's own resource headers ahead of GCC's private include dirs so builtins match libclang.
+    gcc_private = [d for d in dirs if "/lib/gcc/" in d]
+    other_dirs = [d for d in dirs if "/lib/gcc/" not in d]
+    for d in other_dirs:
+        extra += ["-isystem", d]
+    extra += ["-isystem", os.path.join(resource, "include")]
+    for d in gcc_private:
+        extra += ["-isystem", d]
+    if re.search(r"^#define __DREAMCAST__\b", proc.stdout, re.M):
+        extra.append("-D__DREAMCAST__=1")
+    _cross_cache[key] = tuple(extra)
+    return _cross_cache[key]
+
+
 def read_commands(entries, tree, decomp, base, version, resource, check_flags, mapped=True, port_units=()):
     """A Job for each of a compile_commands.json's entries whose file is in tree/: with mapped, its file and include
     directories as the base view's. Unmapped, for --check, a command whose file is the decompilation's own is one too,
@@ -206,12 +276,15 @@ def read_commands(entries, tree, decomp, base, version, resource, check_flags, m
         language = _language(args, file)
         source = file if own else decomp.path(rel)
         rest = clang_arguments(directory, args, file, ())
+        cross = list(_cross_args(args[0], language, resource))
+        if cross:
+            rest = [arg for arg in rest if not arg.startswith("--sysroot=")]
         if mapped:
             rest = [_map_path(arg, tree, base_dir) for arg in rest]
             target = os.path.join(base_dir, rel) if source in base.overlays else source
         else:
             target = file
-        parse = (["-Wno-unknown-warning-option", "-resource-dir", resource] + rest +
+        parse = (["-Wno-unknown-warning-option", "-resource-dir", resource] + cross + rest +
                  ["-Wno-error", "-ferror-limit=0", "-x", language] +
                  (["-fms-extensions"] if language == "c++" else list(_OLD_C)) + list(check_flags))
         flags = _digest(json.dumps(parse))
@@ -363,6 +436,92 @@ class Worker:
         facts = self.current[path]
         return None if facts is None else facts[self.pass_name]
 
+    def is_virtual_base(self, cursor):
+        """Whether a CXX_BASE_SPECIFIER cursor is a virtual base (supports libclang < 20)."""
+        fn = getattr(cursor, "is_virtual_base", None)
+        if fn is not None:
+            return bool(fn())
+        return bool(self.lib.clang_isVirtualBase(cursor))
+
+    def _is_dynamic_record(self, decl, depth=0):
+        if depth > 16 or decl is None:
+            return False
+        K = self.ci.CursorKind
+        for ch in decl.get_children():
+            if ch.kind in (K.CXX_METHOD, K.DESTRUCTOR) and ch.is_virtual_method():
+                return True
+            if ch.kind == K.CXX_BASE_SPECIFIER:
+                if self.is_virtual_base(ch):
+                    return True
+                bdecl = ch.type.get_canonical().get_declaration().get_definition() or ch.type.get_canonical().get_declaration()
+                if self._is_dynamic_record(bdecl, depth + 1):
+                    return True
+        return False
+
+    def _is_empty_record(self, decl, depth=0):
+        if depth > 16 or decl is None:
+            return False
+        K = self.ci.CursorKind
+        for ch in decl.get_children():
+            if ch.kind == K.FIELD_DECL:
+                return False
+            if ch.kind in (K.CXX_METHOD, K.DESTRUCTOR) and ch.is_virtual_method():
+                return False
+            if ch.kind == K.CXX_BASE_SPECIFIER:
+                if self.is_virtual_base(ch):
+                    return False
+                bdecl = ch.type.get_canonical().get_declaration().get_definition() or ch.type.get_canonical().get_declaration()
+                if not self._is_empty_record(bdecl, depth + 1):
+                    return False
+        return True
+
+    def base_offsetof(self, base_spec, decl):
+        """Non-virtual base offset in bits within decl (falls back to Itanium ABI on libclang < 20)."""
+        fn = getattr(base_spec, "get_base_offsetof", None)
+        if fn is not None:
+            return fn(decl)
+        K = self.ci.CursorKind
+        ptr_bytes = max(4, self.pointer_width // 8)
+        bases = []
+        own_virtual = False
+        for ch in decl.get_children():
+            if ch.kind == K.CXX_BASE_SPECIFIER:
+                bases.append(ch)
+            elif ch.kind in (K.CXX_METHOD, K.DESTRUCTOR) and ch.is_virtual_method():
+                own_virtual = True
+        primary = None
+        for idx, b in enumerate(bases):
+            if not self.is_virtual_base(b):
+                bt = b.type.get_canonical()
+                bdecl = bt.get_declaration().get_definition() or bt.get_declaration()
+                if self._is_dynamic_record(bdecl):
+                    primary = idx
+                    break
+        dsize = 0
+        offsets = {}
+        if primary is not None:
+            bt = bases[primary].type.get_canonical()
+            offsets[primary] = 0
+            dsize = max(0, bt.get_size())
+        elif own_virtual:
+            dsize = ptr_bytes
+        for idx, b in enumerate(bases):
+            if idx == primary or self.is_virtual_base(b):
+                continue
+            bt = b.type.get_canonical()
+            bdecl = bt.get_declaration().get_definition() or bt.get_declaration()
+            if self._is_empty_record(bdecl):
+                offsets[idx] = 0
+                continue
+            align = max(1, bt.get_align())
+            off = (dsize + align - 1) & ~(align - 1)
+            offsets[idx] = off
+            dsize = off + max(0, bt.get_size())
+        for idx, b in enumerate(bases):
+            if b == base_spec:
+                return offsets.get(idx, -1) * 8
+        return -1
+
     def overridden(self, cursor):
         """The USRs of the methods cursor overrides."""
         found = ctypes.POINTER(self.ci.Cursor)()
@@ -392,7 +551,8 @@ class Worker:
                     included = ctypes.cast(included, ctypes.c_void_p).value
                     found.append((self.name(file), location, self.name(included)))
 
-        self.lib.clang_getInclusions(tu, ci.translation_unit_includes_callback(visit), None)
+        cb = getattr(ci, "translation_unit_includes_callback", None) or ci.callbacks["translation_unit_includes"]
+        self.lib.clang_getInclusions(tu, cb(visit), None)
         return found
 
     def parse(self, job):

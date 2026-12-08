@@ -1573,7 +1573,21 @@ Frame* Renderer::frame_begin() {
                 slot = i;
         recording_slot_ = slot;
     }
-    SL_ASSERT(slot != none); // five slots, at most four others in use
+    if constexpr (slot_count <= 2) {
+        // 2-slot low-memory mode: if the presenter still holds the other slot while a newer frame waits in latest_[1],
+        // synchronize with present_mutex_ so the presenter finishes and releases it.
+        if (slot == none) {
+            std::lock_guard presenting(present_mutex_);
+            std::lock_guard lock(mutex_);
+            held_[0] = none;
+            held_[1] = latest_[1];
+            for (uint32_t i = 0; i < slot_count && slot == none; ++i)
+                if (i != latest_[1])
+                    slot = i;
+            recording_slot_ = slot;
+        }
+    }
+    SL_ASSERT(slot != none); // five slots (or two in low-memory mode), at most four (or one) in use
     wait_prepared(slot, begin_waits_, begin_wait_ns_);
     recording_ = &frames_[slot];
     recording_->begin(++serial_);
@@ -2618,12 +2632,17 @@ sl_result Renderer::submit(Frame* frame) {
     // writes into their old memory, lost. sonarlib's SDL fix (third_party/sdl3/patches) defers that while any command
     // buffer is being recorded; an installed SDL lacks it, so this wait stays. This frame's preparation starts before
     // the swap, which lets a present find it.
-    const uint32_t replaced = latest_[0];
+    const uint32_t replaced = slot_count <= 2 ? latest_[1] : latest_[0];
     const auto prepare_and_swap = [&] {
         jobs_.submit(preparations_[slot].done, &prepare_job, &preparations_[slot]);
         std::lock_guard lock(mutex_);
-        latest_[0] = latest_[1];
-        latest_[1] = slot;
+        if constexpr (slot_count <= 2) {
+            latest_[0] = none;
+            latest_[1] = slot;
+        } else {
+            latest_[0] = latest_[1];
+            latest_[1] = slot;
+        }
         recording_slot_ = none;
     };
     if (replaced != none && copies_pending(frames_[replaced])) {

@@ -31,6 +31,17 @@
 #include <cstring>
 #endif
 
+/* Newlib/BSD <sys/types.h> defines `#define quad quad_t`, colliding with game variables named `quad`. Include it once
+   here so its include guard prevents a later header from re-defining the macro. */
+#if defined(__has_include)
+#if __has_include(<sys/types.h>)
+#include <sys/types.h>
+#endif
+#endif
+#ifdef quad
+#undef quad
+#endif
+
 /** @name C library renames */
 /** @{ */
 /** rand and srand become sl_legacy_rand and sl_legacy_srand, which the port's MSL defines. */

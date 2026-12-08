@@ -153,9 +153,10 @@ class Walk:
         self.K = K
         self.T = T
         self.chars = {T.CHAR_S, T.CHAR_U, T.SCHAR, T.UCHAR}
-        self.scalars = {T.INT, T.UINT, T.LONG, T.ULONG, T.SHORT, T.USHORT, T.SCHAR, T.UCHAR, T.CHAR_S, T.CHAR_U,
-                        T.LONGLONG, T.ULONGLONG, T.BOOL, T.CHAR16, T.CHAR32, T.INT128, T.UINT128, T.WCHAR, T.FLOAT,
-                        T.DOUBLE, T.LONGDOUBLE, T.HALF, T.FLOAT16, T.ENUM}
+        self.scalars = {t for t in (T.INT, T.UINT, T.LONG, T.ULONG, T.SHORT, T.USHORT, T.SCHAR, T.UCHAR, T.CHAR_S,
+                                    T.CHAR_U, T.LONGLONG, T.ULONGLONG, T.BOOL, T.CHAR16, T.CHAR32, T.INT128, T.UINT128,
+                                    T.WCHAR, T.FLOAT, T.DOUBLE, T.LONGDOUBLE, T.HALF, getattr(T, "FLOAT16", None),
+                                    T.ENUM) if t is not None}
         self.arrays = {T.CONSTANTARRAY, T.INCOMPLETEARRAY, T.VARIABLEARRAY, T.DEPENDENTSIZEDARRAY}
         self.functions = {K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR, K.CONVERSION_FUNCTION,
                           K.FUNCTION_TEMPLATE}
@@ -344,8 +345,8 @@ class Walk:
         K = self.K
         decl = self.definition(t)
         for child in decl.get_children():
-            if child.kind == K.CXX_BASE_SPECIFIER and not child.is_virtual_base():
-                offset = child.get_base_offsetof(decl)
+            if child.kind == K.CXX_BASE_SPECIFIER and not self.ctx.is_virtual_base(child):
+                offset = self.ctx.base_offsetof(child, decl)
                 if offset >= 0:
                     self.leaves(child.type, base + offset // 8, lo, hi, out, depth + 1)
         for field in t.get_fields():
@@ -381,9 +382,9 @@ class Walk:
         if depth > 16:
             return None
         for child in derived.get_children():
-            if child.kind != self.K.CXX_BASE_SPECIFIER or child.is_virtual_base():
+            if child.kind != self.K.CXX_BASE_SPECIFIER or self.ctx.is_virtual_base(child):
                 continue
-            offset = child.get_base_offsetof(derived)
+            offset = self.ctx.base_offsetof(child, derived)
             if offset < 0:
                 continue
             decl = self.definition(child.type.get_canonical())

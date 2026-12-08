@@ -380,7 +380,7 @@ class Walk:
         self.bytes = {T.CHAR_S, T.CHAR_U, T.SCHAR, T.UCHAR, T.VOID}
         self.ints = {T.INT, T.UINT, T.LONG, T.ULONG, T.SHORT, T.USHORT, T.SCHAR, T.UCHAR, T.CHAR_S, T.CHAR_U,
                      T.LONGLONG, T.ULONGLONG, T.BOOL, T.CHAR16, T.CHAR32, T.INT128, T.UINT128}
-        self.floats = {T.FLOAT, T.DOUBLE, T.LONGDOUBLE, T.HALF, T.FLOAT16}
+        self.floats = {t for t in (T.FLOAT, T.DOUBLE, T.LONGDOUBLE, T.HALF, getattr(T, "FLOAT16", None)) if t is not None}
         self.pointers = {T.POINTER, T.LVALUEREFERENCE, T.RVALUEREFERENCE, T.BLOCKPOINTER, T.NULLPTR,
                          T.OBJCOBJECTPOINTER}
         self.functions = {K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR, K.CONVERSION_FUNCTION,
@@ -598,8 +598,9 @@ class Walk:
                 if k == K.CXX_BASE_SPECIFIER:
                     bt = child.type.get_canonical()
                     bkey = self.emit(bt, depth + 1) if bt.kind == self.T.RECORD else None
-                    bases.append((bkey, bool(child.is_virtual_base())))
-                    host_bases.append(-1 if child.is_virtual_base() else child.get_base_offsetof(decl))
+                    is_virt = self.ctx.is_virtual_base(child)
+                    bases.append((bkey, is_virt))
+                    host_bases.append(-1 if is_virt else self.ctx.base_offsetof(child, decl))
                 elif k in (K.CXX_METHOD, K.DESTRUCTOR) and child.is_virtual_method():
                     if not virtual:
                         first_virtual = self.ctx.file_location(child.extent.start)

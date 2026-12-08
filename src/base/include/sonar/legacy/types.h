@@ -17,11 +17,11 @@
 
 typedef signed char s8;         /**< a signed 8-bit integer */
 typedef signed short s16;       /**< a signed 16-bit integer */
-typedef signed int s32;         /**< a signed 32-bit integer */
+typedef int32_t s32;            /**< a signed 32-bit integer */
 typedef signed long long s64;   /**< a signed 64-bit integer */
 typedef unsigned char u8;       /**< an unsigned 8-bit integer */
 typedef unsigned short u16;     /**< an unsigned 16-bit integer */
-typedef unsigned int u32;       /**< an unsigned 32-bit integer */
+typedef uint32_t u32;           /**< an unsigned 32-bit integer */
 typedef unsigned long long u64; /**< an unsigned 64-bit integer */
 
 typedef volatile s8 vs8;   /**< a volatile s8 */

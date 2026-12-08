@@ -30,7 +30,13 @@ uint32_t raw(const E& value) {
 }
 
 // Frames a renderer holds (render.hpp, Frames).
+// Low-RAM legacy consoles (Dreamcast: 16 MB main RAM) use a 2-slot double buffer instead of the 5-slot desktop
+// lock-free interpolation ring, cutting per-frame storage by 60%.
+#if defined(SONAR_TARGET_DREAMCAST) || defined(__DREAMCAST__)
+constexpr uint32_t frame_slots = 2;
+#else
 constexpr uint32_t frame_slots = 5;
+#endif
 
 // The per-frame capacities, from sl_render_desc with defaults applied.
 struct Capacities {

@@ -9,6 +9,7 @@
 #include <sonar/base/math.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 
@@ -217,23 +218,17 @@ uint8_t measure_detail(const Texture& t, const uint8_t* bytes) {
                         cached_bc1_block = blk;
                     }
                     if (bw == 4 && bh == 4) {
-                        uint32_t idx = bc1_indices;
-                        if (bc1_opaque[3]) {
-                            for (uint32_t i = 0; i < 16; ++i) {
-                                sum += bc1_lum[idx & 3u];
-                                idx >>= 2;
-                            }
-                            covered = 16;
-                        } else {
-                            for (uint32_t i = 0; i < 16; ++i) {
-                                const uint32_t code = idx & 3u;
-                                idx >>= 2;
-                                if (code != 3u) {
-                                    sum += bc1_lum[code];
-                                    ++covered;
-                                }
-                            }
-                        }
+                        const uint32_t idx = bc1_indices;
+                        const uint32_t lo = idx & 0x55555555u;
+                        const uint32_t hi = (idx >> 1) & 0x55555555u;
+                        const uint32_t n0 = static_cast<uint32_t>(std::popcount((~lo & ~hi) & 0x55555555u));
+                        const uint32_t n1 = static_cast<uint32_t>(std::popcount(lo & ~hi));
+                        const uint32_t n2 = static_cast<uint32_t>(std::popcount(~lo & hi));
+                        const uint32_t n3 = 16u - n0 - n1 - n2;
+                        sum = static_cast<double>(n0) * bc1_lum[0] + static_cast<double>(n1) * bc1_lum[1] +
+                              static_cast<double>(n2) * bc1_lum[2] +
+                              (bc1_opaque[3] ? static_cast<double>(n3) * bc1_lum[3] : 0.0);
+                        covered = bc1_opaque[3] ? 16u : (16u - n3);
                     } else {
                         const uint32_t lx0 = bx & 3u, ly0 = by & 3u;
                         for (uint32_t y = ly0; y < ly0 + bh; ++y)

@@ -8324,7 +8324,8 @@ TEST_CASE("gpu render: the sink's features are the backend's it made, and mark t
     } else {
         REQUIRE(note != nullptr);
         CHECK((std::string_view(note).starts_with("This build has no ray queries: medium shadow maps") ||
-               std::string_view(note).starts_with("This GPU has no ray queries: medium shadow maps")));
+               std::string_view(note).starts_with("This GPU has no ray queries: medium shadow maps") ||
+               std::string_view(note).starts_with("This graphics backend has no ray queries: medium shadow maps")));
     }
     sl_render_shutdown();
     CHECK_EQ(sl_render_get_features(), 0u);

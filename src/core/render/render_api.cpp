@@ -197,12 +197,29 @@ void mark_rays_choice(const char* key, const char* instead, uint32_t features, R
     sl_setting_info info{};
     if (!setting.id || sl_settings_get_info(setting, &info) != SL_OK || info.type != SL_SETTING_CHOICE)
         return;
-    char note[128];
-    std::snprintf(note, sizeof note, "%s has no ray queries: %s instead",
-                  missing == RaysMissing::unbuilt ? "This build" : "This GPU", instead);
+    char note[160];
+    const char* who = missing == RaysMissing::backend   ? "This graphics backend"
+                      : missing == RaysMissing::unbuilt ? "This build"
+                                                        : "This GPU";
+    std::snprintf(note, sizeof note, "%s has no ray queries: %s instead", who, instead);
     for (uint32_t i = 0; i < info.choice_count; ++i)
         if (const char* name = sl_settings_get_choice_name(setting, i); name && std::strcmp(name, "rays") == 0)
             (void)sl_settings_set_choice_available(setting, i, (features & SL_RENDER_FEATURE_RAYS) != 0, note);
+}
+
+void mark_enhanced_preset(uint32_t features) {
+    const sl_setting setting = sl_settings_find("sonar.video.preset");
+    sl_setting_info info{};
+    if (!setting.id || sl_settings_get_info(setting, &info) != SL_OK || info.type != SL_SETTING_CHOICE)
+        return;
+    constexpr uint32_t enhanced_mask = SL_RENDER_FEATURE_NATIVE_MATERIALS | SL_RENDER_FEATURE_POST |
+                                       SL_RENDER_FEATURE_BLOOM | SL_RENDER_FEATURE_AMBIENT_OCCLUSION |
+                                       SL_RENDER_FEATURE_SHADOWS;
+    const bool has_enhanced = (features & enhanced_mask) != 0;
+    for (uint32_t i = 0; i < info.choice_count; ++i)
+        if (const char* name = sl_settings_get_choice_name(setting, i); name && std::strcmp(name, "enhanced") == 0)
+            (void)sl_settings_set_choice_available(setting, i, has_enhanced,
+                                                   "This graphics backend does not support enhanced rendering features");
 }
 
 } // namespace
@@ -220,6 +237,7 @@ void render_mark_video_settings() {
     mark_rays_choice("sonar.video.shadows", "medium shadow maps are drawn", features, missing);
     mark_rays_choice("sonar.video.reflections", "the screen is reflected", features, missing);
     mark_rays_choice("sonar.video.preset", "medium shadow maps and screen reflections are drawn", features, missing);
+    mark_enhanced_preset(features);
 }
 
 void render_shutdown() {

@@ -443,9 +443,13 @@ void setting_step(sl_setting setting, int direction) {
     case SL_SETTING_CHOICE: {
         if (info.choice_count == 0)
             return;
-        const int64_t at = clamp<int64_t>(info.target_int + (direction > 0 ? 1 : -1), 0, info.choice_count - 1);
-        if (at != info.target_int)
-            (void)sl_settings_set_choice(setting, static_cast<uint32_t>(at));
+        const int64_t step = direction > 0 ? 1 : -1;
+        for (int64_t at = info.target_int + step; at >= 0 && at < static_cast<int64_t>(info.choice_count); at += step) {
+            if (!sl_settings_get_choice_note(setting, static_cast<uint32_t>(at))) {
+                (void)sl_settings_set_choice(setting, static_cast<uint32_t>(at));
+                break;
+            }
+        }
         break;
     }
     case SL_SETTING_INT: {

@@ -734,18 +734,25 @@ int Overlay::key(uint32_t usage, bool down) {
 
 void Overlay::nav(Nav to) {
     if (popup_row_[0]) {
-        const uint32_t count = setting_choice_count(sl_setting{popup_setting_});
+        const sl_setting setting{popup_setting_};
+        const uint32_t count = setting_choice_count(setting);
         switch (to) {
         case Nav::up:
-            if (popup_focus_ > 0) {
-                --popup_focus_;
-                popup_dirty_ = true;
+            for (uint32_t i = popup_focus_; i-- > 0;) {
+                if (!sl_settings_get_choice_note(setting, i)) {
+                    popup_focus_ = i;
+                    popup_dirty_ = true;
+                    break;
+                }
             }
             break;
         case Nav::down:
-            if (popup_focus_ + 1 < count) {
-                ++popup_focus_;
-                popup_dirty_ = true;
+            for (uint32_t i = popup_focus_ + 1; i < count; ++i) {
+                if (!sl_settings_get_choice_note(setting, i)) {
+                    popup_focus_ = i;
+                    popup_dirty_ = true;
+                    break;
+                }
             }
             break;
         case Nav::accept: pick(popup_focus_); break;
@@ -864,11 +871,9 @@ void Overlay::act(const char* what, const char* value) {
             return;
         std::memcpy(row, value, static_cast<size_t>(colon - value));
         row[colon - value] = '\0';
-        if (const uint32_t id = setting_of(row))
-            changing(sl_setting{id}, [&] {
-                (void)sl_settings_set_choice(sl_setting{id},
-                                             static_cast<uint32_t>(std::strtoul(colon + 1, nullptr, 10)));
-            });
+        const uint32_t choice = static_cast<uint32_t>(std::strtoul(colon + 1, nullptr, 10));
+        if (const uint32_t id = setting_of(row); id && !sl_settings_get_choice_note(sl_setting{id}, choice))
+            changing(sl_setting{id}, [&] { (void)sl_settings_set_choice(sl_setting{id}, choice); });
     } else if (std::strcmp(what, "open") == 0) {
         open_popup(value);
     } else if (std::strcmp(what, "slide") == 0) {
@@ -1293,6 +1298,13 @@ void Overlay::open_popup(const char* row) {
     popup_setting_ = setting.id;
     const uint32_t at = sl_settings_get_choice(setting);
     popup_focus_ = at < count ? at : 0;
+    if (sl_settings_get_choice_note(setting, popup_focus_)) {
+        for (uint32_t i = 0; i < count; ++i)
+            if (!sl_settings_get_choice_note(setting, i)) {
+                popup_focus_ = i;
+                break;
+            }
+    }
     write_popup();
 
     // Under its select, or over it when it would leave the window; clamped inside the viewport and at least as wide
@@ -1363,6 +1375,8 @@ void Overlay::close_popup() {
 
 void Overlay::pick(uint32_t choice) {
     const sl_setting setting{popup_setting_};
+    if (sl_settings_get_choice_note(setting, choice))
+        return;
     changing(setting, [&] { (void)sl_settings_set_choice(setting, choice); });
     close_popup();
 }

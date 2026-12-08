@@ -174,10 +174,15 @@ scrollbarhorizontal { height: 0; }
     background-color: var(--warn-soft); color: var(--warn);
 }
 .tag.locked { background-color: var(--raise-2); color: var(--fg-2); margin-left: 6dp; }
-/* A setting the port locked (sl_ui_set_setting_rule) or this system cannot honor (sl_settings_set_available): its
-   row takes the focus, its control is dimmed. */
-.row.locked .ctl { opacity: 0.45; }
+/* A setting the port locked (sl_ui_set_setting_rule) or this backend/system cannot honor (sl_settings_set_available):
+   its row takes focus so details can be read, and its control is grayed out and non-selectable. */
+.row.locked .ctl { opacity: 0.42; }
 .row.locked .name { color: var(--fg-2); }
+.row.locked .switch, .row.locked .seg .opt, .row.locked .select, .row.locked .slider .track, .row.locked input.field {
+    cursor: default;
+}
+.row.locked .seg .opt:hover { color: var(--fg-2); }
+.row.locked .select:hover { border-color: var(--line); }
 .pending { font-family: "JetBrains Mono"; font-size: 12dp; color: var(--warn); white-space: nowrap; flex: 0 0 auto; }
 .note { color: var(--fg-3); white-space: nowrap; flex: 0 0 auto; }
 .text { color: var(--fg-2); padding: 11dp 16dp; }
@@ -337,8 +342,14 @@ input.field selection { background-color: var(--accent-soft); color: var(--fg); 
 .cost-moderate { background-color: var(--warn); }
 .cost-heavy { background-color: var(--bad); }
 #popup .opt .cost { float: right; margin: 5dp 0 0 16dp; }
-/* A choice this system cannot honor (sl_settings_set_choice_available): still selectable, dimmed. */
-.seg .opt.unavailable, #popup .opt.unavailable { color: var(--fg-3); }
+/* A choice this backend or system cannot honor (sl_settings_set_choice_available): grayed out and non-selectable. */
+.seg .opt.unavailable, #popup .opt.unavailable {
+    color: var(--fg-3);
+    opacity: 0.42;
+    cursor: default;
+}
+.seg .opt.unavailable:hover { color: var(--fg-3); }
+#popup .opt.unavailable:hover, #popup .opt.unavailable.focus { background-color: transparent; color: var(--fg-3); }
 
 /* ---- The footer ---- */
 

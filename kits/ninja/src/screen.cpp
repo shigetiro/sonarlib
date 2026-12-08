@@ -354,6 +354,8 @@ bool fills_frame(const sl_view_desc& d, const sl_mat34& m, bool pos_identity, co
     const sl_viewport& viewport = d.viewport;
     const double vx = viewport.x, vy = viewport.y, vw = 0.5 * double{viewport.width},
                  vh = 0.5 * double{viewport.height};
+    const double max_x = static_cast<double>(width) - 0.5;
+    const double max_y = static_cast<double>(height) - 0.5;
     double x[4], y[4];
     for (int i = 0; i < 4; ++i) {
         double ex, ey, ez;
@@ -374,6 +376,9 @@ bool fills_frame(const sl_view_desc& d, const sl_mat34& m, bool pos_identity, co
         const double cy = double{p.m[1][0]} * ex + double{p.m[1][1]} * ey + double{p.m[1][2]} * ez + double{p.m[1][3]};
         x[i] = vx + (cx / cw + 1.0) * vw;
         y[i] = vy + (1.0 - cy / cw) * vh;
+        // Every corner of a frame-filling axis-aligned rectangle must sit outside the interior pixel-center span.
+        if ((x[i] > 0.5 && x[i] <= max_x) || (y[i] > 0.5 && y[i] <= max_y))
+            return false;
     }
     // Two x values and two y values, each corner one of the four pairs.
     double x0 = x[0], x1 = x[0], y0 = y[0], y1 = y[0];
@@ -682,6 +687,52 @@ struct sl_ninja_screen {
             proj_out = core_projection(s);
         }
         return proj_out;
+    }
+
+    // Last material key built from screen state, reused across consecutive draws sharing GX pixel state.
+    struct KeyInput {
+        uint8_t textured = 0, lines = 0, tev_mode = 0, blend_mode = 0;
+        uint8_t blend_source = 0, blend_destination = 0, logic_op = 0, depth_test = 0;
+        uint8_t depth_compare = 0, depth_write = 0, early_depth = 0, cull = 0;
+        uint8_t alpha_compare[2] = {}, alpha_reference[2] = {};
+        uint8_t alpha_op = 0, swapped = 0, ras_swap[4] = {}, texture_swap[4] = {};
+    };
+    bool key_cached = false;
+    KeyInput key_in{};
+    sonar::ninja::Outcome key_outcome = sonar::ninja::Outcome::draws;
+    GinjaKey key_out{};
+
+    sonar::ninja::Outcome cached_key_of(const sl_ninja_screen_state& s, bool textured, bool lines, GinjaKey& out) {
+        KeyInput in{};
+        in.textured = textured ? 1u : 0u;
+        in.lines = lines ? 1u : 0u;
+        in.tev_mode = static_cast<uint8_t>(s.tev_mode);
+        in.blend_mode = static_cast<uint8_t>(s.blend_mode);
+        in.blend_source = static_cast<uint8_t>(s.blend_source);
+        in.blend_destination = static_cast<uint8_t>(s.blend_destination);
+        in.logic_op = static_cast<uint8_t>(s.logic_op);
+        in.depth_test = static_cast<uint8_t>(s.depth_test);
+        in.depth_compare = static_cast<uint8_t>(s.depth_compare);
+        in.depth_write = static_cast<uint8_t>(s.depth_write);
+        in.early_depth = static_cast<uint8_t>(s.early_depth);
+        in.cull = static_cast<uint8_t>(s.cull);
+        in.alpha_compare[0] = static_cast<uint8_t>(s.alpha_compare[0]);
+        in.alpha_compare[1] = static_cast<uint8_t>(s.alpha_compare[1]);
+        in.alpha_reference[0] = s.alpha_reference[0];
+        in.alpha_reference[1] = s.alpha_reference[1];
+        in.alpha_op = static_cast<uint8_t>(s.alpha_op);
+        in.swapped = static_cast<uint8_t>(s.swapped);
+        if (s.swapped) {
+            std::memcpy(in.ras_swap, s.ras_swap, sizeof in.ras_swap);
+            std::memcpy(in.texture_swap, s.texture_swap, sizeof in.texture_swap);
+        }
+        if (!key_cached || std::memcmp(&key_in, &in, sizeof in) != 0) {
+            key_cached = true;
+            key_in = in;
+            key_outcome = key_of(s, textured, lines, key_out);
+        }
+        out = key_out;
+        return key_outcome;
     }
 
     sl_ninja_screen() = default;
@@ -1019,7 +1070,7 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
     const bool textured = reads_texture(s);
     if (!makes_one(p, count) || !(s.viewport.width > 0.0f) || !(s.viewport.height > 0.0f) || s.scissor.width == 0 ||
         s.scissor.height == 0 || (!lines && s.cull == SL_GX_CULL_ALL) ||
-        key_of(s, textured, lines, key) != sonar::ninja::Outcome::draws) {
+        screen->cached_key_of(s, textured, lines, key) != sonar::ninja::Outcome::draws) {
         ++screen->stats.empty;
         return SL_OK;
     }

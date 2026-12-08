@@ -2129,7 +2129,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     uint32_t samples() const override { return shown_samples_.load(std::memory_order_relaxed); }
     uint32_t features() const override { return features_; }
-    RaysMissing rays_missing() const override { return rays_built_ ? RaysMissing::unsupported : RaysMissing::unbuilt; }
+    RaysMissing rays_missing() const override {
+        if (device_ && device_->caps().backend == gpu::Backend::gl)
+            return RaysMissing::backend;
+        return rays_built_ ? RaysMissing::unsupported : RaysMissing::unbuilt;
+    }
     void save_state(SinkState& out) const override {
         out = {};
         out.hold_whole_scale = hold_whole_scale_.load(std::memory_order_relaxed);

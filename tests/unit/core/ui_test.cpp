@@ -2410,7 +2410,7 @@ TEST_CASE("an unavailable setting's row is marked, says why and changes nothing 
     CHECK_EQ(sl_settings_get_bool(flag), 0);
 }
 
-TEST_CASE("an unavailable choice is marked, says what stands in and stays selectable in the overlay") {
+TEST_CASE("an unavailable choice is grayed out, says why and cannot be selected in the overlay") {
     Library library;
     const sl_setting mode = add_choice("port.mode", "Mode");
     const sl_setting shape = add_choice("port.shape", "Shape", shapes, 5);
@@ -2423,7 +2423,7 @@ TEST_CASE("an unavailable choice is marked, says what stands in and stays select
     library.frame();
     const std::string mode_row = Library::row(mode), shape_row = Library::row(shape);
 
-    // The row stays open; its segment is dimmed and the details say what stands in.
+    // The row stays open; its unavailable segment is dimmed and the details say why.
     CHECK(!Library::has_class(mode_row.c_str(), "locked"));
     CHECK(Library::has_class(("seg-" + mode_row + "-2").c_str(), "unavailable"));
     CHECK(!Library::has_class(("seg-" + mode_row + "-1").c_str(), "unavailable"));
@@ -2433,29 +2433,42 @@ TEST_CASE("an unavailable choice is marked, says what stands in and stays select
     CHECK(!Library::has("detail-unavailable-1"));
     CHECK(!Library::has("detail-unavailable"));
 
-    // Chosen, it is the setting's value, and the row says the system cannot honor it.
+    // Clicking or stepping onto the unavailable segment does not select it.
     library.click("seg-" + mode_row + "-2");
-    CHECK_EQ(sl_settings_get_choice(mode), 2u);
+    CHECK_EQ(sl_settings_get_choice(mode), 0u);
+    library.key(key_right);
+    CHECK_EQ(sl_settings_get_choice(mode), 1u);
+    library.key(key_right);
+    CHECK_EQ(sl_settings_get_choice(mode), 1u); // skips unavailable choice 2
+
+    // If set programmatically (e.g. saved before switching backend), the row shows NOT AVAILABLE.
+    REQUIRE_EQ(sl_settings_set_choice(mode, 2), SL_OK);
     library.frame();
     CHECK(Library::text(mode_row.c_str()).find("NOT AVAILABLE") != std::string::npos);
 
-    // A select's list marks it too, and it is picked like any other.
+    // A select's list marks unavailable entries too and ignores clicks on them.
     library.click("sel-" + shape_row);
     REQUIRE(Library::has("pick-4"));
     CHECK(Library::has_class("pick-4", "unavailable"));
     CHECK(!Library::has_class("pick-3", "unavailable"));
     CHECK(Library::text("pick-4").find("NOT AVAILABLE") != std::string::npos);
     library.click("pick-4");
-    CHECK_EQ(sl_settings_get_choice(shape), 4u);
+    CHECK_EQ(sl_settings_get_choice(shape), 0u);
+    library.click("pick-3");
+    CHECK_EQ(sl_settings_get_choice(shape), 3u);
     CHECK(Library::text("detail-unavailable-4").find("Star: Not available on this system") != std::string::npos);
 
-    // Available again: plain.
+    // Available again: plain and selectable.
     REQUIRE_EQ(sl_settings_set_choice_available(mode, 2, 1, nullptr), SL_OK);
     library.click(mode_row);
     library.frame();
     CHECK(!Library::has_class(("seg-" + mode_row + "-2").c_str(), "unavailable"));
     CHECK(Library::text(mode_row.c_str()).find("NOT AVAILABLE") == std::string::npos);
     CHECK(!Library::has("detail-unavailable-2"));
+    library.click("seg-" + mode_row + "-1");
+    CHECK_EQ(sl_settings_get_choice(mode), 1u);
+    library.click("seg-" + mode_row + "-2");
+    CHECK_EQ(sl_settings_get_choice(mode), 2u);
 }
 
 TEST_CASE("a setting rule is refused when it is not one") {

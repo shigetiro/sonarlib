@@ -1407,7 +1407,13 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
         created_pd.resizable = (desc.flags & SL_WINDOW_FIXED_SIZE) == 0;
         created_pd.positioned = place.positioned;
         created_pd.maximized = place.maximized;
+#if defined(__linux__)
+        // On Linux (Wayland/X11), GlDevice presents via an embedded native child surface on a standard SDL_Window so
+        // live Vulkan <-> OpenGL switches never destroy, reopen, or move the top-level window.
+        created_pd.opengl = false;
+#else
         created_pd.opengl = default_gpu_ != nullptr && default_gpu_->caps().backend == gpu::Backend::gl;
+#endif
         created_pd.x = place.x;
         created_pd.y = place.y;
         platform_id = platform::create_window(created_pd);
@@ -1437,9 +1443,15 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
     }
     // A new window has no surface to release before its swapchain claims it.
     if (default_gpu_) {
-        const sl_result attached = is_virtual
-                                       ? w->swapchain.attach_offscreen(*default_gpu_, width, height)
-                                       : w->swapchain.attach(*default_gpu_, platform::native_window(platform_id));
+        sl_result attached = is_virtual
+                                 ? w->swapchain.attach_offscreen(*default_gpu_, width, height)
+                                 : w->swapchain.attach(*default_gpu_, platform::native_window(platform_id));
+        if (attached != SL_OK && !is_virtual && default_gpu_->caps().backend == gpu::Backend::gl && !w->opengl) {
+            if (recreate_platform_window(*w, true)) {
+                platform_id = w->id;
+                attached = w->swapchain.attach(*default_gpu_, platform::native_window(platform_id));
+            }
+        }
         if (attached != SL_OK) {
             const char* env_backend = std::getenv("SONAR_GPU_BACKEND");
             const bool env_forces_sdlgpu = env_backend && std::strcmp(env_backend, "sdlgpu") == 0;
@@ -2740,11 +2752,19 @@ sl_result WindowSystem::attach_swapchain(Window& w, gpu::Device& device) {
     if (w.is_virtual)
         return w.swapchain.attach_offscreen(device, w.width, w.height);
     const bool want_opengl = device.caps().backend == gpu::Backend::gl;
-    const bool driver_changed = w.last_driver[0] != '\0' && std::strcmp(w.last_driver, device.caps().driver) != 0;
-    if (w.opengl != want_opengl || driver_changed || !platform::surface_release(w.id)) {
-        if (!recreate_platform_window(w, want_opengl))
-            return SL_ERROR_UNSUPPORTED;
+    const bool surface_ok = platform::surface_release(w.id);
+    // Prefer claiming the existing platform window in-place so live backend switches keep the main window untouched
+    // (same position, size, mode, and focus, with no close/reopen flash or compositor placement shift). Only fall back
+    // to recreating the platform window if the current window cannot be claimed in-place by the new backend.
+    if (surface_ok && (!w.opengl || want_opengl)) {
+        const sl_result res = w.swapchain.attach(device, platform::native_window(w.id));
+        if (res == SL_OK) {
+            std::snprintf(w.last_driver, sizeof w.last_driver, "%s", device.caps().driver);
+            return SL_OK;
+        }
     }
+    if (!recreate_platform_window(w, want_opengl))
+        return SL_ERROR_UNSUPPORTED;
     const sl_result res = w.swapchain.attach(device, platform::native_window(w.id));
     if (res == SL_OK)
         std::snprintf(w.last_driver, sizeof w.last_driver, "%s", device.caps().driver);

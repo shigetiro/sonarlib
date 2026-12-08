@@ -365,7 +365,7 @@ struct Pairing {
 
 // Why a sink can make no scene of rays (RenderSink::rays_missing): unbuilt, its build has no ray queries;
 // unsupported, its GPU has none.
-enum class RaysMissing : uint8_t { unbuilt, unsupported };
+enum class RaysMissing : uint8_t { unbuilt, unsupported, backend };
 
 // Configured GPU sink state preserved across a live backend switch (Renderer::switch_backend).
 struct SinkState {

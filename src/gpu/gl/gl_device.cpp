@@ -31,6 +31,10 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 namespace sonar::gpu {
 namespace {
@@ -236,7 +240,16 @@ struct GlProcs {
     using PfnFenceSync = GLsync(APIENTRY*)(GLenum, GLbitfield);
     using PfnDeleteSync = void(APIENTRY*)(GLsync);
     using PfnClientWaitSync = GLenum(APIENTRY*)(GLsync, GLbitfield, GLuint64);
+    using PfnWaitSync = void(APIENTRY*)(GLsync, GLbitfield, GLuint64);
     using PfnGetSynciv = void(APIENTRY*)(GLsync, GLenum, GLsizei, GLsizei*, GLint*);
+    using PfnCopyImageSubData = void(APIENTRY*)(GLuint, GLenum, GLint, GLint, GLint, GLint, GLuint, GLenum, GLint,
+                                                GLint, GLint, GLint, GLsizei, GLsizei, GLsizei);
+    using PfnBindTextureUnit = void(APIENTRY*)(GLuint, GLuint);
+    using PfnBindVertexBuffer = void(APIENTRY*)(GLuint, GLuint, GLintptr, GLsizei);
+    using PfnVertexAttribFormat = void(APIENTRY*)(GLuint, GLint, GLenum, GLboolean, GLuint);
+    using PfnVertexAttribIFormat = void(APIENTRY*)(GLuint, GLint, GLenum, GLuint);
+    using PfnVertexAttribBinding = void(APIENTRY*)(GLuint, GLuint);
+    using PfnVertexBindingDivisor = void(APIENTRY*)(GLuint, GLuint);
 
     PfnGetError getError = nullptr;
     PfnGetString getString = nullptr;
@@ -369,7 +382,15 @@ struct GlProcs {
     PfnFenceSync fenceSync = nullptr;
     PfnDeleteSync deleteSync = nullptr;
     PfnClientWaitSync clientWaitSync = nullptr;
+    PfnWaitSync waitSync = nullptr;
     PfnGetSynciv getSynciv = nullptr;
+    PfnCopyImageSubData copyImageSubData = nullptr;
+    PfnBindTextureUnit bindTextureUnit = nullptr;
+    PfnBindVertexBuffer bindVertexBuffer = nullptr;
+    PfnVertexAttribFormat vertexAttribFormat = nullptr;
+    PfnVertexAttribIFormat vertexAttribIFormat = nullptr;
+    PfnVertexAttribBinding vertexAttribBinding = nullptr;
+    PfnVertexBindingDivisor vertexBindingDivisor = nullptr;
 
     template <class Fn>
     static bool load_req(Fn& dst, const char* name) {
@@ -519,7 +540,15 @@ struct GlProcs {
         ok = load_req(fenceSync, "glFenceSync") && ok;
         ok = load_req(deleteSync, "glDeleteSync") && ok;
         ok = load_req(clientWaitSync, "glClientWaitSync") && ok;
+        ok = load_req(waitSync, "glWaitSync") && ok;
         ok = load_req(getSynciv, "glGetSynciv") && ok;
+        load_opt(copyImageSubData, "glCopyImageSubData");
+        load_opt(bindTextureUnit, "glBindTextureUnit");
+        load_opt(bindVertexBuffer, "glBindVertexBuffer");
+        load_opt(vertexAttribFormat, "glVertexAttribFormat");
+        load_opt(vertexAttribIFormat, "glVertexAttribIFormat");
+        load_opt(vertexAttribBinding, "glVertexAttribBinding");
+        load_opt(vertexBindingDivisor, "glVertexBindingDivisor");
         return ok;
     }
 };
@@ -737,6 +766,7 @@ struct GlShader {
 struct GlPipeline {
     GLuint program = 0;
     GLint y_flip_loc = -1;
+    mutable float last_y_flip = 0.0f;
     GraphicsPipelineDesc desc{};
 };
 
@@ -826,6 +856,8 @@ struct GlCmdBufXfer {
     uint32_t offset;
     BufferRegion region;
     bool cycle;
+    bool inlined;
+    uint32_t inline_offset;
 };
 struct GlCmdComputePass {
     uint32_t count;
@@ -884,12 +916,27 @@ struct GlCmd {
 struct GlCmdBuf {
     Vector<GlCmd> cmds;
     Vector<uint8_t> uniform_bytes;
+    Vector<uint8_t> inline_bytes;
     SDL_Window* present_window = nullptr;
     bool in_render_pass = false;
     bool in_copy_pass = false;
+    bool buffer_copy_only = true;
     bool oom = false;
 
+    void reset() {
+        cmds.clear();
+        uniform_bytes.clear();
+        inline_bytes.clear();
+        present_window = nullptr;
+        in_render_pass = false;
+        in_copy_pass = false;
+        buffer_copy_only = true;
+        oom = false;
+    }
+
     bool push(const GlCmd& c) {
+        if (c.kind != CmdKind::upload_buffer && c.kind != CmdKind::copy_buffer)
+            buffer_copy_only = false;
         if (!cmds.push_back(c)) {
             oom = true;
             return false;
@@ -918,6 +965,585 @@ void release_gl_video() {
     if (SDL_WasInit(0) == 0)
         SDL_Quit();
 }
+
+// ---- Embedded native child surface (Linux Wayland subsurface / X11 child window over EGL) ---------------------------
+// Lets OpenGL present inside a standard SDL_Window created without SDL_WINDOW_OPENGL so live Vulkan <-> OpenGL
+// switches never destroy, reopen, or move the top-level window and never attach EGL state to a Wayland parent
+// wl_surface. All symbols are loaded dynamically via SDL_LoadObject so there are zero extra link dependencies.
+#if defined(__linux__)
+struct NativeEgl {
+    using EglDisplay = void*;
+    using EglContext = void*;
+    using EglConfig = void*;
+    using EglSurface = void*;
+    using EglInt = int32_t;
+    using EglBoolean = unsigned int;
+
+    static constexpr EglInt egl_none = 0x3038;
+    static constexpr EglInt egl_config_id = 0x3028;
+    static constexpr EglInt egl_native_visual_id = 0x302E;
+
+    struct WlInterface;
+    struct WlMessage {
+        const char* name;
+        const char* signature;
+        const WlInterface** types;
+    };
+    struct WlInterface {
+        const char* name;
+        int version;
+        int method_count;
+        const WlMessage* methods;
+        int event_count;
+        const WlMessage* events;
+    };
+    struct WlProxy;
+    struct WlDisplay;
+    struct WlEglWindow;
+
+    struct XVisualInfoAbi {
+        void* visual;
+        unsigned long visualid;
+        int screen;
+        int depth;
+        int c_class;
+        unsigned long red_mask;
+        unsigned long green_mask;
+        unsigned long blue_mask;
+        int colormap_size;
+        int bits_per_rgb;
+    };
+    struct XSetWindowAttributesAbi {
+        unsigned long background_pixmap;
+        unsigned long background_pixel;
+        unsigned long border_pixmap;
+        unsigned long border_pixel;
+        int bit_gravity;
+        int win_gravity;
+        int backing_store;
+        unsigned long backing_planes;
+        unsigned long backing_pixel;
+        int save_under;
+        long event_mask;
+        long do_not_propagate_mask;
+        int override_redirect;
+        unsigned long colormap;
+        unsigned long cursor;
+    };
+
+    using PfnEglGetCurrentDisplay = EglDisplay (*)();
+    using PfnEglGetCurrentContext = EglContext (*)();
+    using PfnEglQueryContext = EglBoolean (*)(EglDisplay, EglContext, EglInt, EglInt*);
+    using PfnEglChooseConfig = EglBoolean (*)(EglDisplay, const EglInt*, EglConfig*, EglInt, EglInt*);
+    using PfnEglGetConfigAttrib = EglBoolean (*)(EglDisplay, EglConfig, EglInt, EglInt*);
+    using PfnEglCreateWindowSurface = EglSurface (*)(EglDisplay, EglConfig, uintptr_t, const EglInt*);
+    using PfnEglDestroySurface = EglBoolean (*)(EglDisplay, EglSurface);
+    using PfnEglMakeCurrent = EglBoolean (*)(EglDisplay, EglSurface, EglSurface, EglContext);
+    using PfnEglSwapBuffers = EglBoolean (*)(EglDisplay, EglSurface);
+    using PfnEglSwapInterval = EglBoolean (*)(EglDisplay, EglInt);
+
+    using PfnWlProxyMarshalFlags = WlProxy* (*)(WlProxy*, uint32_t, const WlInterface*, uint32_t, uint32_t, ...);
+    using PfnWlProxyAddListener = int (*)(WlProxy*, void (**)(void), void*);
+    using PfnWlProxyDestroy = void (*)(WlProxy*);
+    using PfnWlDisplayRoundtrip = int (*)(WlDisplay*);
+    using PfnWlDisplayFlush = int (*)(WlDisplay*);
+    using PfnWlEglWindowCreate = WlEglWindow* (*)(WlProxy*, int, int);
+    using PfnWlEglWindowDestroy = void (*)(WlEglWindow*);
+    using PfnWlEglWindowResize = void (*)(WlEglWindow*, int, int, int, int);
+
+    using PfnXGetVisualInfo = XVisualInfoAbi* (*)(void*, long, XVisualInfoAbi*, int*);
+    using PfnXFree = int (*)(void*);
+    using PfnXCreateColormap = unsigned long (*)(void*, unsigned long, void*, int);
+    using PfnXFreeColormap = int (*)(void*, unsigned long);
+    using PfnXCreateWindow = unsigned long (*)(void*, unsigned long, int, int, unsigned int, unsigned int, unsigned int,
+                                               int, unsigned int, void*, unsigned long, XSetWindowAttributesAbi*);
+    using PfnXDestroyWindow = int (*)(void*, unsigned long);
+    using PfnXMapWindow = int (*)(void*, unsigned long);
+    using PfnXResizeWindow = int (*)(void*, unsigned long, unsigned int, unsigned int);
+    using PfnXFlush = int (*)(void*);
+
+    SDL_SharedObject* egl_so = nullptr;
+    SDL_SharedObject* wl_client_so = nullptr;
+    SDL_SharedObject* wl_egl_so = nullptr;
+    SDL_SharedObject* x11_so = nullptr;
+
+    PfnEglGetCurrentDisplay eglGetCurrentDisplay = nullptr;
+    PfnEglGetCurrentContext eglGetCurrentContext = nullptr;
+    PfnEglQueryContext eglQueryContext = nullptr;
+    PfnEglChooseConfig eglChooseConfig = nullptr;
+    PfnEglGetConfigAttrib eglGetConfigAttrib = nullptr;
+    PfnEglCreateWindowSurface eglCreateWindowSurface = nullptr;
+    PfnEglDestroySurface eglDestroySurface = nullptr;
+    PfnEglMakeCurrent eglMakeCurrent = nullptr;
+    PfnEglSwapBuffers eglSwapBuffers = nullptr;
+    PfnEglSwapInterval eglSwapInterval = nullptr;
+
+    PfnWlProxyMarshalFlags wl_proxy_marshal_flags = nullptr;
+    PfnWlProxyAddListener wl_proxy_add_listener = nullptr;
+    PfnWlProxyDestroy wl_proxy_destroy = nullptr;
+    PfnWlDisplayRoundtrip wl_display_roundtrip = nullptr;
+    PfnWlDisplayFlush wl_display_flush = nullptr;
+    PfnWlEglWindowCreate wl_egl_window_create = nullptr;
+    PfnWlEglWindowDestroy wl_egl_window_destroy = nullptr;
+    PfnWlEglWindowResize wl_egl_window_resize = nullptr;
+
+    const WlInterface* wl_registry_iface = nullptr;
+    const WlInterface* wl_compositor_iface = nullptr;
+    const WlInterface* wl_subcompositor_iface = nullptr;
+    const WlInterface* wl_surface_iface = nullptr;
+    const WlInterface* wl_subsurface_iface = nullptr;
+    const WlInterface* wl_region_iface = nullptr;
+    const WlInterface* wl_shm_iface = nullptr;
+    const WlInterface* wl_shm_pool_iface = nullptr;
+    const WlInterface* wl_buffer_iface = nullptr;
+
+    PfnXGetVisualInfo XGetVisualInfo = nullptr;
+    PfnXFree XFree = nullptr;
+    PfnXCreateColormap XCreateColormap = nullptr;
+    PfnXFreeColormap XFreeColormap = nullptr;
+    PfnXCreateWindow XCreateWindow = nullptr;
+    PfnXDestroyWindow XDestroyWindow = nullptr;
+    PfnXMapWindow XMapWindow = nullptr;
+    PfnXResizeWindow XResizeWindow = nullptr;
+    PfnXFlush XFlush = nullptr;
+
+    bool egl_ready = false;
+    bool wl_ready = false;
+    bool x11_ready = false;
+    EglDisplay dpy = nullptr;
+    EglContext ctx = nullptr;
+    EglConfig cfg = nullptr;
+
+    template <typename Fn>
+    static bool load_sym(SDL_SharedObject* so, Fn& out, const char* name) {
+        out = reinterpret_cast<Fn>(SDL_LoadFunction(so, name));
+        return out != nullptr;
+    }
+
+    static const WlInterface* wp_viewport_iface() {
+        static const WlMessage reqs[] = {
+            {"destroy", "", nullptr},
+            {"set_source", "ffff", nullptr},
+            {"set_destination", "ii", nullptr},
+        };
+        static const WlInterface iface = {"wp_viewport", 1, 3, reqs, 0, nullptr};
+        return &iface;
+    }
+
+    const WlInterface* wp_viewporter_iface() const {
+        static const WlInterface* get_vp_types[2] = {};
+        get_vp_types[0] = wp_viewport_iface();
+        get_vp_types[1] = wl_surface_iface;
+        static const WlMessage reqs[] = {
+            {"destroy", "", nullptr},
+            {"get_viewport", "no", get_vp_types},
+        };
+        static const WlInterface iface = {"wp_viewporter", 1, 2, reqs, 0, nullptr};
+        return &iface;
+    }
+
+    bool init_egl_from_current() {
+        if (egl_ready)
+            return true;
+        egl_so = SDL_LoadObject("libEGL.so.1");
+        if (!egl_so)
+            return false;
+        bool ok = true;
+        ok = load_sym(egl_so, eglGetCurrentDisplay, "eglGetCurrentDisplay") && ok;
+        ok = load_sym(egl_so, eglGetCurrentContext, "eglGetCurrentContext") && ok;
+        ok = load_sym(egl_so, eglQueryContext, "eglQueryContext") && ok;
+        ok = load_sym(egl_so, eglChooseConfig, "eglChooseConfig") && ok;
+        ok = load_sym(egl_so, eglGetConfigAttrib, "eglGetConfigAttrib") && ok;
+        ok = load_sym(egl_so, eglCreateWindowSurface, "eglCreateWindowSurface") && ok;
+        ok = load_sym(egl_so, eglDestroySurface, "eglDestroySurface") && ok;
+        ok = load_sym(egl_so, eglMakeCurrent, "eglMakeCurrent") && ok;
+        ok = load_sym(egl_so, eglSwapBuffers, "eglSwapBuffers") && ok;
+        ok = load_sym(egl_so, eglSwapInterval, "eglSwapInterval") && ok;
+        if (!ok)
+            return false;
+        dpy = eglGetCurrentDisplay();
+        ctx = eglGetCurrentContext();
+        if (!dpy || !ctx)
+            return false;
+        EglInt cfg_id = 0;
+        if (!eglQueryContext(dpy, ctx, egl_config_id, &cfg_id))
+            return false;
+        const EglInt attrs[] = {egl_config_id, cfg_id, egl_none};
+        EglInt n = 0;
+        if (!eglChooseConfig(dpy, attrs, &cfg, 1, &n) || n < 1 || !cfg)
+            return false;
+        egl_ready = true;
+        return true;
+    }
+
+    bool init_wayland() {
+        if (wl_ready)
+            return true;
+        wl_client_so = SDL_LoadObject("libwayland-client.so.0");
+        wl_egl_so = SDL_LoadObject("libwayland-egl.so.1");
+        if (!wl_client_so || !wl_egl_so)
+            return false;
+        bool ok = true;
+        ok = load_sym(wl_client_so, wl_proxy_marshal_flags, "wl_proxy_marshal_flags") && ok;
+        ok = load_sym(wl_client_so, wl_proxy_add_listener, "wl_proxy_add_listener") && ok;
+        ok = load_sym(wl_client_so, wl_proxy_destroy, "wl_proxy_destroy") && ok;
+        ok = load_sym(wl_client_so, wl_display_roundtrip, "wl_display_roundtrip") && ok;
+        ok = load_sym(wl_client_so, wl_display_flush, "wl_display_flush") && ok;
+        ok = load_sym(wl_client_so, wl_registry_iface, "wl_registry_interface") && ok;
+        ok = load_sym(wl_client_so, wl_compositor_iface, "wl_compositor_interface") && ok;
+        ok = load_sym(wl_client_so, wl_subcompositor_iface, "wl_subcompositor_interface") && ok;
+        ok = load_sym(wl_client_so, wl_surface_iface, "wl_surface_interface") && ok;
+        ok = load_sym(wl_client_so, wl_subsurface_iface, "wl_subsurface_interface") && ok;
+        ok = load_sym(wl_client_so, wl_region_iface, "wl_region_interface") && ok;
+        ok = load_sym(wl_client_so, wl_shm_iface, "wl_shm_interface") && ok;
+        ok = load_sym(wl_client_so, wl_shm_pool_iface, "wl_shm_pool_interface") && ok;
+        ok = load_sym(wl_client_so, wl_buffer_iface, "wl_buffer_interface") && ok;
+        ok = load_sym(wl_egl_so, wl_egl_window_create, "wl_egl_window_create") && ok;
+        ok = load_sym(wl_egl_so, wl_egl_window_destroy, "wl_egl_window_destroy") && ok;
+        ok = load_sym(wl_egl_so, wl_egl_window_resize, "wl_egl_window_resize") && ok;
+        wl_ready = ok;
+        return ok;
+    }
+
+    bool init_x11() {
+        if (x11_ready)
+            return true;
+        x11_so = SDL_LoadObject("libX11.so.6");
+        if (!x11_so)
+            return false;
+        bool ok = true;
+        ok = load_sym(x11_so, XGetVisualInfo, "XGetVisualInfo") && ok;
+        ok = load_sym(x11_so, XFree, "XFree") && ok;
+        ok = load_sym(x11_so, XCreateColormap, "XCreateColormap") && ok;
+        ok = load_sym(x11_so, XFreeColormap, "XFreeColormap") && ok;
+        ok = load_sym(x11_so, XCreateWindow, "XCreateWindow") && ok;
+        ok = load_sym(x11_so, XDestroyWindow, "XDestroyWindow") && ok;
+        ok = load_sym(x11_so, XMapWindow, "XMapWindow") && ok;
+        ok = load_sym(x11_so, XResizeWindow, "XResizeWindow") && ok;
+        ok = load_sym(x11_so, XFlush, "XFlush") && ok;
+        x11_ready = ok;
+        return ok;
+    }
+
+    void shutdown() {
+        if (x11_so) {
+            SDL_UnloadObject(x11_so);
+            x11_so = nullptr;
+        }
+        if (wl_egl_so) {
+            SDL_UnloadObject(wl_egl_so);
+            wl_egl_so = nullptr;
+        }
+        if (wl_client_so) {
+            SDL_UnloadObject(wl_client_so);
+            wl_client_so = nullptr;
+        }
+        if (egl_so) {
+            SDL_UnloadObject(egl_so);
+            egl_so = nullptr;
+        }
+        egl_ready = wl_ready = x11_ready = false;
+    }
+};
+
+struct NativeWindowSurface {
+    enum class Kind : uint8_t { none, wayland, x11 };
+    Kind kind = Kind::none;
+    NativeEgl::EglSurface egl_surface = nullptr;
+    int pixel_w = 0;
+    int pixel_h = 0;
+    int logical_w = 0;
+    int logical_h = 0;
+    bool first_swap_done = false;
+
+    // Wayland subsurface objects
+    NativeEgl::WlDisplay* wl_dpy = nullptr;
+    NativeEgl::WlProxy* wl_parent = nullptr;
+    NativeEgl::WlProxy* wl_comp = nullptr;
+    NativeEgl::WlProxy* wl_subcomp = nullptr;
+    NativeEgl::WlProxy* wl_viewporter = nullptr;
+    NativeEgl::WlProxy* wl_shm = nullptr;
+    NativeEgl::WlProxy* wl_child = nullptr;
+    NativeEgl::WlProxy* wl_subsurface = nullptr;
+    NativeEgl::WlProxy* wl_viewport = nullptr;
+    NativeEgl::WlProxy* wl_parent_shm_buf = nullptr;
+    NativeEgl::WlEglWindow* wl_egl_win = nullptr;
+
+    // X11 child window objects
+    void* x_dpy = nullptr;
+    unsigned long x_child = 0;
+    unsigned long x_colormap = 0;
+
+    bool active() const { return kind != Kind::none && egl_surface != nullptr; }
+};
+
+struct WlRegistryState {
+    NativeEgl* egl;
+    NativeWindowSurface* surf;
+};
+
+void wl_reg_global(void* data, NativeEgl::WlProxy* reg, uint32_t name, const char* iface, uint32_t ver) {
+    auto* st = static_cast<WlRegistryState*>(data);
+    NativeEgl& e = *st->egl;
+    NativeWindowSurface& s = *st->surf;
+    if (!s.wl_comp && std::strcmp(iface, "wl_compositor") == 0) {
+        const uint32_t v = ver < 4 ? ver : 4;
+        s.wl_comp = e.wl_proxy_marshal_flags(reg, 0, e.wl_compositor_iface, v, 0, name, iface, v, nullptr);
+    } else if (!s.wl_subcomp && std::strcmp(iface, "wl_subcompositor") == 0) {
+        s.wl_subcomp = e.wl_proxy_marshal_flags(reg, 0, e.wl_subcompositor_iface, 1, 0, name, iface, 1, nullptr);
+    } else if (!s.wl_viewporter && std::strcmp(iface, "wp_viewporter") == 0) {
+        s.wl_viewporter = e.wl_proxy_marshal_flags(reg, 0, e.wp_viewporter_iface(), 1, 0, name, iface, 1, nullptr);
+    } else if (!s.wl_shm && std::strcmp(iface, "wl_shm") == 0) {
+        s.wl_shm = e.wl_proxy_marshal_flags(reg, 0, e.wl_shm_iface, 1, 0, name, iface, 1, nullptr);
+    }
+}
+
+void wl_reg_remove(void*, NativeEgl::WlProxy*, uint32_t) {}
+
+bool create_native_surface(NativeEgl& egl, SDL_Window* w, NativeWindowSurface& out) {
+    out = {};
+    const char* driver = SDL_GetCurrentVideoDriver();
+    if (!driver || !egl.init_egl_from_current())
+        return false;
+    int lw = 0, lh = 0, pw = 0, ph = 0;
+    SDL_GetWindowSize(w, &lw, &lh);
+    SDL_GetWindowSizeInPixels(w, &pw, &ph);
+    lw = std::max(lw, 1);
+    lh = std::max(lh, 1);
+    pw = std::max(pw, 1);
+    ph = std::max(ph, 1);
+
+    const SDL_PropertiesID props = SDL_GetWindowProperties(w);
+    if (std::strcmp(driver, "wayland") == 0) {
+        if (!egl.init_wayland())
+            return false;
+        out.wl_dpy = static_cast<NativeEgl::WlDisplay*>(
+            SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nullptr));
+        out.wl_parent = static_cast<NativeEgl::WlProxy*>(
+            SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr));
+        if (!out.wl_dpy || !out.wl_parent)
+            return false;
+        auto* dpy_proxy = reinterpret_cast<NativeEgl::WlProxy*>(out.wl_dpy);
+        // wl_display::get_registry = opcode 1
+        NativeEgl::WlProxy* reg = egl.wl_proxy_marshal_flags(dpy_proxy, 1, egl.wl_registry_iface, 1, 0, nullptr);
+        if (!reg)
+            return false;
+        WlRegistryState rstate{&egl, &out};
+        void (*listener[2])(void) = {reinterpret_cast<void (*)()>(wl_reg_global),
+                                     reinterpret_cast<void (*)()>(wl_reg_remove)};
+        egl.wl_proxy_add_listener(reg, listener, &rstate);
+        egl.wl_display_roundtrip(out.wl_dpy);
+        egl.wl_proxy_destroy(reg);
+        if (!out.wl_comp || !out.wl_subcomp)
+            return false;
+
+        // wl_compositor::create_surface = opcode 0
+        out.wl_child = egl.wl_proxy_marshal_flags(out.wl_comp, 0, egl.wl_surface_iface, 4, 0, nullptr);
+        // Empty input region so pointer/touch events pass straight through to the parent SDL_Window.
+        // wl_compositor::create_region = opcode 1; wl_surface::set_input_region = opcode 5; wl_region::destroy = 0
+        if (NativeEgl::WlProxy* empty = egl.wl_proxy_marshal_flags(out.wl_comp, 1, egl.wl_region_iface, 1, 0, nullptr)) {
+            (void)egl.wl_proxy_marshal_flags(out.wl_child, 5, nullptr, 4, 0, empty);
+            (void)egl.wl_proxy_marshal_flags(empty, 0, nullptr, 1, 1);
+        }
+        // wl_subcompositor::get_subsurface = opcode 1
+        out.wl_subsurface = egl.wl_proxy_marshal_flags(out.wl_subcomp, 1, egl.wl_subsurface_iface, 1, 0, nullptr,
+                                                       out.wl_child, out.wl_parent);
+        if (!out.wl_child || !out.wl_subsurface)
+            return false;
+        // wl_subsurface::set_position = opcode 1; set_desync = opcode 5
+        (void)egl.wl_proxy_marshal_flags(out.wl_subsurface, 1, nullptr, 1, 0, 0, 0);
+        (void)egl.wl_proxy_marshal_flags(out.wl_subsurface, 5, nullptr, 1, 0);
+
+        if (out.wl_viewporter) {
+            // wp_viewporter::get_viewport = opcode 1; wp_viewport::set_destination = opcode 2
+            out.wl_viewport =
+                egl.wl_proxy_marshal_flags(out.wl_viewporter, 1, NativeEgl::wp_viewport_iface(), 1, 0, nullptr,
+                                           out.wl_child);
+            if (out.wl_viewport)
+                (void)egl.wl_proxy_marshal_flags(out.wl_viewport, 2, nullptr, 1, 0, lw, lh);
+        } else {
+            const float density = SDL_GetWindowPixelDensity(w);
+            const int32_t scale = density > 1.5f ? static_cast<int32_t>(density + 0.5f) : 1;
+            // wl_surface::set_buffer_scale = opcode 8
+            (void)egl.wl_proxy_marshal_flags(out.wl_child, 8, nullptr, 4, 0, scale);
+        }
+
+        out.wl_egl_win = egl.wl_egl_window_create(out.wl_child, pw, ph);
+        if (!out.wl_egl_win)
+            return false;
+        out.egl_surface =
+            egl.eglCreateWindowSurface(egl.dpy, egl.cfg, reinterpret_cast<uintptr_t>(out.wl_egl_win), nullptr);
+        if (!out.egl_surface)
+            return false;
+        out.kind = NativeWindowSurface::Kind::wayland;
+        out.pixel_w = pw;
+        out.pixel_h = ph;
+        out.logical_w = lw;
+        out.logical_h = lh;
+        // Do not commit the parent or child yet: when switching from Vulkan -> OpenGL, the frozen Vulkan frame stays
+        // cleanly visible until OpenGL's very first eglSwapBuffers commits the rendered subsurface atomically.
+        return true;
+    }
+
+    if (std::strcmp(driver, "x11") == 0) {
+        if (!egl.init_x11())
+            return false;
+        out.x_dpy = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
+        const auto parent_xwin = static_cast<unsigned long>(
+            SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
+        if (!out.x_dpy || !parent_xwin)
+            return false;
+        NativeEgl::EglInt vis_id = 0;
+        if (!egl.eglGetConfigAttrib(egl.dpy, egl.cfg, NativeEgl::egl_native_visual_id, &vis_id) || !vis_id)
+            return false;
+        NativeEgl::XVisualInfoAbi tmpl{};
+        tmpl.visualid = static_cast<unsigned long>(vis_id);
+        int count = 0;
+        NativeEgl::XVisualInfoAbi* vi = egl.XGetVisualInfo(out.x_dpy, 0x1 /*VisualIDMask*/, &tmpl, &count);
+        if (!vi || count < 1) {
+            if (vi)
+                egl.XFree(vi);
+            return false;
+        }
+        out.x_colormap = egl.XCreateColormap(out.x_dpy, parent_xwin, vi->visual, 0 /*AllocNone*/);
+        NativeEgl::XSetWindowAttributesAbi swa{};
+        swa.border_pixel = 0;
+        swa.event_mask = 0; // Propagate all keyboard/mouse input to the parent SDL_Window.
+        swa.colormap = out.x_colormap;
+        constexpr unsigned long mask = (1UL << 3) | (1UL << 11) | (1UL << 13); // CWBorderPixel|CWEventMask|CWColormap
+        out.x_child = egl.XCreateWindow(out.x_dpy, parent_xwin, 0, 0, static_cast<unsigned int>(pw),
+                                        static_cast<unsigned int>(ph), 0, vi->depth, 1 /*InputOutput*/, vi->visual,
+                                        mask, &swa);
+        egl.XFree(vi);
+        if (!out.x_child)
+            return false;
+        out.egl_surface =
+            egl.eglCreateWindowSurface(egl.dpy, egl.cfg, static_cast<uintptr_t>(out.x_child), nullptr);
+        if (!out.egl_surface)
+            return false;
+        out.kind = NativeWindowSurface::Kind::x11;
+        out.pixel_w = pw;
+        out.pixel_h = ph;
+        out.logical_w = lw;
+        out.logical_h = lh;
+        return true;
+    }
+
+    return false;
+}
+
+void resize_native_surface(NativeEgl& egl, SDL_Window* w, NativeWindowSurface& s, int pw, int ph) {
+    int lw = 0, lh = 0;
+    SDL_GetWindowSize(w, &lw, &lh);
+    lw = std::max(lw, 1);
+    lh = std::max(lh, 1);
+    if (pw == s.pixel_w && ph == s.pixel_h && lw == s.logical_w && lh == s.logical_h)
+        return;
+    s.pixel_w = pw;
+    s.pixel_h = ph;
+    s.logical_w = lw;
+    s.logical_h = lh;
+    if (s.kind == NativeWindowSurface::Kind::wayland) {
+        if (s.wl_egl_win)
+            egl.wl_egl_window_resize(s.wl_egl_win, pw, ph, 0, 0);
+        if (s.wl_viewport)
+            (void)egl.wl_proxy_marshal_flags(s.wl_viewport, 2, nullptr, 1, 0, lw, lh);
+        else if (s.wl_child) {
+            const float density = SDL_GetWindowPixelDensity(w);
+            const int32_t scale = density > 1.5f ? static_cast<int32_t>(density + 0.5f) : 1;
+            (void)egl.wl_proxy_marshal_flags(s.wl_child, 8, nullptr, 4, 0, scale);
+        }
+    } else if (s.kind == NativeWindowSurface::Kind::x11 && s.x_dpy && s.x_child) {
+        egl.XResizeWindow(s.x_dpy, s.x_child, static_cast<unsigned int>(pw), static_cast<unsigned int>(ph));
+        egl.XFlush(s.x_dpy);
+    }
+}
+
+void swap_native_surface(NativeEgl& egl, SDL_Window* w, NativeWindowSurface& s) {
+    if (!s.active())
+        return;
+    if (s.kind == NativeWindowSurface::Kind::x11 && !s.first_swap_done && s.x_dpy && s.x_child) {
+        // Map the X11 child window right as the first GL frame is ready so it never flashes uninitialized contents.
+        egl.XMapWindow(s.x_dpy, s.x_child);
+        egl.XFlush(s.x_dpy);
+    }
+    egl.eglSwapBuffers(egl.dpy, s.egl_surface);
+    if (s.kind == NativeWindowSurface::Kind::wayland && !s.first_swap_done) {
+        const SDL_PropertiesID props = SDL_GetWindowProperties(w);
+        const bool had_parent = SDL_GetBooleanProperty(props, "sonar.wl_has_parent_buffer", false);
+        if (!had_parent && s.wl_shm && !s.wl_parent_shm_buf) {
+            // If OpenGL was the first backend to draw to this window (before Vulkan ever attached a buffer to the
+            // parent wl_surface), attach a 1x1 opaque black wl_shm buffer so Wayland maps the xdg_toplevel window
+            // without touching EGL on the parent wl_surface.
+            const int fd = memfd_create("sonar-wl-backing", MFD_CLOEXEC);
+            if (fd >= 0) {
+                const uint32_t black = 0xFF000000u;
+                if (write(fd, &black, sizeof black) == sizeof black) {
+                    // wl_shm::create_pool = opcode 0
+                    NativeEgl::WlProxy* pool =
+                        egl.wl_proxy_marshal_flags(s.wl_shm, 0, egl.wl_shm_pool_iface, 1, 0, nullptr, fd, 4);
+                    if (pool) {
+                        // wl_shm_pool::create_buffer = opcode 0 (WL_SHM_FORMAT_XRGB8888 = 1)
+                        s.wl_parent_shm_buf = egl.wl_proxy_marshal_flags(pool, 0, egl.wl_buffer_iface, 1, 0, nullptr,
+                                                                         0, 1, 1, 4, 1u);
+                        // wl_shm_pool::destroy = opcode 1
+                        (void)egl.wl_proxy_marshal_flags(pool, 1, nullptr, 1, 1);
+                    }
+                }
+                close(fd);
+            }
+            if (s.wl_parent_shm_buf) {
+                // wl_surface::attach = opcode 1; damage_buffer = opcode 9
+                (void)egl.wl_proxy_marshal_flags(s.wl_parent, 1, nullptr, 4, 0, s.wl_parent_shm_buf, 0, 0);
+                (void)egl.wl_proxy_marshal_flags(s.wl_parent, 9, nullptr, 4, 0, 0, 0, 1, 1);
+                SDL_SetBooleanProperty(props, "sonar.wl_has_parent_buffer", true);
+            }
+        }
+        // Commit the parent once so the newly attached subsurface becomes visible atomically over the parent.
+        // wl_surface::commit = opcode 6
+        (void)egl.wl_proxy_marshal_flags(s.wl_parent, 6, nullptr, 4, 0);
+        egl.wl_display_flush(s.wl_dpy);
+    }
+    s.first_swap_done = true;
+}
+
+void destroy_native_surface(NativeEgl& egl, NativeWindowSurface& s) {
+    if (s.egl_surface && egl.eglDestroySurface)
+        egl.eglDestroySurface(egl.dpy, s.egl_surface);
+    if (s.kind == NativeWindowSurface::Kind::wayland) {
+        if (s.wl_egl_win && egl.wl_egl_window_destroy)
+            egl.wl_egl_window_destroy(s.wl_egl_win);
+        if (s.wl_viewport)
+            (void)egl.wl_proxy_marshal_flags(s.wl_viewport, 0, nullptr, 1, 1);
+        if (s.wl_subsurface)
+            (void)egl.wl_proxy_marshal_flags(s.wl_subsurface, 0, nullptr, 1, 1);
+        if (s.wl_child)
+            (void)egl.wl_proxy_marshal_flags(s.wl_child, 0, nullptr, 4, 1);
+        if (s.wl_parent_shm_buf)
+            (void)egl.wl_proxy_marshal_flags(s.wl_parent_shm_buf, 0, nullptr, 1, 1);
+        if (s.wl_viewporter)
+            (void)egl.wl_proxy_marshal_flags(s.wl_viewporter, 0, nullptr, 1, 1);
+        if (s.wl_shm)
+            egl.wl_proxy_destroy(s.wl_shm);
+        if (s.wl_subcomp)
+            (void)egl.wl_proxy_marshal_flags(s.wl_subcomp, 0, nullptr, 1, 1);
+        if (s.wl_comp)
+            egl.wl_proxy_destroy(s.wl_comp);
+        if (s.wl_dpy && egl.wl_display_roundtrip)
+            egl.wl_display_roundtrip(s.wl_dpy);
+        else if (s.wl_dpy && egl.wl_display_flush)
+            egl.wl_display_flush(s.wl_dpy);
+    } else if (s.kind == NativeWindowSurface::Kind::x11) {
+        if (s.x_dpy && s.x_child)
+            egl.XDestroyWindow(s.x_dpy, s.x_child);
+        if (s.x_dpy && s.x_colormap)
+            egl.XFreeColormap(s.x_dpy, s.x_colormap);
+        if (s.x_dpy)
+            egl.XFlush(s.x_dpy);
+    }
+    s = {};
+}
+#endif
 
 // ---- GlDevice -------------------------------------------------------------------------------------------------------
 
@@ -1033,10 +1659,24 @@ class GlDevice final : public Device {
     void destroy() override {
         {
             const std::lock_guard<std::mutex> lock(gl_lock_);
+            if (ensure_owner_current(dummy_)) {
+                drain_pending_submits_locked(main_state_);
+                drain_dead_syncs_locked();
+                wait_share_syncs_locked();
+            }
             flush_deferred_releases_locked();
+            for (uint32_t i = 0; i < cmd_pool_count_; ++i)
+                mem_delete(cmd_pool_[i]);
+            cmd_pool_count_ = 0;
             for (Window& w : windows_)
                 if (w.window) {
                     SL_WARN(log_module, "gl destroy: a window is still claimed");
+#if defined(__linux__)
+                    if (w.native.active()) {
+                        (void)SDL_GL_MakeCurrent(dummy_, ctx_);
+                        destroy_native_surface(native_egl_, w.native);
+                    }
+#endif
                     w = {};
                 }
             if (live_objects())
@@ -1045,7 +1685,7 @@ class GlDevice final : public Device {
                 gl_.finish();
                 if (has_timers_)
                     gl_.deleteQueries(static_cast<GLsizei>(gl_timer_ring_size), timer_queries_);
-                for (FboEntry& e : fbo_cache_)
+                for (FboEntry& e : main_state_.fbo_cache)
                     if (e.fbo)
                         gl_.deleteFramebuffers(1, &e.fbo);
                 gl_.deleteBuffers(1, &main_state_.uniform_ubo);
@@ -1059,6 +1699,9 @@ class GlDevice final : public Device {
             if (share_ctx_) {
                 if (SDL_GL_MakeCurrent(share_dummy_, share_ctx_)) {
                     gl_.finish();
+                    for (FboEntry& e : share_state_.fbo_cache)
+                        if (e.fbo)
+                            gl_.deleteFramebuffers(1, &e.fbo);
                     gl_.deleteBuffers(1, &share_state_.uniform_ubo);
                     gl_.deleteFramebuffers(1, &share_state_.draw_fbo);
                     gl_.deleteFramebuffers(1, &share_state_.read_fbo);
@@ -1074,6 +1717,9 @@ class GlDevice final : public Device {
             }
             SDL_GL_DestroyContext(ctx_);
             SDL_DestroyWindow(dummy_);
+#if defined(__linux__)
+            native_egl_.shutdown();
+#endif
         }
         release_gl_video();
         mem_delete(this);
@@ -1124,12 +1770,42 @@ class GlDevice final : public Device {
     // ---- Command buffers and fences ----
 
     CommandBuffer* acquire_command_buffer() override {
-        auto* cmd = mem_new<GlCmdBuf>();
+        GlCmdBuf* cmd = nullptr;
+        {
+            const std::lock_guard<std::mutex> lock(deferred_lock_);
+            if (cmd_pool_count_ > 0) {
+                cmd = cmd_pool_[--cmd_pool_count_];
+                cmd_pool_[cmd_pool_count_] = nullptr;
+            }
+            if (cmd)
+                ++open_cmd_bufs_;
+        }
+        if (cmd) {
+            cmd->reset();
+            return reinterpret_cast<CommandBuffer*>(cmd);
+        }
+        cmd = mem_new<GlCmdBuf>();
         if (cmd) {
             const std::lock_guard<std::mutex> lock(deferred_lock_);
             ++open_cmd_bufs_;
         }
         return reinterpret_cast<CommandBuffer*>(cmd);
+    }
+
+    void recycle_cmd_buf(GlCmdBuf* cb) {
+        if (!cb)
+            return;
+        // Retain pooled command buffers with modest capacities to avoid per-frame allocations without hoarding huge
+        // one-off upload buffers.
+        if (cb->cmds.capacity() <= 4096 && cb->uniform_bytes.capacity() <= 262144 &&
+            cb->inline_bytes.capacity() <= 524288) {
+            const std::lock_guard<std::mutex> lock(deferred_lock_);
+            if (cmd_pool_count_ < cmd_pool_cap) {
+                cmd_pool_[cmd_pool_count_++] = cb;
+                return;
+            }
+        }
+        mem_delete(cb);
     }
 
     void push_uniforms(CommandBuffer* cmd, ShaderStage stage, uint32_t slot, const void* data, uint32_t size) override {
@@ -1153,8 +1829,10 @@ class GlDevice final : public Device {
         if (!cmd)
             return false;
         auto* cb = reinterpret_cast<GlCmdBuf*>(cmd);
+        if (try_defer_submit(cb))
+            return true;
         const bool ok = execute_cmd_buf(cb, nullptr);
-        mem_delete(cb);
+        recycle_cmd_buf(cb);
         finish_cmd_buf();
         return ok;
     }
@@ -1165,12 +1843,12 @@ class GlDevice final : public Device {
         auto* cb = reinterpret_cast<GlCmdBuf*>(cmd);
         auto* fence = mem_new<GlFence>();
         if (!fence) {
-            mem_delete(cb);
+            recycle_cmd_buf(cb);
             finish_cmd_buf();
             return nullptr;
         }
         const bool ok = execute_cmd_buf(cb, fence);
-        mem_delete(cb);
+        recycle_cmd_buf(cb);
         finish_cmd_buf();
         if (!ok) {
             mem_delete(fence);
@@ -1182,7 +1860,7 @@ class GlDevice final : public Device {
 
     void cancel(CommandBuffer* cmd) override {
         if (cmd) {
-            mem_delete(reinterpret_cast<GlCmdBuf*>(cmd));
+            recycle_cmd_buf(reinterpret_cast<GlCmdBuf*>(cmd));
             finish_cmd_buf();
         }
     }
@@ -1190,9 +1868,11 @@ class GlDevice final : public Device {
     bool wait(Fence* const* fences, uint32_t count, bool) override {
         if (!fences || count == 0)
             return false;
-        ScopedCtx ctx(*this, nullptr, true);
+        ScopedCtx ctx(*this, nullptr, true, false);
         if (!ctx.ok())
             return false;
+        if (!ctx.is_share())
+            wait_share_syncs_locked();
         bool ok = true;
         for (uint32_t i = 0; i < count; ++i) {
             auto* f = reinterpret_cast<GlFence*>(fences[i]);
@@ -1213,7 +1893,7 @@ class GlDevice final : public Device {
         auto* f = reinterpret_cast<GlFence*>(fence);
         if (f->signaled)
             return true;
-        ScopedCtx ctx(*this, nullptr, true);
+        ScopedCtx ctx(*this, nullptr, true, false);
         if (!ctx.ok())
             return false;
         GLint status = GL_UNSIGNALED;
@@ -1225,9 +1905,12 @@ class GlDevice final : public Device {
     }
 
     bool wait_idle() override {
-        ScopedCtx ctx(*this, nullptr, true);
+        ScopedCtx ctx(*this, nullptr, true, false);
         if (!ctx.ok())
             return false;
+        drain_pending_submits_locked(ctx.is_share() ? share_state_ : main_state_);
+        if (!ctx.is_share())
+            wait_share_syncs_locked();
         gl_.finish();
         if (!ctx.is_share())
             drain_timer_queries_locked();
@@ -1423,15 +2106,44 @@ class GlDevice final : public Device {
             }
         if (!slot)
             return SL_ERROR_BUSY;
+        slot->window = w;
+#if defined(__linux__)
+        if ((SDL_GetWindowFlags(w) & SDL_WINDOW_OPENGL) == 0) {
+            const std::lock_guard<std::mutex> lock(gl_lock_);
+            if (!ensure_owner_current(dummy_)) {
+                *slot = {};
+                return SL_ERROR_UNSUPPORTED;
+            }
+            if (!create_native_surface(native_egl_, w, slot->native)) {
+                destroy_native_surface(native_egl_, slot->native);
+                *slot = {};
+                return SL_ERROR_UNSUPPORTED;
+            }
+            if (!native_egl_.eglMakeCurrent(native_egl_.dpy, slot->native.egl_surface, slot->native.egl_surface,
+                                            native_egl_.ctx)) {
+                SL_ERROR(log_module, "gl claim_window: eglMakeCurrent failed for embedded surface");
+                (void)SDL_GL_MakeCurrent(dummy_, ctx_);
+                destroy_native_surface(native_egl_, slot->native);
+                *slot = {};
+                return SL_ERROR_UNSUPPORTED;
+            }
+            current_win_ = w;
+            native_egl_.eglSwapInterval(native_egl_.dpy, 1);
+            if (!owner_bound_) {
+                SDL_GL_MakeCurrent(dummy_, nullptr);
+                current_win_ = nullptr;
+            }
+        } else
+#endif
         {
             ScopedCtx ctx(*this, w, false);
             if (!ctx.ok()) {
                 SL_ERROR(log_module, "gl claim_window: %s", SDL_GetError());
+                *slot = {};
                 return SL_ERROR_UNSUPPORTED;
             }
             SDL_GL_SetSwapInterval(1);
         }
-        slot->window = w;
         slot->image = {};
         slot->image.swapchain = true;
         slot->image.window = w;
@@ -1454,8 +2166,14 @@ class GlDevice final : public Device {
             if (current_win_ == w) {
                 if (owner_bound_)
                     (void)SDL_GL_MakeCurrent(dummy_, ctx_);
-                current_win_ = dummy_;
+                else
+                    (void)SDL_GL_MakeCurrent(dummy_, nullptr);
+                current_win_ = owner_bound_ ? dummy_ : nullptr;
             }
+#if defined(__linux__)
+            if (slot->native.active())
+                destroy_native_surface(native_egl_, slot->native);
+#endif
         }
         *slot = {};
     }
@@ -1466,11 +2184,16 @@ class GlDevice final : public Device {
 
     bool set_present_mode(void* window, uint32_t mode) override {
         auto* w = static_cast<SDL_Window*>(window);
-        if (!find_window(w) || (mode != present_vsync && mode != present_immediate))
+        Window* slot = find_window(w);
+        if (!slot || (mode != present_vsync && mode != present_immediate))
             return false;
         ScopedCtx ctx(*this, w, false);
         if (!ctx.ok())
             return false;
+#if defined(__linux__)
+        if (slot->native.active())
+            return native_egl_.eglSwapInterval(native_egl_.dpy, mode == present_vsync ? 1 : 0) != 0;
+#endif
         return SDL_GL_SetSwapInterval(mode == present_vsync ? 1 : 0);
     }
 
@@ -1497,6 +2220,10 @@ class GlDevice final : public Device {
                 *height = 0;
             return true;
         }
+#if defined(__linux__)
+        if (slot->native.active())
+            resize_native_surface(native_egl_, slot->window, slot->native, w, h);
+#endif
         slot->image.desc.width = static_cast<uint32_t>(w);
         slot->image.desc.height = static_cast<uint32_t>(h);
         reinterpret_cast<GlCmdBuf*>(cmd)->present_window = slot->window;
@@ -1519,8 +2246,12 @@ class GlDevice final : public Device {
             mem_delete(rec);
             return nullptr;
         }
-        {
-            ScopedCtx ctx(*this, nullptr, true);
+        rec->desc = desc;
+        rec->desc.debug_name = nullptr;
+        // Defer GL buffer object creation when called from a worker thread (e.g. game/prepare thread) so we never
+        // bind/unbind share_ctx_ just to call glGenBuffers; ensure_buffer() materializes it lazily on first use.
+        if (!share_ctx_ || std::this_thread::get_id() == owner_thread_) {
+            ScopedCtx ctx(*this, nullptr, false);
             if (!ctx.ok()) {
                 mem_delete(rec);
                 return nullptr;
@@ -1530,8 +2261,6 @@ class GlDevice final : public Device {
             gl_.bufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(desc.size), nullptr, GL_DYNAMIC_DRAW);
             gl_.bindBuffer(GL_COPY_WRITE_BUFFER, 0);
         }
-        rec->desc = desc;
-        rec->desc.debug_name = nullptr;
         return reinterpret_cast<Buffer*>(rec);
     }
 
@@ -1583,6 +2312,7 @@ class GlDevice final : public Device {
                 gl_.texImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, static_cast<GLsizei>(desc.samples), fmt.internal,
                                           static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height), GL_TRUE);
                 gl_.bindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
+                invalidate_active_tex_unit(ctx.is_share() ? share_state_ : main_state_);
             } else {
                 gl_.genTextures(1, &rec->id);
                 gl_.bindTexture(rec->target, rec->id);
@@ -1625,6 +2355,7 @@ class GlDevice final : public Device {
                     }
                 }
                 gl_.bindTexture(rec->target, 0);
+                invalidate_active_tex_unit(ctx.is_share() ? share_state_ : main_state_);
             }
         }
         return reinterpret_cast<Texture*>(rec);
@@ -1760,6 +2491,9 @@ class GlDevice final : public Device {
             }
             rec->y_flip_loc = gl_.getUniformLocation(prog, "sl_y_flip");
             gl_.useProgram(0);
+            GlCtxState& st = ctx.is_share() ? share_state_ : main_state_;
+            st.cur_program = 0;
+            st.last_pipe = nullptr;
         }
         rec->program = prog;
         rec->desc = desc;
@@ -1819,6 +2553,9 @@ class GlDevice final : public Device {
                     gl_.uniformBlockBinding(prog, blk, max_uniform_slots * 2u + s);
             }
             gl_.useProgram(0);
+            GlCtxState& st = ctx.is_share() ? share_state_ : main_state_;
+            st.cur_program = 0;
+            st.last_pipe = nullptr;
         }
         rec->program = prog;
         return reinterpret_cast<ComputePipeline*>(rec);
@@ -1831,7 +2568,14 @@ class GlDevice final : public Device {
     void do_release(Shader* shader) override { queue_or_destroy(DeferredKind::shader, shader); }
     void do_release(GraphicsPipeline* pipeline) override { queue_or_destroy(DeferredKind::pipeline, pipeline); }
     void do_release(ComputePipeline* pipeline) override { queue_or_destroy(DeferredKind::compute_pipeline, pipeline); }
-    void do_release(Fence* fence) override { queue_or_destroy(DeferredKind::fence, fence); }
+    void do_release(Fence* fence) override {
+        auto* rec = reinterpret_cast<GlFence*>(fence);
+        if (rec->sync) {
+            const std::lock_guard<std::mutex> lock(sync_lock_);
+            (void)dead_syncs_.push_back(rec->sync);
+        }
+        mem_delete(rec);
+    }
 
     bool is_swapchain(const Texture* texture) const override {
         return reinterpret_cast<const GlTexture*>(texture)->swapchain;
@@ -1882,7 +2626,7 @@ class GlDevice final : public Device {
         auto* cb = reinterpret_cast<GlCmdBuf*>(pass);
         GlCmd op;
         op.kind = CmdKind::upload_buffer;
-        op.buf_xfer = {source, source_offset, destination, cycle};
+        op.buf_xfer = {source, source_offset, destination, cycle, false, 0};
         cb->push(op);
     }
     void do_copy(CopyPass* pass, const TextureRegion& source, const TextureLocation& destination, bool) override {
@@ -1912,14 +2656,15 @@ class GlDevice final : public Device {
         auto* cb = reinterpret_cast<GlCmdBuf*>(pass);
         GlCmd op;
         op.kind = CmdKind::download_buffer;
-        op.buf_xfer = {destination, destination_offset, source, false};
+        op.buf_xfer = {destination, destination_offset, source, false, false, 0};
         cb->push(op);
     }
 
   private:
     class ScopedCtx {
       public:
-        ScopedCtx(GlDevice& dev, SDL_Window* win, bool allow_share) : dev_(dev) {
+        ScopedCtx(GlDevice& dev, SDL_Window* win, bool allow_share, bool emit_share_sync = true)
+            : dev_(dev), emit_share_sync_(emit_share_sync) {
             if (allow_share && dev_.share_ctx_ && std::this_thread::get_id() != dev_.owner_thread_) {
                 use_share_ = true;
                 dev_.share_lock_.lock();
@@ -1932,7 +2677,7 @@ class GlDevice final : public Device {
                 if (dev_.share_ctx_ && std::this_thread::get_id() == dev_.owner_thread_) {
                     keep_bound_ = true;
                     if (!dev_.owner_bound_ || dev_.current_win_ != target || SDL_GL_GetCurrentContext() != dev_.ctx_) {
-                        ok_ = SDL_GL_MakeCurrent(target, dev_.ctx_);
+                        ok_ = dev_.make_surface_current(target);
                         if (ok_) {
                             dev_.current_win_ = target;
                             dev_.owner_bound_ = true;
@@ -1943,16 +2688,20 @@ class GlDevice final : public Device {
                         ok_ = true;
                     }
                 } else {
-                    ok_ = SDL_GL_MakeCurrent(target, dev_.ctx_);
+                    ok_ = dev_.make_surface_current(target);
                     if (!ok_)
                         SL_ERROR(log_module, "gl make_current: %s", SDL_GetError());
                 }
             }
+            if (ok_)
+                dev_.drain_dead_syncs_locked();
         }
         ~ScopedCtx() {
             if (use_share_) {
                 if (ok_) {
-                    dev_.gl_.finish();
+                    if (emit_share_sync_) {
+                        dev_.gl_.finish();
+                    }
                     SDL_GL_MakeCurrent(dev_.share_dummy_, nullptr);
                 }
                 dev_.share_lock_.unlock();
@@ -1970,15 +2719,30 @@ class GlDevice final : public Device {
       private:
         GlDevice& dev_;
         bool use_share_ = false;
+        bool emit_share_sync_ = true;
         bool keep_bound_ = false;
         bool ok_ = false;
     };
+
+    bool make_surface_current(SDL_Window* target) {
+#if defined(__linux__)
+        if (Window* slot = find_window(target); slot && slot->native.active()) {
+            // Ensure SDL's TLS knows ctx_ is current on this thread, then switch the draw/read EGL surface to the
+            // embedded child surface.
+            if (SDL_GL_GetCurrentContext() != ctx_ && !SDL_GL_MakeCurrent(dummy_, ctx_))
+                return false;
+            return native_egl_.eglMakeCurrent(native_egl_.dpy, slot->native.egl_surface, slot->native.egl_surface,
+                                              native_egl_.ctx) != 0;
+        }
+#endif
+        return SDL_GL_MakeCurrent(target, ctx_);
+    }
 
     bool ensure_owner_current(SDL_Window* win) {
         SDL_Window* target = win ? win : (current_win_ ? current_win_ : dummy_);
         if (owner_bound_ && current_win_ == target && SDL_GL_GetCurrentContext() == ctx_)
             return true;
-        if (!SDL_GL_MakeCurrent(target, ctx_)) {
+        if (!make_surface_current(target)) {
             SL_ERROR(log_module, "gl make_current: %s", SDL_GetError());
             return false;
         }
@@ -1997,7 +2761,9 @@ class GlDevice final : public Device {
     void queue_or_destroy(DeferredKind kind, void* ptr) {
         const bool defer = [&]() {
             const std::lock_guard<std::mutex> lock(deferred_lock_);
-            if (open_cmd_bufs_ > 0 || (share_ctx_ && std::this_thread::get_id() != owner_thread_)) {
+            const bool need_owner =
+                kind != DeferredKind::transfer && share_ctx_ && std::this_thread::get_id() != owner_thread_;
+            if (open_cmd_bufs_ > 0 || need_owner) {
                 (void)deferred_.push_back({kind, ptr});
                 return true;
             }
@@ -2018,46 +2784,44 @@ class GlDevice final : public Device {
         mem_delete(rec);
     }
 
-    void invalidate_fbo_cache_for(GLuint id, bool renderbuffer) {
-        for (FboEntry& e : fbo_cache_) {
-            if (!e.fbo || !e.valid)
-                continue;
-            bool match = e.key.depth_id == id && e.key.depth_rb == renderbuffer;
-            for (uint32_t i = 0; !match && i < e.key.color_count; ++i)
-                match = e.key.color_id[i] == id && e.key.color_rb[i] == renderbuffer;
-            if (match) {
-                gl_.deleteFramebuffers(1, &e.fbo);
-                e = {};
-            }
-        }
-    }
-
     void destroy_one_current(DeferredKind kind, void* ptr, bool has_ctx) {
         switch (kind) {
         case DeferredKind::buffer: {
             auto* rec = static_cast<GlBuffer*>(ptr);
-            if (has_ctx && rec->id)
-                gl_.deleteBuffers(1, &rec->id);
+            if (rec->id) {
+                invalidate_buffer_state(main_state_, rec);
+                invalidate_buffer_state(share_state_, rec);
+                if (has_ctx)
+                    gl_.deleteBuffers(1, &rec->id);
+            }
             mem_delete(rec);
             break;
         }
         case DeferredKind::transfer: destroy_transfer_locked(static_cast<GlTransfer*>(ptr)); break;
         case DeferredKind::texture: {
             auto* rec = static_cast<GlTexture*>(ptr);
-            if (has_ctx && rec->id) {
-                invalidate_fbo_cache_for(rec->id, rec->renderbuffer);
-                if (rec->renderbuffer)
-                    gl_.deleteRenderbuffers(1, &rec->id);
-                else
-                    gl_.deleteTextures(1, &rec->id);
+            if (rec->id) {
+                invalidate_texture_state(main_state_, rec->id);
+                invalidate_texture_state(share_state_, rec->id);
+                if (has_ctx) {
+                    invalidate_fbo_cache_for(rec->id, rec->renderbuffer);
+                    if (rec->renderbuffer)
+                        gl_.deleteRenderbuffers(1, &rec->id);
+                    else
+                        gl_.deleteTextures(1, &rec->id);
+                }
             }
             mem_delete(rec);
             break;
         }
         case DeferredKind::sampler: {
             auto* rec = static_cast<GlSampler*>(ptr);
-            if (has_ctx && rec->id)
-                gl_.deleteSamplers(1, &rec->id);
+            if (rec->id) {
+                invalidate_sampler_state(main_state_, rec->id);
+                invalidate_sampler_state(share_state_, rec->id);
+                if (has_ctx)
+                    gl_.deleteSamplers(1, &rec->id);
+            }
             mem_delete(rec);
             break;
         }
@@ -2070,6 +2834,8 @@ class GlDevice final : public Device {
         }
         case DeferredKind::pipeline: {
             auto* rec = static_cast<GlPipeline*>(ptr);
+            invalidate_pipeline_state(main_state_, rec);
+            invalidate_pipeline_state(share_state_, rec);
             if (has_ctx && rec->program)
                 gl_.deleteProgram(rec->program);
             mem_delete(rec);
@@ -2077,6 +2843,10 @@ class GlDevice final : public Device {
         }
         case DeferredKind::compute_pipeline: {
             auto* rec = static_cast<GlComputePipeline*>(ptr);
+            if (main_state_.cur_program == rec->program)
+                main_state_.cur_program = 0;
+            if (share_state_.cur_program == rec->program)
+                share_state_.cur_program = 0;
             if (has_ctx && rec->program)
                 gl_.deleteProgram(rec->program);
             mem_delete(rec);
@@ -2123,27 +2893,6 @@ class GlDevice final : public Device {
         }
     }
 
-    struct GlCtxState {
-        GLuint vao = 0;
-        GLuint draw_fbo = 0;
-        GLuint read_fbo = 0;
-        GLuint uniform_ubo = 0;
-        uint32_t enabled_attribs = 0;
-    };
-
-    struct Window {
-        SDL_Window* window = nullptr;
-        GlTexture image{};
-    };
-
-    Window* find_window(const SDL_Window* w) {
-        for (Window& entry : windows_)
-            if (entry.window == w)
-                return &entry;
-        return nullptr;
-    }
-    const Window* find_window(const SDL_Window* w) const { return const_cast<GlDevice*>(this)->find_window(w); }
-
     struct FboKey {
         uint32_t color_count = 0;
         GLuint color_id[max_color_targets] = {};
@@ -2174,7 +2923,371 @@ class GlDevice final : public Device {
         bool valid = false;
     };
 
-    GLuint bind_cached_fbo(const RenderPassDesc& pass) {
+    struct GlCtxState {
+        GLuint vao = 0;
+        GLuint draw_fbo = 0;
+        GLuint read_fbo = 0;
+        GLuint uniform_ubo = 0;
+        FboEntry fbo_cache[gl_fbo_cache_size];
+        uint64_t fbo_use_counter = 0;
+        uint32_t enabled_attribs = 0;
+        uint32_t attrib_divisor_mask = 0;
+        bool state_valid = false;
+        GLuint cur_program = 0;
+        const GlPipeline* last_pipe = nullptr;
+        bool last_to_fbo = true;
+        bool cull_enabled = false;
+        GLenum cull_mode = 0;
+        GLenum front_face = GL_CCW;
+        GLenum fill_mode = GL_FILL;
+        bool poly_offset_enabled = false;
+        bool poly_offset_valid = false;
+        float poly_slope = 0.0f;
+        float poly_const = 0.0f;
+        bool depth_clamp_enabled = false;
+        bool depth_test_enabled = false;
+        GLenum depth_func = 0;
+        bool depth_write = true;
+        bool stencil_test_enabled = false;
+        bool scissor_enabled = false;
+        bool scissor_known = false;
+        bool srgb_enabled = false;
+        bool srgb_known = false;
+        uint8_t color_mask_valid = 0;
+        uint8_t blend_enable_valid = 0;
+        uint8_t blend_func_valid = 0;
+        uint8_t blend_eq_valid = 0;
+        uint8_t color_mask[max_color_targets] = {};
+        bool blend_enabled[max_color_targets] = {};
+        BlendFactor src_color[max_color_targets] = {};
+        BlendFactor dst_color[max_color_targets] = {};
+        BlendFactor src_alpha[max_color_targets] = {};
+        BlendFactor dst_alpha[max_color_targets] = {};
+        BlendOp color_op[max_color_targets] = {};
+        BlendOp alpha_op[max_color_targets] = {};
+        GLuint bound_ebo = 0;
+        GLuint bound_vbo = 0;
+        GLuint bound_indirect_buf = 0;
+        bool vlayout_valid = false;
+        VertexLayout vlayout_cur{};
+        BufferBinding vlayout_vbufs[max_vertex_buffers] = {};
+        uint32_t vlayout_base_inst = 0;
+        GLuint bound_vbuf_id[max_vertex_buffers] = {};
+        uintptr_t bound_vbuf_off[max_vertex_buffers] = {};
+        uint32_t bound_vbuf_stride[max_vertex_buffers] = {};
+        bool vp_known = false;
+        float vp_x = 0.0f, vp_y = 0.0f, vp_w = 0.0f, vp_h = 0.0f;
+        bool depth_range_known = false;
+        float depth_min = 0.0f, depth_max = 1.0f;
+        bool sc_rect_known = false;
+        int32_t sc_x = 0, sc_y = 0, sc_w = 0, sc_h = 0;
+        uint32_t active_tex_unit = 0;
+        GLuint bound_tex_id[32] = {};
+        GLenum bound_tex_target[32] = {};
+        GLuint bound_sampler[32] = {};
+        GLuint bound_ssbo[16] = {};
+        GLuint bound_draw_fbo = 0;
+        GLuint bound_read_fbo = 0;
+        bool draw_fbo_known = false;
+        bool read_fbo_known = false;
+        bool vao_bound = false;
+    };
+
+    static void invalidate_active_tex_unit(GlCtxState& st) {
+        if (st.active_tex_unit < 32) {
+            st.bound_tex_id[st.active_tex_unit] = 0;
+            st.bound_tex_target[st.active_tex_unit] = 0;
+        }
+    }
+    static bool vertex_layout_equal(const VertexLayout& a, const VertexLayout& b) {
+        if (a.buffer_count != b.buffer_count || a.attribute_count != b.attribute_count)
+            return false;
+        for (uint32_t i = 0; i < a.buffer_count; ++i)
+            if (a.buffers[i].stride != b.buffers[i].stride || a.buffers[i].per_instance != b.buffers[i].per_instance)
+                return false;
+        for (uint32_t i = 0; i < a.attribute_count; ++i)
+            if (a.attributes[i].location != b.attributes[i].location ||
+                a.attributes[i].buffer != b.attributes[i].buffer ||
+                a.attributes[i].format != b.attributes[i].format ||
+                a.attributes[i].offset != b.attributes[i].offset)
+                return false;
+        return true;
+    }
+
+    static void invalidate_buffer_state(GlCtxState& st, const GlBuffer* buf) {
+        if (st.bound_ebo == buf->id)
+            st.bound_ebo = 0;
+        if (st.bound_vbo == buf->id)
+            st.bound_vbo = 0;
+        if (st.bound_indirect_buf == buf->id)
+            st.bound_indirect_buf = 0;
+        for (GLuint& s : st.bound_ssbo)
+            if (s == buf->id)
+                s = 0;
+        for (uint32_t i = 0; i < max_vertex_buffers; ++i) {
+            if (st.bound_vbuf_id[i] == buf->id) {
+                st.bound_vbuf_id[i] = 0;
+                st.bound_vbuf_off[i] = 0;
+                st.bound_vbuf_stride[i] = 0;
+            }
+            if (st.vlayout_vbufs[i].buffer == reinterpret_cast<const Buffer*>(buf)) {
+                st.vlayout_vbufs[i] = {};
+                st.vlayout_valid = false;
+            }
+        }
+    }
+    static void invalidate_texture_state(GlCtxState& st, GLuint id) {
+        for (uint32_t i = 0; i < 32; ++i)
+            if (st.bound_tex_id[i] == id) {
+                st.bound_tex_id[i] = 0;
+                st.bound_tex_target[i] = 0;
+            }
+    }
+    static void invalidate_sampler_state(GlCtxState& st, GLuint id) {
+        for (GLuint& s : st.bound_sampler)
+            if (s == id)
+                s = 0;
+    }
+    static void invalidate_pipeline_state(GlCtxState& st, const GlPipeline* pipe) {
+        if (st.last_pipe == pipe)
+            st.last_pipe = nullptr;
+        if (pipe->program && st.cur_program == pipe->program)
+            st.cur_program = 0;
+    }
+
+    void invalidate_fbo_cache_in(GlCtxState& st, GLuint id, bool renderbuffer, bool delete_now) {
+        for (FboEntry& e : st.fbo_cache) {
+            if (!e.fbo || !e.valid)
+                continue;
+            bool match = e.key.depth_id == id && e.key.depth_rb == renderbuffer;
+            for (uint32_t i = 0; !match && i < e.key.color_count; ++i)
+                match = e.key.color_id[i] == id && e.key.color_rb[i] == renderbuffer;
+            if (match) {
+                if (st.bound_draw_fbo == e.fbo)
+                    st.draw_fbo_known = false;
+                if (st.bound_read_fbo == e.fbo)
+                    st.read_fbo_known = false;
+                if (delete_now) {
+                    gl_.deleteFramebuffers(1, &e.fbo);
+                    e = {};
+                } else {
+                    // Mark invalid; share_ctx_ will reuse the GLuint FBO handle on its next bind.
+                    e.valid = false;
+                }
+            }
+        }
+    }
+
+    void invalidate_fbo_cache_for(GLuint id, bool renderbuffer) {
+        invalidate_fbo_cache_in(main_state_, id, renderbuffer, true);
+        invalidate_fbo_cache_in(share_state_, id, renderbuffer, false);
+    }
+
+    GLuint ensure_buffer(GlBuffer* buf) {
+        if (buf && !buf->id) {
+            gl_.genBuffers(1, &buf->id);
+            gl_.bindBuffer(GL_COPY_WRITE_BUFFER, buf->id);
+            gl_.bufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(buf->desc.size), nullptr, GL_DYNAMIC_DRAW);
+            gl_.bindBuffer(GL_COPY_WRITE_BUFFER, 0);
+        }
+        return buf ? buf->id : 0;
+    }
+
+    void drain_dead_syncs_locked() {
+        Vector<GLsync> todo;
+        {
+            const std::lock_guard<std::mutex> lock(sync_lock_);
+            if (dead_syncs_.empty())
+                return;
+            todo.swap(dead_syncs_);
+        }
+        for (GLsync s : todo)
+            gl_.deleteSync(s);
+    }
+
+    void push_share_sync(GLsync sync) {
+        GLsync old = nullptr;
+        {
+            const std::lock_guard<std::mutex> lock(sync_lock_);
+            old = pending_share_sync_;
+            pending_share_sync_ = sync;
+        }
+        if (old)
+            gl_.deleteSync(old);
+    }
+
+    void wait_share_syncs_locked() {
+        GLsync sync = nullptr;
+        {
+            const std::lock_guard<std::mutex> lock(sync_lock_);
+            sync = pending_share_sync_;
+            pending_share_sync_ = nullptr;
+        }
+        if (sync) {
+            gl_.waitSync(sync, 0, GL_TIMEOUT_IGNORED);
+            gl_.deleteSync(sync);
+        }
+    }
+
+    bool try_defer_submit(GlCmdBuf* cb) {
+        if (!share_ctx_ || std::this_thread::get_id() == owner_thread_ || cb->oom || !cb->buffer_copy_only ||
+            cb->present_window || cb->cmds.empty())
+            return false;
+        // Calculate total inline payload size for upload_buffer commands; cap to keep deferred memory bounded.
+        size_t total_bytes = 0;
+        for (const GlCmd& c : cb->cmds)
+            if (c.kind == CmdKind::upload_buffer && !c.buf_xfer.inlined)
+                total_bytes += c.buf_xfer.region.size;
+        constexpr size_t max_defer_bytes = 4u * 1024u * 1024u;
+        if (total_bytes > max_defer_bytes)
+            return false;
+        {
+            const std::lock_guard<std::mutex> lock(pending_submit_lock_);
+            if (pending_submits_.size() >= 16)
+                return false;
+        }
+        if (total_bytes > 0) {
+            if (!cb->inline_bytes.resize(total_bytes))
+                return false;
+            size_t off = 0;
+            for (GlCmd& c : cb->cmds) {
+                if (c.kind == CmdKind::upload_buffer && !c.buf_xfer.inlined) {
+                    const auto* xfer = reinterpret_cast<const GlTransfer*>(c.buf_xfer.transfer);
+                    std::memcpy(cb->inline_bytes.data() + off, xfer->data + c.buf_xfer.offset,
+                                c.buf_xfer.region.size);
+                    c.buf_xfer.inlined = true;
+                    c.buf_xfer.inline_offset = static_cast<uint32_t>(off);
+                    c.buf_xfer.transfer = nullptr;
+                    off += c.buf_xfer.region.size;
+                }
+            }
+        }
+        {
+            const std::lock_guard<std::mutex> lock(pending_submit_lock_);
+            if (pending_submits_.size() >= 16 || !pending_submits_.push_back(cb))
+                return false;
+        }
+        return true;
+    }
+
+    void exec_buffer_copy_cmds(const GlCmdBuf& cb) {
+        for (const GlCmd& c : cb.cmds) {
+            if (c.kind == CmdKind::upload_buffer) {
+                auto* buf = reinterpret_cast<GlBuffer*>(c.buf_xfer.region.buffer);
+                const GLuint id = ensure_buffer(buf);
+                const uint8_t* src_ptr =
+                    c.buf_xfer.inlined ? (cb.inline_bytes.data() + c.buf_xfer.inline_offset)
+                                       : (reinterpret_cast<const GlTransfer*>(c.buf_xfer.transfer)->data +
+                                          c.buf_xfer.offset);
+                if (!buf->shadow.empty() && c.buf_xfer.region.offset + c.buf_xfer.region.size <= buf->shadow.size())
+                    std::memcpy(buf->shadow.data() + c.buf_xfer.region.offset, src_ptr, c.buf_xfer.region.size);
+                gl_.bindBuffer(GL_COPY_WRITE_BUFFER, id);
+                if (c.buf_xfer.cycle && c.buf_xfer.region.offset == 0 && c.buf_xfer.region.size == buf->desc.size) {
+                    gl_.bufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(buf->desc.size), src_ptr,
+                                   GL_STREAM_DRAW);
+                    invalidate_buffer_state(main_state_, buf);
+                    invalidate_buffer_state(share_state_, buf);
+                } else {
+                    if (c.buf_xfer.cycle) {
+                        gl_.bufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(buf->desc.size), nullptr,
+                                       GL_STREAM_DRAW);
+                        invalidate_buffer_state(main_state_, buf);
+                        invalidate_buffer_state(share_state_, buf);
+                    }
+                    gl_.bufferSubData(GL_COPY_WRITE_BUFFER, static_cast<GLintptr>(c.buf_xfer.region.offset),
+                                      static_cast<GLsizeiptr>(c.buf_xfer.region.size), src_ptr);
+                }
+                gl_.bindBuffer(GL_COPY_WRITE_BUFFER, 0);
+            } else if (c.kind == CmdKind::copy_buffer) {
+                auto* src = reinterpret_cast<GlBuffer*>(c.copy_buf.src.buffer);
+                auto* dst = reinterpret_cast<GlBuffer*>(c.copy_buf.dst);
+                const GLuint src_id = ensure_buffer(src);
+                const GLuint dst_id = ensure_buffer(dst);
+                if (!dst->shadow.empty() && !src->shadow.empty() &&
+                    c.copy_buf.src.offset + c.copy_buf.src.size <= src->shadow.size() &&
+                    c.copy_buf.dst_offset + c.copy_buf.src.size <= dst->shadow.size())
+                    std::memcpy(dst->shadow.data() + c.copy_buf.dst_offset, src->shadow.data() + c.copy_buf.src.offset,
+                                c.copy_buf.src.size);
+                gl_.bindBuffer(GL_COPY_READ_BUFFER, src_id);
+                gl_.bindBuffer(GL_COPY_WRITE_BUFFER, dst_id);
+                gl_.copyBufferSubData(
+                    GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, static_cast<GLintptr>(c.copy_buf.src.offset),
+                    static_cast<GLintptr>(c.copy_buf.dst_offset), static_cast<GLsizeiptr>(c.copy_buf.src.size));
+                gl_.bindBuffer(GL_COPY_READ_BUFFER, 0);
+                gl_.bindBuffer(GL_COPY_WRITE_BUFFER, 0);
+            }
+        }
+    }
+
+    void drain_pending_submits_locked(GlCtxState&) {
+        Vector<GlCmdBuf*> todo;
+        {
+            const std::lock_guard<std::mutex> lock(pending_submit_lock_);
+            if (pending_submits_.empty())
+                return;
+            todo.swap(pending_submits_);
+        }
+        for (GlCmdBuf* cb : todo) {
+            exec_buffer_copy_cmds(*cb);
+            recycle_cmd_buf(cb);
+            const std::lock_guard<std::mutex> lock(deferred_lock_);
+            if (open_cmd_bufs_ > 0)
+                --open_cmd_bufs_;
+        }
+    }
+
+    void bind_fbo(GlCtxState& st, GLenum target, GLuint fbo) {
+        if (target == GL_FRAMEBUFFER) {
+            if (st.draw_fbo_known && st.read_fbo_known && st.bound_draw_fbo == fbo && st.bound_read_fbo == fbo)
+                return;
+            gl_.bindFramebuffer(GL_FRAMEBUFFER, fbo);
+            st.bound_draw_fbo = fbo;
+            st.bound_read_fbo = fbo;
+            st.draw_fbo_known = true;
+            st.read_fbo_known = true;
+        } else if (target == GL_DRAW_FRAMEBUFFER) {
+            if (st.draw_fbo_known && st.bound_draw_fbo == fbo)
+                return;
+            gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+            st.bound_draw_fbo = fbo;
+            st.draw_fbo_known = true;
+        } else {
+            if (st.read_fbo_known && st.bound_read_fbo == fbo)
+                return;
+            gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+            st.bound_read_fbo = fbo;
+            st.read_fbo_known = true;
+        }
+    }
+
+    void set_scissor_enabled(GlCtxState& st, bool on) {
+        if (st.scissor_known && st.scissor_enabled == on)
+            return;
+        if (on)
+            gl_.enable(GL_SCISSOR_TEST);
+        else
+            gl_.disable(GL_SCISSOR_TEST);
+        st.scissor_enabled = on;
+        st.scissor_known = true;
+    }
+
+    struct Window {
+        SDL_Window* window = nullptr;
+        GlTexture image{};
+#if defined(__linux__)
+        NativeWindowSurface native{};
+#endif
+    };
+
+    Window* find_window(const SDL_Window* w) {
+        for (Window& entry : windows_)
+            if (entry.window == w)
+                return &entry;
+        return nullptr;
+    }
+    const Window* find_window(const SDL_Window* w) const { return const_cast<GlDevice*>(this)->find_window(w); }
+
+    GLuint bind_cached_fbo(GlCtxState& st, const RenderPassDesc& pass) {
         FboKey key{};
         key.color_count = pass.color_count;
         for (uint32_t i = 0; i < pass.color_count; ++i) {
@@ -2191,12 +3304,12 @@ class GlDevice final : public Device {
             key.depth_rb = d->renderbuffer;
             key.depth_stencil = format_info(d->desc.format).stencil;
         }
-        ++fbo_use_counter_;
-        FboEntry* lru = &fbo_cache_[0];
-        for (FboEntry& e : fbo_cache_) {
+        ++st.fbo_use_counter;
+        FboEntry* lru = &st.fbo_cache[0];
+        for (FboEntry& e : st.fbo_cache) {
             if (e.valid && e.key == key) {
-                e.used = fbo_use_counter_;
-                gl_.bindFramebuffer(GL_FRAMEBUFFER, e.fbo);
+                e.used = st.fbo_use_counter;
+                bind_fbo(st, GL_FRAMEBUFFER, e.fbo);
                 return e.fbo;
             }
             if (!e.valid || (lru->valid && e.used < lru->used))
@@ -2204,7 +3317,7 @@ class GlDevice final : public Device {
         }
         if (!lru->fbo)
             gl_.genFramebuffers(1, &lru->fbo);
-        gl_.bindFramebuffer(GL_FRAMEBUFFER, lru->fbo);
+        bind_fbo(st, GL_FRAMEBUFFER, lru->fbo);
         reset_fbo(GL_FRAMEBUFFER);
         GLenum bufs[max_color_targets] = {};
         for (uint32_t i = 0; i < pass.color_count; ++i) {
@@ -2225,7 +3338,43 @@ class GlDevice final : public Device {
             attach_texture(GL_FRAMEBUFFER, att, d, 0, pass.depth.layer);
         }
         lru->key = key;
-        lru->used = fbo_use_counter_;
+        lru->used = st.fbo_use_counter;
+        lru->valid = true;
+        return lru->fbo;
+    }
+
+    GLuint bind_cached_single_color_fbo(GlCtxState& st, GLenum target, const GlTexture* tex, uint32_t mip,
+                                        uint32_t layer, bool) {
+        FboKey key{};
+        key.color_count = 1;
+        key.color_id[0] = tex->id;
+        key.color_mip[0] = mip;
+        key.color_layer[0] = layer;
+        key.color_rb[0] = tex->renderbuffer;
+        ++st.fbo_use_counter;
+        FboEntry* lru = &st.fbo_cache[0];
+        for (FboEntry& e : st.fbo_cache) {
+            if (e.valid && e.key == key) {
+                e.used = st.fbo_use_counter;
+                bind_fbo(st, target, e.fbo);
+                return e.fbo;
+            }
+            if (!e.valid || (lru->valid && e.used < lru->used))
+                lru = &e;
+        }
+        if (!lru->fbo)
+            gl_.genFramebuffers(1, &lru->fbo);
+        bind_fbo(st, target, lru->fbo);
+        reset_fbo(target);
+        attach_texture(target, GL_COLOR_ATTACHMENT0, tex, mip, layer);
+        if (target == GL_READ_FRAMEBUFFER) {
+            gl_.readBuffer(GL_COLOR_ATTACHMENT0);
+        } else {
+            const GLenum db = GL_COLOR_ATTACHMENT0;
+            gl_.drawBuffers(1, &db);
+        }
+        lru->key = key;
+        lru->used = st.fbo_use_counter;
         lru->valid = true;
         return lru->fbo;
     }
@@ -2277,23 +3426,96 @@ class GlDevice final : public Device {
     void apply_vertex_layout(GlCtxState& st, const GlPipeline* pipe, const BufferBinding* vbufs,
                              uint32_t base_instance = 0) {
         const VertexLayout& layout = pipe->desc.vertex_layout;
+        const bool same_layout = st.vlayout_valid && vertex_layout_equal(st.vlayout_cur, layout);
+        const bool use_attrib_binding = gl_.bindVertexBuffer && gl_.vertexAttribFormat && gl_.vertexAttribIFormat &&
+                                        gl_.vertexAttribBinding && gl_.vertexBindingDivisor;
+        if (use_attrib_binding) {
+            if (!same_layout) {
+                uint32_t new_mask = 0;
+                for (uint32_t i = 0; i < layout.attribute_count; ++i) {
+                    const VertexAttribute& a = layout.attributes[i];
+                    const GlVertexAttribFmt fmt = to_gl_vertex_format(a.format);
+                    const uint32_t bit = 1u << a.location;
+                    new_mask |= bit;
+                    if ((st.enabled_attribs & bit) == 0)
+                        gl_.enableVertexAttribArray(a.location);
+                    if (fmt.integer)
+                        gl_.vertexAttribIFormat(a.location, fmt.size, fmt.type, a.offset);
+                    else
+                        gl_.vertexAttribFormat(a.location, fmt.size, fmt.type, fmt.normalized, a.offset);
+                    gl_.vertexAttribBinding(a.location, a.buffer);
+                }
+                uint32_t to_disable = st.enabled_attribs & ~new_mask;
+                while (to_disable) {
+                    const uint32_t loc = static_cast<uint32_t>(std::countr_zero(to_disable));
+                    gl_.disableVertexAttribArray(loc);
+                    to_disable &= to_disable - 1u;
+                }
+                for (uint32_t i = 0; i < layout.buffer_count; ++i) {
+                    const uint32_t bit = 1u << i;
+                    const bool want_div = layout.buffers[i].per_instance;
+                    const bool have_div = (st.attrib_divisor_mask & bit) != 0;
+                    if (want_div != have_div) {
+                        gl_.vertexBindingDivisor(i, want_div ? 1u : 0u);
+                        if (want_div)
+                            st.attrib_divisor_mask |= bit;
+                        else
+                            st.attrib_divisor_mask &= ~bit;
+                    }
+                }
+                st.enabled_attribs = new_mask;
+                st.vlayout_cur = layout;
+                st.vlayout_valid = true;
+            }
+            for (uint32_t i = 0; i < layout.buffer_count; ++i) {
+                const BufferBinding& vb = vbufs[i];
+                const GLuint vbo = vb.buffer ? ensure_buffer(reinterpret_cast<GlBuffer*>(vb.buffer)) : 0;
+                const uint32_t stride = layout.buffers[i].stride;
+                const uintptr_t inst_off =
+                    layout.buffers[i].per_instance
+                        ? static_cast<uintptr_t>(base_instance) * static_cast<uintptr_t>(stride)
+                        : 0u;
+                const uintptr_t off = static_cast<uintptr_t>(vb.offset) + inst_off;
+                if (st.bound_vbuf_id[i] != vbo || st.bound_vbuf_off[i] != off || st.bound_vbuf_stride[i] != stride) {
+                    gl_.bindVertexBuffer(i, vbo, static_cast<GLintptr>(off), static_cast<GLsizei>(stride));
+                    st.bound_vbuf_id[i] = vbo;
+                    st.bound_vbuf_off[i] = off;
+                    st.bound_vbuf_stride[i] = stride;
+                }
+                st.vlayout_vbufs[i] = vb;
+            }
+            st.vlayout_base_inst = base_instance;
+            return;
+        }
+
+        if (same_layout && st.vlayout_base_inst == base_instance) {
+            bool same = true;
+            for (uint32_t i = 0; i < layout.buffer_count; ++i) {
+                if (st.vlayout_vbufs[i].buffer != vbufs[i].buffer || st.vlayout_vbufs[i].offset != vbufs[i].offset) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same)
+                return;
+        }
         uint32_t new_mask = 0;
-        GLuint bound_vbo = 0;
         for (uint32_t i = 0; i < layout.attribute_count; ++i) {
             const VertexAttribute& a = layout.attributes[i];
             const BufferBinding& vb = vbufs[a.buffer];
             if (!vb.buffer)
                 continue;
-            const auto* buf = reinterpret_cast<const GlBuffer*>(vb.buffer);
+            auto* buf = reinterpret_cast<GlBuffer*>(vb.buffer);
+            const GLuint vbo = ensure_buffer(buf);
             const GlVertexAttribFmt fmt = to_gl_vertex_format(a.format);
             const uint32_t stride = layout.buffers[a.buffer].stride;
-            const uintptr_t inst_off = layout.buffers[a.buffer].per_instance
-                                           ? static_cast<uintptr_t>(base_instance) * static_cast<uintptr_t>(stride)
-                                           : 0u;
+            const bool per_inst = layout.buffers[a.buffer].per_instance;
+            const uintptr_t inst_off =
+                per_inst ? static_cast<uintptr_t>(base_instance) * static_cast<uintptr_t>(stride) : 0u;
             const uintptr_t ptr = static_cast<uintptr_t>(vb.offset) + inst_off + a.offset;
-            if (buf->id != bound_vbo) {
-                gl_.bindBuffer(GL_ARRAY_BUFFER, buf->id);
-                bound_vbo = buf->id;
+            if (vbo != st.bound_vbo) {
+                gl_.bindBuffer(GL_ARRAY_BUFFER, vbo);
+                st.bound_vbo = vbo;
             }
             const uint32_t bit = 1u << a.location;
             new_mask |= bit;
@@ -2305,7 +3527,15 @@ class GlDevice final : public Device {
             else
                 gl_.vertexAttribPointer(a.location, fmt.size, fmt.type, fmt.normalized, static_cast<GLsizei>(stride),
                                         reinterpret_cast<const void*>(ptr));
-            gl_.vertexAttribDivisor(a.location, layout.buffers[a.buffer].per_instance ? 1u : 0u);
+            const bool want_div = per_inst;
+            const bool have_div = (st.attrib_divisor_mask & bit) != 0;
+            if (want_div != have_div) {
+                gl_.vertexAttribDivisor(a.location, want_div ? 1u : 0u);
+                if (want_div)
+                    st.attrib_divisor_mask |= bit;
+                else
+                    st.attrib_divisor_mask &= ~bit;
+            }
         }
         uint32_t to_disable = st.enabled_attribs & ~new_mask;
         while (to_disable) {
@@ -2314,48 +3544,106 @@ class GlDevice final : public Device {
             to_disable &= to_disable - 1u;
         }
         st.enabled_attribs = new_mask;
+        st.vlayout_cur = layout;
+        st.vlayout_valid = true;
+        st.vlayout_base_inst = base_instance;
+        for (uint32_t i = 0; i < layout.buffer_count; ++i)
+            st.vlayout_vbufs[i] = vbufs[i];
     }
 
-    void apply_pipeline_state(const GlPipeline* pipe, bool to_fbo) {
-        gl_.useProgram(pipe->program);
-        if (pipe->y_flip_loc >= 0)
-            gl_.uniform1f(pipe->y_flip_loc, to_fbo ? -1.0f : 1.0f);
+    void apply_pipeline_state(GlCtxState& st, const GlPipeline* pipe, bool to_fbo) {
+        if (st.state_valid && st.last_pipe == pipe && st.last_to_fbo == to_fbo)
+            return;
 
+        gl_.useProgram(pipe->program);
+        st.cur_program = pipe->program;
+        const float want_flip = to_fbo ? -1.0f : 1.0f;
+        if (pipe->y_flip_loc >= 0 && pipe->last_y_flip != want_flip) {
+            gl_.uniform1f(pipe->y_flip_loc, want_flip);
+            pipe->last_y_flip = want_flip;
+        }
+
+        const bool init = !st.state_valid;
         const RasterizerState& r = pipe->desc.rasterizer;
-        if (r.cull == CullMode::none) {
-            gl_.disable(GL_CULL_FACE);
-        } else {
-            gl_.enable(GL_CULL_FACE);
-            gl_.cullFace(r.cull == CullMode::front ? GL_FRONT : GL_BACK);
+        const bool want_cull = r.cull != CullMode::none;
+        if (init || st.cull_enabled != want_cull) {
+            if (want_cull)
+                gl_.enable(GL_CULL_FACE);
+            else
+                gl_.disable(GL_CULL_FACE);
+            st.cull_enabled = want_cull;
+        }
+        if (want_cull) {
+            const GLenum mode = r.cull == CullMode::front ? GL_FRONT : GL_BACK;
+            if (init || st.cull_mode != mode) {
+                gl_.cullFace(mode);
+                st.cull_mode = mode;
+            }
         }
         // Flipping clip Y for FBO rendering flips triangle winding handedness, so invert front face to compensate.
         const bool ccw = r.front_face == FrontFace::counter_clockwise;
-        gl_.frontFace((ccw ^ to_fbo) ? GL_CCW : GL_CW);
-        if (gl_.polygonMode && !es_)
-            gl_.polygonMode(GL_FRONT_AND_BACK, r.fill == FillMode::line ? GL_LINE : GL_FILL);
-        if (r.depth_bias) {
-            gl_.enable(GL_POLYGON_OFFSET_FILL);
-            gl_.polygonOffset(r.depth_bias_slope, r.depth_bias_constant);
-        } else {
-            gl_.disable(GL_POLYGON_OFFSET_FILL);
+        const GLenum ff = (ccw ^ to_fbo) ? GL_CCW : GL_CW;
+        if (init || st.front_face != ff) {
+            gl_.frontFace(ff);
+            st.front_face = ff;
         }
-        if (caps_.depth_clamp) {
+        if (gl_.polygonMode && !es_) {
+            const GLenum fm = r.fill == FillMode::line ? GL_LINE : GL_FILL;
+            if (init || st.fill_mode != fm) {
+                gl_.polygonMode(GL_FRONT_AND_BACK, fm);
+                st.fill_mode = fm;
+            }
+        }
+        if (init || st.poly_offset_enabled != r.depth_bias) {
+            if (r.depth_bias)
+                gl_.enable(GL_POLYGON_OFFSET_FILL);
+            else
+                gl_.disable(GL_POLYGON_OFFSET_FILL);
+            st.poly_offset_enabled = r.depth_bias;
+        }
+        if (r.depth_bias &&
+            (init || !st.poly_offset_valid || st.poly_slope != r.depth_bias_slope ||
+             st.poly_const != r.depth_bias_constant)) {
+            gl_.polygonOffset(r.depth_bias_slope, r.depth_bias_constant);
+            st.poly_slope = r.depth_bias_slope;
+            st.poly_const = r.depth_bias_constant;
+            st.poly_offset_valid = true;
+        }
+        if (caps_.depth_clamp && (init || st.depth_clamp_enabled != r.depth_clamp)) {
             if (r.depth_clamp)
                 gl_.enable(GL_DEPTH_CLAMP);
             else
                 gl_.disable(GL_DEPTH_CLAMP);
+            st.depth_clamp_enabled = r.depth_clamp;
         }
 
         const DepthStencilState& ds = pipe->desc.depth_stencil;
-        if (ds.depth_test) {
-            gl_.enable(GL_DEPTH_TEST);
-            gl_.depthFunc(to_gl_compare(ds.depth_compare));
-        } else {
-            gl_.disable(GL_DEPTH_TEST);
+        if (init || st.depth_test_enabled != ds.depth_test) {
+            if (ds.depth_test)
+                gl_.enable(GL_DEPTH_TEST);
+            else
+                gl_.disable(GL_DEPTH_TEST);
+            st.depth_test_enabled = ds.depth_test;
         }
-        gl_.depthMask(ds.depth_write ? GL_TRUE : GL_FALSE);
+        if (ds.depth_test) {
+            const GLenum df = to_gl_compare(ds.depth_compare);
+            if (init || st.depth_func != df) {
+                gl_.depthFunc(df);
+                st.depth_func = df;
+            }
+        }
+        if (init || st.depth_write != ds.depth_write) {
+            gl_.depthMask(ds.depth_write ? GL_TRUE : GL_FALSE);
+            st.depth_write = ds.depth_write;
+        }
+        if (init || st.stencil_test_enabled != ds.stencil_test) {
+            if (ds.stencil_test)
+                gl_.enable(GL_STENCIL_TEST);
+            else
+                gl_.disable(GL_STENCIL_TEST);
+            st.stencil_test_enabled = ds.stencil_test;
+        }
         if (ds.stencil_test) {
-            gl_.enable(GL_STENCIL_TEST);
             gl_.stencilFuncSeparate(GL_FRONT, to_gl_compare(ds.front.compare), stencil_ref_, ds.stencil_read_mask);
             gl_.stencilFuncSeparate(GL_BACK, to_gl_compare(ds.back.compare), stencil_ref_, ds.stencil_read_mask);
             gl_.stencilOpSeparate(GL_FRONT, to_gl_stencil_op(ds.front.fail), to_gl_stencil_op(ds.front.depth_fail),
@@ -2363,47 +3651,73 @@ class GlDevice final : public Device {
             gl_.stencilOpSeparate(GL_BACK, to_gl_stencil_op(ds.back.fail), to_gl_stencil_op(ds.back.depth_fail),
                                   to_gl_stencil_op(ds.back.pass));
             gl_.stencilMaskSeparate(GL_FRONT_AND_BACK, ds.stencil_write_mask);
-        } else {
-            gl_.disable(GL_STENCIL_TEST);
         }
 
         for (uint32_t i = 0; i < pipe->desc.color_target_count; ++i) {
             const ColorTarget& t = pipe->desc.color_targets[i];
+            const uint8_t bit = static_cast<uint8_t>(1u << i);
             const uint8_t m = t.write_mask == 0 ? (write_r | write_g | write_b | write_a) : t.write_mask;
-            const GLboolean r_m = (m & write_r) ? GL_TRUE : GL_FALSE;
-            const GLboolean g_m = (m & write_g) ? GL_TRUE : GL_FALSE;
-            const GLboolean b_m = (m & write_b) ? GL_TRUE : GL_FALSE;
-            const GLboolean a_m = (m & write_a) ? GL_TRUE : GL_FALSE;
-            if (gl_.colorMaski)
-                gl_.colorMaski(i, r_m, g_m, b_m, a_m);
-            else if (i == 0)
-                gl_.colorMask(r_m, g_m, b_m, a_m);
-            if (gl_.enablei && gl_.disablei) {
-                if (t.blend)
-                    gl_.enablei(GL_BLEND, i);
-                else
-                    gl_.disablei(GL_BLEND, i);
-            } else if (i == 0) {
-                if (t.blend)
-                    gl_.enable(GL_BLEND);
-                else
-                    gl_.disable(GL_BLEND);
+            if (init || (st.color_mask_valid & bit) == 0 || st.color_mask[i] != m) {
+                const GLboolean r_m = (m & write_r) ? GL_TRUE : GL_FALSE;
+                const GLboolean g_m = (m & write_g) ? GL_TRUE : GL_FALSE;
+                const GLboolean b_m = (m & write_b) ? GL_TRUE : GL_FALSE;
+                const GLboolean a_m = (m & write_a) ? GL_TRUE : GL_FALSE;
+                if (gl_.colorMaski)
+                    gl_.colorMaski(i, r_m, g_m, b_m, a_m);
+                else if (i == 0)
+                    gl_.colorMask(r_m, g_m, b_m, a_m);
+                st.color_mask[i] = m;
+                st.color_mask_valid |= bit;
+            }
+            if (init || (st.blend_enable_valid & bit) == 0 || st.blend_enabled[i] != t.blend) {
+                if (gl_.enablei && gl_.disablei) {
+                    if (t.blend)
+                        gl_.enablei(GL_BLEND, i);
+                    else
+                        gl_.disablei(GL_BLEND, i);
+                } else if (i == 0) {
+                    if (t.blend)
+                        gl_.enable(GL_BLEND);
+                    else
+                        gl_.disable(GL_BLEND);
+                }
+                st.blend_enabled[i] = t.blend;
+                st.blend_enable_valid |= bit;
             }
             if (t.blend) {
-                if (gl_.blendFuncSeparatei && gl_.blendEquationSeparatei) {
-                    gl_.blendFuncSeparatei(i, to_gl_blend_factor(t.src_color), to_gl_blend_factor(t.dst_color),
-                                           to_gl_blend_factor(t.src_alpha), to_gl_blend_factor(t.dst_alpha));
-                    gl_.blendEquationSeparatei(i, to_gl_blend_op(t.color_op), to_gl_blend_op(t.alpha_op));
-                } else if (i == 0) {
-                    gl_.blendFuncSeparate(to_gl_blend_factor(t.src_color), to_gl_blend_factor(t.dst_color),
-                                          to_gl_blend_factor(t.src_alpha), to_gl_blend_factor(t.dst_alpha));
-                    gl_.blendEquationSeparate(to_gl_blend_op(t.color_op), to_gl_blend_op(t.alpha_op));
+                if (init || (st.blend_func_valid & bit) == 0 || st.src_color[i] != t.src_color ||
+                    st.dst_color[i] != t.dst_color || st.src_alpha[i] != t.src_alpha ||
+                    st.dst_alpha[i] != t.dst_alpha) {
+                    if (gl_.blendFuncSeparatei)
+                        gl_.blendFuncSeparatei(i, to_gl_blend_factor(t.src_color), to_gl_blend_factor(t.dst_color),
+                                               to_gl_blend_factor(t.src_alpha), to_gl_blend_factor(t.dst_alpha));
+                    else if (i == 0)
+                        gl_.blendFuncSeparate(to_gl_blend_factor(t.src_color), to_gl_blend_factor(t.dst_color),
+                                              to_gl_blend_factor(t.src_alpha), to_gl_blend_factor(t.dst_alpha));
+                    st.src_color[i] = t.src_color;
+                    st.dst_color[i] = t.dst_color;
+                    st.src_alpha[i] = t.src_alpha;
+                    st.dst_alpha[i] = t.dst_alpha;
+                    st.blend_func_valid |= bit;
+                }
+                if (init || (st.blend_eq_valid & bit) == 0 || st.color_op[i] != t.color_op ||
+                    st.alpha_op[i] != t.alpha_op) {
+                    if (gl_.blendEquationSeparatei)
+                        gl_.blendEquationSeparatei(i, to_gl_blend_op(t.color_op), to_gl_blend_op(t.alpha_op));
+                    else if (i == 0)
+                        gl_.blendEquationSeparate(to_gl_blend_op(t.color_op), to_gl_blend_op(t.alpha_op));
+                    st.color_op[i] = t.color_op;
+                    st.alpha_op[i] = t.alpha_op;
+                    st.blend_eq_valid |= bit;
                 }
             }
         }
+        st.state_valid = true;
+        st.last_pipe = pipe;
+        st.last_to_fbo = to_fbo;
     }
 
-    void exec_upload_texture(const TextureTransfer& src, const TextureRegion& dst) {
+    void exec_upload_texture(GlCtxState& st, const TextureTransfer& src, const TextureRegion& dst) {
         const auto* xfer = reinterpret_cast<const GlTransfer*>(src.transfer);
         const auto* tex = reinterpret_cast<const GlTexture*>(dst.texture);
         const GlFormat fmt = to_gl_format(tex->desc.format, es_);
@@ -2448,13 +3762,14 @@ class GlDevice final : public Device {
         gl_.pixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         gl_.pixelStorei(GL_UNPACK_IMAGE_HEIGHT, 0);
         gl_.bindTexture(tex->target, 0);
+        invalidate_active_tex_unit(st);
     }
 
     void exec_download_texture(GlCtxState& st, const TextureRegion& src, const TextureTransfer& dst) {
         const auto* tex = reinterpret_cast<const GlTexture*>(src.texture);
         const auto* xfer = reinterpret_cast<const GlTransfer*>(dst.transfer);
         const GlFormat fmt = to_gl_format(tex->desc.format, es_);
-        gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, st.read_fbo);
+        bind_fbo(st, GL_READ_FRAMEBUFFER, st.read_fbo);
         reset_fbo(GL_READ_FRAMEBUFFER);
         gl_.pixelStorei(GL_PACK_ALIGNMENT, 1);
         gl_.pixelStorei(GL_PACK_ROW_LENGTH, static_cast<GLint>(dst.row_texels));
@@ -2468,12 +3783,24 @@ class GlDevice final : public Device {
                            xfer->data + dst.offset + z * layer_stride);
         }
         gl_.pixelStorei(GL_PACK_ROW_LENGTH, 0);
-        gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        bind_fbo(st, GL_READ_FRAMEBUFFER, 0);
     }
 
     void exec_copy_texture(GlCtxState& st, const TextureRegion& src, const TextureLocation& dst) {
         const auto* stex = reinterpret_cast<const GlTexture*>(src.texture);
         const auto* dtex = reinterpret_cast<const GlTexture*>(dst.texture);
+        // GL 4.3+ / GLES 3.2 fast path: direct image copy with zero FBO binds or attachment churn.
+        if (gl_.copyImageSubData && !stex->renderbuffer && !dtex->renderbuffer &&
+            to_gl_format(stex->desc.format, es_).internal == to_gl_format(dtex->desc.format, es_).internal) {
+            const GLint sz = static_cast<GLint>(stex->desc.type == TextureType::tex3d ? src.z : src.layer);
+            const GLint dz = static_cast<GLint>(dtex->desc.type == TextureType::tex3d ? dst.z : dst.layer);
+            gl_.copyImageSubData(stex->id, stex->target, static_cast<GLint>(src.mip_level), static_cast<GLint>(src.x),
+                                 static_cast<GLint>(src.y), sz, dtex->id, dtex->target,
+                                 static_cast<GLint>(dst.mip_level), static_cast<GLint>(dst.x),
+                                 static_cast<GLint>(dst.y), dz, static_cast<GLsizei>(src.width),
+                                 static_cast<GLsizei>(src.height), static_cast<GLsizei>(src.depth));
+            return;
+        }
         const bool depth = format_info(stex->desc.format).depth;
         const GLenum att =
             depth ? (format_info(stex->desc.format).stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT)
@@ -2482,11 +3809,11 @@ class GlDevice final : public Device {
             depth ? (format_info(stex->desc.format).stencil ? (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)
                                                             : GL_DEPTH_BUFFER_BIT)
                   : GL_COLOR_BUFFER_BIT;
-        gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, st.read_fbo);
-        gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, st.draw_fbo);
+        bind_fbo(st, GL_READ_FRAMEBUFFER, st.read_fbo);
+        bind_fbo(st, GL_DRAW_FRAMEBUFFER, st.draw_fbo);
         reset_fbo(GL_READ_FRAMEBUFFER);
         reset_fbo(GL_DRAW_FRAMEBUFFER);
-        gl_.disable(GL_SCISSOR_TEST);
+        set_scissor_enabled(st, false);
         for (uint32_t z = 0; z < src.depth; ++z) {
             const uint32_t s_slice = stex->desc.type == TextureType::tex3d ? src.z + z : src.layer;
             const uint32_t d_slice = dtex->desc.type == TextureType::tex3d ? dst.z + z : dst.layer;
@@ -2502,25 +3829,29 @@ class GlDevice final : public Device {
                 static_cast<GLint>(src.y + src.height), static_cast<GLint>(dst.x), static_cast<GLint>(dst.y),
                 static_cast<GLint>(dst.x + src.width), static_cast<GLint>(dst.y + src.height), mask, GL_NEAREST);
         }
-        gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-        gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        bind_fbo(st, GL_READ_FRAMEBUFFER, 0);
+        bind_fbo(st, GL_DRAW_FRAMEBUFFER, 0);
     }
 
-    void exec_blit(GlCtxState& st, const BlitDesc& desc) {
+    void exec_blit(GlCtxState& st, const BlitDesc& desc, bool is_share) {
         const auto* stex = reinterpret_cast<const GlTexture*>(desc.source.texture);
         const auto* dtex = reinterpret_cast<const GlTexture*>(desc.destination.texture);
-        gl_.disable(GL_SCISSOR_TEST);
-        gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, st.read_fbo);
-        reset_fbo(GL_READ_FRAMEBUFFER);
-        attach_texture(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, stex, desc.source.mip_level,
-                       stex->desc.type == TextureType::tex3d ? desc.source.z : desc.source.layer);
-        gl_.readBuffer(GL_COLOR_ATTACHMENT0);
+        set_scissor_enabled(st, false);
+        (void)bind_cached_single_color_fbo(
+            st, GL_READ_FRAMEBUFFER, stex, desc.source.mip_level,
+            stex->desc.type == TextureType::tex3d ? desc.source.z : desc.source.layer, is_share);
 
         const bool to_default = dtex->swapchain;
         if (to_default) {
-            gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            bind_fbo(st, GL_DRAW_FRAMEBUFFER, 0);
             if (desc.load == LoadOp::clear) {
-                gl_.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                if (!st.state_valid || (st.color_mask_valid & 1u) == 0 ||
+                    st.color_mask[0] != (write_r | write_g | write_b | write_a)) {
+                    gl_.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                    st.color_mask[0] = write_r | write_g | write_b | write_a;
+                    st.color_mask_valid |= 1u;
+                    st.last_pipe = nullptr;
+                }
                 gl_.clearColor(desc.clear.r, desc.clear.g, desc.clear.b, desc.clear.a);
                 gl_.clear(GL_COLOR_BUFFER_BIT);
             }
@@ -2534,14 +3865,17 @@ class GlDevice final : public Device {
                                 h - static_cast<GLint>(desc.destination.y + desc.destination.height),
                                 GL_COLOR_BUFFER_BIT, desc.filter == Filter::nearest ? GL_NEAREST : GL_LINEAR);
         } else {
-            gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, st.draw_fbo);
-            reset_fbo(GL_DRAW_FRAMEBUFFER);
-            attach_texture(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, dtex, desc.destination.mip_level,
-                           dtex->desc.type == TextureType::tex3d ? desc.destination.z : desc.destination.layer);
-            const GLenum db = GL_COLOR_ATTACHMENT0;
-            gl_.drawBuffers(1, &db);
+            (void)bind_cached_single_color_fbo(
+                st, GL_DRAW_FRAMEBUFFER, dtex, desc.destination.mip_level,
+                dtex->desc.type == TextureType::tex3d ? desc.destination.z : desc.destination.layer, is_share);
             if (desc.load == LoadOp::clear) {
-                gl_.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                if (!st.state_valid || (st.color_mask_valid & 1u) == 0 ||
+                    st.color_mask[0] != (write_r | write_g | write_b | write_a)) {
+                    gl_.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                    st.color_mask[0] = write_r | write_g | write_b | write_a;
+                    st.color_mask_valid |= 1u;
+                    st.last_pipe = nullptr;
+                }
                 const GLfloat c[4] = {desc.clear.r, desc.clear.g, desc.clear.b, desc.clear.a};
                 gl_.clearBufferfv(GL_COLOR, 0, c);
             }
@@ -2553,8 +3887,6 @@ class GlDevice final : public Device {
                                 static_cast<GLint>(desc.destination.y + desc.destination.height), GL_COLOR_BUFFER_BIT,
                                 desc.filter == Filter::nearest ? GL_NEAREST : GL_LINEAR);
         }
-        gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-        gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     }
 
     bool execute_cmd_buf(GlCmdBuf* cb, GlFence* fence) {
@@ -2565,8 +3897,12 @@ class GlDevice final : public Device {
             return false;
         GlCtxState& st = ctx.is_share() ? share_state_ : main_state_;
 
-        if (!ctx.is_share())
+        // Drain deferred non-owner buffer copies first (strict FIFO order) and wait on any share_ctx_ GPU fences.
+        drain_pending_submits_locked(st);
+        if (!ctx.is_share()) {
+            wait_share_syncs_locked();
             drain_timer_queries_locked();
+        }
         const bool time_this =
             !ctx.is_share() && has_timers_ && !cb->cmds.empty() && timer_pending_ < gl_timer_ring_size;
         uint32_t timer_slot = 0;
@@ -2582,7 +3918,10 @@ class GlDevice final : public Device {
                            cb->uniform_bytes.data(), GL_STREAM_DRAW);
         }
 
-        gl_.bindVertexArray(st.vao);
+        if (!st.vao_bound) {
+            gl_.bindVertexArray(st.vao);
+            st.vao_bound = true;
+        }
         RenderPassDesc cur_pass{};
         GLuint cur_draw_fbo = 0;
         bool to_fbo = true;
@@ -2621,62 +3960,55 @@ class GlDevice final : public Device {
                     pass_w = d->desc.width;
                     pass_h = d->desc.height;
                 }
-                gl_.disable(GL_SCISSOR_TEST);
+                set_scissor_enabled(st, false);
                 if (!to_fbo) {
                     cur_draw_fbo = 0;
-                    gl_.bindFramebuffer(GL_FRAMEBUFFER, 0);
-                    if (!es_)
+                    bind_fbo(st, GL_FRAMEBUFFER, 0);
+                    if (!es_ && (!st.srgb_known || st.srgb_enabled)) {
                         gl_.disable(GL_FRAMEBUFFER_SRGB);
+                        st.srgb_enabled = false;
+                        st.srgb_known = true;
+                    }
                     if (cur_pass.color[0].load == LoadOp::clear) {
-                        gl_.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                        if (!st.state_valid || (st.color_mask_valid & 1u) == 0 ||
+                            st.color_mask[0] != (write_r | write_g | write_b | write_a)) {
+                            gl_.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                            st.color_mask[0] = write_r | write_g | write_b | write_a;
+                            st.color_mask_valid |= 1u;
+                            st.last_pipe = nullptr;
+                        }
                         gl_.clearColor(cur_pass.color[0].clear.r, cur_pass.color[0].clear.g, cur_pass.color[0].clear.b,
                                        cur_pass.color[0].clear.a);
                         gl_.clear(GL_COLOR_BUFFER_BIT);
                     }
                 } else {
-                    if (ctx.is_share()) {
-                        cur_draw_fbo = st.draw_fbo;
-                        gl_.bindFramebuffer(GL_FRAMEBUFFER, cur_draw_fbo);
-                        reset_fbo(GL_FRAMEBUFFER);
-                        GLenum bufs[max_color_targets] = {};
-                        for (uint32_t i = 0; i < cur_pass.color_count; ++i) {
-                            const ColorAttachment& a = cur_pass.color[i];
-                            const auto* t = reinterpret_cast<const GlTexture*>(a.texture);
-                            attach_texture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, t, a.mip_level, a.layer);
-                            bufs[i] = GL_COLOR_ATTACHMENT0 + i;
-                        }
-                        if (cur_pass.color_count > 0) {
-                            gl_.drawBuffers(static_cast<GLsizei>(cur_pass.color_count), bufs);
-                        } else {
-                            const GLenum none = GL_NONE;
-                            gl_.drawBuffers(1, &none);
-                        }
-                        if (cur_pass.depth.texture) {
-                            const auto* d = reinterpret_cast<const GlTexture*>(cur_pass.depth.texture);
-                            const GLenum att =
-                                format_info(d->desc.format).stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
-                            attach_texture(GL_FRAMEBUFFER, att, d, 0, cur_pass.depth.layer);
-                        }
-                    } else {
-                        cur_draw_fbo = bind_cached_fbo(cur_pass);
-                    }
+                    cur_draw_fbo = bind_cached_fbo(st, cur_pass);
                     bool any_srgb = false;
                     for (uint32_t i = 0; i < cur_pass.color_count; ++i) {
                         const auto* t = reinterpret_cast<const GlTexture*>(cur_pass.color[i].texture);
                         any_srgb = any_srgb || to_gl_format(t->desc.format, es_).srgb;
                     }
-                    if (!es_) {
+                    if (!es_ && (!st.srgb_known || st.srgb_enabled != any_srgb)) {
                         if (any_srgb)
                             gl_.enable(GL_FRAMEBUFFER_SRGB);
                         else
                             gl_.disable(GL_FRAMEBUFFER_SRGB);
+                        st.srgb_enabled = any_srgb;
+                        st.srgb_known = true;
                     }
                     for (uint32_t i = 0; i < cur_pass.color_count; ++i) {
                         if (cur_pass.color[i].load == LoadOp::clear) {
-                            if (gl_.colorMaski)
-                                gl_.colorMaski(i, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-                            else
-                                gl_.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                            constexpr uint8_t all_rgba = write_r | write_g | write_b | write_a;
+                            const uint8_t bit = static_cast<uint8_t>(1u << i);
+                            if (!st.state_valid || (st.color_mask_valid & bit) == 0 || st.color_mask[i] != all_rgba) {
+                                if (gl_.colorMaski)
+                                    gl_.colorMaski(i, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                                else if (i == 0)
+                                    gl_.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                                st.color_mask[i] = all_rgba;
+                                st.color_mask_valid |= bit;
+                                st.last_pipe = nullptr;
+                            }
                             const Color& cl = cur_pass.color[i].clear;
                             const GLfloat v[4] = {cl.r, cl.g, cl.b, cl.a};
                             gl_.clearBufferfv(GL_COLOR, static_cast<GLint>(i), v);
@@ -2686,13 +4018,21 @@ class GlDevice final : public Device {
                         const bool has_s = format_info(texture_desc(cur_pass.depth.texture).format).stencil;
                         if (cur_pass.depth.load == LoadOp::clear && has_s &&
                             cur_pass.depth.stencil_load == LoadOp::clear) {
-                            gl_.depthMask(GL_TRUE);
+                            if (!st.state_valid || !st.depth_write) {
+                                gl_.depthMask(GL_TRUE);
+                                st.depth_write = true;
+                                st.last_pipe = nullptr;
+                            }
                             gl_.stencilMaskSeparate(GL_FRONT_AND_BACK, 0xFF);
                             gl_.clearBufferfi(GL_DEPTH_STENCIL, 0, cur_pass.depth.clear_depth,
                                               cur_pass.depth.clear_stencil);
                         } else {
                             if (cur_pass.depth.load == LoadOp::clear) {
-                                gl_.depthMask(GL_TRUE);
+                                if (!st.state_valid || !st.depth_write) {
+                                    gl_.depthMask(GL_TRUE);
+                                    st.depth_write = true;
+                                    st.last_pipe = nullptr;
+                                }
                                 gl_.clearBufferfv(GL_DEPTH, 0, &cur_pass.depth.clear_depth);
                             }
                             if (has_s && cur_pass.depth.stencil_load == LoadOp::clear) {
@@ -2703,17 +4043,31 @@ class GlDevice final : public Device {
                         }
                     }
                 }
-                gl_.viewport(0, 0, static_cast<GLsizei>(pass_w), static_cast<GLsizei>(pass_h));
-                if (gl_.depthRangef)
-                    gl_.depthRangef(0.0f, 1.0f);
-                else if (gl_.depthRange)
-                    gl_.depthRange(0.0, 1.0);
+                const float fw = static_cast<float>(pass_w);
+                const float fh = static_cast<float>(pass_h);
+                if (!st.vp_known || st.vp_x != 0.0f || st.vp_y != 0.0f || st.vp_w != fw || st.vp_h != fh) {
+                    gl_.viewport(0, 0, static_cast<GLsizei>(pass_w), static_cast<GLsizei>(pass_h));
+                    st.vp_x = 0.0f;
+                    st.vp_y = 0.0f;
+                    st.vp_w = fw;
+                    st.vp_h = fh;
+                    st.vp_known = true;
+                }
+                if (!st.depth_range_known || st.depth_min != 0.0f || st.depth_max != 1.0f) {
+                    if (gl_.depthRangef)
+                        gl_.depthRangef(0.0f, 1.0f);
+                    else if (gl_.depthRange)
+                        gl_.depthRange(0.0, 1.0);
+                    st.depth_min = 0.0f;
+                    st.depth_max = 1.0f;
+                    st.depth_range_known = true;
+                }
                 break;
             }
             case CmdKind::bind_pipeline:
                 cur_pipe = reinterpret_cast<const GlPipeline*>(c.pipeline);
                 if (cur_pipe) {
-                    apply_pipeline_state(cur_pipe, to_fbo);
+                    apply_pipeline_state(st, cur_pipe, to_fbo);
                     vbufs_dirty = true;
                 }
                 break;
@@ -2721,21 +4075,43 @@ class GlDevice final : public Device {
                 const GLfloat vx = c.viewport.x;
                 const GLfloat vy =
                     to_fbo ? c.viewport.y : static_cast<GLfloat>(pass_h) - (c.viewport.y + c.viewport.height);
-                if (gl_.viewportIndexedf)
-                    gl_.viewportIndexedf(0, vx, vy, c.viewport.width, c.viewport.height);
-                else
-                    gl_.viewport(static_cast<GLint>(vx), static_cast<GLint>(vy), static_cast<GLsizei>(c.viewport.width),
-                                 static_cast<GLsizei>(c.viewport.height));
-                if (gl_.depthRangef)
-                    gl_.depthRangef(c.viewport.min_depth, c.viewport.max_depth);
-                else if (gl_.depthRange)
-                    gl_.depthRange(c.viewport.min_depth, c.viewport.max_depth);
+                if (!st.vp_known || st.vp_x != vx || st.vp_y != vy || st.vp_w != c.viewport.width ||
+                    st.vp_h != c.viewport.height) {
+                    if (gl_.viewportIndexedf)
+                        gl_.viewportIndexedf(0, vx, vy, c.viewport.width, c.viewport.height);
+                    else
+                        gl_.viewport(static_cast<GLint>(vx), static_cast<GLint>(vy),
+                                     static_cast<GLsizei>(c.viewport.width), static_cast<GLsizei>(c.viewport.height));
+                    st.vp_x = vx;
+                    st.vp_y = vy;
+                    st.vp_w = c.viewport.width;
+                    st.vp_h = c.viewport.height;
+                    st.vp_known = true;
+                }
+                if (!st.depth_range_known || st.depth_min != c.viewport.min_depth ||
+                    st.depth_max != c.viewport.max_depth) {
+                    if (gl_.depthRangef)
+                        gl_.depthRangef(c.viewport.min_depth, c.viewport.max_depth);
+                    else if (gl_.depthRange)
+                        gl_.depthRange(c.viewport.min_depth, c.viewport.max_depth);
+                    st.depth_min = c.viewport.min_depth;
+                    st.depth_max = c.viewport.max_depth;
+                    st.depth_range_known = true;
+                }
                 break;
             }
             case CmdKind::set_scissor: {
-                gl_.enable(GL_SCISSOR_TEST);
+                set_scissor_enabled(st, true);
                 const GLint sy = to_fbo ? c.scissor.y : static_cast<GLint>(pass_h) - (c.scissor.y + c.scissor.height);
-                gl_.scissor(c.scissor.x, sy, c.scissor.width, c.scissor.height);
+                if (!st.sc_rect_known || st.sc_x != c.scissor.x || st.sc_y != sy || st.sc_w != c.scissor.width ||
+                    st.sc_h != c.scissor.height) {
+                    gl_.scissor(c.scissor.x, sy, c.scissor.width, c.scissor.height);
+                    st.sc_x = c.scissor.x;
+                    st.sc_y = sy;
+                    st.sc_w = c.scissor.width;
+                    st.sc_h = c.scissor.height;
+                    st.sc_rect_known = true;
+                }
                 break;
             }
             case CmdKind::set_blend_constants: gl_.blendColor(c.color.r, c.color.g, c.color.b, c.color.a); break;
@@ -2754,29 +4130,59 @@ class GlDevice final : public Device {
                     vbufs[c.vbufs.first_slot + i] = c.vbufs.bindings[i];
                 vbufs_dirty = true;
                 break;
-            case CmdKind::bind_index_buffer:
+            case CmdKind::bind_index_buffer: {
                 ibuf = c.ibuf.binding;
                 isize = c.ibuf.size;
-                gl_.bindBuffer(GL_ELEMENT_ARRAY_BUFFER,
-                               ibuf.buffer ? reinterpret_cast<const GlBuffer*>(ibuf.buffer)->id : 0);
+                const GLuint ebo = ibuf.buffer ? ensure_buffer(reinterpret_cast<GlBuffer*>(ibuf.buffer)) : 0;
+                if (st.bound_ebo != ebo) {
+                    gl_.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+                    st.bound_ebo = ebo;
+                }
                 break;
+            }
             case CmdKind::bind_samplers: {
                 const uint32_t base = c.samplers.stage == ShaderStage::fragment ? max_sampler_bindings : 0u;
                 for (uint32_t i = 0; i < c.samplers.count; ++i) {
                     const uint32_t unit = base + c.samplers.first_slot + i;
                     const auto* tex = reinterpret_cast<const GlTexture*>(c.samplers.bindings[i].texture);
                     const auto* smp = reinterpret_cast<const GlSampler*>(c.samplers.bindings[i].sampler);
-                    gl_.activeTexture(GL_TEXTURE0 + unit);
-                    gl_.bindTexture(tex ? tex->target : GL_TEXTURE_2D, tex ? tex->id : 0);
-                    gl_.bindSampler(unit, smp ? smp->id : 0);
+                    const GLuint tid = tex ? tex->id : 0;
+                    const GLenum ttarget = tex ? tex->target : GL_TEXTURE_2D;
+                    const GLuint sid = smp ? smp->id : 0;
+                    if (unit >= 32 || st.bound_tex_id[unit] != tid || (tid != 0 && st.bound_tex_target[unit] != ttarget)) {
+                        if (gl_.bindTextureUnit && tid != 0) {
+                            gl_.bindTextureUnit(unit, tid);
+                        } else {
+                            if (st.active_tex_unit != unit) {
+                                gl_.activeTexture(GL_TEXTURE0 + unit);
+                                st.active_tex_unit = unit;
+                            }
+                            gl_.bindTexture(ttarget, tid);
+                        }
+                        if (unit < 32) {
+                            st.bound_tex_id[unit] = tid;
+                            st.bound_tex_target[unit] = tid ? ttarget : 0;
+                        }
+                    }
+                    if (unit >= 32 || st.bound_sampler[unit] != sid) {
+                        gl_.bindSampler(unit, sid);
+                        if (unit < 32)
+                            st.bound_sampler[unit] = sid;
+                    }
                 }
                 break;
             }
             case CmdKind::bind_storage_buffers: {
                 const uint32_t base = c.storage.stage == ShaderStage::fragment ? max_gl_storage_buffers : 0u;
                 for (uint32_t i = 0; i < c.storage.count && c.storage.first_slot + i < max_gl_storage_buffers; ++i) {
-                    const auto* buf = reinterpret_cast<const GlBuffer*>(c.storage.buffers[i]);
-                    gl_.bindBufferBase(GL_SHADER_STORAGE_BUFFER, base + c.storage.first_slot + i, buf ? buf->id : 0);
+                    const uint32_t slot = base + c.storage.first_slot + i;
+                    const GLuint bid =
+                        c.storage.buffers[i] ? ensure_buffer(reinterpret_cast<GlBuffer*>(c.storage.buffers[i])) : 0;
+                    if (slot >= 16 || st.bound_ssbo[slot] != bid) {
+                        gl_.bindBufferBase(GL_SHADER_STORAGE_BUFFER, slot, bid);
+                        if (slot < 16)
+                            st.bound_ssbo[slot] = bid;
+                    }
                 }
                 break;
             }
@@ -2836,30 +4242,35 @@ class GlDevice final : public Device {
                 break;
             case CmdKind::draw_indirect:
                 if (cur_pipe && c.indirect.buffer && c.indirect.count > 0) {
-                    const auto* buf = reinterpret_cast<const GlBuffer*>(c.indirect.buffer);
+                    auto* buf = reinterpret_cast<GlBuffer*>(c.indirect.buffer);
+                    const GLuint ind_id = ensure_buffer(buf);
                     const GLenum prim = to_gl_primitive(cur_pipe->desc.primitive);
                     if (gl_.multiDrawArraysIndirect) {
                         if (vbufs_dirty) {
                             apply_vertex_layout(st, cur_pipe, vbufs);
                             vbufs_dirty = false;
                         }
-                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, buf->id);
+                        if (st.bound_indirect_buf != ind_id) {
+                            gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, ind_id);
+                            st.bound_indirect_buf = ind_id;
+                        }
                         gl_.multiDrawArraysIndirect(prim, reinterpret_cast<const void*>(uintptr_t{c.indirect.offset}),
                                                     static_cast<GLsizei>(c.indirect.count),
                                                     static_cast<GLsizei>(sizeof(IndirectDraw)));
-                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
                     } else if (gl_.drawArraysIndirect) {
                         if (vbufs_dirty) {
                             apply_vertex_layout(st, cur_pipe, vbufs);
                             vbufs_dirty = false;
                         }
-                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, buf->id);
+                        if (st.bound_indirect_buf != ind_id) {
+                            gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, ind_id);
+                            st.bound_indirect_buf = ind_id;
+                        }
                         for (uint32_t d = 0; d < c.indirect.count; ++d) {
                             const uintptr_t off =
                                 uintptr_t{c.indirect.offset} + static_cast<uintptr_t>(d) * sizeof(IndirectDraw);
                             gl_.drawArraysIndirect(prim, reinterpret_cast<const void*>(off));
                         }
-                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
                     } else if (c.indirect.offset + c.indirect.count * sizeof(IndirectDraw) <= buf->shadow.size()) {
                         const auto* draws =
                             reinterpret_cast<const IndirectDraw*>(buf->shadow.data() + c.indirect.offset);
@@ -2890,7 +4301,8 @@ class GlDevice final : public Device {
                 break;
             case CmdKind::draw_indexed_indirect:
                 if (cur_pipe && c.indirect.buffer && c.indirect.count > 0) {
-                    const auto* buf = reinterpret_cast<const GlBuffer*>(c.indirect.buffer);
+                    auto* buf = reinterpret_cast<GlBuffer*>(c.indirect.buffer);
+                    const GLuint ind_id = ensure_buffer(buf);
                     const GLenum prim = to_gl_primitive(cur_pipe->desc.primitive);
                     const GLenum itype = isize == IndexSize::u16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
                     if (ibuf.offset == 0 && gl_.multiDrawElementsIndirect) {
@@ -2898,23 +4310,27 @@ class GlDevice final : public Device {
                             apply_vertex_layout(st, cur_pipe, vbufs);
                             vbufs_dirty = false;
                         }
-                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, buf->id);
+                        if (st.bound_indirect_buf != ind_id) {
+                            gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, ind_id);
+                            st.bound_indirect_buf = ind_id;
+                        }
                         gl_.multiDrawElementsIndirect(
                             prim, itype, reinterpret_cast<const void*>(uintptr_t{c.indirect.offset}),
                             static_cast<GLsizei>(c.indirect.count), static_cast<GLsizei>(sizeof(IndexedIndirectDraw)));
-                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
                     } else if (ibuf.offset == 0 && gl_.drawElementsIndirect) {
                         if (vbufs_dirty) {
                             apply_vertex_layout(st, cur_pipe, vbufs);
                             vbufs_dirty = false;
                         }
-                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, buf->id);
+                        if (st.bound_indirect_buf != ind_id) {
+                            gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, ind_id);
+                            st.bound_indirect_buf = ind_id;
+                        }
                         for (uint32_t d = 0; d < c.indirect.count; ++d) {
                             const uintptr_t off =
                                 uintptr_t{c.indirect.offset} + static_cast<uintptr_t>(d) * sizeof(IndexedIndirectDraw);
                             gl_.drawElementsIndirect(prim, itype, reinterpret_cast<const void*>(off));
                         }
-                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
                     } else if (c.indirect.offset + c.indirect.count * sizeof(IndexedIndirectDraw) <=
                                buf->shadow.size()) {
                         const auto* draws =
@@ -2956,52 +4372,71 @@ class GlDevice final : public Device {
             case CmdKind::end_render_pass:
                 // Perform any MSAA color resolves requested by the render pass.
                 if (to_fbo) {
-                    gl_.disable(GL_SCISSOR_TEST);
+                    bool any_resolve = false;
                     for (uint32_t i = 0; i < cur_pass.color_count; ++i) {
                         const ColorAttachment& a = cur_pass.color[i];
                         if ((a.store == StoreOp::resolve || a.store == StoreOp::resolve_and_store) && a.resolve) {
+                            if (!any_resolve) {
+                                set_scissor_enabled(st, false);
+                                any_resolve = true;
+                            }
                             const auto* src = reinterpret_cast<const GlTexture*>(a.texture);
                             const auto* dst = reinterpret_cast<const GlTexture*>(a.resolve);
-                            gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, cur_draw_fbo);
+                            bind_fbo(st, GL_READ_FRAMEBUFFER, cur_draw_fbo);
                             gl_.readBuffer(GL_COLOR_ATTACHMENT0 + i);
-                            gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, st.read_fbo);
-                            reset_fbo(GL_DRAW_FRAMEBUFFER);
-                            attach_texture(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, dst, 0, 0);
-                            const GLenum db = GL_COLOR_ATTACHMENT0;
-                            gl_.drawBuffers(1, &db);
+                            (void)bind_cached_single_color_fbo(st, GL_DRAW_FRAMEBUFFER, dst, 0, 0, ctx.is_share());
                             gl_.blitFramebuffer(0, 0, static_cast<GLint>(src->desc.width),
                                                 static_cast<GLint>(src->desc.height), 0, 0,
                                                 static_cast<GLint>(dst->desc.width),
                                                 static_cast<GLint>(dst->desc.height), GL_COLOR_BUFFER_BIT, GL_NEAREST);
                         }
                     }
-                    gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-                    gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
                 }
                 cur_pipe = nullptr;
                 break;
             case CmdKind::begin_compute_pass:
                 for (uint32_t i = 0; i < c.compute_pass.count; ++i) {
                     const WriteBufferBinding& wb = c.compute_pass.bindings[i];
-                    const auto* buf = reinterpret_cast<const GlBuffer*>(wb.buffer);
+                    auto* buf = reinterpret_cast<GlBuffer*>(wb.buffer);
+                    const GLuint bid = ensure_buffer(buf);
                     if (wb.cycle && buf) {
-                        gl_.bindBuffer(GL_SHADER_STORAGE_BUFFER, buf->id);
+                        gl_.bindBuffer(GL_SHADER_STORAGE_BUFFER, bid);
                         gl_.bufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(buf->desc.size), nullptr,
                                        GL_STREAM_DRAW);
+                        invalidate_buffer_state(main_state_, buf);
+                        invalidate_buffer_state(share_state_, buf);
                     }
-                    gl_.bindBufferBase(GL_SHADER_STORAGE_BUFFER, max_gl_compute_read_buffers + i, buf ? buf->id : 0);
+                    const uint32_t slot = max_gl_compute_read_buffers + i;
+                    if (slot >= 16 || st.bound_ssbo[slot] != bid) {
+                        gl_.bindBufferBase(GL_SHADER_STORAGE_BUFFER, slot, bid);
+                        if (slot < 16)
+                            st.bound_ssbo[slot] = bid;
+                    }
                 }
                 break;
             case CmdKind::bind_compute_pipeline:
-                if (c.compute_pipeline)
-                    gl_.useProgram(reinterpret_cast<const GlComputePipeline*>(c.compute_pipeline)->program);
+                if (c.compute_pipeline) {
+                    const GLuint prog = reinterpret_cast<const GlComputePipeline*>(c.compute_pipeline)->program;
+                    if (!st.state_valid || st.cur_program != prog) {
+                        gl_.useProgram(prog);
+                        st.cur_program = prog;
+                        st.last_pipe = nullptr;
+                    }
+                }
                 break;
             case CmdKind::bind_compute_storage:
                 for (uint32_t i = 0;
                      i < c.compute_storage.count && c.compute_storage.first_slot + i < max_gl_compute_read_buffers;
                      ++i) {
-                    const auto* buf = reinterpret_cast<const GlBuffer*>(c.compute_storage.buffers[i]);
-                    gl_.bindBufferBase(GL_SHADER_STORAGE_BUFFER, c.compute_storage.first_slot + i, buf ? buf->id : 0);
+                    const uint32_t slot = c.compute_storage.first_slot + i;
+                    const GLuint bid = c.compute_storage.buffers[i]
+                                           ? ensure_buffer(reinterpret_cast<GlBuffer*>(c.compute_storage.buffers[i]))
+                                           : 0;
+                    if (slot >= 16 || st.bound_ssbo[slot] != bid) {
+                        gl_.bindBufferBase(GL_SHADER_STORAGE_BUFFER, slot, bid);
+                        if (slot < 16)
+                            st.bound_ssbo[slot] = bid;
+                    }
                 }
                 break;
             case CmdKind::dispatch:
@@ -3014,38 +4449,48 @@ class GlDevice final : public Device {
                                       GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT | GL_ELEMENT_ARRAY_BARRIER_BIT |
                                       GL_BUFFER_UPDATE_BARRIER_BIT);
                 break;
-            case CmdKind::blit: exec_blit(st, c.blit); break;
+            case CmdKind::blit: exec_blit(st, c.blit, ctx.is_share()); break;
             case CmdKind::upload_buffer: {
-                const auto* xfer = reinterpret_cast<const GlTransfer*>(c.buf_xfer.transfer);
                 auto* buf = reinterpret_cast<GlBuffer*>(c.buf_xfer.region.buffer);
-                const uint8_t* src_ptr = xfer->data + c.buf_xfer.offset;
+                const GLuint id = ensure_buffer(buf);
+                const uint8_t* src_ptr =
+                    c.buf_xfer.inlined
+                        ? (cb->inline_bytes.data() + c.buf_xfer.inline_offset)
+                        : (reinterpret_cast<const GlTransfer*>(c.buf_xfer.transfer)->data + c.buf_xfer.offset);
                 if (!buf->shadow.empty() && c.buf_xfer.region.offset + c.buf_xfer.region.size <= buf->shadow.size())
                     std::memcpy(buf->shadow.data() + c.buf_xfer.region.offset, src_ptr, c.buf_xfer.region.size);
-                gl_.bindBuffer(GL_COPY_WRITE_BUFFER, buf->id);
+                gl_.bindBuffer(GL_COPY_WRITE_BUFFER, id);
                 if (c.buf_xfer.cycle && c.buf_xfer.region.offset == 0 && c.buf_xfer.region.size == buf->desc.size) {
                     gl_.bufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(buf->desc.size), src_ptr,
                                    GL_STREAM_DRAW);
+                    invalidate_buffer_state(main_state_, buf);
+                    invalidate_buffer_state(share_state_, buf);
                 } else {
-                    if (c.buf_xfer.cycle)
+                    if (c.buf_xfer.cycle) {
                         gl_.bufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(buf->desc.size), nullptr,
                                        GL_STREAM_DRAW);
+                        invalidate_buffer_state(main_state_, buf);
+                        invalidate_buffer_state(share_state_, buf);
+                    }
                     gl_.bufferSubData(GL_COPY_WRITE_BUFFER, static_cast<GLintptr>(c.buf_xfer.region.offset),
                                       static_cast<GLsizeiptr>(c.buf_xfer.region.size), src_ptr);
                 }
                 gl_.bindBuffer(GL_COPY_WRITE_BUFFER, 0);
                 break;
             }
-            case CmdKind::upload_texture: exec_upload_texture(c.tex_xfer.transfer, c.tex_xfer.region); break;
+            case CmdKind::upload_texture: exec_upload_texture(st, c.tex_xfer.transfer, c.tex_xfer.region); break;
             case CmdKind::copy_buffer: {
-                const auto* src = reinterpret_cast<const GlBuffer*>(c.copy_buf.src.buffer);
+                auto* src = reinterpret_cast<GlBuffer*>(c.copy_buf.src.buffer);
                 auto* dst = reinterpret_cast<GlBuffer*>(c.copy_buf.dst);
+                const GLuint src_id = ensure_buffer(src);
+                const GLuint dst_id = ensure_buffer(dst);
                 if (!dst->shadow.empty() && !src->shadow.empty() &&
                     c.copy_buf.src.offset + c.copy_buf.src.size <= src->shadow.size() &&
                     c.copy_buf.dst_offset + c.copy_buf.src.size <= dst->shadow.size())
                     std::memcpy(dst->shadow.data() + c.copy_buf.dst_offset, src->shadow.data() + c.copy_buf.src.offset,
                                 c.copy_buf.src.size);
-                gl_.bindBuffer(GL_COPY_READ_BUFFER, src->id);
-                gl_.bindBuffer(GL_COPY_WRITE_BUFFER, dst->id);
+                gl_.bindBuffer(GL_COPY_READ_BUFFER, src_id);
+                gl_.bindBuffer(GL_COPY_WRITE_BUFFER, dst_id);
                 gl_.copyBufferSubData(
                     GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, static_cast<GLintptr>(c.copy_buf.src.offset),
                     static_cast<GLintptr>(c.copy_buf.dst_offset), static_cast<GLsizeiptr>(c.copy_buf.src.size));
@@ -3056,8 +4501,9 @@ class GlDevice final : public Device {
             case CmdKind::copy_texture: exec_copy_texture(st, c.copy_tex.src, c.copy_tex.dst); break;
             case CmdKind::download_buffer: {
                 const auto* xfer = reinterpret_cast<const GlTransfer*>(c.buf_xfer.transfer);
-                const auto* buf = reinterpret_cast<const GlBuffer*>(c.buf_xfer.region.buffer);
-                gl_.bindBuffer(GL_COPY_READ_BUFFER, buf->id);
+                auto* buf = reinterpret_cast<GlBuffer*>(c.buf_xfer.region.buffer);
+                const GLuint id = ensure_buffer(buf);
+                gl_.bindBuffer(GL_COPY_READ_BUFFER, id);
                 const void* mapped =
                     gl_.mapBufferRange(GL_COPY_READ_BUFFER, static_cast<GLintptr>(c.buf_xfer.region.offset),
                                        static_cast<GLsizeiptr>(c.buf_xfer.region.size), GL_MAP_READ_BIT);
@@ -3080,16 +4526,30 @@ class GlDevice final : public Device {
             timer_ends_frame_[timer_slot] = cb->present_window != nullptr || (!has_claimed && has_render_pass);
             ++timer_pending_;
         }
-        if (cb->present_window)
-            SDL_GL_SwapWindow(cb->present_window);
-        if (fence) {
-            fence->sync = gl_.fenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-            fence->signaled = fence->sync == nullptr;
+        if (cb->present_window) {
+#if defined(__linux__)
+            if (Window* slot = find_window(cb->present_window); slot && slot->native.active())
+                swap_native_surface(native_egl_, cb->present_window, slot->native);
+            else
+#endif
+                SDL_GL_SwapWindow(cb->present_window);
         }
-        if (!cb->present_window)
+        if (fence) {
+            if (ctx.is_share()) {
+                // ScopedCtx::~ScopedCtx() calls glFinish() on share_ctx_, so this fence is already complete on return.
+                fence->sync = nullptr;
+                fence->signaled = true;
+            } else {
+                fence->sync = gl_.fenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                fence->signaled = fence->sync == nullptr;
+            }
+        }
+        if (!cb->present_window && !ctx.is_share() && (fence || time_this))
             gl_.flush();
         return true;
     }
+
+    static constexpr uint32_t cmd_pool_cap = 8;
 
     SDL_Window* dummy_ = nullptr;
     SDL_GLContext ctx_ = nullptr;
@@ -3110,8 +4570,6 @@ class GlDevice final : public Device {
     bool has_anisotropy_ = false;
     float max_anisotropy_ = 1.0f;
     uint32_t max_samples_ = 1;
-    FboEntry fbo_cache_[gl_fbo_cache_size];
-    uint64_t fbo_use_counter_ = 0;
     GLuint timer_queries_[gl_timer_ring_size] = {};
     bool timer_ends_frame_[gl_timer_ring_size] = {};
     uint32_t timer_tail_ = 0;
@@ -3119,11 +4577,21 @@ class GlDevice final : public Device {
     uint64_t accum_gpu_ns_ = 0;
     std::atomic<uint64_t> last_gpu_ns_{0};
     std::atomic<uint64_t> gpu_time_seq_{0};
+#if defined(__linux__)
+    NativeEgl native_egl_{};
+#endif
     Window windows_[max_windows];
     uint32_t open_cmd_bufs_ = 0;
+    GlCmdBuf* cmd_pool_[cmd_pool_cap] = {};
+    uint32_t cmd_pool_count_ = 0;
+    Vector<GlCmdBuf*> pending_submits_;
+    GLsync pending_share_sync_ = nullptr;
+    Vector<GLsync> dead_syncs_;
     Vector<DeferredRelease> deferred_;
     std::thread::id owner_thread_;
     std::mutex deferred_lock_;
+    std::mutex pending_submit_lock_;
+    std::mutex sync_lock_;
     std::mutex share_lock_;
     std::mutex gl_lock_;
 };

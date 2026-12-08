@@ -853,6 +853,9 @@ class SdlDevice final : public Device {
             w->image.desc.width = w_px;
             w->image.desc.height = h_px;
             *out = reinterpret_cast<Texture*>(&w->image);
+#if defined(__linux__)
+            SDL_SetBooleanProperty(SDL_GetWindowProperties(w->window), "sonar.wl_has_parent_buffer", true);
+#endif
         }
         return true;
     }

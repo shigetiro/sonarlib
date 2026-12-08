@@ -10,25 +10,24 @@ namespace sonar::ui {
 namespace {
 
 // ---- Picture ----
-constexpr const char* quality[] = {"sonar.video.preset", "sonar.video.render_scale", "sonar.video.dynamic_resolution",
-                                   "sonar.video.supersampling"};
-constexpr const char* edges[] = {"sonar.video.msaa",    "sonar.video.smooth_cutouts", "sonar.video.antialiasing",
-                                 "sonar.video.upscale", "sonar.video.sharpen",        "sonar.video.sharpness"};
+constexpr const char* quality[] = {"sonar.video.backend", "sonar.video.preset", "sonar.video.render_scale",
+                                   "sonar.video.dynamic_resolution", "sonar.video.supersampling"};
+constexpr const char* edges[] = {"sonar.video.msaa",    "sonar.video.antialiasing", "sonar.video.smooth_cutouts",
+                                 "sonar.video.upscale", "sonar.video.sharpen",      "sonar.video.sharpness"};
 constexpr const char* lighting[] = {"sonar.video.pixel_lighting", "sonar.video.made_normals",
-                                    "sonar.video.added_lights", "sonar.video.bounce_lighting", "sonar.video.bloom"};
+                                    "sonar.video.added_lights", "sonar.video.bloom", "sonar.video.bounce_lighting"};
 constexpr const char* shadows_reflections[] = {"sonar.video.shadows", "sonar.video.reflections",
                                                "sonar.video.ambient_occlusion"};
 constexpr const char* textures_distance[] = {"sonar.video.draw_distance", "sonar.video.texture_packs",
                                              "sonar.video.mipmaps",       "sonar.video.anisotropy",
                                              "sonar.video.lod_bias",      "sonar.video.smooth_text"};
-constexpr const char* compatibility[] = {"sonar.video.backend", "sonar.video.specialized_shaders",
-                                         "sonar.video.exact_materials"};
+constexpr const char* compatibility[] = {"sonar.video.specialized_shaders", "sonar.video.exact_materials"};
 
 // ---- Display ----
 constexpr const char* window[] = {"sonar.video.mode", "sonar.video.widescreen", "sonar.video.ui_scale"};
 constexpr const char* timing[] = {"sonar.video.pacing", "sonar.video.frame_limit", "sonar.video.interpolation",
-                                  "sonar.video.present_delay", "sonar.video.smooth_motion"};
-constexpr const char* overlay[] = {"sonar.ui.effects", "sonar.ui.hud", "sonar.ui.toasts"};
+                                  "sonar.video.smooth_motion", "sonar.video.present_delay"};
+constexpr const char* overlay[] = {"sonar.ui.hud", "sonar.ui.toasts", "sonar.ui.effects"};
 
 // ---- Audio and input ----
 constexpr const char* sound[] = {"sonar.audio.volume"};

@@ -90,14 +90,19 @@ option(SONAR_UI_COMPACT_FONTS
 option(SONAR_FETCH_RMLUI "Download the pinned RmlUi release the overlay builds on" ON)
 option(SONAR_FETCH_FREETYPE "Build a pinned FreeType release from source when no installed FreeType is found" ON)
 
-# Shaders. The modern GPU sink draws with them; the legacy fixed-function profile needs none.
+# Shaders & BC7 transcoder. The modern GPU sink draws with them; the legacy fixed-function profile needs neither.
 if(SONAR_GPU_PROFILE STREQUAL "legacy")
     set(_sl_shaders_default OFF)
+    set(_sl_basisu_default OFF)
 elseif(SONAR_WITH_SDL3 OR SONAR_BUILD_TESTS OR SONAR_BUILD_EXAMPLES)
     set(_sl_shaders_default ON)
+    set(_sl_basisu_default ON)
 else()
     set(_sl_shaders_default OFF)
+    set(_sl_basisu_default ON)
 endif()
+option(SONAR_WITH_BASISU "Build basis_universal BC7 texture-level transcoder (not needed on legacy consoles)"
+       ${_sl_basisu_default})
 option(SONAR_BUILD_SHADERS "Build shaders/ and provide sonar_add_shaders (cmake/SonarShaders.cmake)"
        ${_sl_shaders_default})
 option(SONAR_FETCH_SHADER_TOOLS
@@ -111,7 +116,9 @@ set(SONAR_SHADERS_DXIL AUTO CACHE STRING
 set_property(CACHE SONAR_SHADERS_DXIL PROPERTY STRINGS AUTO ON OFF)
 
 find_package(Threads REQUIRED)
-include(SonarBasisu)
+if(SONAR_WITH_BASISU)
+    include(SonarBasisu)
+endif()
 if(SONAR_WITH_SDL3)
     include(SonarSdl3)
     include(SonarShaderCross)

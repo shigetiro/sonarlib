@@ -23,6 +23,7 @@
 #define SL_GL1_DIRECT 1
 #include <kos.h>
 #include <GL/gl.h>
+#include <GL/glext.h>
 #include <GL/glkos.h>
 #elif defined(SL_PLATFORM_VITA)
 #define SL_GL1_DIRECT 1
@@ -49,6 +50,9 @@ constexpr const char* log_module = "gl1";
 
 #if defined(SL_GL1_DIRECT) || defined(SL_GL1_SDL3)
 
+#ifndef GL_ADD
+#define GL_ADD 0x0104
+#endif
 #ifndef GL_CLAMP_TO_EDGE
 #define GL_CLAMP_TO_EDGE 0x812F
 #endif
@@ -539,7 +543,7 @@ class Gl1Driver final : public FixedDriver {
     }
 
     bool set_samples(uint32_t samples) override {
-        const uint32_t clamped = std::min(std::max(samples, 1u), caps_.max_samples);
+        const uint32_t clamped = std::min<uint32_t>(std::max<uint32_t>(samples, 1u), caps_.max_samples);
         samples_ = clamped;
         return true;
     }
@@ -763,7 +767,7 @@ class Gl1Driver final : public FixedDriver {
         if (!lighting.enabled)
             return;
         call_light_modelfv(GL_LIGHT_MODEL_AMBIENT, lighting.ambient);
-        const uint32_t count = std::min(lighting.light_count, 8u);
+        const uint32_t count = std::min<uint32_t>(lighting.light_count, 8u);
         for (uint32_t i = 0; i < 8; ++i) {
             const GLenum light = static_cast<GLenum>(GL_LIGHT0 + i);
             if (i < count && lighting.lights[i].enabled) {
@@ -855,11 +859,11 @@ class Gl1Driver final : public FixedDriver {
             default: break;
             }
             const auto* src = static_cast<const uint8_t*>(data);
-            const uint32_t levels = std::max(mip_count, 1u);
+            const uint32_t levels = std::max<uint32_t>(mip_count, 1u);
             size_t offset = 0;
             for (uint32_t lvl = 0; lvl < levels; ++lvl) {
-                const uint32_t lw = std::max(1u, width >> lvl);
-                const uint32_t lh = std::max(1u, height >> lvl);
+                const uint32_t lw = std::max<uint32_t>(1u, width >> lvl);
+                const uint32_t lh = std::max<uint32_t>(1u, height >> lvl);
                 const size_t level_bytes = size_t{lw} * lh * bpp;
                 const void* level_ptr = src && offset + level_bytes <= data_bytes ? src + offset : nullptr;
                 call_tex_image_2d(GL_TEXTURE_2D, static_cast<GLint>(lvl), internal, static_cast<GLsizei>(lw),
@@ -1149,7 +1153,7 @@ class Gl1Driver final : public FixedDriver {
     void call_lightfv(GLenum l, GLenum p, const float* v) { glLightfv(l, p, v); }
     void call_lightf(GLenum l, GLenum p, float v) { glLightf(l, p, v); }
     void call_gen_textures(GLsizei n, GLuint* t) { glGenTextures(n, t); }
-    void call_delete_textures(GLsizei n, const GLuint* t) { glDeleteTextures(n, t); }
+    void call_delete_textures(GLsizei n, const GLuint* t) { glDeleteTextures(n, const_cast<GLuint*>(t)); }
     void call_bind_texture(GLenum tgt, GLuint t) { glBindTexture(tgt, t); }
     void call_pixel_storei(GLenum p, GLint v) { glPixelStorei(p, v); }
     void call_tex_parameteri(GLenum tgt, GLenum p, GLint v) { glTexParameteri(tgt, p, v); }

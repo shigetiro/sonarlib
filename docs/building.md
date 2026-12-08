@@ -52,7 +52,16 @@ The presets in `CMakePresets.json` build into `build/<preset>`:
 | `ci-macos` | macOS Apple Clang with MSL shaders for Metal, warnings as errors |
 | `ci-windows-dx12`, `ci-windows-clang` | Windows MSVC or Clang with DXIL shaders for Direct3D 12, warnings as errors |
 | `legacy-gl1` | Legacy console profile on host: fixed-function sink, zero shaders, zero SDL3, compact RmlUi fonts |
-| `dreamcast-kos` | Sega Dreamcast cross-compile via `cmake/toolchains/dreamcast-kos.cmake` (KallistiOS + GLdc) |
+| `dreamcast-kos` | Sega Dreamcast SH-4 cross-compile via `cmake/toolchains/dreamcast-kos.cmake` (KallistiOS + GLdc + RmlUi) |
+
+To build for Sega Dreamcast on any host machine without installing KallistiOS locally, run an ephemeral container using
+the official multi-arch (`amd64` / `arm64`) KallistiOS toolchain image:
+
+```sh
+podman run --rm --userns=keep-id -v "$PWD:/ws" -w /ws docker.io/kallistios/dc-kos-toolchain:latest bash -c \
+  "cmake --preset dreamcast-kos && cmake --build --preset dreamcast-kos -j\$(nproc) && \
+   mkdcdisc -N -e build/dreamcast-kos/examples/console_first.elf -o build/dreamcast-kos/examples/console_first.cdi -n SONARLIB"
+```
 
 The options a port's builder is most likely to set:
 
@@ -60,6 +69,7 @@ The options a port's builder is most likely to set:
 |---|---|---|
 | `SONAR_TARGET_CONSOLE` | `none` | Legacy console SDK target: `none`, `dreamcast`, `psp`, `vita`, `gamecube`, `wii`, `3ds`, or `ps2` |
 | `SONAR_GPU_PROFILE` | `modern` | `modern` (GpuSink + FixedSink), `legacy` (FixedSink only, zero shaders), or `both` |
+| `SONAR_WITH_BASISU` | `ON` (`OFF` on `legacy`) | Build the `basis_universal` BC7 texture transcoder (skipped on legacy consoles to save >1 MB of RAM) |
 | `SONAR_WITH_SDL3` | `ON` | `OFF` builds a headless or console library without SDL3 |
 | `SONAR_WITH_GL` | `ON` | Backup OpenGL 3.3 Core / GLES 3.0 GPU backend (`SL_GPU_BACKEND_GL`, fallback for `ANY`) |
 | `SONAR_WITH_SHADERCROSS` | `AUTO` | Use an installed `SDL3_shadercross` for runtime SPIR-V to DXIL/MSL conversion in `sdlgpu` |

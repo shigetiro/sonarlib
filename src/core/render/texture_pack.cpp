@@ -452,11 +452,12 @@ void TexturePacks::load(const char* path, const Request& request, bool make, Com
             dropping = true;
             continue;
         }
-        if (mip.width != std::max(width / 2, 1u) || mip.height != std::max(height / 2, 1u)) {
+        if (mip.width != std::max<uint32_t>(width / 2, 1u) || mip.height != std::max<uint32_t>(height / 2, 1u)) {
             SL_WARN("render",
                     "texture packs: %s's level %s is %" PRIu32 " x %" PRIu32 ", not %" PRIu32 " x %" PRIu32
                     ": it and those after it are dropped",
-                    path, at, mip.width, mip.height, std::max(width / 2, 1u), std::max(height / 2, 1u));
+                    path, at, mip.width, mip.height, std::max<uint32_t>(width / 2, 1u),
+                    std::max<uint32_t>(height / 2, 1u));
             dropping = true;
             continue;
         }

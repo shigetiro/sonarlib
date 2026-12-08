@@ -251,6 +251,13 @@ const char* host_getenv(const char* name) { return std::getenv(name); }
 
 #else // POSIX
 
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
+#ifndef O_DIRECTORY
+#define O_DIRECTORY 0
+#endif
+
 sl_result HostFile::open_read(const char* path) {
     close();
     int fd;
@@ -290,7 +297,13 @@ sl_result HostFile::read_at(uint64_t offset, void* buffer, size_t size, size_t* 
             break;
         }
         const size_t chunk = size - done < max_chunk ? size - done : max_chunk;
+#if defined(SL_PLATFORM_CONSOLE)
+        const ssize_t got = ::lseek(as_fd(handle_), static_cast<off_t>(at), SEEK_SET) == static_cast<off_t>(-1)
+                                ? -1
+                                : ::read(as_fd(handle_), static_cast<char*>(buffer) + done, chunk);
+#else
         const ssize_t got = ::pread(as_fd(handle_), static_cast<char*>(buffer) + done, chunk, static_cast<off_t>(at));
+#endif
         if (got < 0) {
             if (errno == EINTR)
                 continue;
@@ -313,8 +326,14 @@ sl_result HostFile::write_at(uint64_t offset, const void* data, size_t size) con
         if (at > static_cast<uint64_t>(INT64_MAX))
             return SL_ERROR_INVALID_ARGUMENT;
         const size_t chunk = size - done < max_chunk ? size - done : max_chunk;
+#if defined(SL_PLATFORM_CONSOLE)
+        const ssize_t wrote = ::lseek(as_fd(handle_), static_cast<off_t>(at), SEEK_SET) == static_cast<off_t>(-1)
+                                  ? -1
+                                  : ::write(as_fd(handle_), static_cast<const char*>(data) + done, chunk);
+#else
         const ssize_t wrote =
             ::pwrite(as_fd(handle_), static_cast<const char*>(data) + done, chunk, static_cast<off_t>(at));
+#endif
         if (wrote < 0) {
             if (errno == EINTR)
                 continue;
@@ -336,6 +355,9 @@ sl_result HostFile::size(uint64_t* size) const {
 }
 
 sl_result HostFile::sync() const {
+#if defined(SL_PLATFORM_CONSOLE)
+    return SL_OK;
+#else
 #if defined(SL_PLATFORM_MACOS)
     // fsync on macOS leaves data in the drive's cache; F_FULLFSYNC reaches the medium.
     if (::fcntl(as_fd(handle_), F_FULLFSYNC) == 0)
@@ -346,6 +368,7 @@ sl_result HostFile::sync() const {
         result = ::fsync(as_fd(handle_));
     } while (result != 0 && errno == EINTR);
     return result == 0 ? SL_OK : from_errno(errno);
+#endif
 }
 
 void HostFile::close() {
@@ -377,6 +400,10 @@ static sl_result create_one_directory(const char* path) {
 }
 
 sl_result host_sync_directory(const char* path) {
+#if defined(SL_PLATFORM_CONSOLE)
+    (void)path;
+    return SL_OK;
+#else
     const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
     if (fd < 0)
         return from_errno(errno);
@@ -388,6 +415,7 @@ sl_result host_sync_directory(const char* path) {
     const bool ok = result == 0 || errno == EINVAL;
     ::close(fd);
     return ok ? SL_OK : SL_ERROR_IO;
+#endif
 }
 
 sl_result host_list(const char* path, HostListFn fn, void* user) {

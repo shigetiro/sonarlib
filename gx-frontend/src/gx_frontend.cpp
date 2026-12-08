@@ -728,11 +728,12 @@ struct sl_gxf {
             return false;
         const auto format = static_cast<sl_gx_texture_format>(map.format);
         const auto size = [&](uint32_t n) {
-            return sl_gx_texture_size(format, std::max(map.width >> n, 1u), std::max(map.height >> n, 1u));
+            return sl_gx_texture_size(format, std::max<uint32_t>(map.width >> n, 1u),
+                                      std::max<uint32_t>(map.height >> n, 1u));
         };
         out.format = format;
-        out.width = std::max(map.width >> level, 1u);
-        out.height = std::max(map.height >> level, 1u);
+        out.width = std::max<uint32_t>(map.width >> level, 1u);
+        out.height = std::max<uint32_t>(map.height >> level, 1u);
         out.size = size(level);
         if (!out.size)
             return false;
@@ -956,7 +957,7 @@ struct sl_gxf {
             if ((coords >> n) & 1u)
                 for (uint32_t st = 0; st < 2; ++st)
                     d.params.texcoord_size[n][st] =
-                        static_cast<uint16_t>(std::min(params.texcoord_size[n][st], 0xFFFFu));
+                        static_cast<uint16_t>(std::min<uint32_t>(params.texcoord_size[n][st], 0xFFFFu));
         if (key.combiner.indirect_count) {
             std::memcpy(d.params.ind_matrix, params.ind_matrix, sizeof d.params.ind_matrix);
             std::memcpy(d.params.ind_scale_exp, params.ind_scale_exp, sizeof d.params.ind_scale_exp);

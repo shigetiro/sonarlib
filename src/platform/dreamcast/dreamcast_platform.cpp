@@ -249,12 +249,12 @@ uint32_t poll(Event* out, uint32_t cap) {
         ps.buttons = cur_buttons;
 
         const int32_t cur_axes[6] = {
-            std::clamp(static_cast<int32_t>(st->joyx) * 256, -32768, 32767),
-            std::clamp(static_cast<int32_t>(st->joyy) * 256, -32768, 32767),
+            std::clamp<int32_t>(static_cast<int32_t>(st->joyx) * 256, -32768, 32767),
+            std::clamp<int32_t>(static_cast<int32_t>(st->joyy) * 256, -32768, 32767),
             0,
             0,
-            std::clamp(static_cast<int32_t>(st->ltrig) * 128, 0, 32767),
-            std::clamp(static_cast<int32_t>(st->rtrig) * 128, 0, 32767),
+            std::clamp<int32_t>(static_cast<int32_t>(st->ltrig) * 128, 0, 32767),
+            std::clamp<int32_t>(static_cast<int32_t>(st->rtrig) * 128, 0, 32767),
         };
         for (uint32_t a = 0; a < 6 && n < cap; ++a) {
             if (cur_axes[a] == ps.axes[a])

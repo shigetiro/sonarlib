@@ -20,7 +20,7 @@ int16_t stream_sample(int32_t bits, int32_t header, int32_t& hist1, int32_t& his
     case 3: predicted = hist1 * 0x62 - hist2 * 0x37; break;
     default: break;
     }
-    predicted = std::clamp((predicted + 0x20) >> 6, -0x200000, 0x1fffff);
+    predicted = std::clamp<int32_t>((predicted + 0x20) >> 6, -0x200000, 0x1fffff);
     // The nibble signed at the top of 16 bits, then shifted down: 4096 times its value, divided by 2 to the shift.
     const int32_t current = (static_cast<int16_t>(bits << 12) >> (header & 0xf)) * 64 + predicted;
     hist2 = hist1;

@@ -281,7 +281,7 @@ void decode_afc(sl_jaudio_dsp_voice* v, int16_t* dst, size_t blocks) {
         for (int16_t nibble : nibbles) {
             int32_t sample = wrap32(int64_t{delta} * nibble + int64_t{yn1} * kit.afc_coeffs[idx * 2] +
                                     int64_t{yn2} * kit.afc_coeffs[idx * 2 + 1]);
-            sample = std::clamp(sample >> 11, -0x8000, 0x7FFF);
+            sample = std::clamp<int32_t>(sample >> 11, -0x8000, 0x7FFF);
             *dst++ = static_cast<int16_t>(sample);
             yn2 = yn1;
             yn1 = sample;

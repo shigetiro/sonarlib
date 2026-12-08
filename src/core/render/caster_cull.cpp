@@ -335,7 +335,7 @@ bool mesh_bounds(const Mesh& mesh, const void* vertices, const uint32_t* term_st
         out.sum_abs = static_cast<float>(sum_abs);
         if (static_cast<double>(out.sum_abs) < sum_abs)
             out.sum_abs = std::nextafter(out.sum_abs, far);
-        out.most_terms = std::max(most, 1u);
+        out.most_terms = std::max<uint32_t>(most, 1u);
         if (!std::isfinite(out.sum_lo) || !std::isfinite(out.sum_hi) || !std::isfinite(out.sum_abs))
             return false;
     }

@@ -787,7 +787,8 @@ sl_result sl_net_lookup_begin(const char* name, sl_net_family family, sl_net_loo
     if (!out || !name)
         return SL_ERROR_INVALID_ARGUMENT;
     *out = sl_net_lookup{};
-    const size_t length = strnlen(name, max_name + 1);
+    const void* nul = std::memchr(name, '\0', max_name + 1);
+    const size_t length = nul ? static_cast<size_t>(static_cast<const char*>(nul) - name) : max_name + 1;
     if (length == 0 || length > max_name || (family != SL_NET_ANY && !family_ok(family)))
         return SL_ERROR_INVALID_ARGUMENT;
     if (deterministic())

@@ -63,7 +63,7 @@ uint32_t channel_value(int16_t v) {
     int32_t x = v & 0x7FF;
     if (x & 0x400)
         x -= 0x800;
-    return static_cast<uint32_t>(std::clamp(x, 0, 255));
+    return static_cast<uint32_t>(std::clamp<int32_t>(x, 0, 255));
 }
 
 uint32_t pack(uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return r | g << 8 | b << 16 | a << 24; }

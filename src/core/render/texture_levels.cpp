@@ -4,8 +4,10 @@
 #include "render/sink.hpp"
 #include "render/texture_convert.hpp"
 
+#if defined(SONAR_WITH_BASISU)
 #include "basisu_transcoder.h"
 #include "basisu_transcoder_internal.h"
+#endif
 
 #include <algorithm>
 #include <cstddef>
@@ -15,6 +17,7 @@
 namespace sonar::render {
 namespace {
 
+#if defined(SONAR_WITH_BASISU)
 std::once_flag g_basisu_once;
 
 // basis_universal's tables, which its encoder's solid blocks read (uastc_init's), filled once by the call it asks for
@@ -22,6 +25,7 @@ std::once_flag g_basisu_once;
 void init_basisu() {
     std::call_once(g_basisu_once, [] { basist::basisu_transcoder_init(); });
 }
+#endif
 
 // Bytes of every level of a chain down to 1 x 1, from `first` on.
 uint64_t chain_bytes(sl_texture_format format, uint32_t width, uint32_t height, uint32_t first, uint32_t count) {
@@ -49,6 +53,7 @@ void halve_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* ou
 }
 
 void bc7_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out) {
+#if defined(SONAR_WITH_BASISU)
     const uint32_t blocks_x = (width + 3) / 4, blocks_y = (height + 3) / 4;
     basist::color_rgba texels[16];
     for (uint32_t by = 0; by < blocks_y; ++by)
@@ -60,9 +65,14 @@ void bc7_to_rgba8(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* o
                 for (uint32_t x = 0; x < 4 && bx * 4 + x < width; ++x)
                     std::memcpy(out + ((size_t{by} * 4 + y) * width + bx * 4 + x) * 4, &texels[y * 4 + x], 4);
         }
+#else
+    (void)in;
+    std::memset(out, 0, size_t{width} * height * 4);
+#endif
 }
 
 void rgba8_to_bc7(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* out) {
+#if defined(SONAR_WITH_BASISU)
     init_basisu();
     const uint32_t blocks_x = (width + 3) / 4, blocks_y = (height + 3) / 4;
     basist::color_rgba texels[16];
@@ -76,6 +86,11 @@ void rgba8_to_bc7(const uint8_t* in, uint32_t width, uint32_t height, uint8_t* o
             (void)basist::bc7f::fast_pack_bc7_auto_rgba(out + (size_t{by} * blocks_x + bx) * 16, texels,
                                                         basist::bc7f::cPackBC7FlagDefault);
         }
+#else
+    (void)in;
+    const uint32_t blocks_x = (width + 3) / 4, blocks_y = (height + 3) / 4;
+    std::memset(out, 0, size_t{blocks_x} * blocks_y * 16);
+#endif
 }
 
 bool make_levels(sl_texture_format* format, uint32_t width, uint32_t height, Vector<uint8_t>* bytes, uint32_t* levels) {
@@ -104,6 +119,9 @@ bool make_levels(sl_texture_format* format, uint32_t width, uint32_t height, Vec
     }
 
     // The block formats: every level's texels in RGBA8, the first decoded, then each encoded as BC7.
+#if !defined(SONAR_WITH_BASISU)
+    return false;
+#else
     Vector<uint8_t> rgba, out;
     if (!rgba.resize(rgba_chain) ||
         !out.resize(static_cast<size_t>(chain_bytes(SL_TEXTURE_BC7, width, height, 0, count))))
@@ -133,6 +151,7 @@ bool make_levels(sl_texture_format* format, uint32_t width, uint32_t height, Vec
     *format = SL_TEXTURE_BC7;
     *levels = count;
     return true;
+#endif
 }
 
 } // namespace sonar::render

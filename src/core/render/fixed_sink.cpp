@@ -427,7 +427,7 @@ class FixedSink final : public RenderSink, public PresentTarget {
         if (!meshes_.resize(max_meshes) || !materials_.resize(max_materials) || !textures_.resize(max_textures))
             return SL_ERROR_OUT_OF_MEMORY;
 
-        samples_ = std::min(std::max(samples, 1u), driver_->caps().max_samples);
+        samples_ = std::min<uint32_t>(std::max<uint32_t>(samples, 1u), driver_->caps().max_samples);
         (void)driver_->set_samples(samples_);
 
 #if defined(SONAR_WITH_UI)
@@ -572,7 +572,7 @@ class FixedSink final : public RenderSink, public PresentTarget {
         op.slot = idx;
         op.width = texture.width;
         op.height = texture.height;
-        op.mip_count = std::max(texture.mip_count, 1u);
+        op.mip_count = std::max<uint32_t>(texture.mip_count, 1u);
         op.src_format = texture.format;
         if (data) {
             const size_t bytes = static_cast<size_t>(texture.data_bytes());
@@ -992,7 +992,7 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 for (int c = 0; c < 4; ++c)
                     ls.ambient[c] = static_cast<float>(dd.combiner_params->ambient[0][c]) / 255.0f;
             }
-            const uint32_t count = std::min(dd.light_count, 8u);
+            const uint32_t count = std::min<uint32_t>(dd.light_count, 8u);
             ls.light_count = count;
             for (uint32_t i = 0; i < count; ++i) {
                 const uint32_t lnum = sl_frame_number(dd.lights[i].id);

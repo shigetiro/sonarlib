@@ -8,7 +8,7 @@
 #include <cstddef>
 #include <cstdlib>
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(SL_PLATFORM_CONSOLE)
 #include <malloc.h>
 #endif
 
@@ -27,6 +27,8 @@ void* system_alloc(void*, size_t size, size_t align) {
         size = 1;
 #ifdef _WIN32
     return _aligned_malloc(size, align);
+#elif defined(SL_PLATFORM_CONSOLE)
+    return memalign(align, size);
 #else
     void* ptr = nullptr;
     return posix_memalign(&ptr, align, size) == 0 ? ptr : nullptr;

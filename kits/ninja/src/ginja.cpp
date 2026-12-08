@@ -691,7 +691,7 @@ bool GinjaCompiler::record(RunState& s, GinjaRun run, const Draw& draw, uint32_t
         if (d.piece_count != 0) {
             const Snapshot& n = s.snapshot;
             const uint32_t stages = (n.counts >> 16) & 0xF, texgens = (n.counts >> 4) & 0xF;
-            const uint32_t stage_mask = (1u << stages) - 1u, texgen_mask = (1u << std::min(texgens, 8u)) - 1u;
+            const uint32_t stage_mask = (1u << stages) - 1u, texgen_mask = (1u << std::min<uint32_t>(texgens, 8u)) - 1u;
             if (!(n.set & snapshot_counts) || (n.stage_set & stage_mask) != stage_mask ||
                 (n.texgen_set & texgen_mask) != texgen_mask)
                 ++m_.counts.unset_material_state;

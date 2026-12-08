@@ -25,6 +25,10 @@ namespace sonar {
 
 #if defined(SL_PLATFORM_WINDOWS)
 
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
+
 NativeFile native_open(const char* path, bool append) {
     wchar_t wide[4096];
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 4096) <= 0)
@@ -68,6 +72,10 @@ int64_t utc_now() {
 
 #else
 
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
+
 NativeFile native_open(const char* path, bool append) {
     const int flags = O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC);
     int fd;
@@ -101,9 +109,13 @@ NativeFile native_stderr() { return STDERR_FILENO; }
 uint64_t current_process_id() { return static_cast<uint64_t>(getpid()); }
 
 int64_t utc_now() {
+#if defined(SL_PLATFORM_CONSOLE)
+    return static_cast<int64_t>(::time(nullptr));
+#else
     timespec ts{};
     clock_gettime(CLOCK_REALTIME, &ts);
     return static_cast<int64_t>(ts.tv_sec);
+#endif
 }
 
 #endif

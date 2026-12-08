@@ -159,15 +159,15 @@ bool read_dds(const uint8_t* data, size_t size, bool first_only, DdsLevels* out,
     }
 
     // The first level, whose rows may have a pitch.
-    const uint32_t blocks_wide = std::max((width + block - 1) / block, 1u);
-    const uint32_t blocks_high = std::max((height + block - 1) / block, 1u);
+    const uint32_t blocks_wide = std::max<uint32_t>((width + block - 1) / block, 1u);
+    const uint32_t blocks_high = std::max<uint32_t>((height + block - 1) / block, 1u);
     uint64_t row_bytes = uint64_t{blocks_wide} * block_bytes;
     if ((flags & flags_pitch) && (flags & flags_linear_size)) {
-        if (pitch < block_bytes || uint64_t{std::max(pitch / block_bytes, 1u)} * block_bytes < row_bytes) {
+        if (pitch < block_bytes || uint64_t{std::max<uint32_t>(pitch / block_bytes, 1u)} * block_bytes < row_bytes) {
             *why = "its pitch is shorter than a row";
             return false;
         }
-        row_bytes = uint64_t{std::max(pitch / block_bytes, 1u)} * block_bytes;
+        row_bytes = uint64_t{std::max<uint32_t>(pitch / block_bytes, 1u)} * block_bytes;
     }
 
     // The levels kept and the bytes they take.
@@ -179,7 +179,8 @@ bool read_dds(const uint8_t* data, size_t size, bool first_only, DdsLevels* out,
         if (level == 0)
             return row_bytes * blocks_high;
         const uint32_t w = texture_level_side(width, level), h = texture_level_side(height, level);
-        return uint64_t{std::max((w + block - 1) / block, 1u)} * std::max((h + block - 1) / block, 1u) * block_bytes;
+        return uint64_t{std::max<uint32_t>((w + block - 1) / block, 1u)} *
+               std::max<uint32_t>((h + block - 1) / block, 1u) * block_bytes;
     };
     if (first_only)
         mip_count = 1;
@@ -211,7 +212,7 @@ bool read_dds(const uint8_t* data, size_t size, bool first_only, DdsLevels* out,
     const uint8_t* from = data + offset;
     for (uint32_t level = 0; level < count; ++level) {
         const uint32_t w = texture_level_side(width, level), h = texture_level_side(height, level);
-        const uint32_t rows = std::max((h + block - 1) / block, 1u);
+        const uint32_t rows = std::max<uint32_t>((h + block - 1) / block, 1u);
         const uint64_t in_row = level == 0 ? row_bytes : level_in(level) / rows;
         const auto out_row = static_cast<size_t>(level_out(level) / rows);
         for (uint32_t y = 0; y < rows; ++y) {

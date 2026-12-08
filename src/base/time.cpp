@@ -3,6 +3,9 @@
 #include <sonar/base/config.h>
 
 #include <chrono>
+#if defined(SL_PLATFORM_CONSOLE)
+#include <thread>
+#endif
 
 #if defined(SL_PLATFORM_WINDOWS)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -83,12 +86,14 @@ void os_sleep_ns(uint64_t ns) {
 
 #else
 
+#if !defined(SL_PLATFORM_CONSOLE)
 timespec to_timespec(uint64_t ns) {
     timespec ts;
     ts.tv_sec = static_cast<time_t>(ns / 1'000'000'000u);
     ts.tv_nsec = static_cast<long>(ns % 1'000'000'000u);
     return ts;
 }
+#endif
 
 // Covers nanosleep's lateness: timer slack (50 us by default on Linux) plus the scheduler's wake-up latency.
 constexpr uint64_t spin_ns_posix = 200'000;
@@ -123,8 +128,12 @@ uint64_t spin_ns() { return spin_ns_posix; }
 
 // Sleeps about ns, possibly less (a signal) or more.
 void os_sleep_ns(uint64_t ns) {
+#if defined(SL_PLATFORM_CONSOLE)
+    std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+#else
     const timespec ts = to_timespec(ns);
     nanosleep(&ts, nullptr);
+#endif
 }
 
 #endif

@@ -85,6 +85,10 @@ target_include_directories(sonar_rmlui SYSTEM PUBLIC "$<BUILD_INTERFACE:${rmlui_
 target_compile_definitions(sonar_rmlui PUBLIC RMLUI_STATIC_LIB
     PRIVATE RMLUI_FONT_ENGINE_FREETYPE "RMLUI_VERSION=\"${SONAR_RMLUI_VERSION}\"")
 target_link_libraries(sonar_rmlui PRIVATE ${SONAR_FREETYPE_TARGET})
+if(SONAR_TARGET_CONSOLE STREQUAL "dreamcast" AND NOT SONAR_FREETYPE_FETCHED)
+    # kos-ports' static libfreetype.a enables PNG/gzip/bzip2 font readers, so link its transitive static libraries.
+    target_link_libraries(sonar_rmlui PRIVATE png z bz2)
+endif()
 set_target_properties(sonar_rmlui PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
     POSITION_INDEPENDENT_CODE "${CMAKE_POSITION_INDEPENDENT_CODE}")
 if(MSVC)

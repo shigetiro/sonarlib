@@ -2094,7 +2094,7 @@ void Classes::classify(Frame& f, Resources& r) {
 
         // The color it shows, from its textures' means (lights.hpp, shown_light): 0 without a material, or when a
         // texture it binds has none.
-        const auto shown = [&](bool glow, const float* ras) {
+        const auto shown = [&](bool glow, const float* ras) -> uint32_t {
             if (!material)
                 return 0u;
             TextureMean means[SL_DRAW_MAX_TEXTURES];

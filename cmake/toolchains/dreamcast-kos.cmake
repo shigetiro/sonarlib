@@ -9,21 +9,25 @@
 # Or directly:
 #   cmake -B build/dreamcast -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/dreamcast-kos.cmake -G Ninja
 
-if(DEFINED ENV{KOS_BASE} AND EXISTS "$ENV{KOS_BASE}/utils/cmake/kallistios.cmake")
-    include("$ENV{KOS_BASE}/utils/cmake/kallistios.cmake")
-elseif(EXISTS "/opt/toolchains/dc/kos/utils/cmake/kallistios.cmake")
+if(DEFINED ENV{KOS_CMAKE_TOOLCHAIN} AND EXISTS "$ENV{KOS_CMAKE_TOOLCHAIN}")
+    include("$ENV{KOS_CMAKE_TOOLCHAIN}")
+elseif(DEFINED ENV{KOS_BASE} AND EXISTS "$ENV{KOS_BASE}/utils/cmake/dreamcast.toolchain.cmake")
+    include("$ENV{KOS_BASE}/utils/cmake/dreamcast.toolchain.cmake")
+elseif(EXISTS "/opt/toolchains/dc/kos/utils/cmake/dreamcast.toolchain.cmake")
     set(ENV{KOS_BASE} "/opt/toolchains/dc/kos")
-    include("/opt/toolchains/dc/kos/utils/cmake/kallistios.cmake")
+    include("/opt/toolchains/dc/kos/utils/cmake/dreamcast.toolchain.cmake")
+elseif(DEFINED ENV{KOS_BASE} AND EXISTS "$ENV{KOS_BASE}/utils/cmake/kallistios.cmake")
+    include("$ENV{KOS_BASE}/utils/cmake/kallistios.cmake")
 else()
     message(FATAL_ERROR
         "sonarlib dreamcast-kos toolchain: KallistiOS not found.\n"
-        "Install KallistiOS + kos-ports (GLdc, freetype) and source environ.sh so KOS_BASE is set,\n"
-        "or install to /opt/toolchains/dc/kos.")
+        "Run inside docker.io/kallistios/dc-kos-toolchain:latest, or install KallistiOS + kos-ports\n"
+        "(GLdc, freetype) and source environ.sh so KOS_BASE / KOS_CMAKE_TOOLCHAIN are set.")
 endif()
 
-# SH-4 single-precision FPU flags (-m4-single-only is standard KOS ABI; keep IEEE contraction off for determinism).
-set(SONAR_CONSOLE_C_FLAGS "-m4-single-only -ml -O3" CACHE STRING "Dreamcast SH-4 C flags")
-set(SONAR_CONSOLE_CXX_FLAGS "-m4-single-only -ml -O3 -fno-exceptions -fno-rtti" CACHE STRING "Dreamcast SH-4 C++ flags")
+# kos-cc / kos-c++ already supplies the exact KOS_SH4_PRECISION ABI flags (-m4-single, -ml, etc.).
+set(SONAR_CONSOLE_C_FLAGS "-O3" CACHE STRING "Dreamcast SH-4 C flags")
+set(SONAR_CONSOLE_CXX_FLAGS "-O3 -fno-exceptions -fno-rtti" CACHE STRING "Dreamcast SH-4 C++ flags")
 
 # Default sonarlib options for Dreamcast: legacy fixed-function sink (GLdc), zero shaders, zero SDL3,
 # full RmlUi overlay kept enabled with compact console fonts (saves ~383 KB of RAM/ROM).

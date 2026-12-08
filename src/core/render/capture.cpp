@@ -967,10 +967,10 @@ uint64_t texture_hash(const Texture& texture, const void* data) {
             // Row by row: each texel row of a row of blocks, block by block.
             const uint32_t blocks_w = (w + 3) / 4, blocks_h = (h + 3) / 4;
             for (uint32_t by = 0; by < blocks_h; ++by) {
-                const uint32_t rows = std::min(4u, h - by * 4);
+                const uint32_t rows = std::min<uint32_t>(4u, h - by * 4);
                 for (uint32_t r = 0; r < rows; ++r)
                     for (uint32_t bx = 0; bx < blocks_w; ++bx) {
-                        const uint32_t cols = std::min(4u, w - bx * 4);
+                        const uint32_t cols = std::min<uint32_t>(4u, w - bx * 4);
                         bc1_to_rgba8(in + (size_t{by} * blocks_w + bx) * 8, cols, rows, out);
                         sl_hash_update(&state, out + size_t{r} * cols * 4, size_t{cols} * 4);
                     }

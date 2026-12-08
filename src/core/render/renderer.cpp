@@ -794,7 +794,7 @@ sl_result Renderer::init(const sl_render_desc& asked) {
     caps_.owner_depth = or_default(desc.max_owner_depth, 16);
     // A frame mesh's handle is its index + 1, which must fit a handle's index bits.
     caps_.frame_meshes = std::min(or_default(desc.max_frame_meshes, 256), handle_max_slots - 1);
-    caps_.frame_mesh_bytes = std::min(or_default(desc.max_frame_mesh_bytes, 1u << 20), 1u << 30);
+    caps_.frame_mesh_bytes = std::min<uint32_t>(or_default(desc.max_frame_mesh_bytes, 1u << 20), 1u << 30);
     caps_.lights = std::min(or_default(desc.max_lights, 256), handle_index_mask);
     caps_.light_refs = or_default(desc.max_light_refs,
                                   static_cast<uint32_t>(std::min<uint64_t>(uint64_t{caps_.draws} * 2, UINT32_MAX)));

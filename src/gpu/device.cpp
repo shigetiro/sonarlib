@@ -37,7 +37,7 @@ bool color_format(Format format) {
     return info.block_bytes && !info.depth;
 }
 
-uint32_t extent(uint32_t size, uint32_t level) { return level < 32 ? std::max(1u, size >> level) : 1u; }
+uint32_t extent(uint32_t size, uint32_t level) { return level < 32 ? std::max<uint32_t>(1u, size >> level) : 1u; }
 
 // Layers of a texture as a region addresses them: 1 for a 3D texture, whose planes are its depth.
 uint32_t layers(const TextureDesc& desc) { return desc.type == TextureType::tex3d ? 1 : desc.depth_or_layers; }
@@ -108,9 +108,9 @@ TransferBuffer* Device::create_transfer_buffer(const TransferBufferDesc& desc) {
 Texture* Device::create_texture(const TextureDesc& in) {
     constexpr const char* call = "create_texture";
     TextureDesc desc = in;
-    desc.depth_or_layers = std::max(desc.depth_or_layers, 1u);
-    desc.mip_levels = std::max(desc.mip_levels, 1u);
-    desc.samples = std::max(desc.samples, 1u);
+    desc.depth_or_layers = std::max<uint32_t>(desc.depth_or_layers, 1u);
+    desc.mip_levels = std::max<uint32_t>(desc.mip_levels, 1u);
+    desc.samples = std::max<uint32_t>(desc.samples, 1u);
     const FormatInfo info = format_info(desc.format);
     constexpr uint32_t known = texture_sampler | texture_color_target | texture_depth_target;
     if (!valid(desc.type, TextureType::tex3d))
@@ -206,7 +206,7 @@ GraphicsPipeline* Device::create_pipeline(const GraphicsPipelineDesc& desc) {
         return refuse(call, name, "bad enum");
     if (r.depth_clamp && !caps_.depth_clamp)
         return refuse(call, name, "the device has no depth clamp");
-    if (!valid_samples(std::max(desc.samples, 1u)))
+    if (!valid_samples(std::max<uint32_t>(desc.samples, 1u)))
         return refuse(call, name, "bad sample count");
     const DepthStencilState& ds = desc.depth_stencil;
     const StencilFace* faces[] = {&ds.front, &ds.back};
@@ -465,7 +465,7 @@ static bool check_region(const Device& device, const char* call, const TextureRe
     if (!in.texture)
         return reject(call, nullptr, "no texture");
     out = in;
-    out.depth = std::max(in.depth, 1u);
+    out.depth = std::max<uint32_t>(in.depth, 1u);
     const TextureDesc& t = device.texture_desc(in.texture);
     if (in.mip_level >= t.mip_levels)
         return reject(call, nullptr, "mip level outside the texture");
@@ -823,7 +823,7 @@ sl_result read_texture(Device& device, const TextureRegion& region, void* out, u
         return SL_ERROR_INVALID_ARGUMENT;
     const Format format = device.texture_desc(region.texture).format;
     const FormatInfo info = format_info(format);
-    const uint32_t depth = std::max(region.depth, 1u);
+    const uint32_t depth = std::max<uint32_t>(region.depth, 1u);
     const uint32_t row_bytes = format_bytes(format, region.width, 1);
     const uint64_t rows =
         uint64_t{(region.height + info.block_size - 1u) / std::max<uint32_t>(info.block_size, 1)} * depth;

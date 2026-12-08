@@ -98,7 +98,11 @@ target_include_directories(sonar_core
     PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>" "$<BUILD_INTERFACE:${SONAR_GENERATED_INCLUDE_DIR}>"
            "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(sonar_core PUBLIC sonar::base PRIVATE sonar_platform sonar_gpu sonar_basisu)
+target_link_libraries(sonar_core PUBLIC sonar::base PRIVATE sonar_platform sonar_gpu)
+if(SONAR_WITH_BASISU)
+    target_link_libraries(sonar_core PRIVATE sonar_basisu)
+    target_compile_definitions(sonar_core PRIVATE SONAR_WITH_BASISU=1)
+endif()
 # The GPU sink draws with the built-in shaders; without them it is a stub that fails to start.
 if(SONAR_BUILD_SHADERS)
     target_sources(sonar_core PRIVATE render/effect_chain.cpp render/gpu_clock.cpp render/gpu_sink.cpp

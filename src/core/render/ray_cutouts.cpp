@@ -202,7 +202,7 @@ uint32_t channel_value(int16_t v) {
     int32_t x = v & 0x7FF;
     if (x & 0x400)
         x -= 0x800;
-    return static_cast<uint32_t>(std::clamp(x, 0, 255));
+    return static_cast<uint32_t>(std::clamp<int32_t>(x, 0, 255));
 }
 
 uint32_t factor_value(const CutoutFactor& f, const sl_combiner_params* params, const sl_vec4& color) {
@@ -273,7 +273,7 @@ bool sampled_mask(uint32_t w, uint32_t h, AlphaAt alpha_at, Vector<uint32_t>& ou
     uint32_t shift = 0;
     while ((w >> shift) > max_mask_side || (h >> shift) > max_mask_side)
         ++shift;
-    const uint32_t mw = std::max(w >> shift, 1u), mh = std::max(h >> shift, 1u);
+    const uint32_t mw = std::max<uint32_t>(w >> shift, 1u), mh = std::max<uint32_t>(h >> shift, 1u);
     if (!out.resize((size_t{mw} * mh + 3) / 4))
         return false;
     std::memset(out.data(), 0, out.size() * 4u);
@@ -371,7 +371,7 @@ bool cutout_mask(const Texture& texture, const void* data, Vector<uint32_t>& out
         bool solid = true;
         for (uint32_t by = 0; by < blocks_y && solid; ++by)
             for (uint32_t bx = 0; bx < blocks_x && solid; ++bx)
-                solid = blocks.opaque(bx, by, std::min(w - bx * 4, 4u), std::min(h - by * 4, 4u));
+                solid = blocks.opaque(bx, by, std::min<uint32_t>(w - bx * 4, 4u), std::min<uint32_t>(h - by * 4, 4u));
         if (solid) {
             mask.kind = CutoutMaskKind::solid;
             return true;
@@ -419,7 +419,7 @@ CutoutMaskKind cutout_alpha_kind(const Texture& texture, const void* data) {
         const uint32_t blocks_x = (w + 3) / 4, blocks_y = (h + 3) / 4;
         for (uint32_t by = 0; by < blocks_y; ++by)
             for (uint32_t bx = 0; bx < blocks_x; ++bx)
-                if (!blocks.opaque(bx, by, std::min(w - bx * 4, 4u), std::min(h - by * 4, 4u)))
+                if (!blocks.opaque(bx, by, std::min<uint32_t>(w - bx * 4, 4u), std::min<uint32_t>(h - by * 4, 4u)))
                     return CutoutMaskKind::mask;
         return CutoutMaskKind::solid;
     }
@@ -538,7 +538,7 @@ float hit_wrapped(float x, uint32_t wrap) {
 uint32_t hit_texel(float x, uint32_t side) {
     const float f = x * static_cast<float>(side);
     const uint32_t i = f > 0.0f ? (f < 4294967040.0f ? static_cast<uint32_t>(f) : UINT32_MAX) : 0u;
-    return std::min(i, std::max(side, 1u) - 1u);
+    return std::min<uint32_t>(i, std::max<uint32_t>(side, 1u) - 1u);
 }
 
 } // namespace

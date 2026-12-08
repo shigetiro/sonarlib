@@ -237,10 +237,12 @@ void host_close(HostSocket socket, bool abort) {
     if (socket == no_socket)
         return;
     if (abort) {
+#if defined(SO_LINGER) && !defined(SL_PLATFORM_CONSOLE)
         linger off{};
         off.l_onoff = 1;
         off.l_linger = 0;
         (void)setsockopt(as_native(socket), SOL_SOCKET, SO_LINGER, reinterpret_cast<const char*>(&off), sizeof off);
+#endif
     }
     close_native(socket);
 }
@@ -480,9 +482,12 @@ size_t host_readable(HostSocket socket) {
 #if defined(SL_PLATFORM_WINDOWS)
     u_long count = 0;
     return ioctlsocket(as_native(socket), FIONREAD, &count) == 0 ? count : 0;
-#else
+#elif defined(FIONREAD)
     int count = 0;
     return ioctl(socket, FIONREAD, &count) == 0 && count > 0 ? static_cast<size_t>(count) : 0;
+#else
+    (void)socket;
+    return 0;
 #endif
 }
 

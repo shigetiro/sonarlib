@@ -3797,6 +3797,7 @@ TEST_CASE("window: the preset") {
     enhanced.draw_distance = "far_plane";
     enhanced.bloom = "faint";
     enhanced.ambient_occlusion = 1;
+    enhanced.bounce_lighting = 1;
     enhanced.pixel_lighting = 1;
     enhanced.made_normals = 1;
     enhanced.added_lights = 1;
@@ -3807,7 +3808,6 @@ TEST_CASE("window: the preset") {
     ultra.antialiasing = "smaa";
     ultra.anisotropy = "16x";
     ultra.bloom = "subtle";
-    ultra.bounce_lighting = 1;
     ultra.shadows = "high";
     ultra.reflections = "planar";
     PresetValues rays = ultra;

@@ -45,7 +45,12 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 const float4 s = surroundings.SampleLevel(surroundings_sampler, uv, 0.0);
                 if (s.a > 0.0) {
                     const float w_tap = nd * inv_r2 * inv_r;
-                    sum += decode_srgb(s.rgb) * w_tap;
+                    const float3 raw = decode_srgb(s.rgb);
+                    const float p = max(raw.r, max(raw.g, raw.b));
+                    const float l = min(raw.r, min(raw.g, raw.b));
+                    const float ch = p > 1.0e-4 ? (p - l) / p : 0.0;
+                    const float em = smoothstep(0.35, 0.82, p) * ch * ch;
+                    sum += raw * (1.0 + 2.4 * em) * w_tap;
                     total += w_tap;
                 }
             }

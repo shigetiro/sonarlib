@@ -263,7 +263,7 @@ inline constexpr sl_effects_tuning default_effects_tuning = {.bloom_threshold = 
                                                              .occlusion_radius = 0.04f,
                                                              .occlusion_strength = 1.0f,
                                                              .occlusion_fade = 0.5f,
-                                                             .bloom_faint = 1.3f,
+                                                             .bloom_faint = 1.8f,
                                                              .shadow_prelit = 0.0f,
                                                              .reflection_strength = 1.0f};
 

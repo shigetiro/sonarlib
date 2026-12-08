@@ -376,6 +376,7 @@ constexpr PresetChange preset_enhanced_changes[] = {
     {video_key::draw_distance, 0, "far_plane"},
     {video_key::bloom, 0, "faint"},
     {video_key::ambient_occlusion, 1, nullptr},
+    {video_key::bounce_lighting, 1, nullptr},
     {video_key::pixel_lighting, 1, nullptr},
     {video_key::made_normals, 1, nullptr},
     {video_key::added_lights, 1, nullptr},

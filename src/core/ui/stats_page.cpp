@@ -275,6 +275,8 @@ void StatsPage::write(Markup& m, StatsSource& source, sl_window window, const ui
     std::snprintf(value, sizeof value, "%u", stats.materials);
     tile(m, value, "", "Materials");
     m.leaf("div", "st-render-lines", "lines");
+    if (const char* driver = render_active_driver(); driver && driver[0])
+        m.format("<div class=\"line\">Graphics backend: %s</div>", driver);
     m.format("<div class=\"line\">Problems: %" PRIu64 ", overflows: %" PRIu64 ", pending releases: %u</div>",
              stats.problems, stats.overflows, stats.pending_releases);
     m.format("<div class=\"line\">Waits for it: %" PRIu64 " presents, %.2f ms in all; %" PRIu64

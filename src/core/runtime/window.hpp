@@ -37,6 +37,8 @@
 #include "runtime/swapchain_target.hpp"
 
 #include <sonar/base/handle_pool.hpp>
+#include <sonar/base/string.hpp>
+#include <sonar/base/vector.hpp>
 #include <sonar/dev/render.h>
 #include <sonar/input.h>
 #include <sonar/render.h>
@@ -305,6 +307,9 @@ class WindowSystem {
     // Before the device is destroyed: moves every window presenting through it back to its surface, and forgets
     // it as the default device and as the image's, with the overlay.
     void drop_gpu_device(gpu::Device* device);
+    // Live backend switch: detaches swapchains from every window without creating temporary software surfaces,
+    // right before the old GPU device is destroyed and replaced.
+    void detach_gpu_for_switch();
 
     // Input's rumble request for one of the devices: ignored unless the handle and backend id are a device this
     // system added, so a stale or foreign handle never reaches a pad. hard_stop as the backend's (input.h).
@@ -316,6 +321,10 @@ class WindowSystem {
         // Makes no surface until reset(). Window 0, a virtual window's, has none: it presents immediately, showing
         // nothing.
         explicit SurfaceTarget(uint32_t window) : window_(window) {}
+        void set_window(uint32_t window) {
+            window_ = window;
+            modes_ = 0;
+        }
         // Makes the surface, if the window has none, and reads its swap modes.
         void reset();
         uint32_t swap_modes() const override { return modes_; }
@@ -335,8 +344,18 @@ class WindowSystem {
         uint32_t id; // the platform's; 0 for a virtual window
         bool is_virtual = false;
         uint32_t width = 0, height = 0; // a virtual window's, in pixels
-        SurfaceTarget surface;          // the target while no swapchain is attached
-        SwapchainTarget swapchain;      // set_gpu_device's
+        // Creation metadata kept so a live backend switch can recreate the underlying platform window cleanly when
+        // moving between graphics APIs (e.g. OpenGL <-> Vulkan / Metal / D3D12) while keeping the same sl_window.
+        String title;
+        uint32_t min_width = 0, min_height = 0;
+        bool high_dpi = true;
+        bool resizable = true;
+        bool opengl = false;
+        char last_driver[16] = {};
+        uint32_t icon_width = 0, icon_height = 0;
+        Vector<uint8_t> icon_pixels;
+        SurfaceTarget surface;     // the target while no swapchain is attached
+        SwapchainTarget swapchain; // set_gpu_device's
         Pacer pacer;
         uint32_t swap = 0; // set on the target; 0 before the first plan
         sl_window_pacing pacing = SL_WINDOW_PACING_VSYNC;
@@ -427,6 +446,8 @@ class WindowSystem {
     // Reads the picture settings, sonar.video.antialiasing, upscale, sharpen, sharpness, supersampling and msaa, the
     // shaders', the textures' and the effects', for the bound window's next frame_begin.
     void apply_video_picture();
+    // Switches the active GPU backend live when sonar.video.backend changes.
+    void apply_video_backend();
     // sonar.video.preset (window.h): sets its settings to the level chosen, stored, or for the session while the
     // preset is overridden on the command line; custom, or a name not known, changes nothing.
     void choose_preset();
@@ -499,6 +520,8 @@ class WindowSystem {
     float draw_distance_ = 1.0f;                      // sonar.video.draw_distance, as window_draw_distance has it
     bool preset_writing_ = false;                     // choose_preset or follow_preset is setting settings
     uint32_t preset_overrode_ = 0;                    // bits of the preset's settings it overrode for the session
+    uint32_t backend_last_choice_ = 0;                // last working sonar.video.backend choice index
+    bool backend_reverting_ = false;                  // reverting sonar.video.backend after a failed live switch
     bool following_ = false;                          // the bound window had a frame_begin
     Followed followed_ = {};                          // as that window's last frame_begin read them
     uint64_t ticks_without_frame_ = 0;                // as the last frame_begin saw them
@@ -509,6 +532,8 @@ class WindowSystem {
     sl_result move_to(Window& w, gpu::Device* device);
     // Attaches the window's swapchain to the device: claims its platform window, or makes a virtual window's image.
     sl_result attach_swapchain(Window& w, gpu::Device& device);
+    // Recreates a non-virtual window's underlying platform window preserving position, size, mode, title, and icon.
+    bool recreate_platform_window(Window& w, bool opengl);
 
     gpu::Device* default_gpu_ = nullptr;
     gpu::Device* image_device_ = nullptr; // set_gpu_image's

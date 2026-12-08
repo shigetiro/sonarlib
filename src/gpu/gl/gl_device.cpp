@@ -22,12 +22,15 @@
 #include <SDL3/SDL_opengl.h>
 
 #include <algorithm>
+#include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 
 namespace sonar::gpu {
 namespace {
@@ -56,6 +59,38 @@ constexpr uint32_t max_gl_storage_buffers = 8;
 #ifndef GL_PROGRAM_POINT_SIZE
 #define GL_PROGRAM_POINT_SIZE 0x8642
 #endif
+#ifndef GL_DRAW_INDIRECT_BUFFER
+#define GL_DRAW_INDIRECT_BUFFER 0x8F3F
+#endif
+#ifndef GL_COMPUTE_SHADER
+#define GL_COMPUTE_SHADER 0x91B9
+#endif
+#ifndef GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT
+#define GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT 0x00000001
+#define GL_ELEMENT_ARRAY_BARRIER_BIT 0x00000002
+#define GL_COMMAND_BARRIER_BIT 0x00000040
+#define GL_BUFFER_UPDATE_BARRIER_BIT 0x00000200
+#define GL_SHADER_STORAGE_BARRIER_BIT 0x00002000
+#endif
+#ifndef GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT
+#define GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT 0x8A34
+#endif
+#ifndef GL_TIME_ELAPSED
+#define GL_TIME_ELAPSED 0x88BF
+#endif
+#ifndef GL_QUERY_RESULT
+#define GL_QUERY_RESULT 0x8866
+#define GL_QUERY_RESULT_AVAILABLE 0x8867
+#endif
+#ifndef GL_MAJOR_VERSION
+#define GL_MAJOR_VERSION 0x821B
+#define GL_MINOR_VERSION 0x821C
+#endif
+
+constexpr uint32_t max_gl_compute_read_buffers = 4;
+constexpr uint32_t max_gl_compute_write_buffers = 4;
+constexpr uint32_t gl_fbo_cache_size = 32;
+constexpr uint32_t gl_timer_ring_size = 8;
 
 // ---- Dynamic GL 3.3 / GLES 3.0 procedure table ----------------------------------------------------------------------
 
@@ -68,6 +103,7 @@ struct GlProcs {
     using PfnEnable = void(APIENTRY*)(GLenum);
     using PfnDisable = void(APIENTRY*)(GLenum);
     using PfnViewport = void(APIENTRY*)(GLint, GLint, GLsizei, GLsizei);
+    using PfnViewportIndexedf = void(APIENTRY*)(GLuint, GLfloat, GLfloat, GLfloat, GLfloat);
     using PfnDepthRange = void(APIENTRY*)(GLdouble, GLdouble);
     using PfnDepthRangef = void(APIENTRY*)(GLfloat, GLfloat);
     using PfnScissor = void(APIENTRY*)(GLint, GLint, GLsizei, GLsizei);
@@ -85,7 +121,9 @@ struct GlProcs {
     using PfnEnablei = void(APIENTRY*)(GLenum, GLuint);
     using PfnDisablei = void(APIENTRY*)(GLenum, GLuint);
     using PfnBlendFuncSeparate = void(APIENTRY*)(GLenum, GLenum, GLenum, GLenum);
+    using PfnBlendFuncSeparatei = void(APIENTRY*)(GLuint, GLenum, GLenum, GLenum, GLenum);
     using PfnBlendEquationSeparate = void(APIENTRY*)(GLenum, GLenum);
+    using PfnBlendEquationSeparatei = void(APIENTRY*)(GLuint, GLenum, GLenum);
     using PfnBlendColor = void(APIENTRY*)(GLfloat, GLfloat, GLfloat, GLfloat);
     using PfnClearBufferfv = void(APIENTRY*)(GLenum, GLint, const GLfloat*);
     using PfnClearBufferfi = void(APIENTRY*)(GLenum, GLint, GLfloat, GLint);
@@ -183,6 +221,18 @@ struct GlProcs {
     using PfnDrawElementsInstancedBaseVertex = void(APIENTRY*)(GLenum, GLsizei, GLenum, const void*, GLsizei, GLint);
     using PfnDrawElementsInstancedBaseVertexBaseInstance = void(APIENTRY*)(GLenum, GLsizei, GLenum, const void*,
                                                                            GLsizei, GLint, GLuint);
+    using PfnDrawArraysIndirect = void(APIENTRY*)(GLenum, const void*);
+    using PfnDrawElementsIndirect = void(APIENTRY*)(GLenum, GLenum, const void*);
+    using PfnMultiDrawArraysIndirect = void(APIENTRY*)(GLenum, const void*, GLsizei, GLsizei);
+    using PfnMultiDrawElementsIndirect = void(APIENTRY*)(GLenum, GLenum, const void*, GLsizei, GLsizei);
+    using PfnDispatchCompute = void(APIENTRY*)(GLuint, GLuint, GLuint);
+    using PfnMemoryBarrier = void(APIENTRY*)(GLbitfield);
+    using PfnGenQueries = void(APIENTRY*)(GLsizei, GLuint*);
+    using PfnDeleteQueries = void(APIENTRY*)(GLsizei, const GLuint*);
+    using PfnBeginQuery = void(APIENTRY*)(GLenum, GLuint);
+    using PfnEndQuery = void(APIENTRY*)(GLenum);
+    using PfnGetQueryObjectiv = void(APIENTRY*)(GLuint, GLenum, GLint*);
+    using PfnGetQueryObjectui64v = void(APIENTRY*)(GLuint, GLenum, GLuint64*);
     using PfnFenceSync = GLsync(APIENTRY*)(GLenum, GLbitfield);
     using PfnDeleteSync = void(APIENTRY*)(GLsync);
     using PfnClientWaitSync = GLenum(APIENTRY*)(GLsync, GLbitfield, GLuint64);
@@ -196,6 +246,7 @@ struct GlProcs {
     PfnEnable enable = nullptr;
     PfnDisable disable = nullptr;
     PfnViewport viewport = nullptr;
+    PfnViewportIndexedf viewportIndexedf = nullptr;
     PfnDepthRange depthRange = nullptr;
     PfnDepthRangef depthRangef = nullptr;
     PfnScissor scissor = nullptr;
@@ -213,7 +264,9 @@ struct GlProcs {
     PfnEnablei enablei = nullptr;
     PfnDisablei disablei = nullptr;
     PfnBlendFuncSeparate blendFuncSeparate = nullptr;
+    PfnBlendFuncSeparatei blendFuncSeparatei = nullptr;
     PfnBlendEquationSeparate blendEquationSeparate = nullptr;
+    PfnBlendEquationSeparatei blendEquationSeparatei = nullptr;
     PfnBlendColor blendColor = nullptr;
     PfnClearBufferfv clearBufferfv = nullptr;
     PfnClearBufferfi clearBufferfi = nullptr;
@@ -301,6 +354,18 @@ struct GlProcs {
     PfnDrawElementsInstanced drawElementsInstanced = nullptr;
     PfnDrawElementsInstancedBaseVertex drawElementsInstancedBaseVertex = nullptr;
     PfnDrawElementsInstancedBaseVertexBaseInstance drawElementsInstancedBaseVertexBaseInstance = nullptr;
+    PfnDrawArraysIndirect drawArraysIndirect = nullptr;
+    PfnDrawElementsIndirect drawElementsIndirect = nullptr;
+    PfnMultiDrawArraysIndirect multiDrawArraysIndirect = nullptr;
+    PfnMultiDrawElementsIndirect multiDrawElementsIndirect = nullptr;
+    PfnDispatchCompute dispatchCompute = nullptr;
+    PfnMemoryBarrier memoryBarrier = nullptr;
+    PfnGenQueries genQueries = nullptr;
+    PfnDeleteQueries deleteQueries = nullptr;
+    PfnBeginQuery beginQuery = nullptr;
+    PfnEndQuery endQuery = nullptr;
+    PfnGetQueryObjectiv getQueryObjectiv = nullptr;
+    PfnGetQueryObjectui64v getQueryObjectui64v = nullptr;
     PfnFenceSync fenceSync = nullptr;
     PfnDeleteSync deleteSync = nullptr;
     PfnClientWaitSync clientWaitSync = nullptr;
@@ -331,6 +396,7 @@ struct GlProcs {
         ok = load_req(enable, "glEnable") && ok;
         ok = load_req(disable, "glDisable") && ok;
         ok = load_req(viewport, "glViewport") && ok;
+        load_opt(viewportIndexedf, "glViewportIndexedf");
         load_opt(depthRange, "glDepthRange");
         load_opt(depthRangef, "glDepthRangef");
         ok = load_req(scissor, "glScissor") && ok;
@@ -348,7 +414,9 @@ struct GlProcs {
         load_opt(enablei, "glEnablei");
         load_opt(disablei, "glDisablei");
         ok = load_req(blendFuncSeparate, "glBlendFuncSeparate") && ok;
+        load_opt(blendFuncSeparatei, "glBlendFuncSeparatei");
         ok = load_req(blendEquationSeparate, "glBlendEquationSeparate") && ok;
+        load_opt(blendEquationSeparatei, "glBlendEquationSeparatei");
         ok = load_req(blendColor, "glBlendColor") && ok;
         ok = load_req(clearBufferfv, "glClearBufferfv") && ok;
         ok = load_req(clearBufferfi, "glClearBufferfi") && ok;
@@ -436,6 +504,18 @@ struct GlProcs {
         ok = load_req(drawElementsInstanced, "glDrawElementsInstanced") && ok;
         load_opt(drawElementsInstancedBaseVertex, "glDrawElementsInstancedBaseVertex");
         load_opt(drawElementsInstancedBaseVertexBaseInstance, "glDrawElementsInstancedBaseVertexBaseInstance");
+        load_opt(drawArraysIndirect, "glDrawArraysIndirect");
+        load_opt(drawElementsIndirect, "glDrawElementsIndirect");
+        load_opt(multiDrawArraysIndirect, "glMultiDrawArraysIndirect");
+        load_opt(multiDrawElementsIndirect, "glMultiDrawElementsIndirect");
+        load_opt(dispatchCompute, "glDispatchCompute");
+        load_opt(memoryBarrier, "glMemoryBarrier");
+        load_opt(genQueries, "glGenQueries");
+        load_opt(deleteQueries, "glDeleteQueries");
+        load_opt(beginQuery, "glBeginQuery");
+        load_opt(endQuery, "glEndQuery");
+        load_opt(getQueryObjectiv, "glGetQueryObjectiv");
+        load_opt(getQueryObjectui64v, "glGetQueryObjectui64v");
         ok = load_req(fenceSync, "glFenceSync") && ok;
         ok = load_req(deleteSync, "glDeleteSync") && ok;
         ok = load_req(clientWaitSync, "glClientWaitSync") && ok;
@@ -626,6 +706,9 @@ uint32_t mip_extent(uint32_t size, uint32_t level) { return level < 32 ? std::ma
 struct GlBuffer {
     GLuint id = 0;
     BufferDesc desc{};
+    // CPU shadow copy kept only for buffer_indirect buffers, used if an indexed indirect draw has a nonzero index
+    // buffer byte offset or on GL 3.3 / GLES 3.0 without indirect draw entry points.
+    Vector<uint8_t> shadow;
 };
 
 struct GlTransfer {
@@ -657,6 +740,10 @@ struct GlPipeline {
     GraphicsPipelineDesc desc{};
 };
 
+struct GlComputePipeline {
+    GLuint program = 0;
+};
+
 struct GlFence {
     GLsync sync = nullptr;
     bool signaled = false;
@@ -681,6 +768,11 @@ enum class CmdKind : uint8_t {
     draw_indirect,
     draw_indexed_indirect,
     end_render_pass,
+    begin_compute_pass,
+    bind_compute_pipeline,
+    bind_compute_storage,
+    dispatch,
+    end_compute_pass,
     blit,
     upload_buffer,
     upload_texture,
@@ -733,6 +825,19 @@ struct GlCmdBufXfer {
     TransferBuffer* transfer;
     uint32_t offset;
     BufferRegion region;
+    bool cycle;
+};
+struct GlCmdComputePass {
+    uint32_t count;
+    WriteBufferBinding bindings[max_gl_compute_write_buffers];
+};
+struct GlCmdComputeStorage {
+    uint32_t first_slot;
+    uint32_t count;
+    Buffer* buffers[max_gl_compute_read_buffers];
+};
+struct GlCmdDispatch {
+    uint32_t gx, gy, gz;
 };
 struct GlCmdTexXfer {
     TextureTransfer transfer;
@@ -764,6 +869,10 @@ struct GlCmd {
         GlCmdStorage storage;
         GlCmdDraw draw;
         GlCmdIndirect indirect;
+        GlCmdComputePass compute_pass;
+        ComputePipeline* compute_pipeline;
+        GlCmdComputeStorage compute_storage;
+        GlCmdDispatch dispatch;
         BlitDesc blit;
         GlCmdBufXfer buf_xfer;
         GlCmdTexXfer tex_xfer;
@@ -814,21 +923,62 @@ void release_gl_video() {
 
 class GlDevice final : public Device {
   public:
-    GlDevice(SDL_Window* dummy, SDL_GLContext ctx, bool es, const GlProcs& gl)
-        : dummy_(dummy), ctx_(ctx), es_(es), gl_(gl) {}
+    GlDevice(SDL_Window* dummy, SDL_GLContext ctx, SDL_Window* share_dummy, SDL_GLContext share_ctx, bool es,
+             const GlProcs& gl)
+        : dummy_(dummy), ctx_(ctx), share_dummy_(share_dummy), share_ctx_(share_ctx), es_(es), gl_(gl),
+          owner_thread_(std::this_thread::get_id()) {}
 
     bool init_objects_and_caps() {
         const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (!make_current(dummy_))
+        if (!SDL_GL_MakeCurrent(dummy_, ctx_)) {
+            SL_ERROR(log_module, "gl make_current: %s", SDL_GetError());
             return false;
+        }
+        current_win_ = dummy_;
+        owner_bound_ = share_ctx_ != nullptr;
 
-        gl_.genVertexArrays(1, &vao_);
-        gl_.genFramebuffers(1, &draw_fbo_);
-        gl_.genFramebuffers(1, &read_fbo_);
-        gl_.genBuffers(max_uniform_slots * 2, ubo_slots_);
-        gl_.bindVertexArray(vao_);
+        GLint major = 0, minor = 0;
+        gl_.getIntegerv(GL_MAJOR_VERSION, &major);
+        gl_.getIntegerv(GL_MINOR_VERSION, &minor);
+        gl_major_ = major;
+        gl_minor_ = minor;
+
+        GLint ubo_align = 256;
+        gl_.getIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &ubo_align);
+        ubo_align_ = static_cast<uint32_t>(std::max(ubo_align, 16));
+
+        gl_.genVertexArrays(1, &main_state_.vao);
+        gl_.genFramebuffers(1, &main_state_.draw_fbo);
+        gl_.genFramebuffers(1, &main_state_.read_fbo);
+        gl_.genBuffers(1, &main_state_.uniform_ubo);
+        gl_.bindVertexArray(main_state_.vao);
         if (!es_)
             gl_.enable(GL_PROGRAM_POINT_SIZE);
+
+        if (share_ctx_) {
+            if (SDL_GL_MakeCurrent(share_dummy_, share_ctx_)) {
+                gl_.genVertexArrays(1, &share_state_.vao);
+                gl_.genFramebuffers(1, &share_state_.draw_fbo);
+                gl_.genFramebuffers(1, &share_state_.read_fbo);
+                gl_.genBuffers(1, &share_state_.uniform_ubo);
+                gl_.bindVertexArray(share_state_.vao);
+                if (!es_)
+                    gl_.enable(GL_PROGRAM_POINT_SIZE);
+                SDL_GL_MakeCurrent(share_dummy_, nullptr);
+            }
+            SDL_GL_MakeCurrent(dummy_, ctx_);
+        }
+
+        const bool has_ssbo =
+            (!es_ && (major > 4 || (major == 4 && minor >= 3))) || (es_ && (major > 3 || (major == 3 && minor >= 1)));
+        const bool has_compute = has_ssbo && gl_.dispatchCompute != nullptr && gl_.memoryBarrier != nullptr;
+        const bool has_timers = !es_ && gl_.genQueries != nullptr && gl_.deleteQueries != nullptr &&
+                                gl_.beginQuery != nullptr && gl_.endQuery != nullptr &&
+                                gl_.getQueryObjectiv != nullptr && gl_.getQueryObjectui64v != nullptr;
+        has_ssbo_ = has_ssbo;
+        has_timers_ = has_timers;
+        if (has_timers_)
+            gl_.genQueries(static_cast<GLsizei>(gl_timer_ring_size), timer_queries_);
 
         caps_.backend = Backend::gl;
         std::snprintf(caps_.driver, sizeof caps_.driver, "%s", es_ ? "opengles" : "opengl");
@@ -837,15 +987,17 @@ class GlDevice final : public Device {
         caps_.shader_formats = es_ ? shader_essl : shader_glsl;
         caps_.logic_ops = false;
         caps_.geometry_shaders = false;
-        caps_.timestamp_queries = false;
+        caps_.timestamp_queries = has_timers_;
         caps_.sampler_lod_bias = !es_;
         caps_.sample_msaa_depth = false;
         caps_.depth_clamp = !es_;
         caps_.depth24_stencil8 = true;
-        caps_.compute = false;
+        caps_.compute = has_compute;
         caps_.query_beside_submit = false;
         caps_.vertex_index_counts_base = true;
-        caps_.render_features = feature_msaa | feature_post | feature_bloom | feature_ambient_occlusion;
+        caps_.render_features = feature_msaa | feature_post | feature_bloom | feature_ambient_occlusion |
+                                (has_ssbo ? (feature_native_materials | feature_added_lights | feature_shadows) : 0u) |
+                                (has_compute ? feature_morph : 0u) | (has_timers_ ? feature_dynamic_resolution : 0u);
         caps_.ray_queries = false;
         caps_.ray_queries_built = false;
         caps_.pipeline_cache = false;
@@ -873,7 +1025,8 @@ class GlDevice final : public Device {
         gl_.getIntegerv(GL_MAX_SAMPLES, &max_samples);
         max_samples_ = static_cast<uint32_t>(std::max(1, max_samples));
 
-        release_current();
+        if (!owner_bound_)
+            SDL_GL_MakeCurrent(dummy_, nullptr);
         return true;
     }
 
@@ -888,13 +1041,36 @@ class GlDevice final : public Device {
                 }
             if (live_objects())
                 SL_WARN(log_module, "gl destroy: %u objects were never released", live_objects());
-            if (make_current(dummy_)) {
+            if (ensure_owner_current(dummy_)) {
                 gl_.finish();
-                gl_.deleteBuffers(max_uniform_slots * 2, ubo_slots_);
-                gl_.deleteFramebuffers(1, &draw_fbo_);
-                gl_.deleteFramebuffers(1, &read_fbo_);
-                gl_.deleteVertexArrays(1, &vao_);
-                release_current();
+                if (has_timers_)
+                    gl_.deleteQueries(static_cast<GLsizei>(gl_timer_ring_size), timer_queries_);
+                for (FboEntry& e : fbo_cache_)
+                    if (e.fbo)
+                        gl_.deleteFramebuffers(1, &e.fbo);
+                gl_.deleteBuffers(1, &main_state_.uniform_ubo);
+                gl_.deleteFramebuffers(1, &main_state_.draw_fbo);
+                gl_.deleteFramebuffers(1, &main_state_.read_fbo);
+                gl_.deleteVertexArrays(1, &main_state_.vao);
+                SDL_GL_MakeCurrent(dummy_, nullptr);
+                owner_bound_ = false;
+                current_win_ = nullptr;
+            }
+            if (share_ctx_) {
+                if (SDL_GL_MakeCurrent(share_dummy_, share_ctx_)) {
+                    gl_.finish();
+                    gl_.deleteBuffers(1, &share_state_.uniform_ubo);
+                    gl_.deleteFramebuffers(1, &share_state_.draw_fbo);
+                    gl_.deleteFramebuffers(1, &share_state_.read_fbo);
+                    gl_.deleteVertexArrays(1, &share_state_.vao);
+                    SDL_GL_MakeCurrent(share_dummy_, nullptr);
+                }
+                SDL_GL_DestroyContext(share_ctx_);
+                share_ctx_ = nullptr;
+            }
+            if (share_dummy_) {
+                SDL_DestroyWindow(share_dummy_);
+                share_dummy_ = nullptr;
             }
             SDL_GL_DestroyContext(ctx_);
             SDL_DestroyWindow(dummy_);
@@ -950,7 +1126,7 @@ class GlDevice final : public Device {
     CommandBuffer* acquire_command_buffer() override {
         auto* cmd = mem_new<GlCmdBuf>();
         if (cmd) {
-            const std::lock_guard<std::mutex> lock(gl_lock_);
+            const std::lock_guard<std::mutex> lock(deferred_lock_);
             ++open_cmd_bufs_;
         }
         return reinterpret_cast<CommandBuffer*>(cmd);
@@ -960,7 +1136,8 @@ class GlDevice final : public Device {
         if (!cmd || !data || size == 0 || slot >= max_uniform_slots)
             return;
         auto* cb = reinterpret_cast<GlCmdBuf*>(cmd);
-        const uint32_t offset = static_cast<uint32_t>(cb->uniform_bytes.size());
+        const uint32_t cur = static_cast<uint32_t>(cb->uniform_bytes.size());
+        const uint32_t offset = (cur + ubo_align_ - 1u) & ~(ubo_align_ - 1u);
         if (!cb->uniform_bytes.resize(offset + size)) {
             cb->oom = true;
             return;
@@ -1013,8 +1190,8 @@ class GlDevice final : public Device {
     bool wait(Fence* const* fences, uint32_t count, bool) override {
         if (!fences || count == 0)
             return false;
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (!make_current(dummy_))
+        ScopedCtx ctx(*this, nullptr, true);
+        if (!ctx.ok())
             return false;
         bool ok = true;
         for (uint32_t i = 0; i < count; ++i) {
@@ -1027,7 +1204,6 @@ class GlDevice final : public Device {
             else
                 ok = false;
         }
-        release_current();
         return ok;
     }
 
@@ -1037,25 +1213,39 @@ class GlDevice final : public Device {
         auto* f = reinterpret_cast<GlFence*>(fence);
         if (f->signaled)
             return true;
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (!make_current(dummy_))
+        ScopedCtx ctx(*this, nullptr, true);
+        if (!ctx.ok())
             return false;
         GLint status = GL_UNSIGNALED;
         if (f->sync)
             gl_.getSynciv(f->sync, GL_SYNC_STATUS, 1, nullptr, &status);
-        release_current();
         if (status == GL_SIGNALED)
             f->signaled = true;
         return f->signaled;
     }
 
     bool wait_idle() override {
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (!make_current(dummy_))
+        ScopedCtx ctx(*this, nullptr, true);
+        if (!ctx.ok())
             return false;
         gl_.finish();
-        release_current();
+        if (!ctx.is_share())
+            drain_timer_queries_locked();
         return true;
+    }
+
+    uint64_t take_gpu_time_ns(uint64_t* seq) const override {
+        if (!has_timers_) {
+            if (seq)
+                *seq = 0;
+            return 0;
+        }
+        const uint64_t cur = gpu_time_seq_.load(std::memory_order_acquire);
+        if (seq && *seq == cur)
+            return 0;
+        if (seq)
+            *seq = cur;
+        return last_gpu_ns_.load(std::memory_order_relaxed);
     }
 
     // ---- Render pass recording ----
@@ -1184,12 +1374,38 @@ class GlDevice final : public Device {
     }
     void end_copy_pass(CopyPass* pass) override { reinterpret_cast<GlCmdBuf*>(pass)->in_copy_pass = false; }
 
-    // ---- Compute passes (not supported on GL 3.3 / GLES 3.0) ----
+    // ---- Compute passes (GL 4.3 Core / GLES 3.1) ----
 
-    void bind_pipeline(ComputePass*, ComputePipeline*) override {}
-    void bind_storage_buffers(ComputePass*, uint32_t, Buffer* const*, uint32_t) override {}
-    void dispatch(ComputePass*, uint32_t, uint32_t, uint32_t) override {}
-    void end_compute_pass(ComputePass*) override {}
+    void bind_pipeline(ComputePass* pass, ComputePipeline* pipeline) override {
+        auto* cb = reinterpret_cast<GlCmdBuf*>(pass);
+        GlCmd op;
+        op.kind = CmdKind::bind_compute_pipeline;
+        op.compute_pipeline = pipeline;
+        cb->push(op);
+    }
+    void bind_storage_buffers(ComputePass* pass, uint32_t first_slot, Buffer* const* buffers, uint32_t count) override {
+        auto* cb = reinterpret_cast<GlCmdBuf*>(pass);
+        GlCmd op;
+        op.kind = CmdKind::bind_compute_storage;
+        op.compute_storage.first_slot = first_slot;
+        op.compute_storage.count = std::min(count, max_gl_compute_read_buffers);
+        for (uint32_t i = 0; i < op.compute_storage.count; ++i)
+            op.compute_storage.buffers[i] = buffers[i];
+        cb->push(op);
+    }
+    void dispatch(ComputePass* pass, uint32_t groups_x, uint32_t groups_y, uint32_t groups_z) override {
+        auto* cb = reinterpret_cast<GlCmdBuf*>(pass);
+        GlCmd op;
+        op.kind = CmdKind::dispatch;
+        op.dispatch = {groups_x, groups_y, groups_z};
+        cb->push(op);
+    }
+    void end_compute_pass(ComputePass* pass) override {
+        auto* cb = reinterpret_cast<GlCmdBuf*>(pass);
+        GlCmd op;
+        op.kind = CmdKind::end_compute_pass;
+        cb->push(op);
+    }
 
     // ---- Windows ----
 
@@ -1207,13 +1423,14 @@ class GlDevice final : public Device {
             }
         if (!slot)
             return SL_ERROR_BUSY;
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (!SDL_GL_MakeCurrent(w, ctx_)) {
-            SL_ERROR(log_module, "gl claim_window: %s", SDL_GetError());
-            return SL_ERROR_UNSUPPORTED;
+        {
+            ScopedCtx ctx(*this, w, false);
+            if (!ctx.ok()) {
+                SL_ERROR(log_module, "gl claim_window: %s", SDL_GetError());
+                return SL_ERROR_UNSUPPORTED;
+            }
+            SDL_GL_SetSwapInterval(1);
         }
-        SDL_GL_SetSwapInterval(1);
-        release_current();
         slot->window = w;
         slot->image = {};
         slot->image.swapchain = true;
@@ -1228,8 +1445,19 @@ class GlDevice final : public Device {
     }
 
     void release_window(void* window) override {
-        if (Window* slot = find_window(static_cast<SDL_Window*>(window)))
-            *slot = {};
+        auto* w = static_cast<SDL_Window*>(window);
+        Window* slot = find_window(w);
+        if (!slot)
+            return;
+        {
+            const std::lock_guard<std::mutex> lock(gl_lock_);
+            if (current_win_ == w) {
+                if (owner_bound_)
+                    (void)SDL_GL_MakeCurrent(dummy_, ctx_);
+                current_win_ = dummy_;
+            }
+        }
+        *slot = {};
     }
 
     uint32_t present_modes(void* window) const override {
@@ -1240,12 +1468,10 @@ class GlDevice final : public Device {
         auto* w = static_cast<SDL_Window*>(window);
         if (!find_window(w) || (mode != present_vsync && mode != present_immediate))
             return false;
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (!SDL_GL_MakeCurrent(w, ctx_))
+        ScopedCtx ctx(*this, w, false);
+        if (!ctx.ok())
             return false;
-        const bool ok = SDL_GL_SetSwapInterval(mode == present_vsync ? 1 : 0);
-        release_current();
-        return ok;
+        return SDL_GL_SetSwapInterval(mode == present_vsync ? 1 : 0);
     }
 
     Format swapchain_format(void* window) const override {
@@ -1289,16 +1515,21 @@ class GlDevice final : public Device {
         auto* rec = mem_new<GlBuffer>();
         if (!rec)
             return nullptr;
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (!make_current(dummy_)) {
+        if ((desc.usage & buffer_indirect) != 0 && !rec->shadow.resize(desc.size)) {
             mem_delete(rec);
             return nullptr;
         }
-        gl_.genBuffers(1, &rec->id);
-        gl_.bindBuffer(GL_COPY_WRITE_BUFFER, rec->id);
-        gl_.bufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(desc.size), nullptr, GL_DYNAMIC_DRAW);
-        gl_.bindBuffer(GL_COPY_WRITE_BUFFER, 0);
-        release_current();
+        {
+            ScopedCtx ctx(*this, nullptr, true);
+            if (!ctx.ok()) {
+                mem_delete(rec);
+                return nullptr;
+            }
+            gl_.genBuffers(1, &rec->id);
+            gl_.bindBuffer(GL_COPY_WRITE_BUFFER, rec->id);
+            gl_.bufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(desc.size), nullptr, GL_DYNAMIC_DRAW);
+            gl_.bindBuffer(GL_COPY_WRITE_BUFFER, 0);
+        }
         rec->desc = desc;
         rec->desc.debug_name = nullptr;
         return reinterpret_cast<Buffer*>(rec);
@@ -1329,72 +1560,73 @@ class GlDevice final : public Device {
         rec->desc.debug_name = nullptr;
         rec->target = to_gl_target(desc.type, desc.samples);
 
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (!make_current(dummy_)) {
-            mem_delete(rec);
-            return nullptr;
-        }
-        if (desc.samples > 1 && !(desc.usage & texture_sampler)) {
-            rec->renderbuffer = true;
-            gl_.genRenderbuffers(1, &rec->id);
-            gl_.bindRenderbuffer(GL_RENDERBUFFER, rec->id);
-            gl_.renderbufferStorageMultisample(GL_RENDERBUFFER, static_cast<GLsizei>(desc.samples), fmt.internal,
-                                               static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height));
-            gl_.bindRenderbuffer(GL_RENDERBUFFER, 0);
-        } else if (desc.samples > 1) {
-            if (!gl_.texImage2DMultisample) {
-                release_current();
+        {
+            ScopedCtx ctx(*this, nullptr, true);
+            if (!ctx.ok()) {
                 mem_delete(rec);
                 return nullptr;
             }
-            gl_.genTextures(1, &rec->id);
-            gl_.bindTexture(GL_TEXTURE_2D_MULTISAMPLE, rec->id);
-            gl_.texImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, static_cast<GLsizei>(desc.samples), fmt.internal,
-                                      static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height), GL_TRUE);
-            gl_.bindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
-        } else {
-            gl_.genTextures(1, &rec->id);
-            gl_.bindTexture(rec->target, rec->id);
-            gl_.texParameteri(rec->target, GL_TEXTURE_BASE_LEVEL, 0);
-            gl_.texParameteri(rec->target, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(desc.mip_levels - 1));
-            for (uint32_t level = 0; level < desc.mip_levels; ++level) {
-                const uint32_t lw = mip_extent(desc.width, level);
-                const uint32_t lh = mip_extent(desc.height, level);
-                const uint32_t ld =
-                    desc.type == TextureType::tex3d ? mip_extent(desc.depth_or_layers, level) : desc.depth_or_layers;
-                if (desc.type == TextureType::tex2d) {
-                    if (fmt.compressed) {
-                        const uint32_t bytes = format_bytes(desc.format, lw, lh);
-                        gl_.compressedTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(level), fmt.internal,
-                                                 static_cast<GLsizei>(lw), static_cast<GLsizei>(lh), 0,
-                                                 static_cast<GLsizei>(bytes), nullptr);
-                    } else {
-                        gl_.texImage2D(GL_TEXTURE_2D, static_cast<GLint>(level), static_cast<GLint>(fmt.internal),
-                                       static_cast<GLsizei>(lw), static_cast<GLsizei>(lh), 0, fmt.format, fmt.type,
-                                       nullptr);
-                    }
-                } else if (desc.type == TextureType::cube) {
-                    for (uint32_t face = 0; face < 6; ++face) {
+            if (desc.samples > 1 && !(desc.usage & texture_sampler)) {
+                rec->renderbuffer = true;
+                gl_.genRenderbuffers(1, &rec->id);
+                gl_.bindRenderbuffer(GL_RENDERBUFFER, rec->id);
+                gl_.renderbufferStorageMultisample(GL_RENDERBUFFER, static_cast<GLsizei>(desc.samples), fmt.internal,
+                                                   static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height));
+                gl_.bindRenderbuffer(GL_RENDERBUFFER, 0);
+            } else if (desc.samples > 1) {
+                if (!gl_.texImage2DMultisample) {
+                    mem_delete(rec);
+                    return nullptr;
+                }
+                gl_.genTextures(1, &rec->id);
+                gl_.bindTexture(GL_TEXTURE_2D_MULTISAMPLE, rec->id);
+                gl_.texImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, static_cast<GLsizei>(desc.samples), fmt.internal,
+                                          static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height), GL_TRUE);
+                gl_.bindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
+            } else {
+                gl_.genTextures(1, &rec->id);
+                gl_.bindTexture(rec->target, rec->id);
+                gl_.texParameteri(rec->target, GL_TEXTURE_BASE_LEVEL, 0);
+                gl_.texParameteri(rec->target, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(desc.mip_levels - 1));
+                for (uint32_t level = 0; level < desc.mip_levels; ++level) {
+                    const uint32_t lw = mip_extent(desc.width, level);
+                    const uint32_t lh = mip_extent(desc.height, level);
+                    const uint32_t ld = desc.type == TextureType::tex3d ? mip_extent(desc.depth_or_layers, level)
+                                                                        : desc.depth_or_layers;
+                    if (desc.type == TextureType::tex2d) {
                         if (fmt.compressed) {
                             const uint32_t bytes = format_bytes(desc.format, lw, lh);
-                            gl_.compressedTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, static_cast<GLint>(level),
-                                                     fmt.internal, static_cast<GLsizei>(lw), static_cast<GLsizei>(lh),
-                                                     0, static_cast<GLsizei>(bytes), nullptr);
+                            gl_.compressedTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(level), fmt.internal,
+                                                     static_cast<GLsizei>(lw), static_cast<GLsizei>(lh), 0,
+                                                     static_cast<GLsizei>(bytes), nullptr);
                         } else {
-                            gl_.texImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, static_cast<GLint>(level),
-                                           static_cast<GLint>(fmt.internal), static_cast<GLsizei>(lw),
-                                           static_cast<GLsizei>(lh), 0, fmt.format, fmt.type, nullptr);
+                            gl_.texImage2D(GL_TEXTURE_2D, static_cast<GLint>(level), static_cast<GLint>(fmt.internal),
+                                           static_cast<GLsizei>(lw), static_cast<GLsizei>(lh), 0, fmt.format, fmt.type,
+                                           nullptr);
                         }
+                    } else if (desc.type == TextureType::cube) {
+                        for (uint32_t face = 0; face < 6; ++face) {
+                            if (fmt.compressed) {
+                                const uint32_t bytes = format_bytes(desc.format, lw, lh);
+                                gl_.compressedTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face,
+                                                         static_cast<GLint>(level), fmt.internal,
+                                                         static_cast<GLsizei>(lw), static_cast<GLsizei>(lh), 0,
+                                                         static_cast<GLsizei>(bytes), nullptr);
+                            } else {
+                                gl_.texImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, static_cast<GLint>(level),
+                                               static_cast<GLint>(fmt.internal), static_cast<GLsizei>(lw),
+                                               static_cast<GLsizei>(lh), 0, fmt.format, fmt.type, nullptr);
+                            }
+                        }
+                    } else {
+                        gl_.texImage3D(rec->target, static_cast<GLint>(level), static_cast<GLint>(fmt.internal),
+                                       static_cast<GLsizei>(lw), static_cast<GLsizei>(lh), static_cast<GLsizei>(ld), 0,
+                                       fmt.format, fmt.type, nullptr);
                     }
-                } else {
-                    gl_.texImage3D(rec->target, static_cast<GLint>(level), static_cast<GLint>(fmt.internal),
-                                   static_cast<GLsizei>(lw), static_cast<GLsizei>(lh), static_cast<GLsizei>(ld), 0,
-                                   fmt.format, fmt.type, nullptr);
                 }
+                gl_.bindTexture(rec->target, 0);
             }
-            gl_.bindTexture(rec->target, 0);
         }
-        release_current();
         return reinterpret_cast<Texture*>(rec);
     }
 
@@ -1402,34 +1634,36 @@ class GlDevice final : public Device {
         auto* rec = mem_new<GlSampler>();
         if (!rec)
             return nullptr;
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (!make_current(dummy_)) {
-            mem_delete(rec);
-            return nullptr;
+        {
+            ScopedCtx ctx(*this, nullptr, true);
+            if (!ctx.ok()) {
+                mem_delete(rec);
+                return nullptr;
+            }
+            gl_.genSamplers(1, &rec->id);
+            const GLint min_f =
+                desc.min_filter == Filter::nearest
+                    ? (desc.mipmap_mode == MipmapMode::nearest ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_LINEAR)
+                    : (desc.mipmap_mode == MipmapMode::nearest ? GL_LINEAR_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR);
+            gl_.samplerParameteri(rec->id, GL_TEXTURE_MIN_FILTER, min_f);
+            gl_.samplerParameteri(rec->id, GL_TEXTURE_MAG_FILTER,
+                                  desc.mag_filter == Filter::nearest ? GL_NEAREST : GL_LINEAR);
+            gl_.samplerParameteri(rec->id, GL_TEXTURE_WRAP_S, static_cast<GLint>(to_gl_wrap(desc.address_u)));
+            gl_.samplerParameteri(rec->id, GL_TEXTURE_WRAP_T, static_cast<GLint>(to_gl_wrap(desc.address_v)));
+            gl_.samplerParameteri(rec->id, GL_TEXTURE_WRAP_R, static_cast<GLint>(to_gl_wrap(desc.address_w)));
+            gl_.samplerParameterf(rec->id, GL_TEXTURE_MIN_LOD, desc.min_lod);
+            gl_.samplerParameterf(rec->id, GL_TEXTURE_MAX_LOD, desc.max_lod != 0.0f ? desc.max_lod : 1000.0f);
+            if (caps_.sampler_lod_bias)
+                gl_.samplerParameterf(rec->id, GL_TEXTURE_LOD_BIAS, desc.lod_bias);
+            if (has_anisotropy_ && desc.max_anisotropy > 1.0f)
+                gl_.samplerParameterf(rec->id, GL_TEXTURE_MAX_ANISOTROPY_EXT,
+                                      std::min(desc.max_anisotropy, max_anisotropy_));
+            if (desc.compare) {
+                gl_.samplerParameteri(rec->id, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+                gl_.samplerParameteri(rec->id, GL_TEXTURE_COMPARE_FUNC,
+                                      static_cast<GLint>(to_gl_compare(desc.compare_op)));
+            }
         }
-        gl_.genSamplers(1, &rec->id);
-        const GLint min_f =
-            desc.min_filter == Filter::nearest
-                ? (desc.mipmap_mode == MipmapMode::nearest ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_LINEAR)
-                : (desc.mipmap_mode == MipmapMode::nearest ? GL_LINEAR_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR);
-        gl_.samplerParameteri(rec->id, GL_TEXTURE_MIN_FILTER, min_f);
-        gl_.samplerParameteri(rec->id, GL_TEXTURE_MAG_FILTER,
-                              desc.mag_filter == Filter::nearest ? GL_NEAREST : GL_LINEAR);
-        gl_.samplerParameteri(rec->id, GL_TEXTURE_WRAP_S, static_cast<GLint>(to_gl_wrap(desc.address_u)));
-        gl_.samplerParameteri(rec->id, GL_TEXTURE_WRAP_T, static_cast<GLint>(to_gl_wrap(desc.address_v)));
-        gl_.samplerParameteri(rec->id, GL_TEXTURE_WRAP_R, static_cast<GLint>(to_gl_wrap(desc.address_w)));
-        gl_.samplerParameterf(rec->id, GL_TEXTURE_MIN_LOD, desc.min_lod);
-        gl_.samplerParameterf(rec->id, GL_TEXTURE_MAX_LOD, desc.max_lod != 0.0f ? desc.max_lod : 1000.0f);
-        if (caps_.sampler_lod_bias)
-            gl_.samplerParameterf(rec->id, GL_TEXTURE_LOD_BIAS, desc.lod_bias);
-        if (has_anisotropy_ && desc.max_anisotropy > 1.0f)
-            gl_.samplerParameterf(rec->id, GL_TEXTURE_MAX_ANISOTROPY_EXT,
-                                  std::min(desc.max_anisotropy, max_anisotropy_));
-        if (desc.compare) {
-            gl_.samplerParameteri(rec->id, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
-            gl_.samplerParameteri(rec->id, GL_TEXTURE_COMPARE_FUNC, static_cast<GLint>(to_gl_compare(desc.compare_op)));
-        }
-        release_current();
         return reinterpret_cast<Sampler*>(rec);
     }
 
@@ -1445,26 +1679,27 @@ class GlDevice final : public Device {
             src = wrapped.c_str();
             len = static_cast<GLint>(wrapped.size());
         }
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (!make_current(dummy_)) {
-            mem_delete(rec);
-            return nullptr;
+        GLuint sh = 0;
+        {
+            ScopedCtx ctx(*this, nullptr, true);
+            if (!ctx.ok()) {
+                mem_delete(rec);
+                return nullptr;
+            }
+            sh = gl_.createShader(desc.stage == ShaderStage::vertex ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
+            gl_.shaderSource(sh, 1, &src, &len);
+            gl_.compileShader(sh);
+            GLint ok = 0;
+            gl_.getShaderiv(sh, GL_COMPILE_STATUS, &ok);
+            if (!ok) {
+                char log[1024] = {};
+                gl_.getShaderInfoLog(sh, sizeof log, nullptr, log);
+                SL_ERROR(log_module, "gl create_shader %s: %s", desc.debug_name ? desc.debug_name : "", log);
+                gl_.deleteShader(sh);
+                mem_delete(rec);
+                return nullptr;
+            }
         }
-        const GLuint sh = gl_.createShader(desc.stage == ShaderStage::vertex ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
-        gl_.shaderSource(sh, 1, &src, &len);
-        gl_.compileShader(sh);
-        GLint ok = 0;
-        gl_.getShaderiv(sh, GL_COMPILE_STATUS, &ok);
-        if (!ok) {
-            char log[1024] = {};
-            gl_.getShaderInfoLog(sh, sizeof log, nullptr, log);
-            SL_ERROR(log_module, "gl create_shader %s: %s", desc.debug_name ? desc.debug_name : "", log);
-            gl_.deleteShader(sh);
-            release_current();
-            mem_delete(rec);
-            return nullptr;
-        }
-        release_current();
         rec->id = sh;
         rec->stage = desc.stage;
         return reinterpret_cast<Shader*>(rec);
@@ -1478,121 +1713,125 @@ class GlDevice final : public Device {
         auto* rec = mem_new<GlPipeline>();
         if (!rec)
             return nullptr;
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (!make_current(dummy_)) {
-            mem_delete(rec);
-            return nullptr;
+        GLuint prog = 0;
+        {
+            ScopedCtx ctx(*this, nullptr, true);
+            if (!ctx.ok()) {
+                mem_delete(rec);
+                return nullptr;
+            }
+            prog = gl_.createProgram();
+            gl_.attachShader(prog, reinterpret_cast<GlShader*>(desc.vertex)->id);
+            gl_.attachShader(prog, reinterpret_cast<GlShader*>(desc.fragment)->id);
+            gl_.linkProgram(prog);
+            GLint ok = 0;
+            gl_.getProgramiv(prog, GL_LINK_STATUS, &ok);
+            if (!ok) {
+                char log[1024] = {};
+                gl_.getProgramInfoLog(prog, sizeof log, nullptr, log);
+                SL_ERROR(log_module, "gl create_pipeline %s: %s", desc.debug_name ? desc.debug_name : "", log);
+                gl_.deleteProgram(prog);
+                mem_delete(rec);
+                return nullptr;
+            }
+            gl_.useProgram(prog);
+            // Bind fixed sl-shader-cross UBO and sampler names to deterministic slots.
+            for (uint32_t s = 0; s < max_uniform_slots; ++s) {
+                char name[32];
+                std::snprintf(name, sizeof name, "sl_vs_ubo%u", s);
+                const GLuint vs_blk = gl_.getUniformBlockIndex(prog, name);
+                if (vs_blk != GL_INVALID_INDEX)
+                    gl_.uniformBlockBinding(prog, vs_blk, s);
+                std::snprintf(name, sizeof name, "sl_fs_ubo%u", s);
+                const GLuint fs_blk = gl_.getUniformBlockIndex(prog, name);
+                if (fs_blk != GL_INVALID_INDEX)
+                    gl_.uniformBlockBinding(prog, fs_blk, max_uniform_slots + s);
+            }
+            for (uint32_t s = 0; s < max_sampler_bindings; ++s) {
+                char name[32];
+                std::snprintf(name, sizeof name, "sl_vs_tex%u", s);
+                const GLint vs_loc = gl_.getUniformLocation(prog, name);
+                if (vs_loc >= 0)
+                    gl_.uniform1i(vs_loc, static_cast<GLint>(s));
+                std::snprintf(name, sizeof name, "sl_fs_tex%u", s);
+                const GLint fs_loc = gl_.getUniformLocation(prog, name);
+                if (fs_loc >= 0)
+                    gl_.uniform1i(fs_loc, static_cast<GLint>(max_sampler_bindings + s));
+            }
+            rec->y_flip_loc = gl_.getUniformLocation(prog, "sl_y_flip");
+            gl_.useProgram(0);
         }
-        const GLuint prog = gl_.createProgram();
-        gl_.attachShader(prog, reinterpret_cast<GlShader*>(desc.vertex)->id);
-        gl_.attachShader(prog, reinterpret_cast<GlShader*>(desc.fragment)->id);
-        gl_.linkProgram(prog);
-        GLint ok = 0;
-        gl_.getProgramiv(prog, GL_LINK_STATUS, &ok);
-        if (!ok) {
-            char log[1024] = {};
-            gl_.getProgramInfoLog(prog, sizeof log, nullptr, log);
-            SL_ERROR(log_module, "gl create_pipeline %s: %s", desc.debug_name ? desc.debug_name : "", log);
-            gl_.deleteProgram(prog);
-            release_current();
-            mem_delete(rec);
-            return nullptr;
-        }
-        gl_.useProgram(prog);
-        // Bind fixed sl-shader-cross UBO and sampler names to deterministic slots.
-        for (uint32_t s = 0; s < max_uniform_slots; ++s) {
-            char name[32];
-            std::snprintf(name, sizeof name, "sl_vs_ubo%u", s);
-            const GLuint vs_blk = gl_.getUniformBlockIndex(prog, name);
-            if (vs_blk != GL_INVALID_INDEX)
-                gl_.uniformBlockBinding(prog, vs_blk, s);
-            std::snprintf(name, sizeof name, "sl_fs_ubo%u", s);
-            const GLuint fs_blk = gl_.getUniformBlockIndex(prog, name);
-            if (fs_blk != GL_INVALID_INDEX)
-                gl_.uniformBlockBinding(prog, fs_blk, max_uniform_slots + s);
-        }
-        for (uint32_t s = 0; s < max_sampler_bindings; ++s) {
-            char name[32];
-            std::snprintf(name, sizeof name, "sl_vs_tex%u", s);
-            const GLint vs_loc = gl_.getUniformLocation(prog, name);
-            if (vs_loc >= 0)
-                gl_.uniform1i(vs_loc, static_cast<GLint>(s));
-            std::snprintf(name, sizeof name, "sl_fs_tex%u", s);
-            const GLint fs_loc = gl_.getUniformLocation(prog, name);
-            if (fs_loc >= 0)
-                gl_.uniform1i(fs_loc, static_cast<GLint>(max_sampler_bindings + s));
-        }
-        rec->y_flip_loc = gl_.getUniformLocation(prog, "sl_y_flip");
-        gl_.useProgram(0);
-        release_current();
         rec->program = prog;
         rec->desc = desc;
         rec->desc.debug_name = nullptr;
         return reinterpret_cast<GraphicsPipeline*>(rec);
     }
 
-    ComputePipeline* do_create_compute_pipeline(const ComputePipelineDesc&) override { return nullptr; }
-
-    void do_release(Buffer* buffer) override {
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (open_cmd_bufs_ > 0) {
-            (void)deferred_.push_back({DeferredKind::buffer, buffer});
-            return;
-        }
-        destroy_buffer_locked(reinterpret_cast<GlBuffer*>(buffer));
-    }
-    void do_release(TransferBuffer* transfer) override {
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (open_cmd_bufs_ > 0) {
-            (void)deferred_.push_back({DeferredKind::transfer, transfer});
-            return;
-        }
-        destroy_transfer_locked(reinterpret_cast<GlTransfer*>(transfer));
-    }
-    void do_release(Texture* texture) override {
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (open_cmd_bufs_ > 0) {
-            (void)deferred_.push_back({DeferredKind::texture, texture});
-            return;
-        }
-        destroy_texture_locked(reinterpret_cast<GlTexture*>(texture));
-    }
-    void do_release(Sampler* sampler) override {
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (open_cmd_bufs_ > 0) {
-            (void)deferred_.push_back({DeferredKind::sampler, sampler});
-            return;
-        }
-        destroy_sampler_locked(reinterpret_cast<GlSampler*>(sampler));
-    }
-    void do_release(Shader* shader) override {
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (open_cmd_bufs_ > 0) {
-            (void)deferred_.push_back({DeferredKind::shader, shader});
-            return;
-        }
-        destroy_shader_locked(reinterpret_cast<GlShader*>(shader));
-    }
-    void do_release(GraphicsPipeline* pipeline) override {
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (open_cmd_bufs_ > 0) {
-            (void)deferred_.push_back({DeferredKind::pipeline, pipeline});
-            return;
-        }
-        destroy_pipeline_locked(reinterpret_cast<GlPipeline*>(pipeline));
-    }
-    void do_release(ComputePipeline*) override {}
-    void do_release(Fence* fence) override {
-        auto* rec = reinterpret_cast<GlFence*>(fence);
-        if (rec->sync) {
-            const std::lock_guard<std::mutex> lock(gl_lock_);
-            if (make_current(dummy_)) {
-                gl_.deleteSync(rec->sync);
-                release_current();
+    ComputePipeline* do_create_compute_pipeline(const ComputePipelineDesc& desc) override {
+        if (!caps_.compute)
+            return nullptr;
+        auto* rec = mem_new<GlComputePipeline>();
+        if (!rec)
+            return nullptr;
+        const char* src = static_cast<const char*>(desc.code);
+        const GLint len = static_cast<GLint>(desc.code_size);
+        GLuint prog = 0;
+        {
+            ScopedCtx ctx(*this, nullptr, true);
+            if (!ctx.ok()) {
+                mem_delete(rec);
+                return nullptr;
             }
+            const GLuint sh = gl_.createShader(GL_COMPUTE_SHADER);
+            gl_.shaderSource(sh, 1, &src, &len);
+            gl_.compileShader(sh);
+            GLint ok = 0;
+            gl_.getShaderiv(sh, GL_COMPILE_STATUS, &ok);
+            if (!ok) {
+                char log[1024] = {};
+                gl_.getShaderInfoLog(sh, sizeof log, nullptr, log);
+                SL_ERROR(log_module, "gl create_compute_pipeline shader %s: %s", desc.debug_name ? desc.debug_name : "",
+                         log);
+                gl_.deleteShader(sh);
+                mem_delete(rec);
+                return nullptr;
+            }
+            prog = gl_.createProgram();
+            gl_.attachShader(prog, sh);
+            gl_.linkProgram(prog);
+            gl_.deleteShader(sh);
+            gl_.getProgramiv(prog, GL_LINK_STATUS, &ok);
+            if (!ok) {
+                char log[1024] = {};
+                gl_.getProgramInfoLog(prog, sizeof log, nullptr, log);
+                SL_ERROR(log_module, "gl create_compute_pipeline link %s: %s", desc.debug_name ? desc.debug_name : "",
+                         log);
+                gl_.deleteProgram(prog);
+                mem_delete(rec);
+                return nullptr;
+            }
+            gl_.useProgram(prog);
+            for (uint32_t s = 0; s < max_uniform_slots; ++s) {
+                char name[32];
+                std::snprintf(name, sizeof name, "sl_cs_ubo%u", s);
+                const GLuint blk = gl_.getUniformBlockIndex(prog, name);
+                if (blk != GL_INVALID_INDEX)
+                    gl_.uniformBlockBinding(prog, blk, max_uniform_slots * 2u + s);
+            }
+            gl_.useProgram(0);
         }
-        mem_delete(rec);
+        rec->program = prog;
+        return reinterpret_cast<ComputePipeline*>(rec);
     }
+
+    void do_release(Buffer* buffer) override { queue_or_destroy(DeferredKind::buffer, buffer); }
+    void do_release(TransferBuffer* transfer) override { queue_or_destroy(DeferredKind::transfer, transfer); }
+    void do_release(Texture* texture) override { queue_or_destroy(DeferredKind::texture, texture); }
+    void do_release(Sampler* sampler) override { queue_or_destroy(DeferredKind::sampler, sampler); }
+    void do_release(Shader* shader) override { queue_or_destroy(DeferredKind::shader, shader); }
+    void do_release(GraphicsPipeline* pipeline) override { queue_or_destroy(DeferredKind::pipeline, pipeline); }
+    void do_release(ComputePipeline* pipeline) override { queue_or_destroy(DeferredKind::compute_pipeline, pipeline); }
+    void do_release(Fence* fence) override { queue_or_destroy(DeferredKind::fence, fence); }
 
     bool is_swapchain(const Texture* texture) const override {
         return reinterpret_cast<const GlTexture*>(texture)->swapchain;
@@ -1610,7 +1849,18 @@ class GlDevice final : public Device {
         return reinterpret_cast<RenderPass*>(cb);
     }
 
-    ComputePass* do_begin_compute_pass(CommandBuffer*, const WriteBufferBinding*, uint32_t) override { return nullptr; }
+    ComputePass* do_begin_compute_pass(CommandBuffer* cmd, const WriteBufferBinding* buffers, uint32_t count) override {
+        if (!caps_.compute)
+            return nullptr;
+        auto* cb = reinterpret_cast<GlCmdBuf*>(cmd);
+        GlCmd op;
+        op.kind = CmdKind::begin_compute_pass;
+        op.compute_pass.count = std::min(count, max_gl_compute_write_buffers);
+        for (uint32_t i = 0; i < op.compute_pass.count; ++i)
+            op.compute_pass.bindings[i] = buffers[i];
+        cb->push(op);
+        return reinterpret_cast<ComputePass*>(cb);
+    }
 
     void do_blit(CommandBuffer* cmd, const BlitDesc& desc) override {
         auto* cb = reinterpret_cast<GlCmdBuf*>(cmd);
@@ -1628,11 +1878,11 @@ class GlDevice final : public Device {
         cb->push(op);
     }
     void do_upload(CopyPass* pass, TransferBuffer* source, uint32_t source_offset, const BufferRegion& destination,
-                   bool) override {
+                   bool cycle) override {
         auto* cb = reinterpret_cast<GlCmdBuf*>(pass);
         GlCmd op;
         op.kind = CmdKind::upload_buffer;
-        op.buf_xfer = {source, source_offset, destination};
+        op.buf_xfer = {source, source_offset, destination, cycle};
         cb->push(op);
     }
     void do_copy(CopyPass* pass, const TextureRegion& source, const TextureLocation& destination, bool) override {
@@ -1662,79 +1912,224 @@ class GlDevice final : public Device {
         auto* cb = reinterpret_cast<GlCmdBuf*>(pass);
         GlCmd op;
         op.kind = CmdKind::download_buffer;
-        op.buf_xfer = {destination, destination_offset, source};
+        op.buf_xfer = {destination, destination_offset, source, false};
         cb->push(op);
     }
 
   private:
-    enum class DeferredKind : uint8_t { buffer, transfer, texture, sampler, shader, pipeline };
+    class ScopedCtx {
+      public:
+        ScopedCtx(GlDevice& dev, SDL_Window* win, bool allow_share) : dev_(dev) {
+            if (allow_share && dev_.share_ctx_ && std::this_thread::get_id() != dev_.owner_thread_) {
+                use_share_ = true;
+                dev_.share_lock_.lock();
+                ok_ = SDL_GL_MakeCurrent(dev_.share_dummy_, dev_.share_ctx_);
+                if (!ok_)
+                    SL_ERROR(log_module, "gl share make_current: %s", SDL_GetError());
+            } else {
+                dev_.gl_lock_.lock();
+                SDL_Window* target = win ? win : (dev_.current_win_ ? dev_.current_win_ : dev_.dummy_);
+                if (dev_.share_ctx_ && std::this_thread::get_id() == dev_.owner_thread_) {
+                    keep_bound_ = true;
+                    if (!dev_.owner_bound_ || dev_.current_win_ != target || SDL_GL_GetCurrentContext() != dev_.ctx_) {
+                        ok_ = SDL_GL_MakeCurrent(target, dev_.ctx_);
+                        if (ok_) {
+                            dev_.current_win_ = target;
+                            dev_.owner_bound_ = true;
+                        } else {
+                            SL_ERROR(log_module, "gl make_current: %s", SDL_GetError());
+                        }
+                    } else {
+                        ok_ = true;
+                    }
+                } else {
+                    ok_ = SDL_GL_MakeCurrent(target, dev_.ctx_);
+                    if (!ok_)
+                        SL_ERROR(log_module, "gl make_current: %s", SDL_GetError());
+                }
+            }
+        }
+        ~ScopedCtx() {
+            if (use_share_) {
+                if (ok_) {
+                    dev_.gl_.finish();
+                    SDL_GL_MakeCurrent(dev_.share_dummy_, nullptr);
+                }
+                dev_.share_lock_.unlock();
+            } else {
+                if (ok_ && !keep_bound_)
+                    SDL_GL_MakeCurrent(dev_.dummy_, nullptr);
+                dev_.gl_lock_.unlock();
+            }
+        }
+        ScopedCtx(const ScopedCtx&) = delete;
+        ScopedCtx& operator=(const ScopedCtx&) = delete;
+        bool ok() const { return ok_; }
+        bool is_share() const { return use_share_; }
+
+      private:
+        GlDevice& dev_;
+        bool use_share_ = false;
+        bool keep_bound_ = false;
+        bool ok_ = false;
+    };
+
+    bool ensure_owner_current(SDL_Window* win) {
+        SDL_Window* target = win ? win : (current_win_ ? current_win_ : dummy_);
+        if (owner_bound_ && current_win_ == target && SDL_GL_GetCurrentContext() == ctx_)
+            return true;
+        if (!SDL_GL_MakeCurrent(target, ctx_)) {
+            SL_ERROR(log_module, "gl make_current: %s", SDL_GetError());
+            return false;
+        }
+        current_win_ = target;
+        if (share_ctx_ && std::this_thread::get_id() == owner_thread_)
+            owner_bound_ = true;
+        return true;
+    }
+
+    enum class DeferredKind : uint8_t { buffer, transfer, texture, sampler, shader, pipeline, compute_pipeline, fence };
     struct DeferredRelease {
         DeferredKind kind;
         void* ptr;
     };
 
-    void destroy_buffer_locked(GlBuffer* rec) {
-        if (make_current(dummy_)) {
-            gl_.deleteBuffers(1, &rec->id);
-            release_current();
+    void queue_or_destroy(DeferredKind kind, void* ptr) {
+        const bool defer = [&]() {
+            const std::lock_guard<std::mutex> lock(deferred_lock_);
+            if (open_cmd_bufs_ > 0 || (share_ctx_ && std::this_thread::get_id() != owner_thread_)) {
+                (void)deferred_.push_back({kind, ptr});
+                return true;
+            }
+            return false;
+        }();
+        if (defer)
+            return;
+        if (kind == DeferredKind::transfer) {
+            destroy_transfer_locked(static_cast<GlTransfer*>(ptr));
+            return;
         }
-        mem_delete(rec);
+        ScopedCtx ctx(*this, nullptr, false);
+        destroy_one_current(kind, ptr, ctx.ok());
     }
+
     void destroy_transfer_locked(GlTransfer* rec) {
         mem_free_array(rec->data, rec->desc.size);
         mem_delete(rec);
     }
-    void destroy_texture_locked(GlTexture* rec) {
-        if (make_current(dummy_)) {
-            if (rec->renderbuffer)
-                gl_.deleteRenderbuffers(1, &rec->id);
-            else
-                gl_.deleteTextures(1, &rec->id);
-            release_current();
-        }
-        mem_delete(rec);
-    }
-    void destroy_sampler_locked(GlSampler* rec) {
-        if (make_current(dummy_)) {
-            gl_.deleteSamplers(1, &rec->id);
-            release_current();
-        }
-        mem_delete(rec);
-    }
-    void destroy_shader_locked(GlShader* rec) {
-        if (make_current(dummy_)) {
-            gl_.deleteShader(rec->id);
-            release_current();
-        }
-        mem_delete(rec);
-    }
-    void destroy_pipeline_locked(GlPipeline* rec) {
-        if (make_current(dummy_)) {
-            gl_.deleteProgram(rec->program);
-            release_current();
-        }
-        mem_delete(rec);
-    }
-    void flush_deferred_releases_locked() {
-        for (const DeferredRelease& r : deferred_) {
-            switch (r.kind) {
-            case DeferredKind::buffer: destroy_buffer_locked(static_cast<GlBuffer*>(r.ptr)); break;
-            case DeferredKind::transfer: destroy_transfer_locked(static_cast<GlTransfer*>(r.ptr)); break;
-            case DeferredKind::texture: destroy_texture_locked(static_cast<GlTexture*>(r.ptr)); break;
-            case DeferredKind::sampler: destroy_sampler_locked(static_cast<GlSampler*>(r.ptr)); break;
-            case DeferredKind::shader: destroy_shader_locked(static_cast<GlShader*>(r.ptr)); break;
-            case DeferredKind::pipeline: destroy_pipeline_locked(static_cast<GlPipeline*>(r.ptr)); break;
+
+    void invalidate_fbo_cache_for(GLuint id, bool renderbuffer) {
+        for (FboEntry& e : fbo_cache_) {
+            if (!e.fbo || !e.valid)
+                continue;
+            bool match = e.key.depth_id == id && e.key.depth_rb == renderbuffer;
+            for (uint32_t i = 0; !match && i < e.key.color_count; ++i)
+                match = e.key.color_id[i] == id && e.key.color_rb[i] == renderbuffer;
+            if (match) {
+                gl_.deleteFramebuffers(1, &e.fbo);
+                e = {};
             }
         }
-        deferred_.clear();
     }
+
+    void destroy_one_current(DeferredKind kind, void* ptr, bool has_ctx) {
+        switch (kind) {
+        case DeferredKind::buffer: {
+            auto* rec = static_cast<GlBuffer*>(ptr);
+            if (has_ctx && rec->id)
+                gl_.deleteBuffers(1, &rec->id);
+            mem_delete(rec);
+            break;
+        }
+        case DeferredKind::transfer: destroy_transfer_locked(static_cast<GlTransfer*>(ptr)); break;
+        case DeferredKind::texture: {
+            auto* rec = static_cast<GlTexture*>(ptr);
+            if (has_ctx && rec->id) {
+                invalidate_fbo_cache_for(rec->id, rec->renderbuffer);
+                if (rec->renderbuffer)
+                    gl_.deleteRenderbuffers(1, &rec->id);
+                else
+                    gl_.deleteTextures(1, &rec->id);
+            }
+            mem_delete(rec);
+            break;
+        }
+        case DeferredKind::sampler: {
+            auto* rec = static_cast<GlSampler*>(ptr);
+            if (has_ctx && rec->id)
+                gl_.deleteSamplers(1, &rec->id);
+            mem_delete(rec);
+            break;
+        }
+        case DeferredKind::shader: {
+            auto* rec = static_cast<GlShader*>(ptr);
+            if (has_ctx && rec->id)
+                gl_.deleteShader(rec->id);
+            mem_delete(rec);
+            break;
+        }
+        case DeferredKind::pipeline: {
+            auto* rec = static_cast<GlPipeline*>(ptr);
+            if (has_ctx && rec->program)
+                gl_.deleteProgram(rec->program);
+            mem_delete(rec);
+            break;
+        }
+        case DeferredKind::compute_pipeline: {
+            auto* rec = static_cast<GlComputePipeline*>(ptr);
+            if (has_ctx && rec->program)
+                gl_.deleteProgram(rec->program);
+            mem_delete(rec);
+            break;
+        }
+        case DeferredKind::fence: {
+            auto* rec = static_cast<GlFence*>(ptr);
+            if (has_ctx && rec->sync)
+                gl_.deleteSync(rec->sync);
+            mem_delete(rec);
+            break;
+        }
+        }
+    }
+
+    // Must be called under gl_lock_ on owner_thread_ (or fallback single-context).
+    void flush_deferred_releases_locked() {
+        Vector<DeferredRelease> todo;
+        {
+            const std::lock_guard<std::mutex> lock(deferred_lock_);
+            if (deferred_.empty())
+                return;
+            todo.swap(deferred_);
+        }
+        const bool ok = ensure_owner_current(nullptr);
+        for (const DeferredRelease& r : todo)
+            destroy_one_current(r.kind, r.ptr, ok);
+        if (ok && !owner_bound_)
+            SDL_GL_MakeCurrent(dummy_, nullptr);
+    }
+
     void finish_cmd_buf() {
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        if (open_cmd_bufs_ > 0)
-            --open_cmd_bufs_;
-        if (open_cmd_bufs_ == 0 && !deferred_.empty())
+        bool should_flush = false;
+        {
+            const std::lock_guard<std::mutex> lock(deferred_lock_);
+            if (open_cmd_bufs_ > 0)
+                --open_cmd_bufs_;
+            should_flush = open_cmd_bufs_ == 0 && !deferred_.empty() &&
+                           (!share_ctx_ || std::this_thread::get_id() == owner_thread_);
+        }
+        if (should_flush) {
+            const std::lock_guard<std::mutex> lock(gl_lock_);
             flush_deferred_releases_locked();
+        }
     }
+
+    struct GlCtxState {
+        GLuint vao = 0;
+        GLuint draw_fbo = 0;
+        GLuint read_fbo = 0;
+        GLuint uniform_ubo = 0;
+        uint32_t enabled_attribs = 0;
+    };
 
     struct Window {
         SDL_Window* window = nullptr;
@@ -1749,14 +2144,114 @@ class GlDevice final : public Device {
     }
     const Window* find_window(const SDL_Window* w) const { return const_cast<GlDevice*>(this)->find_window(w); }
 
-    bool make_current(SDL_Window* win) {
-        if (!SDL_GL_MakeCurrent(win ? win : dummy_, ctx_)) {
-            SL_ERROR(log_module, "gl make_current: %s", SDL_GetError());
-            return false;
+    struct FboKey {
+        uint32_t color_count = 0;
+        GLuint color_id[max_color_targets] = {};
+        uint32_t color_mip[max_color_targets] = {};
+        uint32_t color_layer[max_color_targets] = {};
+        bool color_rb[max_color_targets] = {};
+        GLuint depth_id = 0;
+        uint32_t depth_layer = 0;
+        bool depth_rb = false;
+        bool depth_stencil = false;
+
+        bool operator==(const FboKey& o) const {
+            if (color_count != o.color_count || depth_id != o.depth_id || depth_layer != o.depth_layer ||
+                depth_rb != o.depth_rb || depth_stencil != o.depth_stencil)
+                return false;
+            for (uint32_t i = 0; i < color_count; ++i)
+                if (color_id[i] != o.color_id[i] || color_mip[i] != o.color_mip[i] ||
+                    color_layer[i] != o.color_layer[i] || color_rb[i] != o.color_rb[i])
+                    return false;
+            return true;
         }
-        return true;
+    };
+
+    struct FboEntry {
+        FboKey key{};
+        GLuint fbo = 0;
+        uint64_t used = 0;
+        bool valid = false;
+    };
+
+    GLuint bind_cached_fbo(const RenderPassDesc& pass) {
+        FboKey key{};
+        key.color_count = pass.color_count;
+        for (uint32_t i = 0; i < pass.color_count; ++i) {
+            const auto* t = reinterpret_cast<const GlTexture*>(pass.color[i].texture);
+            key.color_id[i] = t->id;
+            key.color_mip[i] = pass.color[i].mip_level;
+            key.color_layer[i] = pass.color[i].layer;
+            key.color_rb[i] = t->renderbuffer;
+        }
+        if (pass.depth.texture) {
+            const auto* d = reinterpret_cast<const GlTexture*>(pass.depth.texture);
+            key.depth_id = d->id;
+            key.depth_layer = pass.depth.layer;
+            key.depth_rb = d->renderbuffer;
+            key.depth_stencil = format_info(d->desc.format).stencil;
+        }
+        ++fbo_use_counter_;
+        FboEntry* lru = &fbo_cache_[0];
+        for (FboEntry& e : fbo_cache_) {
+            if (e.valid && e.key == key) {
+                e.used = fbo_use_counter_;
+                gl_.bindFramebuffer(GL_FRAMEBUFFER, e.fbo);
+                return e.fbo;
+            }
+            if (!e.valid || (lru->valid && e.used < lru->used))
+                lru = &e;
+        }
+        if (!lru->fbo)
+            gl_.genFramebuffers(1, &lru->fbo);
+        gl_.bindFramebuffer(GL_FRAMEBUFFER, lru->fbo);
+        reset_fbo(GL_FRAMEBUFFER);
+        GLenum bufs[max_color_targets] = {};
+        for (uint32_t i = 0; i < pass.color_count; ++i) {
+            const ColorAttachment& a = pass.color[i];
+            const auto* t = reinterpret_cast<const GlTexture*>(a.texture);
+            attach_texture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, t, a.mip_level, a.layer);
+            bufs[i] = GL_COLOR_ATTACHMENT0 + i;
+        }
+        if (pass.color_count > 0) {
+            gl_.drawBuffers(static_cast<GLsizei>(pass.color_count), bufs);
+        } else {
+            const GLenum none = GL_NONE;
+            gl_.drawBuffers(1, &none);
+        }
+        if (pass.depth.texture) {
+            const auto* d = reinterpret_cast<const GlTexture*>(pass.depth.texture);
+            const GLenum att = key.depth_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
+            attach_texture(GL_FRAMEBUFFER, att, d, 0, pass.depth.layer);
+        }
+        lru->key = key;
+        lru->used = fbo_use_counter_;
+        lru->valid = true;
+        return lru->fbo;
     }
-    void release_current() { SDL_GL_MakeCurrent(dummy_, nullptr); }
+
+    void drain_timer_queries_locked() {
+        if (!has_timers_)
+            return;
+        while (timer_pending_ > 0) {
+            const uint32_t slot = timer_tail_;
+            GLint avail = 0;
+            gl_.getQueryObjectiv(timer_queries_[slot], GL_QUERY_RESULT_AVAILABLE, &avail);
+            if (!avail)
+                break;
+            GLuint64 elapsed = 0;
+            gl_.getQueryObjectui64v(timer_queries_[slot], GL_QUERY_RESULT, &elapsed);
+            accum_gpu_ns_ += static_cast<uint64_t>(elapsed);
+            const bool ends_frame = timer_ends_frame_[slot];
+            timer_tail_ = (timer_tail_ + 1u) % gl_timer_ring_size;
+            --timer_pending_;
+            if (ends_frame) {
+                last_gpu_ns_.store(accum_gpu_ns_, std::memory_order_relaxed);
+                gpu_time_seq_.fetch_add(1, std::memory_order_release);
+                accum_gpu_ns_ = 0;
+            }
+        }
+    }
 
     void attach_texture(GLenum fbo_target, GLenum attachment, const GlTexture* tex, uint32_t mip, uint32_t layer) {
         if (tex->renderbuffer) {
@@ -1779,10 +2274,11 @@ class GlDevice final : public Device {
         gl_.framebufferTexture2D(fbo_target, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
     }
 
-    void apply_vertex_layout(const GlPipeline* pipe, const BufferBinding* vbufs, uint32_t base_instance = 0) {
-        for (uint32_t a = 0; a < max_vertex_attributes; ++a)
-            gl_.disableVertexAttribArray(a);
+    void apply_vertex_layout(GlCtxState& st, const GlPipeline* pipe, const BufferBinding* vbufs,
+                             uint32_t base_instance = 0) {
         const VertexLayout& layout = pipe->desc.vertex_layout;
+        uint32_t new_mask = 0;
+        GLuint bound_vbo = 0;
         for (uint32_t i = 0; i < layout.attribute_count; ++i) {
             const VertexAttribute& a = layout.attributes[i];
             const BufferBinding& vb = vbufs[a.buffer];
@@ -1795,8 +2291,14 @@ class GlDevice final : public Device {
                                            ? static_cast<uintptr_t>(base_instance) * static_cast<uintptr_t>(stride)
                                            : 0u;
             const uintptr_t ptr = static_cast<uintptr_t>(vb.offset) + inst_off + a.offset;
-            gl_.bindBuffer(GL_ARRAY_BUFFER, buf->id);
-            gl_.enableVertexAttribArray(a.location);
+            if (buf->id != bound_vbo) {
+                gl_.bindBuffer(GL_ARRAY_BUFFER, buf->id);
+                bound_vbo = buf->id;
+            }
+            const uint32_t bit = 1u << a.location;
+            new_mask |= bit;
+            if ((st.enabled_attribs & bit) == 0)
+                gl_.enableVertexAttribArray(a.location);
             if (fmt.integer)
                 gl_.vertexAttribIPointer(a.location, fmt.size, fmt.type, static_cast<GLsizei>(stride),
                                          reinterpret_cast<const void*>(ptr));
@@ -1805,7 +2307,13 @@ class GlDevice final : public Device {
                                         reinterpret_cast<const void*>(ptr));
             gl_.vertexAttribDivisor(a.location, layout.buffers[a.buffer].per_instance ? 1u : 0u);
         }
-        gl_.bindBuffer(GL_ARRAY_BUFFER, 0);
+        uint32_t to_disable = st.enabled_attribs & ~new_mask;
+        while (to_disable) {
+            const uint32_t loc = static_cast<uint32_t>(std::countr_zero(to_disable));
+            gl_.disableVertexAttribArray(loc);
+            to_disable &= to_disable - 1u;
+        }
+        st.enabled_attribs = new_mask;
     }
 
     void apply_pipeline_state(const GlPipeline* pipe, bool to_fbo) {
@@ -1881,10 +2389,16 @@ class GlDevice final : public Device {
                 else
                     gl_.disable(GL_BLEND);
             }
-            if (i == 0 && t.blend) {
-                gl_.blendFuncSeparate(to_gl_blend_factor(t.src_color), to_gl_blend_factor(t.dst_color),
-                                      to_gl_blend_factor(t.src_alpha), to_gl_blend_factor(t.dst_alpha));
-                gl_.blendEquationSeparate(to_gl_blend_op(t.color_op), to_gl_blend_op(t.alpha_op));
+            if (t.blend) {
+                if (gl_.blendFuncSeparatei && gl_.blendEquationSeparatei) {
+                    gl_.blendFuncSeparatei(i, to_gl_blend_factor(t.src_color), to_gl_blend_factor(t.dst_color),
+                                           to_gl_blend_factor(t.src_alpha), to_gl_blend_factor(t.dst_alpha));
+                    gl_.blendEquationSeparatei(i, to_gl_blend_op(t.color_op), to_gl_blend_op(t.alpha_op));
+                } else if (i == 0) {
+                    gl_.blendFuncSeparate(to_gl_blend_factor(t.src_color), to_gl_blend_factor(t.dst_color),
+                                          to_gl_blend_factor(t.src_alpha), to_gl_blend_factor(t.dst_alpha));
+                    gl_.blendEquationSeparate(to_gl_blend_op(t.color_op), to_gl_blend_op(t.alpha_op));
+                }
             }
         }
     }
@@ -1936,11 +2450,11 @@ class GlDevice final : public Device {
         gl_.bindTexture(tex->target, 0);
     }
 
-    void exec_download_texture(const TextureRegion& src, const TextureTransfer& dst) {
+    void exec_download_texture(GlCtxState& st, const TextureRegion& src, const TextureTransfer& dst) {
         const auto* tex = reinterpret_cast<const GlTexture*>(src.texture);
         const auto* xfer = reinterpret_cast<const GlTransfer*>(dst.transfer);
         const GlFormat fmt = to_gl_format(tex->desc.format, es_);
-        gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, read_fbo_);
+        gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, st.read_fbo);
         reset_fbo(GL_READ_FRAMEBUFFER);
         gl_.pixelStorei(GL_PACK_ALIGNMENT, 1);
         gl_.pixelStorei(GL_PACK_ROW_LENGTH, static_cast<GLint>(dst.row_texels));
@@ -1957,7 +2471,7 @@ class GlDevice final : public Device {
         gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     }
 
-    void exec_copy_texture(const TextureRegion& src, const TextureLocation& dst) {
+    void exec_copy_texture(GlCtxState& st, const TextureRegion& src, const TextureLocation& dst) {
         const auto* stex = reinterpret_cast<const GlTexture*>(src.texture);
         const auto* dtex = reinterpret_cast<const GlTexture*>(dst.texture);
         const bool depth = format_info(stex->desc.format).depth;
@@ -1968,8 +2482,8 @@ class GlDevice final : public Device {
             depth ? (format_info(stex->desc.format).stencil ? (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT)
                                                             : GL_DEPTH_BUFFER_BIT)
                   : GL_COLOR_BUFFER_BIT;
-        gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, read_fbo_);
-        gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_fbo_);
+        gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, st.read_fbo);
+        gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, st.draw_fbo);
         reset_fbo(GL_READ_FRAMEBUFFER);
         reset_fbo(GL_DRAW_FRAMEBUFFER);
         gl_.disable(GL_SCISSOR_TEST);
@@ -1992,11 +2506,11 @@ class GlDevice final : public Device {
         gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     }
 
-    void exec_blit(const BlitDesc& desc) {
+    void exec_blit(GlCtxState& st, const BlitDesc& desc) {
         const auto* stex = reinterpret_cast<const GlTexture*>(desc.source.texture);
         const auto* dtex = reinterpret_cast<const GlTexture*>(desc.destination.texture);
         gl_.disable(GL_SCISSOR_TEST);
-        gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, read_fbo_);
+        gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, st.read_fbo);
         reset_fbo(GL_READ_FRAMEBUFFER);
         attach_texture(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, stex, desc.source.mip_level,
                        stex->desc.type == TextureType::tex3d ? desc.source.z : desc.source.layer);
@@ -2020,7 +2534,7 @@ class GlDevice final : public Device {
                                 h - static_cast<GLint>(desc.destination.y + desc.destination.height),
                                 GL_COLOR_BUFFER_BIT, desc.filter == Filter::nearest ? GL_NEAREST : GL_LINEAR);
         } else {
-            gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_fbo_);
+            gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, st.draw_fbo);
             reset_fbo(GL_DRAW_FRAMEBUFFER);
             attach_texture(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, dtex, desc.destination.mip_level,
                            dtex->desc.type == TextureType::tex3d ? desc.destination.z : desc.destination.layer);
@@ -2046,13 +2560,31 @@ class GlDevice final : public Device {
     bool execute_cmd_buf(GlCmdBuf* cb, GlFence* fence) {
         if (cb->oom)
             return false;
-        const std::lock_guard<std::mutex> lock(gl_lock_);
-        SDL_Window* target_win = cb->present_window ? cb->present_window : dummy_;
-        if (!make_current(target_win))
+        ScopedCtx ctx(*this, cb->present_window, cb->present_window == nullptr);
+        if (!ctx.ok())
             return false;
+        GlCtxState& st = ctx.is_share() ? share_state_ : main_state_;
 
-        gl_.bindVertexArray(vao_);
+        if (!ctx.is_share())
+            drain_timer_queries_locked();
+        const bool time_this =
+            !ctx.is_share() && has_timers_ && !cb->cmds.empty() && timer_pending_ < gl_timer_ring_size;
+        uint32_t timer_slot = 0;
+        if (time_this) {
+            timer_slot = (timer_tail_ + timer_pending_) % gl_timer_ring_size;
+            gl_.beginQuery(GL_TIME_ELAPSED, timer_queries_[timer_slot]);
+        }
+
+        // Upload all uniform data for this command buffer once into the packed ring UBO.
+        if (!cb->uniform_bytes.empty()) {
+            gl_.bindBuffer(GL_UNIFORM_BUFFER, st.uniform_ubo);
+            gl_.bufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(cb->uniform_bytes.size()),
+                           cb->uniform_bytes.data(), GL_STREAM_DRAW);
+        }
+
+        gl_.bindVertexArray(st.vao);
         RenderPassDesc cur_pass{};
+        GLuint cur_draw_fbo = 0;
         bool to_fbo = true;
         uint32_t pass_w = 0, pass_h = 0;
         const GlPipeline* cur_pipe = nullptr;
@@ -2060,21 +2592,21 @@ class GlDevice final : public Device {
         BufferBinding ibuf{};
         IndexSize isize = IndexSize::u16;
         bool vbufs_dirty = false;
+        bool has_render_pass = false;
 
         for (const GlCmd& c : cb->cmds) {
             switch (c.kind) {
             case CmdKind::push_uniform: {
-                const uint32_t binding =
-                    (c.uniform.stage == ShaderStage::fragment ? max_uniform_slots : 0u) + c.uniform.slot;
-                const GLuint ubo = ubo_slots_[binding];
-                gl_.bindBuffer(GL_UNIFORM_BUFFER, ubo);
-                gl_.bufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(c.uniform.size),
-                               cb->uniform_bytes.data() + c.uniform.offset, GL_STREAM_DRAW);
-                gl_.bindBufferBase(GL_UNIFORM_BUFFER, binding, ubo);
-                gl_.bindBuffer(GL_UNIFORM_BUFFER, 0);
+                const uint32_t binding = (c.uniform.stage == ShaderStage::compute    ? max_uniform_slots * 2u
+                                          : c.uniform.stage == ShaderStage::fragment ? max_uniform_slots
+                                                                                     : 0u) +
+                                         c.uniform.slot;
+                gl_.bindBufferRange(GL_UNIFORM_BUFFER, binding, st.uniform_ubo, static_cast<GLintptr>(c.uniform.offset),
+                                    static_cast<GLsizeiptr>(c.uniform.size));
                 break;
             }
             case CmdKind::begin_render_pass: {
+                has_render_pass = true;
                 cur_pass = c.render_pass;
                 cur_pipe = nullptr;
                 vbufs_dirty = true;
@@ -2091,6 +2623,7 @@ class GlDevice final : public Device {
                 }
                 gl_.disable(GL_SCISSOR_TEST);
                 if (!to_fbo) {
+                    cur_draw_fbo = 0;
                     gl_.bindFramebuffer(GL_FRAMEBUFFER, 0);
                     if (!es_)
                         gl_.disable(GL_FRAMEBUFFER_SRGB);
@@ -2101,28 +2634,36 @@ class GlDevice final : public Device {
                         gl_.clear(GL_COLOR_BUFFER_BIT);
                     }
                 } else {
-                    gl_.bindFramebuffer(GL_FRAMEBUFFER, draw_fbo_);
-                    reset_fbo(GL_FRAMEBUFFER);
+                    if (ctx.is_share()) {
+                        cur_draw_fbo = st.draw_fbo;
+                        gl_.bindFramebuffer(GL_FRAMEBUFFER, cur_draw_fbo);
+                        reset_fbo(GL_FRAMEBUFFER);
+                        GLenum bufs[max_color_targets] = {};
+                        for (uint32_t i = 0; i < cur_pass.color_count; ++i) {
+                            const ColorAttachment& a = cur_pass.color[i];
+                            const auto* t = reinterpret_cast<const GlTexture*>(a.texture);
+                            attach_texture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, t, a.mip_level, a.layer);
+                            bufs[i] = GL_COLOR_ATTACHMENT0 + i;
+                        }
+                        if (cur_pass.color_count > 0) {
+                            gl_.drawBuffers(static_cast<GLsizei>(cur_pass.color_count), bufs);
+                        } else {
+                            const GLenum none = GL_NONE;
+                            gl_.drawBuffers(1, &none);
+                        }
+                        if (cur_pass.depth.texture) {
+                            const auto* d = reinterpret_cast<const GlTexture*>(cur_pass.depth.texture);
+                            const GLenum att =
+                                format_info(d->desc.format).stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
+                            attach_texture(GL_FRAMEBUFFER, att, d, 0, cur_pass.depth.layer);
+                        }
+                    } else {
+                        cur_draw_fbo = bind_cached_fbo(cur_pass);
+                    }
                     bool any_srgb = false;
-                    GLenum bufs[max_color_targets] = {};
                     for (uint32_t i = 0; i < cur_pass.color_count; ++i) {
-                        const ColorAttachment& a = cur_pass.color[i];
-                        const auto* t = reinterpret_cast<const GlTexture*>(a.texture);
-                        attach_texture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, t, a.mip_level, a.layer);
-                        bufs[i] = GL_COLOR_ATTACHMENT0 + i;
+                        const auto* t = reinterpret_cast<const GlTexture*>(cur_pass.color[i].texture);
                         any_srgb = any_srgb || to_gl_format(t->desc.format, es_).srgb;
-                    }
-                    if (cur_pass.color_count > 0)
-                        gl_.drawBuffers(static_cast<GLsizei>(cur_pass.color_count), bufs);
-                    else {
-                        const GLenum none = GL_NONE;
-                        gl_.drawBuffers(1, &none);
-                    }
-                    if (cur_pass.depth.texture) {
-                        const auto* d = reinterpret_cast<const GlTexture*>(cur_pass.depth.texture);
-                        const GLenum att =
-                            format_info(d->desc.format).stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
-                        attach_texture(GL_FRAMEBUFFER, att, d, 0, cur_pass.depth.layer);
                     }
                     if (!es_) {
                         if (any_srgb)
@@ -2177,11 +2718,14 @@ class GlDevice final : public Device {
                 }
                 break;
             case CmdKind::set_viewport: {
-                const GLint vx = static_cast<GLint>(c.viewport.x);
-                const GLint vy =
-                    to_fbo ? static_cast<GLint>(c.viewport.y)
-                           : static_cast<GLint>(pass_h) - static_cast<GLint>(c.viewport.y + c.viewport.height);
-                gl_.viewport(vx, vy, static_cast<GLsizei>(c.viewport.width), static_cast<GLsizei>(c.viewport.height));
+                const GLfloat vx = c.viewport.x;
+                const GLfloat vy =
+                    to_fbo ? c.viewport.y : static_cast<GLfloat>(pass_h) - (c.viewport.y + c.viewport.height);
+                if (gl_.viewportIndexedf)
+                    gl_.viewportIndexedf(0, vx, vy, c.viewport.width, c.viewport.height);
+                else
+                    gl_.viewport(static_cast<GLint>(vx), static_cast<GLint>(vy), static_cast<GLsizei>(c.viewport.width),
+                                 static_cast<GLsizei>(c.viewport.height));
                 if (gl_.depthRangef)
                     gl_.depthRangef(c.viewport.min_depth, c.viewport.max_depth);
                 else if (gl_.depthRange)
@@ -2240,7 +2784,7 @@ class GlDevice final : public Device {
                 if (cur_pipe) {
                     if (c.draw.first_instance != 0 && gl_.drawArraysInstancedBaseInstance) {
                         if (vbufs_dirty) {
-                            apply_vertex_layout(cur_pipe, vbufs);
+                            apply_vertex_layout(st, cur_pipe, vbufs);
                             vbufs_dirty = false;
                         }
                         gl_.drawArraysInstancedBaseInstance(
@@ -2249,7 +2793,7 @@ class GlDevice final : public Device {
                             c.draw.first_instance);
                     } else {
                         if (vbufs_dirty || c.draw.first_instance != 0) {
-                            apply_vertex_layout(cur_pipe, vbufs, c.draw.first_instance);
+                            apply_vertex_layout(st, cur_pipe, vbufs, c.draw.first_instance);
                             vbufs_dirty = c.draw.first_instance != 0;
                         }
                         gl_.drawArraysInstanced(to_gl_primitive(cur_pipe->desc.primitive),
@@ -2266,7 +2810,7 @@ class GlDevice final : public Device {
                         static_cast<uintptr_t>(c.draw.first) * (isize == IndexSize::u16 ? 2u : 4u);
                     if (c.draw.first_instance != 0 && gl_.drawElementsInstancedBaseVertexBaseInstance) {
                         if (vbufs_dirty) {
-                            apply_vertex_layout(cur_pipe, vbufs);
+                            apply_vertex_layout(st, cur_pipe, vbufs);
                             vbufs_dirty = false;
                         }
                         gl_.drawElementsInstancedBaseVertexBaseInstance(
@@ -2275,7 +2819,7 @@ class GlDevice final : public Device {
                             c.draw.vertex_offset, c.draw.first_instance);
                     } else {
                         if (vbufs_dirty || c.draw.first_instance != 0) {
-                            apply_vertex_layout(cur_pipe, vbufs, c.draw.first_instance);
+                            apply_vertex_layout(st, cur_pipe, vbufs, c.draw.first_instance);
                             vbufs_dirty = c.draw.first_instance != 0;
                         }
                         if (c.draw.vertex_offset != 0 && gl_.drawElementsInstancedBaseVertex)
@@ -2293,38 +2837,53 @@ class GlDevice final : public Device {
             case CmdKind::draw_indirect:
                 if (cur_pipe && c.indirect.buffer && c.indirect.count > 0) {
                     const auto* buf = reinterpret_cast<const GlBuffer*>(c.indirect.buffer);
-                    // Copy indirect commands and unmap BEFORE drawing: the same buffer may be bound as an SSBO/VBO,
-                    // and OpenGL forbids drawing from a mapped buffer (GL_INVALID_OPERATION).
-                    Vector<IndirectDraw> draws;
-                    gl_.bindBuffer(GL_COPY_READ_BUFFER, buf->id);
-                    const auto* mapped = static_cast<const IndirectDraw*>(gl_.mapBufferRange(
-                        GL_COPY_READ_BUFFER, c.indirect.offset,
-                        static_cast<GLsizeiptr>(c.indirect.count * sizeof(IndirectDraw)), GL_MAP_READ_BIT));
-                    if (mapped) {
-                        (void)draws.assign(mapped, c.indirect.count);
-                        gl_.unmapBuffer(GL_COPY_READ_BUFFER);
-                    }
-                    gl_.bindBuffer(GL_COPY_READ_BUFFER, 0);
-                    for (uint32_t d = 0; d < draws.size(); ++d) {
-                        if (draws[d].vertices == 0 || draws[d].instances == 0)
-                            continue;
-                        if (draws[d].first_instance != 0 && gl_.drawArraysInstancedBaseInstance) {
-                            if (vbufs_dirty) {
-                                apply_vertex_layout(cur_pipe, vbufs);
-                                vbufs_dirty = false;
+                    const GLenum prim = to_gl_primitive(cur_pipe->desc.primitive);
+                    if (gl_.multiDrawArraysIndirect) {
+                        if (vbufs_dirty) {
+                            apply_vertex_layout(st, cur_pipe, vbufs);
+                            vbufs_dirty = false;
+                        }
+                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, buf->id);
+                        gl_.multiDrawArraysIndirect(prim, reinterpret_cast<const void*>(uintptr_t{c.indirect.offset}),
+                                                    static_cast<GLsizei>(c.indirect.count),
+                                                    static_cast<GLsizei>(sizeof(IndirectDraw)));
+                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+                    } else if (gl_.drawArraysIndirect) {
+                        if (vbufs_dirty) {
+                            apply_vertex_layout(st, cur_pipe, vbufs);
+                            vbufs_dirty = false;
+                        }
+                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, buf->id);
+                        for (uint32_t d = 0; d < c.indirect.count; ++d) {
+                            const uintptr_t off =
+                                uintptr_t{c.indirect.offset} + static_cast<uintptr_t>(d) * sizeof(IndirectDraw);
+                            gl_.drawArraysIndirect(prim, reinterpret_cast<const void*>(off));
+                        }
+                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+                    } else if (c.indirect.offset + c.indirect.count * sizeof(IndirectDraw) <= buf->shadow.size()) {
+                        const auto* draws =
+                            reinterpret_cast<const IndirectDraw*>(buf->shadow.data() + c.indirect.offset);
+                        for (uint32_t d = 0; d < c.indirect.count; ++d) {
+                            if (draws[d].vertices == 0 || draws[d].instances == 0)
+                                continue;
+                            if (draws[d].first_instance != 0 && gl_.drawArraysInstancedBaseInstance) {
+                                if (vbufs_dirty) {
+                                    apply_vertex_layout(st, cur_pipe, vbufs);
+                                    vbufs_dirty = false;
+                                }
+                                gl_.drawArraysInstancedBaseInstance(prim, static_cast<GLint>(draws[d].first_vertex),
+                                                                    static_cast<GLsizei>(draws[d].vertices),
+                                                                    static_cast<GLsizei>(draws[d].instances),
+                                                                    draws[d].first_instance);
+                            } else {
+                                if (vbufs_dirty || draws[d].first_instance != 0) {
+                                    apply_vertex_layout(st, cur_pipe, vbufs, draws[d].first_instance);
+                                    vbufs_dirty = draws[d].first_instance != 0;
+                                }
+                                gl_.drawArraysInstanced(prim, static_cast<GLint>(draws[d].first_vertex),
+                                                        static_cast<GLsizei>(draws[d].vertices),
+                                                        static_cast<GLsizei>(draws[d].instances));
                             }
-                            gl_.drawArraysInstancedBaseInstance(
-                                to_gl_primitive(cur_pipe->desc.primitive), static_cast<GLint>(draws[d].first_vertex),
-                                static_cast<GLsizei>(draws[d].vertices), static_cast<GLsizei>(draws[d].instances),
-                                draws[d].first_instance);
-                        } else {
-                            if (vbufs_dirty || draws[d].first_instance != 0) {
-                                apply_vertex_layout(cur_pipe, vbufs, draws[d].first_instance);
-                                vbufs_dirty = draws[d].first_instance != 0;
-                            }
-                            gl_.drawArraysInstanced(
-                                to_gl_primitive(cur_pipe->desc.primitive), static_cast<GLint>(draws[d].first_vertex),
-                                static_cast<GLsizei>(draws[d].vertices), static_cast<GLsizei>(draws[d].instances));
                         }
                     }
                 }
@@ -2332,48 +2891,64 @@ class GlDevice final : public Device {
             case CmdKind::draw_indexed_indirect:
                 if (cur_pipe && c.indirect.buffer && c.indirect.count > 0) {
                     const auto* buf = reinterpret_cast<const GlBuffer*>(c.indirect.buffer);
-                    // Copy indirect commands and unmap BEFORE drawing: r.data is also bound as SSBO/instance VBO.
-                    Vector<IndexedIndirectDraw> draws;
-                    gl_.bindBuffer(GL_COPY_READ_BUFFER, buf->id);
-                    const auto* mapped = static_cast<const IndexedIndirectDraw*>(gl_.mapBufferRange(
-                        GL_COPY_READ_BUFFER, c.indirect.offset,
-                        static_cast<GLsizeiptr>(c.indirect.count * sizeof(IndexedIndirectDraw)), GL_MAP_READ_BIT));
-                    if (mapped) {
-                        (void)draws.assign(mapped, c.indirect.count);
-                        gl_.unmapBuffer(GL_COPY_READ_BUFFER);
-                    }
-                    gl_.bindBuffer(GL_COPY_READ_BUFFER, 0);
+                    const GLenum prim = to_gl_primitive(cur_pipe->desc.primitive);
                     const GLenum itype = isize == IndexSize::u16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
-                    const size_t stride = isize == IndexSize::u16 ? 2u : 4u;
-                    for (uint32_t d = 0; d < draws.size(); ++d) {
-                        if (draws[d].indices == 0 || draws[d].instances == 0)
-                            continue;
-                        const uintptr_t off =
-                            static_cast<uintptr_t>(ibuf.offset) + static_cast<uintptr_t>(draws[d].first_index) * stride;
-                        if (draws[d].first_instance != 0 && gl_.drawElementsInstancedBaseVertexBaseInstance) {
-                            if (vbufs_dirty) {
-                                apply_vertex_layout(cur_pipe, vbufs);
-                                vbufs_dirty = false;
+                    if (ibuf.offset == 0 && gl_.multiDrawElementsIndirect) {
+                        if (vbufs_dirty) {
+                            apply_vertex_layout(st, cur_pipe, vbufs);
+                            vbufs_dirty = false;
+                        }
+                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, buf->id);
+                        gl_.multiDrawElementsIndirect(
+                            prim, itype, reinterpret_cast<const void*>(uintptr_t{c.indirect.offset}),
+                            static_cast<GLsizei>(c.indirect.count), static_cast<GLsizei>(sizeof(IndexedIndirectDraw)));
+                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+                    } else if (ibuf.offset == 0 && gl_.drawElementsIndirect) {
+                        if (vbufs_dirty) {
+                            apply_vertex_layout(st, cur_pipe, vbufs);
+                            vbufs_dirty = false;
+                        }
+                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, buf->id);
+                        for (uint32_t d = 0; d < c.indirect.count; ++d) {
+                            const uintptr_t off =
+                                uintptr_t{c.indirect.offset} + static_cast<uintptr_t>(d) * sizeof(IndexedIndirectDraw);
+                            gl_.drawElementsIndirect(prim, itype, reinterpret_cast<const void*>(off));
+                        }
+                        gl_.bindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+                    } else if (c.indirect.offset + c.indirect.count * sizeof(IndexedIndirectDraw) <=
+                               buf->shadow.size()) {
+                        const auto* draws =
+                            reinterpret_cast<const IndexedIndirectDraw*>(buf->shadow.data() + c.indirect.offset);
+                        const size_t stride = isize == IndexSize::u16 ? 2u : 4u;
+                        for (uint32_t d = 0; d < c.indirect.count; ++d) {
+                            if (draws[d].indices == 0 || draws[d].instances == 0)
+                                continue;
+                            const uintptr_t off = static_cast<uintptr_t>(ibuf.offset) +
+                                                  static_cast<uintptr_t>(draws[d].first_index) * stride;
+                            if (draws[d].first_instance != 0 && gl_.drawElementsInstancedBaseVertexBaseInstance) {
+                                if (vbufs_dirty) {
+                                    apply_vertex_layout(st, cur_pipe, vbufs);
+                                    vbufs_dirty = false;
+                                }
+                                gl_.drawElementsInstancedBaseVertexBaseInstance(
+                                    prim, static_cast<GLsizei>(draws[d].indices), itype,
+                                    reinterpret_cast<const void*>(off), static_cast<GLsizei>(draws[d].instances),
+                                    draws[d].vertex_offset, draws[d].first_instance);
+                            } else {
+                                if (vbufs_dirty || draws[d].first_instance != 0) {
+                                    apply_vertex_layout(st, cur_pipe, vbufs, draws[d].first_instance);
+                                    vbufs_dirty = draws[d].first_instance != 0;
+                                }
+                                if (draws[d].vertex_offset != 0 && gl_.drawElementsInstancedBaseVertex)
+                                    gl_.drawElementsInstancedBaseVertex(prim, static_cast<GLsizei>(draws[d].indices),
+                                                                        itype, reinterpret_cast<const void*>(off),
+                                                                        static_cast<GLsizei>(draws[d].instances),
+                                                                        draws[d].vertex_offset);
+                                else
+                                    gl_.drawElementsInstanced(prim, static_cast<GLsizei>(draws[d].indices), itype,
+                                                              reinterpret_cast<const void*>(off),
+                                                              static_cast<GLsizei>(draws[d].instances));
                             }
-                            gl_.drawElementsInstancedBaseVertexBaseInstance(
-                                to_gl_primitive(cur_pipe->desc.primitive), static_cast<GLsizei>(draws[d].indices),
-                                itype, reinterpret_cast<const void*>(off), static_cast<GLsizei>(draws[d].instances),
-                                draws[d].vertex_offset, draws[d].first_instance);
-                        } else {
-                            if (vbufs_dirty || draws[d].first_instance != 0) {
-                                apply_vertex_layout(cur_pipe, vbufs, draws[d].first_instance);
-                                vbufs_dirty = draws[d].first_instance != 0;
-                            }
-                            if (draws[d].vertex_offset != 0 && gl_.drawElementsInstancedBaseVertex)
-                                gl_.drawElementsInstancedBaseVertex(
-                                    to_gl_primitive(cur_pipe->desc.primitive), static_cast<GLsizei>(draws[d].indices),
-                                    itype, reinterpret_cast<const void*>(off), static_cast<GLsizei>(draws[d].instances),
-                                    draws[d].vertex_offset);
-                            else
-                                gl_.drawElementsInstanced(to_gl_primitive(cur_pipe->desc.primitive),
-                                                          static_cast<GLsizei>(draws[d].indices), itype,
-                                                          reinterpret_cast<const void*>(off),
-                                                          static_cast<GLsizei>(draws[d].instances));
                         }
                     }
                 }
@@ -2387,9 +2962,9 @@ class GlDevice final : public Device {
                         if ((a.store == StoreOp::resolve || a.store == StoreOp::resolve_and_store) && a.resolve) {
                             const auto* src = reinterpret_cast<const GlTexture*>(a.texture);
                             const auto* dst = reinterpret_cast<const GlTexture*>(a.resolve);
-                            gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, draw_fbo_);
+                            gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, cur_draw_fbo);
                             gl_.readBuffer(GL_COLOR_ATTACHMENT0 + i);
-                            gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, read_fbo_);
+                            gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, st.read_fbo);
                             reset_fbo(GL_DRAW_FRAMEBUFFER);
                             attach_texture(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, dst, 0, 0);
                             const GLenum db = GL_COLOR_ATTACHMENT0;
@@ -2403,22 +2978,72 @@ class GlDevice final : public Device {
                     gl_.bindFramebuffer(GL_READ_FRAMEBUFFER, 0);
                     gl_.bindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
                 }
-                gl_.useProgram(0);
+                cur_pipe = nullptr;
                 break;
-            case CmdKind::blit: exec_blit(c.blit); break;
+            case CmdKind::begin_compute_pass:
+                for (uint32_t i = 0; i < c.compute_pass.count; ++i) {
+                    const WriteBufferBinding& wb = c.compute_pass.bindings[i];
+                    const auto* buf = reinterpret_cast<const GlBuffer*>(wb.buffer);
+                    if (wb.cycle && buf) {
+                        gl_.bindBuffer(GL_SHADER_STORAGE_BUFFER, buf->id);
+                        gl_.bufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(buf->desc.size), nullptr,
+                                       GL_STREAM_DRAW);
+                    }
+                    gl_.bindBufferBase(GL_SHADER_STORAGE_BUFFER, max_gl_compute_read_buffers + i, buf ? buf->id : 0);
+                }
+                break;
+            case CmdKind::bind_compute_pipeline:
+                if (c.compute_pipeline)
+                    gl_.useProgram(reinterpret_cast<const GlComputePipeline*>(c.compute_pipeline)->program);
+                break;
+            case CmdKind::bind_compute_storage:
+                for (uint32_t i = 0;
+                     i < c.compute_storage.count && c.compute_storage.first_slot + i < max_gl_compute_read_buffers;
+                     ++i) {
+                    const auto* buf = reinterpret_cast<const GlBuffer*>(c.compute_storage.buffers[i]);
+                    gl_.bindBufferBase(GL_SHADER_STORAGE_BUFFER, c.compute_storage.first_slot + i, buf ? buf->id : 0);
+                }
+                break;
+            case CmdKind::dispatch:
+                if (gl_.dispatchCompute)
+                    gl_.dispatchCompute(c.dispatch.gx, c.dispatch.gy, c.dispatch.gz);
+                break;
+            case CmdKind::end_compute_pass:
+                if (gl_.memoryBarrier)
+                    gl_.memoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT |
+                                      GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT | GL_ELEMENT_ARRAY_BARRIER_BIT |
+                                      GL_BUFFER_UPDATE_BARRIER_BIT);
+                break;
+            case CmdKind::blit: exec_blit(st, c.blit); break;
             case CmdKind::upload_buffer: {
                 const auto* xfer = reinterpret_cast<const GlTransfer*>(c.buf_xfer.transfer);
-                const auto* buf = reinterpret_cast<const GlBuffer*>(c.buf_xfer.region.buffer);
+                auto* buf = reinterpret_cast<GlBuffer*>(c.buf_xfer.region.buffer);
+                const uint8_t* src_ptr = xfer->data + c.buf_xfer.offset;
+                if (!buf->shadow.empty() && c.buf_xfer.region.offset + c.buf_xfer.region.size <= buf->shadow.size())
+                    std::memcpy(buf->shadow.data() + c.buf_xfer.region.offset, src_ptr, c.buf_xfer.region.size);
                 gl_.bindBuffer(GL_COPY_WRITE_BUFFER, buf->id);
-                gl_.bufferSubData(GL_COPY_WRITE_BUFFER, static_cast<GLintptr>(c.buf_xfer.region.offset),
-                                  static_cast<GLsizeiptr>(c.buf_xfer.region.size), xfer->data + c.buf_xfer.offset);
+                if (c.buf_xfer.cycle && c.buf_xfer.region.offset == 0 && c.buf_xfer.region.size == buf->desc.size) {
+                    gl_.bufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(buf->desc.size), src_ptr,
+                                   GL_STREAM_DRAW);
+                } else {
+                    if (c.buf_xfer.cycle)
+                        gl_.bufferData(GL_COPY_WRITE_BUFFER, static_cast<GLsizeiptr>(buf->desc.size), nullptr,
+                                       GL_STREAM_DRAW);
+                    gl_.bufferSubData(GL_COPY_WRITE_BUFFER, static_cast<GLintptr>(c.buf_xfer.region.offset),
+                                      static_cast<GLsizeiptr>(c.buf_xfer.region.size), src_ptr);
+                }
                 gl_.bindBuffer(GL_COPY_WRITE_BUFFER, 0);
                 break;
             }
             case CmdKind::upload_texture: exec_upload_texture(c.tex_xfer.transfer, c.tex_xfer.region); break;
             case CmdKind::copy_buffer: {
                 const auto* src = reinterpret_cast<const GlBuffer*>(c.copy_buf.src.buffer);
-                const auto* dst = reinterpret_cast<const GlBuffer*>(c.copy_buf.dst);
+                auto* dst = reinterpret_cast<GlBuffer*>(c.copy_buf.dst);
+                if (!dst->shadow.empty() && !src->shadow.empty() &&
+                    c.copy_buf.src.offset + c.copy_buf.src.size <= src->shadow.size() &&
+                    c.copy_buf.dst_offset + c.copy_buf.src.size <= dst->shadow.size())
+                    std::memcpy(dst->shadow.data() + c.copy_buf.dst_offset, src->shadow.data() + c.copy_buf.src.offset,
+                                c.copy_buf.src.size);
                 gl_.bindBuffer(GL_COPY_READ_BUFFER, src->id);
                 gl_.bindBuffer(GL_COPY_WRITE_BUFFER, dst->id);
                 gl_.copyBufferSubData(
@@ -2428,7 +3053,7 @@ class GlDevice final : public Device {
                 gl_.bindBuffer(GL_COPY_WRITE_BUFFER, 0);
                 break;
             }
-            case CmdKind::copy_texture: exec_copy_texture(c.copy_tex.src, c.copy_tex.dst); break;
+            case CmdKind::copy_texture: exec_copy_texture(st, c.copy_tex.src, c.copy_tex.dst); break;
             case CmdKind::download_buffer: {
                 const auto* xfer = reinterpret_cast<const GlTransfer*>(c.buf_xfer.transfer);
                 const auto* buf = reinterpret_cast<const GlBuffer*>(c.buf_xfer.region.buffer);
@@ -2443,40 +3068,68 @@ class GlDevice final : public Device {
                 gl_.bindBuffer(GL_COPY_READ_BUFFER, 0);
                 break;
             }
-            case CmdKind::download_texture: exec_download_texture(c.tex_xfer.region, c.tex_xfer.transfer); break;
+            case CmdKind::download_texture: exec_download_texture(st, c.tex_xfer.region, c.tex_xfer.transfer); break;
             }
         }
 
+        if (time_this) {
+            gl_.endQuery(GL_TIME_ELAPSED);
+            bool has_claimed = false;
+            for (const Window& w : windows_)
+                has_claimed = has_claimed || w.window != nullptr;
+            timer_ends_frame_[timer_slot] = cb->present_window != nullptr || (!has_claimed && has_render_pass);
+            ++timer_pending_;
+        }
         if (cb->present_window)
             SDL_GL_SwapWindow(cb->present_window);
         if (fence) {
             fence->sync = gl_.fenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             fence->signaled = fence->sync == nullptr;
         }
-        gl_.flush();
-        release_current();
+        if (!cb->present_window)
+            gl_.flush();
         return true;
     }
 
     SDL_Window* dummy_ = nullptr;
     SDL_GLContext ctx_ = nullptr;
+    SDL_Window* share_dummy_ = nullptr;
+    SDL_GLContext share_ctx_ = nullptr;
+    SDL_Window* current_win_ = nullptr;
+    bool owner_bound_ = false;
     bool es_ = false;
+    GLint gl_major_ = 0;
+    GLint gl_minor_ = 0;
+    bool has_ssbo_ = false;
+    bool has_timers_ = false;
     GlProcs gl_{};
-    GLuint vao_ = 0;
-    GLuint draw_fbo_ = 0;
-    GLuint read_fbo_ = 0;
-    GLuint ubo_slots_[max_uniform_slots * 2] = {};
+    GlCtxState main_state_{};
+    GlCtxState share_state_{};
+    uint32_t ubo_align_ = 256;
     uint8_t stencil_ref_ = 0;
     bool has_anisotropy_ = false;
     float max_anisotropy_ = 1.0f;
     uint32_t max_samples_ = 1;
+    FboEntry fbo_cache_[gl_fbo_cache_size];
+    uint64_t fbo_use_counter_ = 0;
+    GLuint timer_queries_[gl_timer_ring_size] = {};
+    bool timer_ends_frame_[gl_timer_ring_size] = {};
+    uint32_t timer_tail_ = 0;
+    uint32_t timer_pending_ = 0;
+    uint64_t accum_gpu_ns_ = 0;
+    std::atomic<uint64_t> last_gpu_ns_{0};
+    std::atomic<uint64_t> gpu_time_seq_{0};
     Window windows_[max_windows];
     uint32_t open_cmd_bufs_ = 0;
     Vector<DeferredRelease> deferred_;
+    std::thread::id owner_thread_;
+    std::mutex deferred_lock_;
+    std::mutex share_lock_;
     std::mutex gl_lock_;
 };
 
-bool try_create_context_ver(bool es, int major, int minor, bool debug, SDL_Window** out_win, SDL_GLContext* out_ctx) {
+bool try_create_context_ver(bool es, int major, int minor, bool debug, SDL_Window** out_win, SDL_GLContext* out_ctx,
+                            SDL_Window** out_share_win, SDL_GLContext* out_share_ctx) {
     SDL_GL_ResetAttributes();
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, es ? SDL_GL_CONTEXT_PROFILE_ES : SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, major);
@@ -2492,19 +3145,38 @@ bool try_create_context_ver(bool es, int major, int minor, bool debug, SDL_Windo
         SDL_DestroyWindow(win);
         return false;
     }
+    // Create a shared context for background worker threads so the main thread can keep ctx permanently current.
+    SDL_Window* share_win = nullptr;
+    SDL_GLContext share_ctx = nullptr;
+    SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
+    share_win = SDL_CreateWindow("sonarlib-gl-share", 1, 1, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    if (share_win) {
+        share_ctx = SDL_GL_CreateContext(share_win);
+        if (share_ctx) {
+            SDL_GL_MakeCurrent(share_win, nullptr);
+            SDL_GL_MakeCurrent(win, ctx);
+        } else {
+            SDL_DestroyWindow(share_win);
+            share_win = nullptr;
+        }
+    }
+    SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
     *out_win = win;
     *out_ctx = ctx;
+    *out_share_win = share_win;
+    *out_share_ctx = share_ctx;
     return true;
 }
 
-bool try_create_context(bool es, bool debug, SDL_Window** out_win, SDL_GLContext* out_ctx) {
-    // Prefer GL 4.3 Core / GLES 3.1 so graphics storage buffers (SSBOs) work for the full GPU sink; fall back to
-    // GL 3.3 Core / GLES 3.0 on older drivers.
+bool try_create_context(bool es, bool debug, SDL_Window** out_win, SDL_GLContext* out_ctx, SDL_Window** out_share_win,
+                        SDL_GLContext* out_share_ctx) {
+    // Prefer GL 4.3 Core / GLES 3.1 so compute shaders and graphics storage buffers (SSBOs) work for the full GPU
+    // sink; fall back to GL 3.3 Core / GLES 3.0 on older drivers.
     if (es)
-        return try_create_context_ver(true, 3, 1, debug, out_win, out_ctx) ||
-               try_create_context_ver(true, 3, 0, debug, out_win, out_ctx);
-    return try_create_context_ver(false, 4, 3, debug, out_win, out_ctx) ||
-           try_create_context_ver(false, 3, 3, debug, out_win, out_ctx);
+        return try_create_context_ver(true, 3, 1, debug, out_win, out_ctx, out_share_win, out_share_ctx) ||
+               try_create_context_ver(true, 3, 0, debug, out_win, out_ctx, out_share_win, out_share_ctx);
+    return try_create_context_ver(false, 4, 3, debug, out_win, out_ctx, out_share_win, out_share_ctx) ||
+           try_create_context_ver(false, 3, 3, debug, out_win, out_ctx, out_share_win, out_share_ctx);
 }
 
 } // namespace
@@ -2526,11 +3198,13 @@ sl_result create_gl_device(const DeviceDesc& desc, Device** out) {
 
     SDL_Window* win = nullptr;
     SDL_GLContext ctx = nullptr;
+    SDL_Window* share_win = nullptr;
+    SDL_GLContext share_ctx = nullptr;
     bool es = false;
     for (const bool want_es : try_order) {
         if ((want_es && (formats & shader_essl) == 0) || (!want_es && (formats & shader_glsl) == 0))
             continue;
-        if (try_create_context(want_es, desc.debug, &win, &ctx)) {
+        if (try_create_context(want_es, desc.debug, &win, &ctx, &share_win, &share_ctx)) {
             es = want_es;
             break;
         }
@@ -2543,14 +3217,22 @@ sl_result create_gl_device(const DeviceDesc& desc, Device** out) {
 
     GlProcs procs;
     if (!procs.load()) {
+        if (share_ctx)
+            SDL_GL_DestroyContext(share_ctx);
+        if (share_win)
+            SDL_DestroyWindow(share_win);
         SDL_GL_DestroyContext(ctx);
         SDL_DestroyWindow(win);
         release_gl_video();
         return SL_ERROR_UNSUPPORTED;
     }
 
-    auto* device = mem_new<GlDevice>(win, ctx, es, procs);
+    auto* device = mem_new<GlDevice>(win, ctx, share_win, share_ctx, es, procs);
     if (!device) {
+        if (share_ctx)
+            SDL_GL_DestroyContext(share_ctx);
+        if (share_win)
+            SDL_DestroyWindow(share_win);
         SDL_GL_DestroyContext(ctx);
         SDL_DestroyWindow(win);
         release_gl_video();

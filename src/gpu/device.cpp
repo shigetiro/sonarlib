@@ -770,6 +770,14 @@ sl_result create_device(const DeviceDesc& desc, Device** out) {
     return SL_ERROR_INVALID_ARGUMENT;
 }
 
+bool has_gl_backend() {
+#if SONAR_WITH_GL
+    return true;
+#else
+    return false;
+#endif
+}
+
 namespace {
 
 // Downloads through a transfer buffer of size bytes, waits on a fence, and hands the mapped bytes to read.

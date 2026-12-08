@@ -540,6 +540,8 @@ endif()
 if(TARGET sonar_material_ir)
     sl_add_test(material_ir_validate TIER unit SOURCES unit/material_ir/validate_test.cpp unit/material_ir/programs.cpp
                 LIBRARIES sonar_material_ir)
+    sl_add_test(material_ir_glsl TIER unit SOURCES unit/material_ir/glsl_test.cpp unit/material_ir/programs.cpp
+                LIBRARIES sonar_material_ir)
     sl_add_test(material_ir_msl TIER unit SOURCES unit/material_ir/msl_test.cpp unit/material_ir/programs.cpp
                 LIBRARIES sonar_material_ir)
     sl_add_test(material_ir_spirv TIER unit SOURCES unit/material_ir/spirv_test.cpp unit/material_ir/programs.cpp

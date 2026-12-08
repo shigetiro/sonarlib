@@ -6,7 +6,7 @@
 
 namespace sonar::render {
 
-sl_result create_gpu_sink(const sl_render_desc&, uint32_t, uint32_t, uint32_t, bool, RenderSink**) {
+sl_result create_gpu_sink(const sl_render_desc&, uint32_t, uint32_t, uint32_t, bool, RenderSink**, const char*, bool) {
     SL_ERROR("render", "this build has no GPU sink: it was configured with SONAR_BUILD_SHADERS=OFF");
     return SL_ERROR_UNSUPPORTED;
 }

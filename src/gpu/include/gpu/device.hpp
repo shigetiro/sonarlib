@@ -109,6 +109,13 @@ class Device {
     void release(Fence* fence);
     // Waits until the GPU finished everything submitted.
     virtual bool wait_idle() = 0;
+    // Hardware GPU timing (Caps::timestamp_queries): returns the latest completed GPU frame time in nanoseconds when a
+    // new sample has arrived since *seq (updating *seq); returns 0 when unsupported or no new sample is ready yet.
+    virtual uint64_t take_gpu_time_ns(uint64_t* seq) const {
+        if (seq)
+            *seq = 0;
+        return 0;
+    }
 
     // ---- Render passes ----------------------------------------------------------------------------------------------
 
@@ -307,6 +314,8 @@ class Device {
 // Creates a device on the chosen backend. SL_ERROR_UNSUPPORTED when the backend is not built or no GPU it can use
 // is present; SL_ERROR_INVALID_ARGUMENT for a bad descriptor. Main thread.
 sl_result create_device(const DeviceDesc& desc, Device** out);
+// Whether the OpenGL / GLES backend was built into this binary.
+bool has_gl_backend();
 
 // A shader from a compiled shader's set (<sonar/base/shader_blob.h>): the set's stage, its resource counts and its blob
 // in the first format the device takes, named after the set. Null, logged, when the set has no blob the device takes.

@@ -3126,3 +3126,130 @@ TEST_CASE("gpu window: a frame drawn unpresented between a present and the windo
     const auto through = run(false);
     CHECK(run(true) == through);
 }
+
+TEST_CASE("gpu window: live backend switch preserves meshes, textures, overlay and pixels without reboot") {
+    Library lib;
+    Library::start_render_at(size, size);
+    const sl_window window = virtual_window(32, 32);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+
+    const sl_setting backend_setting = sl_settings_find("sonar.video.backend");
+    REQUIRE(backend_setting.id != 0);
+    sl_setting_info info{};
+    REQUIRE_EQ(sl_settings_get_info(backend_setting, &info), SL_OK);
+    uint32_t auto_idx = UINT32_MAX, gl_idx = UINT32_MAX;
+    for (uint32_t i = 0; i < info.choice_count; ++i) {
+        const char* name = sl_settings_get_choice_name(backend_setting, i);
+        if (name && std::strcmp(name, "auto") == 0)
+            auto_idx = i;
+        else if (name && std::strcmp(name, "opengl") == 0)
+            gl_idx = i;
+    }
+    REQUIRE(auto_idx != UINT32_MAX);
+    REQUIRE(gl_idx != UINT32_MAX);
+
+    // Textured quad with a static RGBA8 texture and a dynamic texture updated live.
+    static const sl_vertex_attribute attrs[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                                {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+    const float verts[] = {-1, -1, 0.5f, 0, 1, 1, -1, 0.5f, 1, 1, 1,  1, 0.5f, 1, 0,
+                           -1, -1, 0.5f, 0, 1, 1, 1,  0.5f, 1, 0, -1, 1, 0.5f, 0, 0};
+    sl_mesh_desc md{};
+    md.vertex_count = 6;
+    md.vertex_stride = 20;
+    md.attributes = attrs;
+    md.attribute_count = 2;
+    md.vertices = verts;
+    const sl_mesh mesh = sl_mesh_create(&md);
+    REQUIRE(mesh.id != 0);
+
+    const uint8_t init_tex[4 * 4] = {
+        220, 40, 40,  255, 40,  220, 40, 255, // top row: red, green
+        40,  40, 220, 255, 220, 220, 40, 255, // bottom row: blue, yellow
+    };
+    sl_texture_desc td{};
+    td.width = 2;
+    td.height = 2;
+    td.format = SL_TEXTURE_RGBA8;
+    td.flags = SL_TEXTURE_DYNAMIC;
+    td.data = init_tex;
+    const sl_texture tex = sl_texture_create(&td);
+    REQUIRE(tex.id != 0);
+    const sl_material mat = opaque();
+
+    const auto draw_and_present = [&]() {
+        REQUIRE(sl_window_frame_begin(window) != 0);
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f != nullptr);
+        const sl_view_desc vdesc = view({0.0f, 0.0f, 0.0f, 1.0f});
+        const sl_view v = sl_frame_view(f, &vdesc);
+        sl_texture_binding tb{};
+        tb.texture = tex;
+        tb.sampler.min_filter = tb.sampler.mag_filter = SL_FILTER_NEAREST;
+        sl_draw_desc dd{};
+        dd.mesh = mesh;
+        dd.material = mat;
+        dd.color = {1.0f, 1.0f, 1.0f, 1.0f};
+        dd.textures = &tb;
+        dd.texture_count = 1;
+        REQUIRE_EQ(sl_frame_draw(f, v, &dd), SL_OK);
+        REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+        REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+        REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+        return Pixels(window, 32, 32);
+    };
+
+    const std::string initial_driver = sonar::render_active_driver();
+    REQUIRE(!initial_driver.empty());
+    const Pixels initial_px = draw_and_present();
+    CHECK_EQ(initial_px.at(4, 4).r, 220);
+    CHECK_EQ(initial_px.at(28, 4).g, 220);
+    CHECK_EQ(initial_px.at(4, 28).b, 220);
+
+    // Switch live to OpenGL via the in-game setting (applies on next sl_window_frame_begin).
+    REQUIRE_EQ(sl_settings_set_choice(backend_setting, gl_idx), SL_OK);
+    const Pixels gl_px = draw_and_present();
+    const std::string gl_driver = sonar::render_active_driver();
+    CHECK(gl_driver == "opengl" || gl_driver == "opengles");
+    CHECK(gl_px == initial_px);
+
+    // Update dynamic texture while running on OpenGL, verify it shows, then switch back to Auto.
+    const uint8_t updated_tex[4 * 4] = {
+        40,  220, 220, 255, 220, 40,  220, 255, // cyan, magenta
+        220, 140, 40,  255, 240, 240, 240, 255, // orange, white
+    };
+    REQUIRE_EQ(sl_texture_update(tex, updated_tex), SL_OK);
+    const Pixels gl_updated = draw_and_present();
+    CHECK_EQ(gl_updated.at(4, 4).g, 220);
+    CHECK_EQ(gl_updated.at(4, 4).b, 220);
+    CHECK(!(gl_updated == gl_px));
+
+    // Switch live back to Auto (native backend) and verify updated texture & pixels survive intact.
+    REQUIRE_EQ(sl_settings_set_choice(backend_setting, auto_idx), SL_OK);
+    const Pixels back_px = draw_and_present();
+    CHECK(back_px == gl_updated);
+
+    // A failed live switch leaves the active backend and pixels completely intact.
+    CHECK(sonar::render_switch_backend(SL_GPU_BACKEND_SDLGPU, "nonexistent_driver") != SL_OK);
+    const Pixels after_fail = draw_and_present();
+    CHECK(after_fail == back_px);
+
+#if SONAR_TEST_UI
+    // Also verify switching while the in-game overlay menu is visible (RmlUi texture/bake migration).
+    REQUIRE_EQ(sl_ui_init(nullptr), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    sl_ui_frame_desc ui{};
+    ui.width = 32;
+    ui.height = 32;
+    ui.window = window;
+    ui.delta_seconds = 0.5f;
+    REQUIRE_EQ(sl_ui_frame(&ui), SL_OK);
+    REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    REQUIRE_EQ(sl_settings_set_choice(backend_setting, gl_idx), SL_OK);
+    REQUIRE(sl_window_frame_begin(window) != 0);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+    REQUIRE_EQ(sl_ui_frame(&ui), SL_OK);
+    REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    const Pixels ui_on_gl(window, 32, 32);
+    CHECK(!(ui_on_gl == after_fail));
+#endif
+}

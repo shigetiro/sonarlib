@@ -11,6 +11,7 @@
 #include "render/hit_textures.hpp"
 #include "render/lights.hpp"
 #include "render/material_lowering.hpp"
+#include <material_ir/glsl.hpp>
 #include <material_ir/msl.hpp>
 #include "render/normals.hpp"
 #include "render/null_sink.hpp"
@@ -27,6 +28,7 @@
 #include "render/texture_convert.hpp"
 #include "render/texture_pack.hpp"
 #include "render/valid_combiner.hpp"
+#include "runtime/settings.hpp"
 #include "runtime/swapchain_target.hpp"
 #include "runtime/window.hpp"
 #if SONAR_WITH_UI
@@ -1955,7 +1957,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     GpuSink(bool hash, uint32_t width, uint32_t height) : checks_(hash, width, height) {}
     ~GpuSink() override;
 
-    sl_result init(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials, uint32_t max_textures);
+    sl_result init(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials, uint32_t max_textures,
+                   const char* driver_override, bool ignore_env);
 
     void destroy() override { mem_delete(this); }
     void mesh_created(uint32_t id, const Mesh& mesh, const void* vertices, const void* indices,
@@ -1995,6 +1998,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     sl_result set_post(const sl_post_desc& post) override {
         if (following())
             return SL_ERROR_BUSY;
+        post_asked_ = post;
         if (post_)
             post_->set(post, false);
         return SL_OK;
@@ -2126,6 +2130,67 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t samples() const override { return shown_samples_.load(std::memory_order_relaxed); }
     uint32_t features() const override { return features_; }
     RaysMissing rays_missing() const override { return rays_built_ ? RaysMissing::unsupported : RaysMissing::unbuilt; }
+    void save_state(SinkState& out) const override {
+        out = {};
+        out.hold_whole_scale = hold_whole_scale_.load(std::memory_order_relaxed);
+        out.exact_held = exact_held_;
+        out.lighting_held_off = lighting_held_off_;
+        out.shader_wait = shader_wait_.load(std::memory_order_relaxed);
+        out.detail = detail_;
+        out.effects = effects_;
+        out.has_unfollowed = !following();
+        out.scale = pending_scale_ ? pending_scale_ : scale_;
+        out.display_width = pending_display_ ? pending_display_ : display_width_;
+        out.height = height_;
+        out.ui_scale = asked_ui_scale_;
+        out.post = post_asked_;
+        out.samples = asked_samples_;
+        out.specialized = specialized_;
+        out.exact_asked = exact_asked_;
+        out.smooth_text = smooth_text_;
+        out.smooth_cutouts = smooth_cutouts_;
+        out.lighting_asked = lighting_asked_;
+        out.shadows_asked = shadows_asked_;
+        out.reflections_asked = reflections_asked_;
+        out.fixed_draw_scale = fixed_draw_scale_;
+        out.asked_resolution_ns = asked_resolution_ns_;
+    }
+    void restore_state(const SinkState& in) override {
+        hold_whole_scale(in.hold_whole_scale);
+        hold_exact_materials(in.exact_held);
+        hold_lighting_off(in.lighting_held_off);
+        (void)set_shader_wait(in.shader_wait);
+        set_texture_detail(in.detail);
+        set_effects(in.effects);
+        if (in.has_unfollowed && !following()) {
+            if (in.scale && in.scale != scale_)
+                (void)set_scale(in.scale);
+            if (in.display_width && in.height && in.display_width != display_width_)
+                (void)set_aspect(in.display_width, in.height);
+            if (in.ui_scale && in.ui_scale != asked_ui_scale_)
+                (void)set_ui_scale(in.ui_scale);
+            (void)set_post(in.post);
+            if (in.samples && in.samples != asked_samples_)
+                (void)set_samples(in.samples);
+            (void)set_specialized_shaders(in.specialized);
+            (void)set_exact_materials(in.exact_asked);
+            (void)set_smooth_text(in.smooth_text);
+            (void)set_smooth_cutouts(in.smooth_cutouts);
+            (void)set_lighting(in.lighting_asked);
+            (void)set_shadows(in.shadows_asked);
+            (void)set_reflections(in.reflections_asked);
+            if (in.fixed_draw_scale)
+                (void)set_draw_scale(in.fixed_draw_scale);
+            if (in.asked_resolution_ns)
+                (void)set_dynamic_resolution(in.asked_resolution_ns);
+        }
+    }
+    const char* backend_driver() const override { return device_ ? device_->caps().driver : ""; }
+    sl_gpu_backend active_backend() const override {
+        if (!device_)
+            return SL_GPU_BACKEND_AUTO;
+        return device_->caps().backend == gpu::Backend::gl ? SL_GPU_BACKEND_GL : SL_GPU_BACKEND_SDLGPU;
+    }
     void stats(sl_render_stats& out) const override {
         out.pipelines = made_.load(std::memory_order_relaxed);
         out.pipelines_warmed = warmed_.load(std::memory_order_relaxed);
@@ -2633,11 +2698,19 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     };
     bool supports_native_shaders() const {
         const gpu::Caps& caps = device_->caps();
-        return (caps.shader_formats & (gpu::shader_spirv | gpu::shader_msl)) != 0 || caps.shader_cross;
+        return (caps.shader_formats & (gpu::shader_spirv | gpu::shader_msl)) != 0 ||
+               ((caps.shader_formats & (gpu::shader_glsl | gpu::shader_essl)) != 0 &&
+                (caps.render_features & gpu::feature_native_materials) != 0) ||
+               caps.shader_cross;
     }
     bool native_uses_msl() const {
         const gpu::Caps& caps = device_->caps();
         return (caps.shader_formats & gpu::shader_spirv) == 0 && (caps.shader_formats & gpu::shader_msl) != 0;
+    }
+    bool native_uses_glsl() const {
+        const gpu::Caps& caps = device_->caps();
+        return (caps.shader_formats & (gpu::shader_spirv | gpu::shader_msl)) == 0 &&
+               (caps.shader_formats & (gpu::shader_glsl | gpu::shader_essl)) != 0;
     }
     sl_result write_native_program(const material_ir::Program& program, NativeShaderData* out) const;
     // Under native_lock_: the id of a module with these bytes, 1 + its index, found or added with no reference;
@@ -3556,6 +3629,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // it was (present_start_); the presents closed, which number them; and whether the present's target follows a
     // window, so is reported at the window's close. Holding draw_mutex_.
     GpuClock* clock_ = nullptr;
+    uint64_t hw_timer_seq_ = 0; // last GPU timer sample consumed from Device::take_gpu_time_ns
     bool present_open_ = false;
     uint64_t present_start_ = 0;
     uint64_t clock_present_ = 0;
@@ -4244,6 +4318,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool samplers_full_logged_ = false;  // game thread
     bool present_failed_logged_ = false; // main thread
     PostChain* post_ = nullptr;          // null when it could not be made: windows show the target bilinear
+    sl_post_desc post_asked_{};          // last explicit post chain (for live backend switch)
 #if SONAR_WITH_UI
     UiRenderer* ui_ = nullptr; // null when it could not be made: the overlay is not drawn
 #endif
@@ -4397,8 +4472,8 @@ GpuSink::~GpuSink() {
     device_->destroy();
 }
 
-sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials,
-                        uint32_t max_textures) {
+sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials, uint32_t max_textures,
+                        const char* driver_override, bool ignore_env) {
     width_ = desc.width ? desc.width : default_width;
     height_ = desc.height ? desc.height : default_height;
     scale_ = desc.render_scale ? desc.render_scale : 1;
@@ -4449,12 +4524,39 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
 
     gpu::DeviceDesc device_desc{};
     device_desc.backend = backend(static_cast<uint32_t>(desc.backend));
-    if (desc.backend == SL_GPU_BACKEND_AUTO) {
+    device_desc.driver = driver_override && *driver_override ? driver_override : nullptr;
+    bool from_saved_setting = false;
+    if (!ignore_env && desc.backend == SL_GPU_BACKEND_AUTO && !device_desc.driver) {
         if (const char* env_backend = std::getenv("SONAR_GPU_BACKEND"); env_backend && *env_backend) {
-            if (std::strcmp(env_backend, "gl") == 0)
+            if (std::strcmp(env_backend, "gl") == 0 || std::strcmp(env_backend, "opengl") == 0)
                 device_desc.backend = gpu::Backend::gl;
             else if (std::strcmp(env_backend, "sdlgpu") == 0)
                 device_desc.backend = gpu::Backend::sdlgpu;
+            else if (std::strcmp(env_backend, "vulkan") == 0) {
+                device_desc.backend = gpu::Backend::sdlgpu;
+                device_desc.driver = "vulkan";
+            } else if (std::strcmp(env_backend, "direct3d12") == 0 || std::strcmp(env_backend, "d3d12") == 0) {
+                device_desc.backend = gpu::Backend::sdlgpu;
+                device_desc.driver = "direct3d12";
+            } else if (std::strcmp(env_backend, "metal") == 0) {
+                device_desc.backend = gpu::Backend::sdlgpu;
+                device_desc.driver = "metal";
+            }
+        } else if (settings_chosen("sonar.video.backend", "opengl")) {
+            device_desc.backend = gpu::Backend::gl;
+            from_saved_setting = true;
+        } else if (settings_chosen("sonar.video.backend", "vulkan")) {
+            device_desc.backend = gpu::Backend::sdlgpu;
+            device_desc.driver = "vulkan";
+            from_saved_setting = true;
+        } else if (settings_chosen("sonar.video.backend", "direct3d12")) {
+            device_desc.backend = gpu::Backend::sdlgpu;
+            device_desc.driver = "direct3d12";
+            from_saved_setting = true;
+        } else if (settings_chosen("sonar.video.backend", "metal")) {
+            device_desc.backend = gpu::Backend::sdlgpu;
+            device_desc.driver = "metal";
+            from_saved_setting = true;
         }
     }
     device_desc.shader_formats = library_formats();
@@ -4483,7 +4585,14 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         SL_ERROR("render", "the GPU sink's shaders were built in no format a GPU backend takes");
         return SL_ERROR_UNSUPPORTED;
     }
-    const sl_result result = gpu::create_device(device_desc, &device_);
+    sl_result result = gpu::create_device(device_desc, &device_);
+    if (result != SL_OK && from_saved_setting) {
+        SL_WARN("render", "saved sonar.video.backend could not start (%s): falling back to automatic selection",
+                sl_result_string(result));
+        device_desc.backend = gpu::Backend::any;
+        device_desc.driver = nullptr;
+        result = gpu::create_device(device_desc, &device_);
+    }
     if (result != SL_OK)
         return result;
     take_pipeline_cache(cache_read, cache);
@@ -4592,9 +4701,10 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         blend_hook_ = blend_hook_set;
     }
     // The blend between ticks on the GPU, where the device runs compute and accepts one of the compiled compute
-    // formats (SPIR-V, MSL, DXIL or SPIR-V via SDL_shadercross); elsewhere the presenter blends on the CPU.
+    // formats (SPIR-V, MSL, DXIL, GLSL, ESSL or SPIR-V via SDL_shadercross); elsewhere the presenter blends on the CPU.
     if (!blend_hook_.cpu && device_->caps().compute &&
-        ((device_->caps().shader_formats & (gpu::shader_spirv | gpu::shader_msl | gpu::shader_dxil)) != 0 ||
+        ((device_->caps().shader_formats &
+          (gpu::shader_spirv | gpu::shader_msl | gpu::shader_dxil | gpu::shader_glsl | gpu::shader_essl)) != 0 ||
          device_->caps().shader_cross)) {
         // With motion vectors the pair that reads the last present's transforms and writes the previous ones; without
         // them, nothing reads either, and the pair that binds neither (blend_pass.hlsli).
@@ -4639,6 +4749,7 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     clock_ = mem_new<GpuClock>(*device_);
     // Without it windows show the target bilinear, as they do when its parts cannot be made.
     post_ = mem_new<PostChain>(*device_);
+    post_asked_ = *desc.post;
     bool post_made = false;
     if (post_) {
         post_made = post_->init();
@@ -4992,7 +5103,14 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
     const void* const given = data;
     // A copy target is made at the render scale, as copies write it, with each texel it starts with repeated over
     // its pixels. It is RGBA8 of one level.
-    Texture texture = logical;
+    Texture texture{};
+    texture.width = logical.width;
+    texture.height = logical.height;
+    texture.format = logical.format;
+    texture.mip_count = logical.mip_count;
+    texture.flags = logical.flags;
+    std::memcpy(texture.name, logical.name, sizeof texture.name);
+    texture.pack = logical.pack;
     Vector<uint32_t> scaled;
     const uint32_t scale = copy_scale_.load(std::memory_order_acquire);
     t.scale = static_cast<uint8_t>(scale);
@@ -8788,6 +8906,19 @@ sl_result GpuSink::write_native_program(const material_ir::Program& program, Nat
         out->entry = material_ir::msl_entry_point;
         return SL_OK;
     }
+    if (native_uses_glsl()) {
+        const bool es = (device_->caps().shader_formats & gpu::shader_glsl) == 0;
+        material_ir::Glsl glsl;
+        const sl_result r = material_ir::write_glsl(program, &glsl, es);
+        if (r != SL_OK)
+            return r;
+        if (!out->bytes.assign(reinterpret_cast<const uint8_t*>(glsl.source.data()), glsl.source.size()))
+            return SL_ERROR_OUT_OF_MEMORY;
+        out->bindings = glsl.bindings;
+        out->format = es ? gpu::shader_essl : gpu::shader_glsl;
+        out->entry = "main";
+        return SL_OK;
+    }
     material_ir::Spirv spv;
     const sl_result r = material_ir::write_spirv(program, &spv);
     if (r != SL_OK)
@@ -9038,7 +9169,7 @@ void GpuSink::find_features(bool post_made, bool effects_made) {
                                                          gpu::texture_color_target | gpu::texture_sampler))
             made |= SL_RENDER_FEATURE_AMBIENT_OCCLUSION;
     }
-    if (caps.query_beside_submit && clock_)
+    if ((caps.query_beside_submit && clock_) || caps.timestamp_queries)
         made |= SL_RENDER_FEATURE_DYNAMIC_RESOLUTION;
     if (morph_pipeline_)
         made |= SL_RENDER_FEATURE_MORPH;
@@ -11805,7 +11936,7 @@ sl_result GpuSink::set_draw_scale(uint32_t sixteenths) {
 }
 
 sl_result GpuSink::set_dynamic_resolution(uint64_t target_ns) {
-    if (!device_->caps().query_beside_submit)
+    if (!device_->caps().query_beside_submit && !device_->caps().timestamp_queries)
         return SL_ERROR_UNSUPPORTED;
     if (following())
         return SL_ERROR_BUSY;
@@ -11819,47 +11950,68 @@ void GpuSink::fit_draw_scale(bool followed, const WindowSystem::Followed& window
     const uint32_t ceiling = ceiling_;
     const bool hold = hold_whole_scale_.load(std::memory_order_relaxed);
     const uint64_t target = hold ? 0 : followed ? window.dynamic_resolution_ns : asked_resolution_ns_;
-    // Timed on a device whose fence queries take no lock a submit takes, by a clock the host lets run. A clock that
-    // failed to start is not tried again.
+    // Hardware GPU timer queries (e.g. OpenGL GL_TIME_ELAPSED) report frame GPU time directly without a fence thread.
+    const bool hw_timers = device_->caps().timestamp_queries;
     bool timed = false;
-    if (target && !device_->caps().query_beside_submit) {
-        if (!resolution_logged_)
-            SL_WARN("render", "the GPU cannot be timed beside its submits: dynamic resolution holds the render scale");
-        resolution_logged_ = true;
-    } else if (target) {
-        timed = clock_ && (clock_->running() || (!resolution_logged_ && clock_->start()));
-        if (!timed && !resolution_logged_)
-            SL_WARN("render", "the GPU sink cannot start its GPU clock: dynamic resolution holds the render scale");
-        resolution_logged_ = resolution_logged_ || !timed;
-    }
-    // The HUD's GPU time (render_want_gpu_time): the clock runs, with no target, on a device that allows it. A clock
-    // that failed to start is not tried again for it.
-    bool clocked = timed;
-    if (!clocked && clock_ && render_gpu_time_wanted() && device_->caps().query_beside_submit) {
-        clocked = clock_->running() || (!clock_failed_ && clock_->start());
-        clock_failed_ = clock_failed_ || !clocked;
-    }
-    // The reports since the last present, each with the scale, ceiling and target it was drawn under.
-    if (clock_ && clock_->running()) {
-        GpuClock::Report reports[GpuClock::capacity];
-        const uint32_t count = clock_->take(reports, GpuClock::capacity);
-        for (uint32_t i = 0; i < count; ++i) {
-            const GpuClock::Report& r = reports[i];
-            if (!r.gap) {
+    if (hw_timers) {
+        timed = target != 0;
+        if (timed || render_gpu_time_wanted()) {
+            const uint64_t ns = device_->take_gpu_time_ns(&hw_timer_seq_);
+            if (ns > 0) {
                 presents_timed_.fetch_add(1, std::memory_order_relaxed);
-                if (r.target && r.ns > r.target)
+                if (target && ns > target)
                     presents_over_.fetch_add(1, std::memory_order_relaxed);
-                gpu_present_ns_.store(r.ns, std::memory_order_relaxed);
-                render_set_gpu_frame_ns(r.ns);
+                gpu_present_ns_.store(ns, std::memory_order_relaxed);
+                render_set_gpu_frame_ns(ns);
+                if (target && controller_.report(ns, target, draw_scale_, ceiling, false))
+                    draw_scale_changes_.fetch_add(1, std::memory_order_relaxed);
             }
-            // A present timed for the HUD alone had no target, and steers nothing.
-            if (r.target && controller_.report(r.ns, r.target, r.scale, r.ceiling, r.gap))
-                draw_scale_changes_.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            render_set_gpu_frame_ns(0);
         }
-    }
-    if (!clocked && clock_ && clock_->running()) {
-        clock_->stop();
-        render_set_gpu_frame_ns(0);
+    } else {
+        // Timed on a device whose fence queries take no lock a submit takes, by a clock the host lets run. A clock that
+        // failed to start is not tried again.
+        if (target && !device_->caps().query_beside_submit) {
+            if (!resolution_logged_)
+                SL_WARN("render",
+                        "the GPU cannot be timed beside its submits: dynamic resolution holds the render scale");
+            resolution_logged_ = true;
+        } else if (target) {
+            timed = clock_ && (clock_->running() || (!resolution_logged_ && clock_->start()));
+            if (!timed && !resolution_logged_)
+                SL_WARN("render", "the GPU sink cannot start its GPU clock: dynamic resolution holds the render scale");
+            resolution_logged_ = resolution_logged_ || !timed;
+        }
+        // The HUD's GPU time (render_want_gpu_time): the clock runs, with no target, on a device that allows it. A
+        // clock that failed to start is not tried again for it.
+        bool clocked = timed;
+        if (!clocked && clock_ && render_gpu_time_wanted() && device_->caps().query_beside_submit) {
+            clocked = clock_->running() || (!clock_failed_ && clock_->start());
+            clock_failed_ = clock_failed_ || !clocked;
+        }
+        // The reports since the last present, each with the scale, ceiling and target it was drawn under.
+        if (clock_ && clock_->running()) {
+            GpuClock::Report reports[GpuClock::capacity];
+            const uint32_t count = clock_->take(reports, GpuClock::capacity);
+            for (uint32_t i = 0; i < count; ++i) {
+                const GpuClock::Report& r = reports[i];
+                if (!r.gap) {
+                    presents_timed_.fetch_add(1, std::memory_order_relaxed);
+                    if (r.target && r.ns > r.target)
+                        presents_over_.fetch_add(1, std::memory_order_relaxed);
+                    gpu_present_ns_.store(r.ns, std::memory_order_relaxed);
+                    render_set_gpu_frame_ns(r.ns);
+                }
+                // A present timed for the HUD alone had no target, and steers nothing.
+                if (r.target && controller_.report(r.ns, r.target, r.scale, r.ceiling, r.gap))
+                    draw_scale_changes_.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        if (!clocked && clock_ && clock_->running()) {
+            clock_->stop();
+            render_set_gpu_frame_ns(0);
+        }
     }
     if (timed && (!resolution_ns_ || controller_.ceiling() != ceiling))
         controller_.start(ceiling);
@@ -14260,12 +14412,13 @@ void set_pass_switches(bool straight, bool first_clear) {
 }
 
 sl_result create_gpu_sink(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials,
-                          uint32_t max_textures, bool hash, RenderSink** out) {
+                          uint32_t max_textures, bool hash, RenderSink** out, const char* driver_override,
+                          bool ignore_env) {
     GpuSink* sink =
         mem_new<GpuSink>(hash, desc.width ? desc.width : default_width, desc.height ? desc.height : default_height);
     if (!sink)
         return SL_ERROR_OUT_OF_MEMORY;
-    const sl_result result = sink->init(desc, max_meshes, max_materials, max_textures);
+    const sl_result result = sink->init(desc, max_meshes, max_materials, max_textures, driver_override, ignore_env);
     if (result != SL_OK) {
         sink->destroy();
         return result;

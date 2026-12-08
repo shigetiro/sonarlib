@@ -34,8 +34,11 @@ inline constexpr uint32_t gpu_default_specializations = 1024, gpu_max_specializa
 
 // Creates the GPU sink for sl_render_init, with every capacity allocated now. SL_ERROR_UNSUPPORTED when the build
 // has no GPU sink or the backend finds no GPU; SL_ERROR_OUT_OF_MEMORY. Main thread.
+// driver_override forces a specific GPU driver ("vulkan", "direct3d12", "metal"); ignore_env skips SONAR_GPU_BACKEND
+// and saved sonar.video.backend lookup (used during live backend switching).
 sl_result create_gpu_sink(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials,
-                          uint32_t max_textures, bool hash, RenderSink** out);
+                          uint32_t max_textures, bool hash, RenderSink** out, const char* driver_override = nullptr,
+                          bool ignore_env = false);
 
 struct Specialization;
 struct ShaderVariant;

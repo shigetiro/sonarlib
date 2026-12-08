@@ -846,6 +846,22 @@ sl_result Renderer::init(const sl_render_desc& asked) {
     const bool hash = (desc.flags & SL_RENDER_HASH_FRAMES) != 0;
     capture_frames_ = (desc.flags & SL_RENDER_CAPTURE_FRAMES) != 0;
     on_gpu_ = desc.sink == SL_RENDER_SINK_GPU;
+    init_desc_ = desc;
+    init_post_ = *desc.post;
+    init_desc_.post = &init_post_;
+    init_has_pipeline_cache_ = desc.pipeline_cache != nullptr;
+    if (desc.pipeline_cache) {
+        if (!init_pipeline_cache_.assign(desc.pipeline_cache))
+            return SL_ERROR_OUT_OF_MEMORY;
+        init_desc_.pipeline_cache = init_pipeline_cache_.c_str();
+    } else {
+        init_pipeline_cache_.clear();
+        init_desc_.pipeline_cache = nullptr;
+    }
+    max_meshes_ = max_meshes;
+    max_materials_ = max_materials;
+    max_textures_ = max_textures;
+    hash_ = hash;
     if (on_gpu_) {
         const sl_result result = create_gpu_sink(desc, max_meshes, max_materials, max_textures, hash, &sink_);
         if (result != SL_OK)
@@ -892,11 +908,150 @@ void Renderer::shutdown() {
     initialized_ = false;
 }
 
+sl_result Renderer::switch_backend(sl_gpu_backend backend, const char* driver) {
+    if (!initialized_ || !on_gpu_ || !sink_)
+        return SL_ERROR_UNSUPPORTED;
+    const char* const want_driver = driver && *driver ? driver : nullptr;
+    {
+        const std::shared_lock lock(sink_mutex_);
+        const sl_gpu_backend cur_backend = sink_->active_backend();
+        const char* const cur_driver = sink_->backend_driver();
+        if (backend == SL_GPU_BACKEND_GL && cur_backend == SL_GPU_BACKEND_GL)
+            return SL_OK;
+        if (backend == SL_GPU_BACKEND_SDLGPU && cur_backend == SL_GPU_BACKEND_SDLGPU &&
+            (!want_driver || (cur_driver && std::strcmp(cur_driver, want_driver) == 0)))
+            return SL_OK;
+        if (backend == SL_GPU_BACKEND_AUTO && !want_driver && cur_backend == SL_GPU_BACKEND_SDLGPU)
+            return SL_OK;
+    }
+
+    sl_result switch_result = SL_OK;
+    {
+        // Lock order: sink_mutex_ -> present_mutex_ -> mutex_.
+        const std::unique_lock sink_lock(sink_mutex_);
+        const std::lock_guard presenting(present_mutex_);
+        for (Preparation& p : preparations_)
+            jobs_.wait(p.done);
+        sink_->release_shown(false);
+
+        const sl_gpu_backend prev_backend = sink_->active_backend();
+        char prev_driver[16] = {};
+        std::snprintf(prev_driver, sizeof prev_driver, "%s", sink_->backend_driver());
+        SinkState saved{};
+        sink_->save_state(saved);
+
+        const bool packs_was_on = packs_.on();
+        packs_.shutdown();
+
+        // Tear down the old GPU device completely before initializing the new backend so drivers that share
+        // process-wide graphics state (e.g. NVIDIA Vulkan/EGL on Linux, exclusive swapchains on Windows) never collide.
+        if (WindowSystem* windows = window_system())
+            windows->detach_gpu_for_switch();
+        sink_->destroy();
+        sink_ = nullptr;
+
+        sl_render_desc desc = init_desc_;
+        desc.post = &init_post_;
+        desc.pipeline_cache = init_has_pipeline_cache_ ? init_pipeline_cache_.c_str() : nullptr;
+        desc.backend = backend;
+
+        RenderSink* new_sink = nullptr;
+        switch_result = create_gpu_sink(desc, max_meshes_, max_materials_, max_textures_, hash_, &new_sink, want_driver,
+                                        /*ignore_env=*/true);
+        if (switch_result != SL_OK) {
+            // Roll back onto the previous working backend so the game keeps rendering uninterrupted.
+            desc.backend = prev_backend;
+            const char* const rollback_driver =
+                prev_backend == SL_GPU_BACKEND_SDLGPU && prev_driver[0] ? prev_driver : nullptr;
+            if (create_gpu_sink(desc, max_meshes_, max_materials_, max_textures_, hash_, &new_sink, rollback_driver,
+                                /*ignore_env=*/true) != SL_OK) {
+                desc.backend = SL_GPU_BACKEND_AUTO;
+                (void)create_gpu_sink(desc, max_meshes_, max_materials_, max_textures_, hash_, &new_sink, nullptr,
+                                      /*ignore_env=*/true);
+            }
+            if (!new_sink) {
+                SL_ERROR("render", "failed to restore previous GPU backend after failed switch");
+                return switch_result;
+            }
+        }
+
+        sink_ = new_sink;
+        sink_->restore_state(saved);
+
+        // Replay every material, texture, and mesh still in the pools (including deferred releases still referenced
+        // by live frame slots until collect() reclaims them).
+        resources_.materials.for_each([&](uint32_t id, const Material& m) { sink_->material_created(id, m); });
+        resources_.textures.for_each([&](uint32_t id, const Texture& t) {
+            sink_->texture_created(id, t, t.data.empty() ? nullptr : t.data.data());
+        });
+        resources_.meshes.for_each([&](uint32_t id, const Mesh& m) {
+            const size_t vertex_bytes = size_t{m.vertex_count} * m.vertex_stride;
+            const void* vertices = vertex_bytes && m.data.size() >= vertex_bytes ? m.data.data() : nullptr;
+            const void* indices = m.index_format != SL_INDEX_NONE && m.data.size() > vertex_bytes
+                                      ? m.data.data() + vertex_bytes
+                                      : nullptr;
+            const uint32_t* term_starts = m.terms && !m.term_starts.empty() ? m.term_starts.data() : nullptr;
+            const sl_mesh_term* terms = m.terms && !m.term_list.empty() ? m.term_list.data() : nullptr;
+            const float* morph_positions = m.morph_target_count && !m.morph.empty() ? m.morph.data() : nullptr;
+            const size_t morph_deltas = size_t{m.morph_target_count} * (m.terms ? m.term_count : m.vertex_count) * 3;
+            const float* morph_normals = morph_positions && m.morph_normals && m.morph.size() >= 2 * morph_deltas
+                                             ? m.morph.data() + morph_deltas
+                                             : nullptr;
+            sink_->mesh_created(id, m, vertices, indices, term_starts, terms, morph_positions, morph_normals);
+        });
+
+        // Re-submit, classify, and prepare all live frame slots in ascending serial order so the very next present
+        // draws seamlessly with zero missing frame meshes or pipelines.
+        uint32_t live_slots[slot_count];
+        uint32_t live_count = 0;
+        {
+            const std::lock_guard lock(mutex_);
+            for (const uint32_t s : {latest_[0], latest_[1], held_[0], held_[1]}) {
+                if (s == none || frames_[s].serial == 0)
+                    continue;
+                bool dup = false;
+                for (uint32_t j = 0; j < live_count; ++j)
+                    dup = dup || live_slots[j] == s;
+                if (!dup)
+                    live_slots[live_count++] = s;
+            }
+        }
+        std::sort(live_slots, live_slots + live_count,
+                  [this](uint32_t a, uint32_t b) { return frames_[a].serial < frames_[b].serial; });
+        for (uint32_t i = 0; i < live_count; ++i) {
+            Frame& f = frames_[live_slots[i]];
+            sink_->submitted(f, resources_);
+            if (!f.classes.empty())
+                sink_->classified(f);
+            sink_->prepare(f);
+        }
+
+        packs_.init(*sink_);
+        if (packs_was_on) {
+            packs_.set(true);
+            packs_.set_levels(detail_applied_.mipmaps);
+        }
+
+        // Reset presenter history so the first present on the new GPU backend builds fresh GPU history buffers.
+        matched_[0] = matched_[1] = 0;
+        shown_serial_ = 0;
+        shown_xform_count_ = 0;
+        shown_view_count_ = 0;
+        shown_worlds_ = false;
+        filled_serial_ = 0;
+        if (switch_result == SL_OK)
+            SL_INFO("render", "switched GPU backend live to %s", sink_->backend_driver());
+    }
+    render_mark_video_settings();
+    return switch_result;
+}
+
 // ---- Resources ------------------------------------------------------------------------------------------------
 
 sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     if (!valid_mesh(desc) || !valid_morph(desc))
         return {0};
+    const std::shared_lock sink_lock(sink_mutex_);
     collect();
     // The vertices then the indices, zero where they are NULL, as the GPU sink has them, kept while the mesh lives:
     // what a setting turned on later needs of it is made from them (Mesh::data).
@@ -969,6 +1124,7 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
 }
 
 void Renderer::mesh_release(sl_mesh mesh) {
+    const std::shared_lock sink_lock(sink_mutex_);
     Mesh* m = resources_.meshes.get(mesh.id);
     if (!m || m->released)
         return;
@@ -981,6 +1137,7 @@ void Renderer::mesh_release(sl_mesh mesh) {
 sl_material Renderer::material_create(const sl_material_desc& desc) {
     if (!valid_material(desc))
         return {0};
+    const std::shared_lock sink_lock(sink_mutex_);
     collect();
     const uint32_t id = resources_.materials.create();
     if (!id)
@@ -1036,6 +1193,7 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
 }
 
 void Renderer::material_release(sl_material material) {
+    const std::shared_lock sink_lock(sink_mutex_);
     Material* m = resources_.materials.get(material.id);
     if (!m || m->released)
         return;
@@ -1048,6 +1206,7 @@ void Renderer::material_release(sl_material material) {
 sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
     if (!valid_texture(desc))
         return {0};
+    const std::shared_lock sink_lock(sink_mutex_);
     collect();
     const uint32_t id = resources_.textures.create();
     if (!id)
@@ -1059,6 +1218,11 @@ sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
     t.mip_count = desc.mip_count ? desc.mip_count : 1;
     t.flags = desc.flags;
     copy_name(t.name, desc.debug_name);
+    if (on_gpu_ && (desc.flags & SL_TEXTURE_COPY_TARGET) == 0 && desc.data) {
+        const uint64_t bytes = t.data_bytes();
+        if (bytes && bytes <= SIZE_MAX && t.data.resize(static_cast<size_t>(bytes)))
+            std::memcpy(t.data.data(), desc.data, static_cast<size_t>(bytes));
+    }
     const bool dynamic = (desc.flags & SL_TEXTURE_DYNAMIC) != 0;
     if (capture_frames_)
         t.hash = texture_hash(t, desc.data);
@@ -1090,9 +1254,15 @@ sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
 sl_result Renderer::texture_update(sl_texture texture, const void* data) {
     if (!data)
         return SL_ERROR_INVALID_ARGUMENT;
+    const std::shared_lock sink_lock(sink_mutex_);
     Texture* t = resources_.textures.get(texture.id);
     if (!t || t->released || (t->flags & SL_TEXTURE_DYNAMIC) == 0)
         return SL_ERROR_INVALID_ARGUMENT;
+    if (on_gpu_) {
+        const uint64_t bytes = t->data_bytes();
+        if (bytes && bytes <= SIZE_MAX && t->data.resize(static_cast<size_t>(bytes)))
+            std::memcpy(t->data.data(), data, static_cast<size_t>(bytes));
+    }
     if (capture_frames_)
         t->hash = texture_hash(*t, data);
     sink_->texture_updated(texture.id, *t, data);
@@ -1100,6 +1270,7 @@ sl_result Renderer::texture_update(sl_texture texture, const void* data) {
 }
 
 void Renderer::texture_set_pack(sl_texture texture, uint64_t pack) {
+    const std::shared_lock sink_lock(sink_mutex_);
     // An entry of the packs in use stays: a texture's names, and so its entry, are the same while they are.
     Texture* t = resources_.textures.get(texture.id);
     const uint32_t generation = texture_pack_generation();
@@ -1121,6 +1292,7 @@ void Renderer::texture_set_names(sl_texture texture, const char* const* names, u
 }
 
 void Renderer::texture_release(sl_texture texture) {
+    const std::shared_lock sink_lock(sink_mutex_);
     Texture* t = resources_.textures.get(texture.id);
     if (!t || t->released)
         return;
@@ -1146,6 +1318,7 @@ sl_model Renderer::model_create(const sl_model_desc& desc) {
     }
     if (!valid)
         return {0};
+    const std::shared_lock sink_lock(sink_mutex_);
     collect();
     const uint32_t id = models_.create();
     if (!id)
@@ -1193,6 +1366,7 @@ sl_model Renderer::model_create(const sl_model_desc& desc) {
 }
 
 void Renderer::model_release(sl_model model) {
+    const std::shared_lock sink_lock(sink_mutex_);
     Model* m = models_.get(model.id);
     if (!m || m->released)
         return;
@@ -1209,6 +1383,7 @@ void Renderer::tick(uint64_t sim_ns, bool latch) {
         window_tick_without_frame();
     if (!latch)
         return;
+    const std::shared_lock sink_lock(sink_mutex_);
     std::lock_guard presenting(present_mutex_);
     // The pair the last present showed is the two latest when a present ran since the last submit, and then the
     // latch lets go of no frame, so the sink has nothing to draw first. latest_ is written on this thread alone.
@@ -1370,6 +1545,7 @@ Frame* Renderer::frame_begin() {
     recording_->begin(++serial_);
     // What sl_render_get_reach and sl_render_get_shadow_throw give while the frame records, so that all of its hooks
     // answer alike.
+    const std::shared_lock sink_lock(sink_mutex_);
     const RenderSink::Reach reach = sink_->reach();
     reach_lights_.store(reach.lights, std::memory_order_relaxed);
     reach_share_.store(reach.shadow_share, std::memory_order_relaxed);
@@ -2372,6 +2548,7 @@ void Renderer::wait_prepared(uint32_t slot, std::atomic<uint64_t>& waits, std::a
 sl_result Renderer::submit(Frame* frame) {
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
+    const std::shared_lock sink_lock(sink_mutex_);
     // Its time is the tick's it is submitted in, not begun in: a game that begins its frame before waiting for the
     // retrace submits it in the next tick, which it then belongs to.
     frame->sim_ns = tick_sim_ns_.load(std::memory_order_acquire);
@@ -2655,8 +2832,11 @@ void Renderer::stats(sl_render_stats& out) const {
     out.begin_wait_ns = begin_wait_ns_.load(std::memory_order_relaxed);
     out.frames_drawn_unpresented = drawn_unpresented_.load(std::memory_order_relaxed);
     out.presents_held = presents_held_.load(std::memory_order_relaxed);
-    if (sink_)
-        sink_->stats(out);
+    {
+        const std::shared_lock sink_lock(sink_mutex_);
+        if (sink_)
+            sink_->stats(out);
+    }
     packs_.stats(out);
     classes_.stats(out);
 }

@@ -21,7 +21,8 @@ constexpr const char* shadows_reflections[] = {"sonar.video.shadows", "sonar.vid
 constexpr const char* textures_distance[] = {"sonar.video.draw_distance", "sonar.video.texture_packs",
                                              "sonar.video.mipmaps",       "sonar.video.anisotropy",
                                              "sonar.video.lod_bias",      "sonar.video.smooth_text"};
-constexpr const char* compatibility[] = {"sonar.video.specialized_shaders", "sonar.video.exact_materials"};
+constexpr const char* compatibility[] = {"sonar.video.backend", "sonar.video.specialized_shaders",
+                                         "sonar.video.exact_materials"};
 
 // ---- Display ----
 constexpr const char* window[] = {"sonar.video.mode", "sonar.video.widescreen", "sonar.video.ui_scale"};

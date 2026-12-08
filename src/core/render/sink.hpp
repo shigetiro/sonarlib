@@ -236,6 +236,9 @@ struct Texture {
     // Made as its means are: its paint's busyness (reflections.hpp, paint_detail); detail_unmeasured for a format or
     // texture it does not measure.
     uint8_t paint_detail = 255;
+    // Raw texels (all mip levels), kept on GPU sinks so a live backend switch can replay every live texture onto the
+    // new GPU device without restarting. Empty on null sinks and copy targets.
+    Vector<uint8_t> data;
 
     // Bytes of every level together, as sl_texture_desc.data holds them.
     uint64_t data_bytes() const {
@@ -363,6 +366,32 @@ struct Pairing {
 // Why a sink can make no scene of rays (RenderSink::rays_missing): unbuilt, its build has no ray queries;
 // unsupported, its GPU has none.
 enum class RaysMissing : uint8_t { unbuilt, unsupported };
+
+// Configured GPU sink state preserved across a live backend switch (Renderer::switch_backend).
+struct SinkState {
+    bool hold_whole_scale = false;
+    bool exact_held = false;
+    bool lighting_held_off = false;
+    bool shader_wait = false;
+    TextureDetail detail{};
+    Effects effects{};
+    bool has_unfollowed = false;
+    uint32_t scale = 1;
+    uint32_t display_width = 0;
+    uint32_t height = 0;
+    uint32_t ui_scale = 100;
+    sl_post_desc post{};
+    uint32_t samples = 1;
+    bool specialized = false;
+    bool exact_asked = true;
+    bool smooth_text = false;
+    bool smooth_cutouts = false;
+    uint32_t lighting_asked = 0;
+    uint32_t shadows_asked = 0;
+    uint32_t reflections_asked = 0;
+    uint32_t fixed_draw_scale = 0;
+    uint64_t asked_resolution_ns = 0;
+};
 
 class RenderSink {
   public:
@@ -617,6 +646,13 @@ class RenderSink {
     virtual void hold_lighting_off(bool hold) { (void)hold; }
     // Any thread: fills the sink's own fields of out, which the renderer filled before.
     virtual void stats(sl_render_stats& out) const { (void)out; }
+    // Main thread: saves and restores runtime-configured state across a live backend switch.
+    virtual void save_state(SinkState& out) const { (void)out; }
+    virtual void restore_state(const SinkState& in) { (void)in; }
+    // Any thread: the active GPU driver name ("vulkan", "direct3d12", "metal", "opengl", "opengles"), or "" on null.
+    virtual const char* backend_driver() const { return ""; }
+    // Any thread: the active backend (SL_GPU_BACKEND_SDLGPU or SL_GPU_BACKEND_GL), or SL_GPU_BACKEND_AUTO on null.
+    virtual sl_gpu_backend active_backend() const { return SL_GPU_BACKEND_AUTO; }
 };
 
 } // namespace sonar::render

@@ -321,25 +321,25 @@ bool gathers(const std::vector<uint32_t>& words) {
     return false;
 }
 
-// GLSL 330 or ESSL 300, or GLSL 430 / ESSL 310 for graphics shaders with read-only storage buffers (and ESSL 310 for
-// a fragment shader with early fragment tests, a sample mask or a gather, which ESSL 300 lacks; GLSL 330 takes them
-// from GL_ARB_shader_image_load_store, GL_ARB_sample_shading and GL_ARB_texture_gather, and ESSL 310 the sample mask
-// from GL_OES_sample_variables). GL binds UBOs and samplers by name, storage buffers by explicit binding (vertex 0..7,
-// fragment 8..15), and vertex outputs meet fragment inputs by name, so the names are fixed: sl_vs_tex<n> and
-// sl_fs_tex<n> for samplers, sl_vs_ubo<n> and sl_fs_ubo<n> for uniform blocks, sl_vs_ssbo<n> and sl_fs_ssbo<n> for
-// storage blocks, and sl_varying<location> between the stages. Vertex shaders map clip-space depth from [0, w] to GL's
-// [-w, w].
+// GLSL 330 or ESSL 300, or GLSL 430 / ESSL 310 for compute shaders and graphics shaders with read-only storage buffers
+// (and ESSL 310 for a fragment shader with early fragment tests, a sample mask or a gather, which ESSL 300 lacks; GLSL
+// 330 takes them from GL_ARB_shader_image_load_store, GL_ARB_sample_shading and GL_ARB_texture_gather, and ESSL 310 the
+// sample mask from GL_OES_sample_variables). GL binds UBOs and samplers by name, storage buffers by explicit binding
+// (vertex 0..7, fragment 8..15; compute read 0..3, compute write 4..7), and vertex outputs meet fragment inputs by
+// name, so the names are fixed: sl_vs_tex<n>, sl_fs_tex<n> and sl_cs_tex<n> for samplers, sl_vs_ubo<n>, sl_fs_ubo<n>
+// and sl_cs_ubo<n> for uniform blocks, sl_vs_ssbo<n>, sl_fs_ssbo<n>, sl_cs_ssbo<n> and sl_cs_rwssbo<n> for storage
+// blocks, and sl_varying<location> between the stages. Vertex shaders map clip-space depth from [0, w] to GL's [-w, w].
 std::string to_glsl(const std::vector<uint32_t>& words, Stage stage, const Reflection& reflection, bool es) {
-    if (stage == Stage::compute)
-        throw Error(std::string(es ? "ESSL 300" : "GLSL 330") + " has no compute shaders");
     CompilerGLSL compiler(words);
     const ShaderResources resources = compiler.get_shader_resources();
     const Counts& c = reflection.counts;
-    if (c.storage_textures != 0)
-        throw Error(std::string(es ? "ESSL 310" : "GLSL 430") + " does not emit graphics storage textures");
-    const bool has_ssbo = c.storage_buffers != 0;
-    const std::string prefix = stage == Stage::vertex ? "sl_vs_" : "sl_fs_";
-    const uint32_t ssbo_base = stage == Stage::vertex ? 0u : 8u;
+    if (c.storage_textures != 0 || c.write_storage_textures != 0)
+        throw Error(std::string(es ? "ESSL 310" : "GLSL 430") + " does not emit storage textures");
+    const bool is_compute = stage == Stage::compute;
+    const bool has_ssbo = c.storage_buffers != 0 || c.write_storage_buffers != 0;
+    const std::string prefix = stage == Stage::vertex ? "sl_vs_" : stage == Stage::fragment ? "sl_fs_" : "sl_cs_";
+    const uint32_t ssbo_base = stage == Stage::fragment ? 8u : 0u;
+    constexpr uint32_t rw_ssbo_base = 4u;
     for (const Binding& binding : reflection.bindings) {
         if (binding.kind == Kind::sampler) {
             compiler.unset_decoration(binding.id, spv::DecorationDescriptorSet);
@@ -356,19 +356,28 @@ std::string to_glsl(const std::vector<uint32_t>& words, Stage stage, const Refle
             compiler.set_decoration(binding.id, spv::DecorationBinding, ssbo_base + slot);
             compiler.set_name(binding.base_type_id, prefix + "ssbo" + std::to_string(slot));
             compiler.set_name(binding.id, prefix + "ssbo" + std::to_string(slot) + "_data");
+        } else if (binding.kind == Kind::write_storage_buffer) {
+            const uint32_t slot = binding.binding - c.write_storage_textures;
+            compiler.unset_decoration(binding.id, spv::DecorationDescriptorSet);
+            compiler.set_decoration(binding.id, spv::DecorationBinding, rw_ssbo_base + slot);
+            compiler.set_name(binding.base_type_id, prefix + "rwssbo" + std::to_string(slot));
+            compiler.set_name(binding.id, prefix + "rwssbo" + std::to_string(slot) + "_data");
         }
     }
-    const auto& varyings = stage == Stage::vertex ? resources.stage_outputs : resources.stage_inputs;
-    for (const Resource& varying : varyings) {
-        const uint32_t location = compiler.get_decoration(varying.id, spv::DecorationLocation);
-        compiler.set_name(varying.id, "sl_varying" + std::to_string(location));
+    if (!is_compute) {
+        const auto& varyings = stage == Stage::vertex ? resources.stage_outputs : resources.stage_inputs;
+        for (const Resource& varying : varyings) {
+            const uint32_t location = compiler.get_decoration(varying.id, spv::DecorationLocation);
+            compiler.set_name(varying.id, "sl_varying" + std::to_string(location));
+        }
     }
 
     CompilerGLSL::Options options = compiler.get_common_options();
-    bool newer = compiler.get_execution_mode_bitset().get(spv::ExecutionModeEarlyFragmentTests) || gathers(words);
+    bool newer =
+        is_compute || compiler.get_execution_mode_bitset().get(spv::ExecutionModeEarlyFragmentTests) || gathers(words);
     for (const BuiltInResource& output : resources.builtin_outputs)
         newer = newer || output.builtin == spv::BuiltInSampleMask;
-    options.version = es ? ((newer || has_ssbo) ? 310 : 300) : (has_ssbo ? 430 : 330);
+    options.version = es ? ((newer || has_ssbo) ? 310 : 300) : ((is_compute || has_ssbo) ? 430 : 330);
     options.es = es;
     options.enable_420pack_extension = false;
     options.vertex.fixup_clipspace = stage == Stage::vertex;

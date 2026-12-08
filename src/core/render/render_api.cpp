@@ -256,6 +256,21 @@ bool render_presented(render::Presented& out) {
     return r && r->presented(out);
 }
 
+sl_result render_switch_backend(sl_gpu_backend backend, const char* driver) {
+    Use r;
+    return r ? r->switch_backend(backend, driver) : SL_ERROR_NOT_INITIALIZED;
+}
+
+const char* render_active_driver() {
+    Use r;
+    return r ? r->active_driver() : "";
+}
+
+sl_gpu_backend render_active_backend() {
+    Use r;
+    return r ? r->active_backend() : SL_GPU_BACKEND_AUTO;
+}
+
 namespace {
 std::atomic<bool> g_gpu_time_wanted{false};
 std::atomic<uint64_t> g_gpu_frame_ns{0};

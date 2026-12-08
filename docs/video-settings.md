@@ -109,6 +109,7 @@ sharpening. The chain belongs to the sink, so every window showing the main targ
 
 | Key | Values | Default | Cost | What it does |
 |---|---|---|---|---|
+| `backend` | `auto`, platform native (`vulkan` / `metal` / `direct3d12`), `opengl` | `auto` | | Graphics API used to render; switches live without restarting |
 | `specialized_shaders` | on, off | on | saves | Each material gets shaders of its own; off draws all with the general shader |
 | `exact_materials` | on, off | off | light | Materials compute in GX's 8-bit steps, as the console does |
 | `texture_packs` | on, off | off | free | Replaces textures from Dolphin texture packs |

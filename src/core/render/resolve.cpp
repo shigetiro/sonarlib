@@ -1407,18 +1407,21 @@ sl_result Renderer::read_pixels(void* out, size_t capacity, uint32_t row_bytes) 
 sl_result Renderer::target_size(uint32_t* width, uint32_t* height) const {
     if (!width || !height)
         return SL_ERROR_INVALID_ARGUMENT;
+    const std::shared_lock lock(sink_mutex_);
     return sink_->target_size(*width, *height) ? SL_OK : SL_ERROR_UNSUPPORTED;
 }
 
 sl_result Renderer::target_layout(sl_target_layout* out) const {
     if (!out)
         return SL_ERROR_INVALID_ARGUMENT;
+    const std::shared_lock lock(sink_mutex_);
     return sink_->target_layout(*out) ? SL_OK : SL_ERROR_UNSUPPORTED;
 }
 
 sl_result Renderer::samples(uint32_t* samples) const {
     if (!samples)
         return SL_ERROR_INVALID_ARGUMENT;
+    const std::shared_lock lock(sink_mutex_);
     const uint32_t made = sink_->samples();
     if (!made)
         return SL_ERROR_UNSUPPORTED;

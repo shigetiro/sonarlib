@@ -37,6 +37,7 @@
 
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/jobs.hpp>
+#include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/dev/render.h>
 #include <sonar/render.h>
@@ -45,6 +46,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <shared_mutex>
 
 namespace sonar::render {
 
@@ -269,16 +271,36 @@ class Renderer {
     }
     sl_result target_size(uint32_t* width, uint32_t* height) const;
     sl_result target_layout(sl_target_layout* out) const;
-    float widening() const { return sink_->widening(); }
+    float widening() const {
+        const std::shared_lock lock(sink_mutex_);
+        return sink_->widening();
+    }
     // sl_render_get_reach: how far outside the view the light a thing of `radius` gives may still light it; and
     // sl_render_get_shadow_throw: where a thing's shadow may fall, in its radii. As the sink had them when the frame
     // recording now began. Any thread.
     float reach(float radius) const;
     float shadow_throw(float (&way)[3]) const;
-    uint32_t features() const { return sink_->features(); }
-    RaysMissing rays_missing() const { return sink_->rays_missing(); }
+    uint32_t features() const {
+        const std::shared_lock lock(sink_mutex_);
+        return sink_->features();
+    }
+    RaysMissing rays_missing() const {
+        const std::shared_lock lock(sink_mutex_);
+        return sink_->rays_missing();
+    }
     // Whether the sink is the GPU sink, whose features gate the video settings (render_mark_video_settings).
     bool on_gpu() const { return on_gpu_; }
+    // Live backend switch on the main thread without rebooting: creates a new GPU sink on the requested backend/driver,
+    // replays all live resources and active frame slots, swaps windows and UI over, and destroys the old sink.
+    sl_result switch_backend(sl_gpu_backend backend, const char* driver = nullptr);
+    const char* active_driver() const {
+        const std::shared_lock lock(sink_mutex_);
+        return sink_ ? sink_->backend_driver() : "";
+    }
+    sl_gpu_backend active_backend() const {
+        const std::shared_lock lock(sink_mutex_);
+        return sink_ ? sink_->active_backend() : SL_GPU_BACKEND_AUTO;
+    }
     sl_result samples(uint32_t* samples) const;
     sl_result set_samples(uint32_t samples) {
         return valid_samples(samples) ? sink_->set_samples(samples) : SL_ERROR_INVALID_ARGUMENT;
@@ -330,12 +352,21 @@ class Renderer {
     void hold_effects_off(bool hold) { effects_held_off_.store(hold, std::memory_order_relaxed); }
     void take_display_effects(); // render_take_display_effects
     void follow_display();       // render_follow_display
-    sl_result set_shader_wait(bool on) { return sink_->set_shader_wait(on); }
-    sl_result save_pipelines() { return sink_->save_pipelines_now(); }
+    sl_result set_shader_wait(bool on) {
+        const std::shared_lock lock(sink_mutex_);
+        return sink_->set_shader_wait(on);
+    }
+    sl_result save_pipelines() {
+        const std::shared_lock lock(sink_mutex_);
+        return sink_->save_pipelines_now();
+    }
     sl_result set_scale(uint32_t scale) { return sink_->set_scale(scale); }
     sl_result set_draw_scale(uint32_t sixteenths) { return sink_->set_draw_scale(sixteenths); }
     sl_result set_dynamic_resolution(uint64_t target_ns) { return sink_->set_dynamic_resolution(target_ns); }
-    void hold_whole_scale(bool hold) { sink_->hold_whole_scale(hold); }
+    void hold_whole_scale(bool hold) {
+        const std::shared_lock lock(sink_mutex_);
+        sink_->hold_whole_scale(hold);
+    }
     void hold_exact_materials(bool hold) { sink_->hold_exact_materials(hold); }
     void hold_lighting_off(bool hold) { sink_->hold_lighting_off(hold); }
     sl_result set_aspect(uint32_t width, uint32_t height) { return sink_->set_aspect(width, height); }
@@ -477,6 +508,18 @@ class Renderer {
     bool initialized_ = false;
     Capacities caps_;
     float snap_distance_ = 0.0f;
+    // Init configuration kept so switch_backend() can construct a replacement GpuSink with identical capacities.
+    sl_render_desc init_desc_{};
+    sl_post_desc init_post_{};
+    String init_pipeline_cache_;
+    bool init_has_pipeline_cache_ = false;
+    uint32_t max_meshes_ = 0;
+    uint32_t max_materials_ = 0;
+    uint32_t max_textures_ = 0;
+    bool hash_ = false;
+    // Guards live backend replacement (exclusive on main thread in switch_backend, shared on game/any-thread sink
+    // calls). Lock order: sink_mutex_ -> present_mutex_ -> mutex_.
+    mutable std::shared_mutex sink_mutex_;
     RenderSink* sink_ = nullptr;
     Resources resources_;
     HandlePool<Model, 256> models_; // game thread
@@ -753,5 +796,12 @@ void render_show_tick(uint64_t sim_ns);
 // What the latest sl_render_present showed (render::Presented); false before the first and while stopped. Main
 // thread.
 bool render_presented(render::Presented& out);
+// Switches the active GPU backend live without rebooting (main thread). `driver` may name an explicit SDL_GPU driver
+// ("vulkan", "direct3d12", "metal") or be null.
+sl_result render_switch_backend(sl_gpu_backend backend, const char* driver = nullptr);
+// Active GPU driver name ("vulkan", "direct3d12", "metal", "opengl", "opengles") or "" while stopped / on null sink.
+const char* render_active_driver();
+// Active GPU backend enum, or SL_GPU_BACKEND_AUTO while stopped / on null sink.
+sl_gpu_backend render_active_backend();
 
 } // namespace sonar

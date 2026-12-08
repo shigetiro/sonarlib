@@ -73,7 +73,6 @@ TEST_CASE("gl: device and caps") {
     CHECK_EQ(caps.backend, gpu::Backend::gl);
     CHECK(caps.driver[0] != '\0');
     CHECK((caps.shader_formats & (gpu::shader_glsl | gpu::shader_essl)) != 0);
-    CHECK(!caps.compute);
     CHECK(!caps.ray_queries);
     CHECK(caps.vertex_index_counts_base);
     CHECK(device->supports_format(gpu::Format::rgba8_unorm, gpu::TextureType::tex2d,
@@ -400,5 +399,90 @@ TEST_CASE("gl: textured quad with sampler") {
     device->release(smp);
     device->release(dst);
     device->release(src);
+    close_gl(device);
+}
+
+TEST_CASE("gl: compute pipeline dispatch and hardware GPU timer queries") {
+    gpu::Device* device = open_gl();
+    const gpu::Caps& caps = device->caps();
+    if (caps.compute && (caps.shader_formats & gpu::shader_glsl)) {
+        static const char compute_src[] =
+            "#version 430 core\n"
+            "layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;\n"
+            "layout(std430, binding = 0) readonly buffer InBuf { uint v[]; } sl_cs_ssbo0;\n"
+            "layout(std430, binding = 4) buffer OutBuf { uint v[]; } sl_cs_rwssbo0;\n"
+            "void main() {\n"
+            "    uint i = gl_GlobalInvocationID.x;\n"
+            "    sl_cs_rwssbo0.v[i] = sl_cs_ssbo0.v[i] * 3u + 7u;\n"
+            "}\n";
+        gpu::ComputePipelineDesc cdesc{};
+        cdesc.format = gpu::shader_glsl;
+        cdesc.code = compute_src;
+        cdesc.code_size = sizeof(compute_src) - 1;
+        cdesc.entry = "main";
+        cdesc.storage_buffers = 1;
+        cdesc.write_storage_buffers = 1;
+        cdesc.threads_x = 1;
+        cdesc.threads_y = 1;
+        cdesc.threads_z = 1;
+        cdesc.debug_name = "gl_compute_test";
+        gpu::ComputePipeline* cpipe = device->create_compute_pipeline(cdesc);
+        REQUIRE(cpipe != nullptr);
+
+        uint32_t in_vals[16];
+        for (uint32_t i = 0; i < 16; ++i)
+            in_vals[i] = i + 10u;
+        gpu::Buffer* in_buf = device->create_buffer({gpu::buffer_compute_read, sizeof in_vals, "cs_in"});
+        gpu::Buffer* out_buf = device->create_buffer({gpu::buffer_compute_write, sizeof in_vals, "cs_out"});
+        gpu::TransferBuffer* xfer = staged(*device, in_vals, sizeof in_vals);
+        REQUIRE(in_buf != nullptr);
+        REQUIRE(out_buf != nullptr);
+
+        gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+        gpu::CopyPass* copy = device->begin_copy_pass(cmd);
+        CHECK(device->upload(copy, xfer, 0, {in_buf, 0, sizeof in_vals}, true));
+        device->end_copy_pass(copy);
+
+        const gpu::WriteBufferBinding out_bind{out_buf, false};
+        gpu::ComputePass* cp = device->begin_compute_pass(cmd, &out_bind, 1);
+        REQUIRE(cp != nullptr);
+        device->bind_pipeline(cp, cpipe);
+        device->bind_storage_buffers(cp, 0, &in_buf, 1);
+        device->dispatch(cp, 16, 1, 1);
+        device->end_compute_pass(cp);
+        finish(*device, cmd);
+
+        uint32_t out_vals[16] = {};
+        REQUIRE_EQ(gpu::read_buffer(*device, {out_buf, 0, sizeof out_vals}, out_vals), SL_OK);
+        for (uint32_t i = 0; i < 16; ++i)
+            CHECK_EQ(out_vals[i], in_vals[i] * 3u + 7u);
+
+        device->release(xfer);
+        device->release(out_buf);
+        device->release(in_buf);
+        device->release(cpipe);
+    }
+
+    if (caps.timestamp_queries) {
+        gpu::Texture* target = make_tex(*device, gpu::texture_color_target, 32, 32);
+        uint64_t seq = 0;
+        uint64_t measured_ns = 0;
+        for (int i = 0; i < 6 && measured_ns == 0; ++i) {
+            gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+            gpu::RenderPassDesc rp{};
+            rp.color_count = 1;
+            rp.color[0] = {target,  0,     0,    gpu::LoadOp::clear, gpu::StoreOp::store, {0.2f, 0.4f, 0.6f, 1.0f},
+                           nullptr, false, false};
+            gpu::RenderPass* pass = device->begin_render_pass(cmd, rp);
+            REQUIRE(pass != nullptr);
+            device->end_render_pass(pass);
+            finish(*device, cmd);
+            measured_ns = device->take_gpu_time_ns(&seq);
+        }
+        CHECK(seq > 0);
+        CHECK(measured_ns > 0);
+        device->release(target);
+    }
+
     close_gl(device);
 }

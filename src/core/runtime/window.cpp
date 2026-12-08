@@ -151,6 +151,7 @@ constexpr const char* added_lights = "sonar.video.added_lights";
 constexpr const char* shadows = "sonar.video.shadows";
 constexpr const char* reflections = "sonar.video.reflections";
 constexpr const char* draw_distance = "sonar.video.draw_distance";
+constexpr const char* backend = "sonar.video.backend";
 constexpr const char* preset = "sonar.video.preset";
 } // namespace video_key
 
@@ -235,6 +236,36 @@ constexpr const char* draw_distance_names[] = {"game", "far_plane"};
 constexpr float draw_distance_factors[] = {1.0f, INFINITY};
 constexpr uint32_t draw_distance_count = std::size(draw_distance_names);
 static_assert(std::size(draw_distance_factors) == draw_distance_count);
+
+// sonar.video.backend's choices per platform: Auto first, then the platform's native SDL_GPU drivers, then OpenGL.
+#if defined(_WIN32)
+constexpr const char* backend_names[] = {"auto", "direct3d12", "vulkan", "opengl"};
+constexpr const char* backend_labels[] = {"Auto", "D3D12", "Vulkan", "OpenGL"};
+#elif defined(__APPLE__)
+constexpr const char* backend_names[] = {"auto", "metal", "opengl"};
+constexpr const char* backend_labels[] = {"Auto", "Metal", "OpenGL"};
+#else
+constexpr const char* backend_names[] = {"auto", "vulkan", "opengl"};
+constexpr const char* backend_labels[] = {"Auto", "Vulkan", "OpenGL"};
+#endif
+constexpr uint32_t backend_count = std::size(backend_names);
+static_assert(std::size(backend_labels) == backend_count);
+
+const char* driver_display_name(const char* driver) {
+    if (!driver || !driver[0])
+        return "None";
+    if (std::strcmp(driver, "vulkan") == 0)
+        return "Vulkan";
+    if (std::strcmp(driver, "direct3d12") == 0)
+        return "Direct3D 12";
+    if (std::strcmp(driver, "metal") == 0)
+        return "Metal";
+    if (std::strcmp(driver, "opengl") == 0)
+        return "OpenGL";
+    if (std::strcmp(driver, "opengles") == 0)
+        return "OpenGL ES";
+    return driver;
+}
 
 // What the overlay shows for the choices, and what each costs the GPU: the band its share of a frame's GPU time falls
 // in, measured on a reference scene against the same scene with the setting off.
@@ -819,6 +850,21 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
         if (result != SL_OK)
             return result;
     }
+    if (!sl_settings_find(video_key::backend).id) {
+        const sl_result result = register_choice(
+            video_key::backend, "Graphics backend", backend_names, backend_count, 0,
+            "Graphics API used to render the game; switches live without restarting. Auto chooses the platform's "
+            "native backend (Vulkan, Metal, or Direct3D 12) and falls back to OpenGL",
+            {.labels = backend_labels, .cost = cost_unknown});
+        if (result != SL_OK)
+            return result;
+        if (!gpu::has_gl_backend()) {
+            const sl_setting s = sl_settings_find(video_key::backend);
+            for (uint32_t i = 0; i < backend_count; ++i)
+                if (std::strcmp(backend_names[i], "opengl") == 0)
+                    (void)sl_settings_set_choice_available(s, i, 0, "This build was configured without OpenGL");
+        }
+    }
     // Last, so its settings are there to read; applied at once, as it applies nothing itself, and never saved.
     if (sl_settings_find(video_key::preset).id)
         return SL_OK;
@@ -1338,6 +1384,7 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
     }
     uint32_t platform_id = 0;
     bool remembers = false;
+    platform::WindowDesc created_pd{};
     if (!is_virtual) {
         WindowPlace place{display_id,
                           width,
@@ -1349,22 +1396,21 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
         sl_window_mode mode = desc.mode;
         if (desc.flags & SL_WINDOW_REMEMBER)
             remembers = remembered(place, mode);
-        platform::WindowDesc pd{};
-        pd.title = desc.title ? desc.title : "sonarlib";
-        pd.width = place.width;
-        pd.height = place.height;
-        pd.min_width = std::min({width, place.width, min_width});
-        pd.min_height = std::min({height, place.height, min_height});
-        pd.mode = to_platform(mode);
-        pd.display = place.display;
-        pd.high_dpi = (desc.flags & SL_WINDOW_NO_HIGH_DPI) == 0;
-        pd.resizable = (desc.flags & SL_WINDOW_FIXED_SIZE) == 0;
-        pd.positioned = place.positioned;
-        pd.maximized = place.maximized;
-        pd.opengl = default_gpu_ != nullptr && default_gpu_->caps().backend == gpu::Backend::gl;
-        pd.x = place.x;
-        pd.y = place.y;
-        platform_id = platform::create_window(pd);
+        created_pd.title = desc.title ? desc.title : "sonarlib";
+        created_pd.width = place.width;
+        created_pd.height = place.height;
+        created_pd.min_width = std::min({width, place.width, min_width});
+        created_pd.min_height = std::min({height, place.height, min_height});
+        created_pd.mode = to_platform(mode);
+        created_pd.display = place.display;
+        created_pd.high_dpi = (desc.flags & SL_WINDOW_NO_HIGH_DPI) == 0;
+        created_pd.resizable = (desc.flags & SL_WINDOW_FIXED_SIZE) == 0;
+        created_pd.positioned = place.positioned;
+        created_pd.maximized = place.maximized;
+        created_pd.opengl = default_gpu_ != nullptr && default_gpu_->caps().backend == gpu::Backend::gl;
+        created_pd.x = place.x;
+        created_pd.y = place.y;
+        platform_id = platform::create_window(created_pd);
         if (!platform_id)
             return {0};
     }
@@ -1381,13 +1427,25 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
         w->height = height;
         w->refresh = sl_rate_is_valid(desc.refresh_rate) ? desc.refresh_rate : sl_rate{60, 1};
         w->vrr = SL_DISPLAY_VRR_OFF;
+    } else {
+        (void)w->title.assign(created_pd.title);
+        w->min_width = created_pd.min_width;
+        w->min_height = created_pd.min_height;
+        w->high_dpi = created_pd.high_dpi;
+        w->resizable = created_pd.resizable;
+        w->opengl = created_pd.opengl;
     }
     // A new window has no surface to release before its swapchain claims it.
-    if (default_gpu_ &&
-        (is_virtual ? w->swapchain.attach_offscreen(*default_gpu_, width, height)
-                    : w->swapchain.attach(*default_gpu_, platform::native_window(platform_id))) != SL_OK)
-        SL_WARN(log_module, "%s %u: no swapchain, it presents through its surface",
-                is_virtual ? "virtual window" : "window", is_virtual ? id : platform_id);
+    if (default_gpu_) {
+        const sl_result attached = is_virtual
+                                       ? w->swapchain.attach_offscreen(*default_gpu_, width, height)
+                                       : w->swapchain.attach(*default_gpu_, platform::native_window(platform_id));
+        if (attached != SL_OK)
+            SL_WARN(log_module, "%s %u: no swapchain, it presents through its surface",
+                    is_virtual ? "virtual window" : "window", is_virtual ? id : platform_id);
+        else if (!is_virtual)
+            std::snprintf(w->last_driver, sizeof w->last_driver, "%s", default_gpu_->caps().driver);
+    }
     if (!w->swapchain.attached())
         w->surface.reset();
     else if (default_gpu_ == image_device_)
@@ -1472,7 +1530,18 @@ sl_result WindowSystem::set_icon(sl_window window, uint32_t width, uint32_t heig
         return SL_ERROR_INVALID_ARGUMENT;
     if (w->is_virtual)
         return SL_ERROR_UNSUPPORTED;
-    return platform::set_window_icon(w->id, width, height, pixels, stride);
+    const sl_result res = platform::set_window_icon(w->id, width, height, pixels, stride);
+    if (res == SL_OK) {
+        const size_t row_bytes = size_t{width} * 4;
+        if (w->icon_pixels.resize(row_bytes * height)) {
+            const auto* src = static_cast<const uint8_t*>(pixels);
+            for (uint32_t y = 0; y < height; ++y)
+                std::memcpy(w->icon_pixels.data() + size_t{y} * row_bytes, src + size_t{y} * stride, row_bytes);
+            w->icon_width = width;
+            w->icon_height = height;
+        }
+    }
+    return res;
 }
 
 bool WindowSystem::remembered(WindowPlace& place, sl_window_mode& mode) {
@@ -2080,6 +2149,8 @@ sl_result WindowSystem::settings_bind(sl_window window) {
     apply_video_interpolation();
     apply_video_resolution();
     apply_video_picture();
+    if (const sl_setting backend_s = sl_settings_find(video_key::backend); backend_s.id)
+        backend_last_choice_ = sl_settings_get_choice(backend_s);
     // A preset on the command line, taken before it was registered, overrides its settings for the session. They are
     // the start's, as each named on the command line itself is: applied now, before the game makes what they change,
     // not at the first frame's start, after it made it.
@@ -2135,6 +2206,8 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::reflections)) ||
              same(setting, sl_settings_find(video_key::draw_distance)))
         apply_video_picture();
+    else if (same(setting, sl_settings_find(video_key::backend)))
+        apply_video_backend();
     else if (same(setting, sl_settings_find(video_key::preset)))
         choose_preset();
     for (const char* key : preset_members)
@@ -2321,6 +2394,55 @@ void WindowSystem::apply_video_picture() {
         reflections_modes[read_choice(sl_settings_find(video_key::reflections), reflections_names, reflections_count)];
     draw_distance_ = draw_distance_factors[read_choice(sl_settings_find(video_key::draw_distance), draw_distance_names,
                                                        draw_distance_count)];
+}
+
+void WindowSystem::apply_video_backend() {
+    if (backend_reverting_)
+        return;
+    const sl_setting setting = sl_settings_find(video_key::backend);
+    if (!setting.id)
+        return;
+    const uint32_t choice = sl_settings_get_choice(setting);
+    const char* const name = sl_settings_get_choice_name(setting, choice);
+    if (!name)
+        return;
+    sl_gpu_backend want_backend = SL_GPU_BACKEND_AUTO;
+    const char* want_driver = nullptr;
+    if (std::strcmp(name, "opengl") == 0) {
+        want_backend = SL_GPU_BACKEND_GL;
+    } else if (std::strcmp(name, "vulkan") == 0) {
+        want_backend = SL_GPU_BACKEND_SDLGPU;
+        want_driver = "vulkan";
+    } else if (std::strcmp(name, "direct3d12") == 0) {
+        want_backend = SL_GPU_BACKEND_SDLGPU;
+        want_driver = "direct3d12";
+    } else if (std::strcmp(name, "metal") == 0) {
+        want_backend = SL_GPU_BACKEND_SDLGPU;
+        want_driver = "metal";
+    }
+    char prev_driver[16] = {};
+    std::snprintf(prev_driver, sizeof prev_driver, "%s", render_active_driver());
+    const sl_result result = render_switch_backend(want_backend, want_driver);
+    if (result == SL_OK) {
+        backend_last_choice_ = choice;
+        const char* const now_driver = render_active_driver();
+        if (now_driver && now_driver[0] && std::strcmp(prev_driver, now_driver) != 0)
+            notice(false, "Graphics backend: %s", driver_display_name(now_driver));
+        return;
+    }
+    // If no GPU renderer is active (stopped or null sink), keep the stored choice without reverting.
+    if (!prev_driver[0]) {
+        backend_last_choice_ = choice;
+        return;
+    }
+    SL_WARN(log_module, "cannot switch graphics backend to %s (%s): staying on %s", name, sl_result_string(result),
+            prev_driver);
+    notice(true, "Could not switch to %s; staying on %s", driver_display_name(want_driver ? want_driver : name),
+           driver_display_name(prev_driver));
+    backend_reverting_ = true;
+    (void)sl_settings_set_choice(setting, backend_last_choice_);
+    settings_apply(SL_SETTING_APPLY_FRAME);
+    backend_reverting_ = false;
 }
 
 bool WindowSystem::followed(Followed* out) const {
@@ -2557,12 +2679,62 @@ sl_result WindowSystem::move_to(Window& w, gpu::Device* device) {
     return result;
 }
 
+bool WindowSystem::recreate_platform_window(Window& w, bool opengl) {
+    platform::WindowState state{};
+    const bool have_state = w.id && platform::window_state(w.id, &state);
+    const uint32_t display =
+        have_state && state.display ? state.display : (w.display ? w.display : platform::primary_display());
+    platform::WindowDesc pd{};
+    pd.title = w.title.empty() ? "sonarlib" : w.title.c_str();
+    pd.width = have_state && state.width ? state.width : 1280;
+    pd.height = have_state && state.height ? state.height : 960;
+    pd.min_width = w.min_width;
+    pd.min_height = w.min_height;
+    pd.mode = have_state ? state.mode : platform::WindowMode::windowed;
+    pd.display = display;
+    pd.high_dpi = w.high_dpi;
+    pd.resizable = w.resizable;
+    pd.positioned = have_state && state.placed && state.mode == platform::WindowMode::windowed && !state.maximized;
+    pd.x = pd.positioned ? state.x : 0;
+    pd.y = pd.positioned ? state.y : 0;
+    pd.maximized = have_state && state.maximized;
+    pd.opengl = opengl;
+
+    if (w.id)
+        platform::destroy_window(w.id);
+    const uint32_t new_id = platform::create_window(pd);
+    if (!new_id) {
+        SL_ERROR(log_module, "failed to recreate window for %s backend", opengl ? "OpenGL" : "native");
+        w.id = 0;
+        w.surface.set_window(0);
+        return false;
+    }
+    w.id = new_id;
+    w.surface.set_window(new_id);
+    w.opengl = opengl;
+    w.last_driver[0] = '\0';
+    if (!w.icon_pixels.empty() && w.icon_width && w.icon_height)
+        (void)platform::set_window_icon(new_id, w.icon_width, w.icon_height, w.icon_pixels.data(),
+                                        size_t{w.icon_width} * 4);
+    if (wants_ & SL_UI_WANTS_KEYBOARD)
+        platform::text_input(new_id, true);
+    update_pointer();
+    return true;
+}
+
 sl_result WindowSystem::attach_swapchain(Window& w, gpu::Device& device) {
     if (w.is_virtual)
         return w.swapchain.attach_offscreen(device, w.width, w.height);
-    // A window presents through one of the two: the surface goes before the swapchain claims the window.
-    return platform::surface_release(w.id) ? w.swapchain.attach(device, platform::native_window(w.id))
-                                           : SL_ERROR_UNSUPPORTED;
+    const bool want_opengl = device.caps().backend == gpu::Backend::gl;
+    const bool driver_changed = w.last_driver[0] != '\0' && std::strcmp(w.last_driver, device.caps().driver) != 0;
+    if (w.opengl != want_opengl || driver_changed || !platform::surface_release(w.id)) {
+        if (!recreate_platform_window(w, want_opengl))
+            return SL_ERROR_UNSUPPORTED;
+    }
+    const sl_result res = w.swapchain.attach(device, platform::native_window(w.id));
+    if (res == SL_OK)
+        std::snprintf(w.last_driver, sizeof w.last_driver, "%s", device.caps().driver);
+    return res;
 }
 
 void WindowSystem::set_gpu_image(gpu::Device* device, gpu::Texture* image, SwapchainOverlay* overlay) {
@@ -2601,6 +2773,17 @@ void WindowSystem::drop_gpu_device(gpu::Device* device) {
         image_ = nullptr;
         overlay_ = nullptr;
     }
+}
+
+void WindowSystem::detach_gpu_for_switch() {
+    windows_.for_each([&](uint32_t, Window& w) {
+        w.swapchain.detach();
+        w.swap = 0;
+    });
+    default_gpu_ = nullptr;
+    image_device_ = nullptr;
+    image_ = nullptr;
+    overlay_ = nullptr;
 }
 
 } // namespace sonar

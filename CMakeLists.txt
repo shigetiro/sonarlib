@@ -54,10 +54,14 @@ if(SONAR_PERF_BUDGETS AND (CMAKE_BUILD_TYPE MATCHES "^(Debug|)$" OR CMAKE_CXX_FL
 endif()
 
 option(SONAR_WITH_SDL3 "Build the SDL3 backends: windows, displays, devices and the GPU (OFF: headless only)" ON)
+option(SONAR_WITH_GL "Build the backup OpenGL 3.3 / GLES 3.0 GPU backend (requires SONAR_WITH_SDL3)" ON)
 option(SONAR_FETCH_SDL3 "Build a pinned SDL3 release from source when no installed SDL 3.4 is found" ON)
 option(SONAR_SDL3_RAYS
        "Build the pinned SDL3 from source with sonarlib's ray query patches (third_party/sdl3/patches), skipping an installed SDL"
        OFF)
+set(SONAR_WITH_SHADERCROSS AUTO CACHE STRING
+    "Use an installed SDL3_shadercross for runtime SPIR-V to DXIL/MSL conversion in sdlgpu: AUTO, ON or OFF")
+set_property(CACHE SONAR_WITH_SHADERCROSS PROPERTY STRINGS AUTO ON OFF)
 option(SONAR_WITH_UI "Build the overlay (the ui module) on RmlUi (OFF: no overlay)" ON)
 option(SONAR_FETCH_RMLUI "Download the pinned RmlUi release the overlay builds on" ON)
 option(SONAR_FETCH_FREETYPE "Build a pinned FreeType release from source when no installed FreeType is found" ON)
@@ -84,6 +88,7 @@ find_package(Threads REQUIRED)
 include(SonarBasisu)
 if(SONAR_WITH_SDL3)
     include(SonarSdl3)
+    include(SonarShaderCross)
 endif()
 if(SONAR_WITH_UI)
     include(SonarRmlUi)

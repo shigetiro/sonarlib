@@ -53,8 +53,9 @@ to the video settings has its first frame ([Binding a window](video-settings.md#
 
 `SL_RENDER_SINK_NULL`, the default, draws nothing: it checks each submitted frame's handles and structure, logs and
 counts what is wrong, and can hash each frame, for tests and headless runs. `SL_RENDER_SINK_GPU` does the same and
-draws each presented frame on SDL_GPU into the main target, which every window shows scaled to fit with black bars.
-`SL_GPU_BACKEND_GL` returns `SL_ERROR_UNSUPPORTED`: there is no OpenGL backend yet.
+draws each presented frame on SDL_GPU (or the backup OpenGL backend, `SL_GPU_BACKEND_GL`, when chosen or when SDL_GPU
+is unavailable; `SONAR_GPU_BACKEND=gl` selects it for `SL_GPU_BACKEND_AUTO`) into the main target, which every window
+shows scaled to fit with black bars.
 
 `sl_render_get_features` gives the running sink's `SL_RENDER_FEATURE_*` bits; a setting that needs a missing one is
 shown as unavailable ([Settings the GPU cannot honor](video-settings.md#settings-the-gpu-cannot-honor)).

@@ -287,6 +287,9 @@ sl_add_test(gpu_formats TIER unit SOURCES unit/gpu/gpu_test.cpp LIBRARIES sonar_
 # Neither skips: on a host without them they fail, which is why the tier is not in the default list.
 if(SONAR_WITH_SDL3)
     sl_add_test(gpu_device TIER gpu SOURCES gpu/device_test.cpp LIBRARIES sonar_gpu sonar::shaders)
+    if(SONAR_WITH_GL)
+        sl_add_test(gpu_gl TIER gpu SOURCES gpu/gl_device_test.cpp LIBRARIES sonar_gpu sonar::shaders)
+    endif()
     # Its case for SDL's defragmentation runs only on an SDL that carries sonarlib's fixes, and its pipeline cache case
     # checks the cache there and its absence elsewhere (cmake/SonarSdl3.cmake).
     if(TARGET gpu_device)
@@ -425,7 +428,7 @@ if(SONAR_WITH_SDL3)
     endif()
     # The Vulkan loader keeps its drivers loaded until exit: a driver unloaded at shutdown takes with it the references
     # to what it still holds, which LeakSanitizer then reports as leaks without names (lavapipe's, for one).
-    foreach(test example_first example_game_thread gpu_blend gpu_blend_lavapipe gpu_device gpu_goldens gpu_gx_textures
+    foreach(test example_first example_game_thread gpu_blend gpu_blend_lavapipe gpu_device gpu_gl gpu_goldens gpu_gx_textures
              gpu_jsys_text gpu_material_ir gpu_material_ir_lavapipe gpu_material_lowering gpu_material_lowering_lavapipe
              gpu_measure gpu_present gpu_ray_scene gpu_ray_scene_lavapipe gpu_rays gpu_rays_lavapipe gpu_render
              gpu_render_budget gpu_scenes gpu_ui gpu_window oracle)
@@ -536,6 +539,8 @@ endif()
 # The material IR: its validation, and its SPIR-V writer's modules through spirv-val.
 if(TARGET sonar_material_ir)
     sl_add_test(material_ir_validate TIER unit SOURCES unit/material_ir/validate_test.cpp unit/material_ir/programs.cpp
+                LIBRARIES sonar_material_ir)
+    sl_add_test(material_ir_msl TIER unit SOURCES unit/material_ir/msl_test.cpp unit/material_ir/programs.cpp
                 LIBRARIES sonar_material_ir)
     sl_add_test(material_ir_spirv TIER unit SOURCES unit/material_ir/spirv_test.cpp unit/material_ir/programs.cpp
                 LIBRARIES sonar_material_ir)

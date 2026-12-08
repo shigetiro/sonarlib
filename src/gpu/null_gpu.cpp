@@ -9,4 +9,9 @@ sl_result create_sdlgpu_device(const DeviceDesc&, Device** out) {
     return SL_ERROR_UNSUPPORTED;
 }
 
+sl_result create_gl_device(const DeviceDesc&, Device** out) {
+    *out = nullptr;
+    return SL_ERROR_UNSUPPORTED;
+}
+
 } // namespace sonar::gpu

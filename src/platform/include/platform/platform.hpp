@@ -69,6 +69,7 @@ struct WindowDesc {
     bool positioned; // the top-left corner at x, y in desktop coordinates, not centered on display
     int32_t x, y;
     bool maximized; // opens maximized where the desktop allows it
+    bool opengl;    // create with OpenGL capability (required for the backup GL backend, never for Vulkan)
 };
 
 struct WindowState {

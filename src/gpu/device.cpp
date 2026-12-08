@@ -52,12 +52,14 @@ uint64_t transfer_span(Format format, const TextureRegion& region, uint32_t row_
     return (region.depth - 1) * layer + (rows - 1) * row + format_bytes(format, region.width, 1);
 }
 
-// The shader_* bit of a blob format; 0 for the source formats, which only the gl backend will take.
+// The shader_* bit of a blob format.
 uint32_t shader_format_bit(sl_shader_blob_format format) {
     switch (format) {
     case SL_SHADER_BLOB_SPIRV: return shader_spirv;
     case SL_SHADER_BLOB_DXIL: return shader_dxil;
     case SL_SHADER_BLOB_MSL: return shader_msl;
+    case SL_SHADER_BLOB_GLSL: return shader_glsl;
+    case SL_SHADER_BLOB_ESSL: return shader_essl;
     default: return 0;
     }
 }
@@ -169,7 +171,8 @@ Shader* Device::create_shader(const ShaderDesc& desc) {
     constexpr const char* call = "create_shader";
     if (!valid(desc.stage, ShaderStage::fragment))
         return refuse(call, desc.debug_name, "bad stage");
-    if (!std::has_single_bit(desc.format) || !(desc.format & caps_.shader_formats))
+    const bool takes = (desc.format & caps_.shader_formats) != 0 || (caps_.shader_cross && desc.format == shader_spirv);
+    if (!std::has_single_bit(desc.format) || !takes)
         return refuse(call, desc.debug_name, "a shader format the device does not take");
     if (!desc.code || desc.code_size == 0)
         return refuse(call, desc.debug_name, "no code");
@@ -242,7 +245,8 @@ ComputePipeline* Device::create_compute_pipeline(const ComputePipelineDesc& desc
     const char* name = desc.debug_name;
     if (!caps_.compute)
         return refuse(call, name, "the device has no compute");
-    if (!std::has_single_bit(desc.format) || !(desc.format & caps_.shader_formats))
+    const bool takes = (desc.format & caps_.shader_formats) != 0 || (caps_.shader_cross && desc.format == shader_spirv);
+    if (!std::has_single_bit(desc.format) || !takes)
         return refuse(call, name, "a shader format the device does not take");
     if (!desc.code || desc.code_size == 0)
         return refuse(call, name, "no code");
@@ -657,58 +661,84 @@ bool Device::download(CopyPass* pass, const BufferRegion& source, TransferBuffer
 // ---- Creation and readback ------------------------------------------------------------------------------------------
 
 Shader* create_shader(Device& device, const sl_shader_blob_set& set) {
+    if (set.stage == SL_SHADER_BLOB_COMPUTE)
+        return refuse("create_shader", set.name, "a compute shader is a compute pipeline");
+    const sl_shader_blob* chosen = nullptr;
+    uint32_t chosen_format = 0;
+    const sl_shader_blob* spirv_fallback = nullptr;
     for (uint32_t i = 0; i < set.blob_count; ++i) {
         const sl_shader_blob& blob = set.blobs[i];
         const uint32_t format = shader_format_bit(blob.format);
-        if (!(format & device.caps().shader_formats))
-            continue;
-        ShaderDesc desc{};
-        if (set.stage == SL_SHADER_BLOB_COMPUTE)
-            return refuse("create_shader", set.name, "a compute shader is a compute pipeline");
-        desc.stage = set.stage == SL_SHADER_BLOB_VERTEX ? ShaderStage::vertex : ShaderStage::fragment;
-        desc.format = format;
-        desc.code = blob.data;
-        desc.code_size = blob.size;
-        desc.entry = blob.entry_point;
-        desc.samplers = set.resources.samplers;
-        desc.storage_textures = set.resources.storage_textures;
-        desc.storage_buffers = set.resources.storage_buffers;
-        desc.uniform_buffers = set.resources.uniform_buffers;
-        desc.acceleration_structures = set.resources.acceleration_structures;
-        desc.debug_name = set.name;
-        return device.create_shader(desc);
+        if ((format & device.caps().shader_formats) != 0) {
+            chosen = &blob;
+            chosen_format = format;
+            break;
+        }
+        if (format == shader_spirv && device.caps().shader_cross)
+            spirv_fallback = &blob;
     }
-    return refuse("create_shader", set.name, "no blob in a format the device takes");
+    if (!chosen && spirv_fallback) {
+        chosen = spirv_fallback;
+        chosen_format = shader_spirv;
+    }
+    if (!chosen)
+        return refuse("create_shader", set.name, "no blob in a format the device takes");
+    ShaderDesc desc{};
+    desc.stage = set.stage == SL_SHADER_BLOB_VERTEX ? ShaderStage::vertex : ShaderStage::fragment;
+    desc.format = chosen_format;
+    desc.code = chosen->data;
+    desc.code_size = chosen->size;
+    desc.entry = chosen->entry_point;
+    desc.samplers = set.resources.samplers;
+    desc.storage_textures = set.resources.storage_textures;
+    desc.storage_buffers = set.resources.storage_buffers;
+    desc.uniform_buffers = set.resources.uniform_buffers;
+    desc.acceleration_structures = set.resources.acceleration_structures;
+    desc.debug_name = set.name;
+    return device.create_shader(desc);
 }
 
 ComputePipeline* create_compute_pipeline(Device& device, const sl_shader_blob_set& set) {
     if (set.stage != SL_SHADER_BLOB_COMPUTE)
         return refuse("create_compute_pipeline", set.name, "not a compute shader");
+    const sl_shader_blob* chosen = nullptr;
+    uint32_t chosen_format = 0;
+    const sl_shader_blob* spirv_fallback = nullptr;
     for (uint32_t i = 0; i < set.blob_count; ++i) {
         const sl_shader_blob& blob = set.blobs[i];
         const uint32_t format = shader_format_bit(blob.format);
-        if (!(format & device.caps().shader_formats))
-            continue;
-        const sl_shader_blob_resources& r = set.resources;
-        ComputePipelineDesc desc{};
-        desc.format = format;
-        desc.code = blob.data;
-        desc.code_size = blob.size;
-        desc.entry = blob.entry_point;
-        desc.samplers = r.samplers;
-        desc.storage_textures = r.storage_textures;
-        desc.storage_buffers = r.storage_buffers;
-        desc.write_storage_textures = r.write_storage_textures;
-        desc.write_storage_buffers = r.write_storage_buffers;
-        desc.uniform_buffers = r.uniform_buffers;
-        desc.acceleration_structures = r.acceleration_structures;
-        desc.threads_x = r.threads[0];
-        desc.threads_y = r.threads[1];
-        desc.threads_z = r.threads[2];
-        desc.debug_name = set.name;
-        return device.create_compute_pipeline(desc);
+        if ((format & device.caps().shader_formats) != 0) {
+            chosen = &blob;
+            chosen_format = format;
+            break;
+        }
+        if (format == shader_spirv && device.caps().shader_cross)
+            spirv_fallback = &blob;
     }
-    return refuse("create_compute_pipeline", set.name, "no blob in a format the device takes");
+    if (!chosen && spirv_fallback) {
+        chosen = spirv_fallback;
+        chosen_format = shader_spirv;
+    }
+    if (!chosen)
+        return refuse("create_compute_pipeline", set.name, "no blob in a format the device takes");
+    const sl_shader_blob_resources& r = set.resources;
+    ComputePipelineDesc desc{};
+    desc.format = chosen_format;
+    desc.code = chosen->data;
+    desc.code_size = chosen->size;
+    desc.entry = chosen->entry_point;
+    desc.samplers = r.samplers;
+    desc.storage_textures = r.storage_textures;
+    desc.storage_buffers = r.storage_buffers;
+    desc.write_storage_textures = r.write_storage_textures;
+    desc.write_storage_buffers = r.write_storage_buffers;
+    desc.uniform_buffers = r.uniform_buffers;
+    desc.acceleration_structures = r.acceleration_structures;
+    desc.threads_x = r.threads[0];
+    desc.threads_y = r.threads[1];
+    desc.threads_z = r.threads[2];
+    desc.debug_name = set.name;
+    return device.create_compute_pipeline(desc);
 }
 
 sl_result create_device(const DeviceDesc& desc, Device** out) {
@@ -718,9 +748,24 @@ sl_result create_device(const DeviceDesc& desc, Device** out) {
     if ((desc.shader_formats & ~shader_all) != 0)
         return SL_ERROR_INVALID_ARGUMENT;
     switch (desc.backend) {
-    case Backend::any:
+    case Backend::any: {
+        const sl_result r = create_sdlgpu_device(desc, out);
+        if (r == SL_OK)
+            return SL_OK;
+#if SONAR_WITH_GL
+        return create_gl_device(desc, out);
+#else
+        return r;
+#endif
+    }
     case Backend::sdlgpu: return create_sdlgpu_device(desc, out);
-    case Backend::gl: SL_ERROR(log_module, "the gl backend is not built"); return SL_ERROR_UNSUPPORTED;
+    case Backend::gl:
+#if SONAR_WITH_GL
+        return create_gl_device(desc, out);
+#else
+        SL_ERROR(log_module, "the gl backend is not built");
+        return SL_ERROR_UNSUPPORTED;
+#endif
     }
     return SL_ERROR_INVALID_ARGUMENT;
 }

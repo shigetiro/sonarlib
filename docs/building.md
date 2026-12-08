@@ -49,12 +49,16 @@ The presets in `CMakePresets.json` build into `build/<preset>`:
 | `dolphin` | `dev` with the Dolphin tier, which needs `SONAR_DOLPHIN_BUILD`, a build of Dolphin |
 | `shared` | `dev` as the shared library, with a test of its install |
 | `ci-gcc`, `ci-clang`, `ci-msvc` | RelWithDebInfo with one compiler, warnings as errors |
+| `ci-macos` | macOS Apple Clang with MSL shaders for Metal, warnings as errors |
+| `ci-windows-dx12`, `ci-windows-clang` | Windows MSVC or Clang with DXIL shaders for Direct3D 12, warnings as errors |
 
 The options a port's builder is most likely to set:
 
 | Option | Default | Effect |
 |---|---|---|
 | `SONAR_WITH_SDL3` | `ON` | `OFF` builds a headless library with no windows, devices or GPU |
+| `SONAR_WITH_GL` | `ON` | Backup OpenGL 3.3 Core / GLES 3.0 GPU backend (`SL_GPU_BACKEND_GL`, fallback for `ANY`) |
+| `SONAR_WITH_SHADERCROSS` | `AUTO` | Use an installed `SDL3_shadercross` for runtime SPIR-V to DXIL/MSL conversion in `sdlgpu` |
 | `SONAR_WITH_UI` | `ON` | The overlay, on RmlUi |
 | `SONAR_SDL3_RAYS` | `OFF` | Ray-traced shadows on Vulkan: SDL from source with the ray patches, and ray shaders |
 | `SONAR_BUILD_SHARED` | `OFF` | One shared library, `libsonar`, in place of the static libraries |

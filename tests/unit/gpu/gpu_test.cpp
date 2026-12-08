@@ -40,11 +40,9 @@ TEST_CASE("gpu: format sizes") {
 TEST_CASE("gpu: create_device refuses before looking for a GPU") {
     gpu::Device* device = reinterpret_cast<gpu::Device*>(uintptr_t{1});
     gpu::DeviceDesc desc{};
-    desc.backend = gpu::Backend::gl;
-    CHECK_EQ(gpu::create_device(desc, &device), SL_ERROR_UNSUPPORTED);
-    CHECK(device == nullptr);
     desc.backend = static_cast<gpu::Backend>(7);
     CHECK_EQ(gpu::create_device(desc, &device), SL_ERROR_INVALID_ARGUMENT);
+    CHECK(device == nullptr);
     desc.backend = gpu::Backend::any;
     desc.shader_formats = 0x80;
     CHECK_EQ(gpu::create_device(desc, &device), SL_ERROR_INVALID_ARGUMENT);

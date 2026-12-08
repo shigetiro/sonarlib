@@ -321,27 +321,41 @@ bool gathers(const std::vector<uint32_t>& words) {
     return false;
 }
 
-// GLSL 330 or ESSL 300, or ESSL 310 for a fragment shader with early fragment tests, a sample mask or a gather, which
-// ESSL 300 lacks; GLSL 330 takes them from GL_ARB_shader_image_load_store, GL_ARB_sample_shading and
-// GL_ARB_texture_gather, and ESSL 310 the sample mask from GL_OES_sample_variables. GL binds by name, and its vertex
-// outputs meet fragment inputs by name, so the names are fixed: sl_vs_tex<n> and sl_fs_tex<n> for samplers,
-// sl_vs_ubo<n> and sl_fs_ubo<n> for uniform blocks, and sl_varying<location> between the stages. Vertex shaders map
-// clip-space depth from [0, w] to GL's [-w, w].
+// GLSL 330 or ESSL 300, or GLSL 430 / ESSL 310 for graphics shaders with read-only storage buffers (and ESSL 310 for
+// a fragment shader with early fragment tests, a sample mask or a gather, which ESSL 300 lacks; GLSL 330 takes them
+// from GL_ARB_shader_image_load_store, GL_ARB_sample_shading and GL_ARB_texture_gather, and ESSL 310 the sample mask
+// from GL_OES_sample_variables). GL binds UBOs and samplers by name, storage buffers by explicit binding (vertex 0..7,
+// fragment 8..15), and vertex outputs meet fragment inputs by name, so the names are fixed: sl_vs_tex<n> and
+// sl_fs_tex<n> for samplers, sl_vs_ubo<n> and sl_fs_ubo<n> for uniform blocks, sl_vs_ssbo<n> and sl_fs_ssbo<n> for
+// storage blocks, and sl_varying<location> between the stages. Vertex shaders map clip-space depth from [0, w] to GL's
+// [-w, w].
 std::string to_glsl(const std::vector<uint32_t>& words, Stage stage, const Reflection& reflection, bool es) {
     if (stage == Stage::compute)
         throw Error(std::string(es ? "ESSL 300" : "GLSL 330") + " has no compute shaders");
     CompilerGLSL compiler(words);
     const ShaderResources resources = compiler.get_shader_resources();
     const Counts& c = reflection.counts;
-    if (c.storage_textures != 0 || c.storage_buffers != 0)
-        throw Error(std::string(es ? "ESSL 300" : "GLSL 330") + " has no storage textures or buffers");
+    if (c.storage_textures != 0)
+        throw Error(std::string(es ? "ESSL 310" : "GLSL 430") + " does not emit graphics storage textures");
+    const bool has_ssbo = c.storage_buffers != 0;
     const std::string prefix = stage == Stage::vertex ? "sl_vs_" : "sl_fs_";
+    const uint32_t ssbo_base = stage == Stage::vertex ? 0u : 8u;
     for (const Binding& binding : reflection.bindings) {
         if (binding.kind == Kind::sampler) {
+            compiler.unset_decoration(binding.id, spv::DecorationDescriptorSet);
+            compiler.unset_decoration(binding.id, spv::DecorationBinding);
             compiler.set_name(binding.id, prefix + "tex" + std::to_string(binding.binding));
         } else if (binding.kind == Kind::uniform_buffer) {
+            compiler.unset_decoration(binding.id, spv::DecorationDescriptorSet);
+            compiler.unset_decoration(binding.id, spv::DecorationBinding);
             compiler.set_name(binding.base_type_id, prefix + "ubo" + std::to_string(binding.binding));
             compiler.set_name(binding.id, prefix + "ubo" + std::to_string(binding.binding) + "_data");
+        } else if (binding.kind == Kind::storage_buffer) {
+            const uint32_t slot = binding.binding - c.samplers - c.storage_textures;
+            compiler.unset_decoration(binding.id, spv::DecorationDescriptorSet);
+            compiler.set_decoration(binding.id, spv::DecorationBinding, ssbo_base + slot);
+            compiler.set_name(binding.base_type_id, prefix + "ssbo" + std::to_string(slot));
+            compiler.set_name(binding.id, prefix + "ssbo" + std::to_string(slot) + "_data");
         }
     }
     const auto& varyings = stage == Stage::vertex ? resources.stage_outputs : resources.stage_inputs;
@@ -354,7 +368,7 @@ std::string to_glsl(const std::vector<uint32_t>& words, Stage stage, const Refle
     bool newer = compiler.get_execution_mode_bitset().get(spv::ExecutionModeEarlyFragmentTests) || gathers(words);
     for (const BuiltInResource& output : resources.builtin_outputs)
         newer = newer || output.builtin == spv::BuiltInSampleMask;
-    options.version = es ? (newer ? 310 : 300) : 330;
+    options.version = es ? ((newer || has_ssbo) ? 310 : 300) : (has_ssbo ? 430 : 330);
     options.es = es;
     options.enable_420pack_extension = false;
     options.vertex.fixup_clipspace = stage == Stage::vertex;

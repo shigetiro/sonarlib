@@ -25,6 +25,9 @@
 #if SONAR_SDL3_PIPELINE_CACHE
 #include <SDL3/SDL_gpu_pipeline_cache.h>
 #endif
+#if SONAR_SDL3_SHADERCROSS
+#include <SDL3_shadercross/SDL_shadercross.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -480,6 +483,13 @@ class SdlDevice final : public Device {
 #else
         caps_.pipeline_cache = false;
 #endif
+#if SONAR_SDL3_SHADERCROSS
+        shader_cross_inited_ = SDL_ShaderCross_Init();
+        caps_.shader_cross = shader_cross_inited_ && (shader_formats_from_sdl(SDL_ShaderCross_GetSPIRVShaderFormats()) &
+                                                      caps_.shader_formats) != 0;
+#else
+        caps_.shader_cross = false;
+#endif
     }
 
     void destroy() override {
@@ -492,6 +502,10 @@ class SdlDevice final : public Device {
             }
         if (live_objects())
             SL_WARN(log_module, "destroy: %u objects were never released", live_objects());
+#if SONAR_SDL3_SHADERCROSS
+        if (shader_cross_inited_)
+            SDL_ShaderCross_Quit();
+#endif
         SDL_DestroyGPUDevice(gpu_);
         release_video();
         mem_delete(this);
@@ -959,6 +973,29 @@ class SdlDevice final : public Device {
         auto* record = mem_new<SdlShader>();
         if (!record)
             return nullptr;
+        SDL_PropertiesID props = name_props(SDL_PROP_GPU_SHADER_CREATE_NAME_STRING, desc.debug_name);
+#if SONAR_SDL3_SHADERCROSS
+        if ((desc.format & caps_.shader_formats) == 0 && caps_.shader_cross && desc.format == shader_spirv) {
+            SDL_ShaderCross_SPIRV_Info spirv_info = {};
+            spirv_info.bytecode = static_cast<const Uint8*>(desc.code);
+            spirv_info.bytecode_size = desc.code_size;
+            spirv_info.entrypoint = desc.entry ? desc.entry : "main";
+            spirv_info.shader_stage = desc.stage == ShaderStage::vertex ? SDL_SHADERCROSS_SHADERSTAGE_VERTEX
+                                                                        : SDL_SHADERCROSS_SHADERSTAGE_FRAGMENT;
+            spirv_info.props = props;
+            SDL_ShaderCross_GraphicsShaderResourceInfo resources = {};
+            resources.num_samplers = desc.samplers;
+            resources.num_storage_textures = desc.storage_textures;
+            resources.num_storage_buffers = desc.storage_buffers;
+            resources.num_uniform_buffers = desc.uniform_buffers;
+            record->shader = SDL_ShaderCross_CompileGraphicsShaderFromSPIRV(gpu_, &spirv_info, &resources, props);
+            SDL_DestroyProperties(props);
+            if (!record->shader)
+                return failed(record, "create_shader", desc.debug_name);
+            record->stage = desc.stage;
+            return reinterpret_cast<Shader*>(record);
+        }
+#endif
         SDL_GPUShaderCreateInfo info = {};
         info.code_size = desc.code_size;
         info.code = static_cast<const Uint8*>(desc.code);
@@ -969,7 +1006,7 @@ class SdlDevice final : public Device {
         info.num_storage_textures = desc.storage_textures;
         info.num_storage_buffers = desc.storage_buffers;
         info.num_uniform_buffers = desc.uniform_buffers;
-        info.props = name_props(SDL_PROP_GPU_SHADER_CREATE_NAME_STRING, desc.debug_name);
+        info.props = props;
 #if SONAR_SDL3_RAYS
         info.props = with_count(info.props, SDL_PROP_GPU_SHADER_CREATE_SONAR_NUM_ACCELERATION_STRUCTURES_NUMBER,
                                 desc.acceleration_structures);
@@ -987,6 +1024,34 @@ class SdlDevice final : public Device {
     }
 
     ComputePipeline* do_create_compute_pipeline(const ComputePipelineDesc& desc) override {
+        SDL_PropertiesID props = name_props(SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_NAME_STRING, desc.debug_name);
+#if SONAR_SDL3_SHADERCROSS
+        if ((desc.format & caps_.shader_formats) == 0 && caps_.shader_cross && desc.format == shader_spirv) {
+            SDL_ShaderCross_SPIRV_Info spirv_info = {};
+            spirv_info.bytecode = static_cast<const Uint8*>(desc.code);
+            spirv_info.bytecode_size = desc.code_size;
+            spirv_info.entrypoint = desc.entry ? desc.entry : "main";
+            spirv_info.shader_stage = SDL_SHADERCROSS_SHADERSTAGE_COMPUTE;
+            spirv_info.props = props;
+            SDL_ShaderCross_ComputePipelineMetadata meta = {};
+            meta.num_samplers = desc.samplers;
+            meta.num_readonly_storage_textures = desc.storage_textures;
+            meta.num_readonly_storage_buffers = desc.storage_buffers;
+            meta.num_readwrite_storage_textures = desc.write_storage_textures;
+            meta.num_readwrite_storage_buffers = desc.write_storage_buffers;
+            meta.num_uniform_buffers = desc.uniform_buffers;
+            meta.threadcount_x = desc.threads_x;
+            meta.threadcount_y = desc.threads_y;
+            meta.threadcount_z = desc.threads_z;
+            SDL_GPUComputePipeline* pipeline =
+                SDL_ShaderCross_CompileComputePipelineFromSPIRV(gpu_, &spirv_info, &meta, props);
+            SDL_DestroyProperties(props);
+            if (!pipeline)
+                SL_ERROR(log_module, "create_compute_pipeline%s%s: %s", desc.debug_name ? " " : "",
+                         desc.debug_name ? desc.debug_name : "", SDL_GetError());
+            return reinterpret_cast<ComputePipeline*>(pipeline);
+        }
+#endif
         SDL_GPUComputePipelineCreateInfo info = {};
         info.code_size = desc.code_size;
         info.code = static_cast<const Uint8*>(desc.code);
@@ -1001,7 +1066,7 @@ class SdlDevice final : public Device {
         info.threadcount_x = desc.threads_x;
         info.threadcount_y = desc.threads_y;
         info.threadcount_z = desc.threads_z;
-        info.props = name_props(SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_NAME_STRING, desc.debug_name);
+        info.props = props;
 #if SONAR_SDL3_RAYS
         info.props =
             with_count(info.props, SDL_PROP_GPU_COMPUTEPIPELINE_CREATE_SONAR_NUM_ACCELERATION_STRUCTURES_NUMBER,
@@ -1340,6 +1405,9 @@ class SdlDevice final : public Device {
     SDL_GPUDevice* gpu_;
     Window windows_[max_windows];
     std::atomic<uint32_t> device_failures_{0};
+#if SONAR_SDL3_SHADERCROSS
+    bool shader_cross_inited_ = false;
+#endif
 };
 
 } // namespace

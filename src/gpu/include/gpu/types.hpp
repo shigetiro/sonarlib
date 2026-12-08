@@ -44,9 +44,9 @@ inline constexpr uint32_t max_compute_write_buffers = 8;
 // ---- Devices and capabilities ---------------------------------------------------------------------------------------
 
 enum class Backend : uint8_t {
-    any,    // sdlgpu where it is built, else gl
+    any,    // sdlgpu where available, falling back to gl
     sdlgpu, // SDL_GPU: Vulkan, D3D12, Metal
-    gl      // OpenGL 3.3 and GLES 3.0: not built, so creating a device on it fails
+    gl      // OpenGL 3.3 Core / GLES 3.0 backup backend
 };
 
 // What a pipeline cache's data belongs to (Device::pipeline_cache_id): data saved from one device is given only to a
@@ -65,11 +65,13 @@ inline constexpr uint32_t pipeline_cache_vulkan = 1;
 inline constexpr uint32_t pipeline_cache_direct3d12 = 2;
 inline constexpr uint32_t pipeline_cache_metal = 3;
 
-// Shader bytecode formats, as bits.
+// Shader formats, as bits.
 inline constexpr uint32_t shader_spirv = 1;
 inline constexpr uint32_t shader_dxil = 2;
 inline constexpr uint32_t shader_msl = 4;
-inline constexpr uint32_t shader_all = shader_spirv | shader_dxil | shader_msl;
+inline constexpr uint32_t shader_glsl = 8;
+inline constexpr uint32_t shader_essl = 16;
+inline constexpr uint32_t shader_all = shader_spirv | shader_dxil | shader_msl | shader_glsl | shader_essl;
 
 struct DeviceDesc {
     Backend backend;
@@ -146,6 +148,9 @@ struct Caps {
     // for by DeviceDesc::pipeline_cache, on SDL built from source with sonarlib's patches (SONAR_SDL3_FIXES), on
     // Vulkan. Direct3D 12 and Metal have none yet, nor an installed SDL.
     bool pipeline_cache;
+    // Runtime SPIR-V cross-compilation (SDL_shadercross): create_shader and create_compute_pipeline accept
+    // shader_spirv even on Direct3D 12 or Metal, converting it to DXIL or MSL on the fly.
+    bool shader_cross;
 };
 
 // ---- Formats --------------------------------------------------------------------------------------------------------

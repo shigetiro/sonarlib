@@ -18,12 +18,12 @@ typedef enum sl_render_sink {
     SL_RENDER_SINK_GPU = 1   /**< draws on a GPU device into the main target, which windows show */
 } sl_render_sink;
 
-/** The GPU sink's backend. Only SDL_GPU is built, and only its Vulkan driver is tested. */
+/** The GPU sink's backend. SDL_GPU is primary; OpenGL 4.3/3.3 Core or GLES 3.1/3.0 is the backup backend. */
 typedef enum sl_gpu_backend {
-    SL_GPU_BACKEND_AUTO = 0,   /**< SDL_GPU, the one built */
+    SL_GPU_BACKEND_AUTO = 0,   /**< SDL_GPU when available, falling back to the OpenGL backup backend */
     SL_GPU_BACKEND_SDLGPU = 1, /**< Vulkan, Direct3D 12 or Metal, through SDL_GPU */
-    SL_GPU_BACKEND_GL = 2      /**< OpenGL 3.3 or OpenGL ES 3.0: not built yet, so sl_render_init returns
-                                    SL_ERROR_UNSUPPORTED */
+    SL_GPU_BACKEND_GL = 2      /**< OpenGL 4.3/3.3 Core or OpenGL ES 3.1/3.0 backup backend (SL_ERROR_UNSUPPORTED when
+                                    built with SONAR_WITH_GL=OFF) */
 } sl_gpu_backend;
 
 /** @name sl_render_desc.flags */

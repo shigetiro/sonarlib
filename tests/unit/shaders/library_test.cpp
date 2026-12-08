@@ -184,11 +184,10 @@ constexpr bool format_enabled[SL_SHADER_BLOB_FORMAT_COUNT] = {
     SONAR_TEST_SHADERS_ESSL != 0,
 };
 
-// Whether a shader has a format: every enabled one, but GLSL and ESSL, which have no storage buffers and no compute
-// stage, only for a graphics shader that reads none (sonar_add_shaders' STORAGE_SOURCES).
+// Whether a shader has a format: every enabled one, except compute shaders in GLSL and ESSL.
 bool has_format(const Expected& shader, sl_shader_blob_format format) {
-    const bool storage = shader.resources.storage_buffers != 0 || shader.stage == SL_SHADER_BLOB_COMPUTE;
-    return format_enabled[format] && !(storage && (format == SL_SHADER_BLOB_GLSL || format == SL_SHADER_BLOB_ESSL));
+    const bool compute = shader.stage == SL_SHADER_BLOB_COMPUTE;
+    return format_enabled[format] && !(compute && (format == SL_SHADER_BLOB_GLSL || format == SL_SHADER_BLOB_ESSL));
 }
 
 std::string_view text_of(const sl_shader_blob* blob) {
@@ -277,8 +276,12 @@ TEST_CASE("source formats are NUL-terminated text with the expected header") {
             CHECK_EQ(std::strlen(reinterpret_cast<const char*>(blob->data)), blob->size);
             const std::string_view text = text_of(blob);
             const bool gathers = std::string_view(expected.name) == "effects_occlusion_depth.frag";
-            const std::string_view header =
-                source.format == SL_SHADER_BLOB_ESSL && gathers ? std::string_view("#version 310 es\n") : source.header;
+            const bool ssbo = expected.resources.storage_buffers != 0;
+            std::string_view header = source.header;
+            if (source.format == SL_SHADER_BLOB_GLSL && ssbo)
+                header = "#version 430\n";
+            else if (source.format == SL_SHADER_BLOB_ESSL && (gathers || ssbo))
+                header = "#version 310 es\n";
             if (source.first_line)
                 CHECK(text.substr(0, header.size()) == header);
             else

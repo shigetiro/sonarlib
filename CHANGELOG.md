@@ -97,6 +97,12 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
   art at the frame's height, filling a wider display by repeating, mirroring or holding its edges.
 - `SL_NET_INIT_LIVE` (`sl_net_desc.flags`): sockets and lookups in a deterministic run, for a test that drives one
   against a server on the host.
+- Backup OpenGL 4.3/3.3 Core and OpenGL ES 3.1/3.0 GPU backend (`SL_GPU_BACKEND_GL`, `SONAR_WITH_GL`, and
+  `SONAR_GPU_BACKEND=gl` for `SL_GPU_BACKEND_AUTO`), with graphics storage-buffer shaders in GLSL 430 and ESSL 310,
+  MSAA, post-processing, bloom and ambient occlusion.
+- Native MSL 2.1 material IR writer (`material_ir::write_msl`) for Metal, optional runtime `SDL3_shadercross`
+  (`SONAR_WITH_SHADERCROSS`) for SPIR-V to DXIL/MSL conversion in `sdlgpu`, and cross-platform CI presets (`ci-macos`,
+  `ci-windows-dx12`, `ci-windows-clang`).
 
 ### Changed
 

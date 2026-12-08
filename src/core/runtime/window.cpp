@@ -1361,6 +1361,7 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
         pd.resizable = (desc.flags & SL_WINDOW_FIXED_SIZE) == 0;
         pd.positioned = place.positioned;
         pd.maximized = place.maximized;
+        pd.opengl = default_gpu_ != nullptr && default_gpu_->caps().backend == gpu::Backend::gl;
         pd.x = place.x;
         pd.y = place.y;
         platform_id = platform::create_window(pd);

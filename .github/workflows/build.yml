@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Build and Test
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.preset }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [ci-gcc, ci-clang]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build clang glslang-tools spirv-tools \
+            libfreetype-dev libgl-dev libegl-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev \
+            libwayland-dev libxkbcommon-dev libdbus-1-dev libudev-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }} --parallel
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }} --output-on-failure --parallel
+      - name: Install stage
+        run: cmake --install build/${{ matrix.preset }} --prefix build/install-${{ matrix.preset }}
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonarlib-linux-${{ matrix.preset }}
+          path: build/install-${{ matrix.preset }}
+          retention-days: 14
+
+  macos-metal:
+    name: macOS arm64 (Metal / MSL)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: brew install ninja glslang spirv-tools freetype
+      - name: Configure
+        run: cmake --preset ci-macos
+      - name: Build
+        run: cmake --build --preset ci-macos --parallel
+      - name: Test
+        run: ctest --preset ci-macos --output-on-failure --parallel
+      - name: Install stage
+        run: cmake --install build/ci-macos --prefix build/install-macos
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonarlib-macos-arm64-metal
+          path: build/install-macos
+          retention-days: 14
+
+  windows-dx12:
+    name: Windows x64 (Direct3D 12 / DXIL & Vulkan)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Install Ninja and Vulkan SDK tools (DXC, glslang, spirv-val)
+        shell: pwsh
+        run: |
+          choco install -y ninja
+          $dxc = Get-Command dxc.exe -ErrorAction SilentlyContinue
+          if (-not $dxc) {
+            $sdkBins = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\dxc.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+            if ($sdkBins) {
+              echo "$($sdkBins.DirectoryName)" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+      - name: Configure
+        run: cmake --preset ci-windows-dx12
+      - name: Build
+        run: cmake --build --preset ci-windows-dx12 --parallel
+      - name: Test
+        run: ctest --preset ci-windows-dx12 --output-on-failure --parallel
+      - name: Install stage
+        run: cmake --install build/ci-windows-dx12 --prefix build/install-windows-dx12
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonarlib-windows-x64-dx12
+          path: build/install-windows-dx12
+          retention-days: 14

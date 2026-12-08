@@ -199,26 +199,37 @@ ExternalProject_Add(sonar_shader_cross
     BUILD_BYPRODUCTS "${SONAR_SHADER_CROSS}"
     EXCLUDE_FROM_ALL TRUE)
 
-# DXC, for DXIL. AUTO builds DXIL when an installed DXC is found.
+# DXC or SDL_shadercross CLI, for DXIL. AUTO builds DXIL when an installed DXC or shadercross CLI is found.
 set(SONAR_DXC_EXECUTABLE "" CACHE FILEPATH "DXC, the HLSL to DXIL compiler (empty: search)")
 set(SONAR_DXC "${SONAR_DXC_EXECUTABLE}")
-if(NOT SONAR_SHADERS_DXIL STREQUAL "OFF" AND NOT SONAR_DXC)
+set(SONAR_SHADERCROSS_CLI "" CACHE FILEPATH "SDL_shadercross CLI, SPIR-V to DXIL fallback when DXC is absent (empty: search)")
+set(_sl_shadercross_cli "${SONAR_SHADERCROSS_CLI}")
+if(NOT SONAR_SHADERS_DXIL STREQUAL "OFF" AND NOT SONAR_DXC AND NOT _sl_shadercross_cli)
     find_program(_sl_dxc_found NAMES dxc)
     mark_as_advanced(_sl_dxc_found)
     set(SONAR_DXC "${_sl_dxc_found}")
+    if(NOT SONAR_DXC)
+        find_program(_sl_shadercross_found NAMES shadercross)
+        mark_as_advanced(_sl_shadercross_found)
+        set(_sl_shadercross_cli "${_sl_shadercross_found}")
+    endif()
 endif()
-if(SONAR_SHADERS_DXIL STREQUAL "OFF" OR (SONAR_SHADERS_DXIL STREQUAL "AUTO" AND NOT SONAR_DXC))
+if(SONAR_SHADERS_DXIL STREQUAL "OFF" OR (SONAR_SHADERS_DXIL STREQUAL "AUTO" AND NOT SONAR_DXC AND NOT _sl_shadercross_cli))
     set(SONAR_SHADERS_BUILD_DXIL OFF)
-elseif(NOT SONAR_DXC)
-    message(FATAL_ERROR "sonarlib: SONAR_SHADERS_DXIL is ON but DXC was not found. Install it (the Windows SDK and "
-                        "the Vulkan SDK include it) or set SONAR_DXC_EXECUTABLE.")
+elseif(NOT SONAR_DXC AND NOT _sl_shadercross_cli)
+    message(FATAL_ERROR "sonarlib: SONAR_SHADERS_DXIL is ON but neither DXC nor shadercross was found. Install DXC "
+                        "(the Windows SDK and Vulkan SDK include it) or SDL_shadercross, or set SONAR_DXC_EXECUTABLE.")
 else()
     set(SONAR_SHADERS_BUILD_DXIL ON)
 endif()
 
 set(_sl_formats SPIR-V)
 if(SONAR_SHADERS_BUILD_DXIL)
-    list(APPEND _sl_formats "DXIL (${SONAR_DXC})")
+    if(SONAR_DXC)
+        list(APPEND _sl_formats "DXIL (${SONAR_DXC})")
+    else()
+        list(APPEND _sl_formats "DXIL (${_sl_shadercross_cli})")
+    endif()
 endif()
 foreach(format MSL GLSL ESSL)
     if(SONAR_SHADERS_${format})
@@ -317,21 +328,31 @@ function(sonar_add_shaders target)
         set(cross_depends "${base}.spv")
         set(cross_outputs "${base}.cpp")
         if(SONAR_SHADERS_BUILD_DXIL)
-            # DXC reads the HLSL directly. It depends on the SPIR-V too, which glslang rebuilds whenever an
-            # included file changes.
-            add_custom_command(OUTPUT "${base}.dxil"
-                COMMAND "${SONAR_DXC}" -T ${dxc_profile} -E main ${include_args} ${define_args}
-                        -Fo "${base}.dxil" "${source}"
-                DEPENDS "${source}" "${base}.spv"
-                COMMENT "Compiling shader ${name} to DXIL"
-                VERBATIM)
+            if(SONAR_DXC)
+                # DXC reads the HLSL directly. It depends on the SPIR-V too, which glslang rebuilds whenever an
+                # included file changes.
+                add_custom_command(OUTPUT "${base}.dxil"
+                    COMMAND "${SONAR_DXC}" -T ${dxc_profile} -E main ${include_args} ${define_args}
+                            -Fo "${base}.dxil" "${source}"
+                    DEPENDS "${source}" "${base}.spv"
+                    COMMENT "Compiling shader ${name} to DXIL"
+                    VERBATIM)
+            else()
+                # SDL_shadercross CLI converts SPIR-V to DXIL when DXC is absent.
+                add_custom_command(OUTPUT "${base}.dxil"
+                    COMMAND "${_sl_shadercross_cli}" "${base}.spv" -s SPIRV -d DXIL -t ${stage} -e main
+                            -o "${base}.dxil"
+                    DEPENDS "${base}.spv"
+                    COMMENT "Converting shader ${name} to DXIL via shadercross"
+                    VERBATIM)
+            endif()
             list(APPEND cross_args --dxil "${base}.dxil")
             list(APPEND cross_depends "${base}.dxil")
             list(APPEND manifest "dxil|${stage}|${base}.dxil")
         endif()
         foreach(format msl glsl essl)
             string(TOUPPER ${format} upper)
-            if(SONAR_SHADERS_${upper} AND NOT (storage AND NOT format STREQUAL "msl"))
+            if(SONAR_SHADERS_${upper} AND NOT (stage STREQUAL "compute" AND NOT format STREQUAL "msl"))
                 list(APPEND cross_args --${format} "${base}.${format}")
                 list(APPEND cross_outputs "${base}.${format}")
                 list(APPEND manifest "${format}|${stage}|${base}.${format}")

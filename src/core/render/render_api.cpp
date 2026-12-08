@@ -164,7 +164,7 @@ struct FeatureSetting {
     uint32_t feature;
     const char* note;
 };
-constexpr const char* native_note = "Needs native shaders, which this GPU backend or device cannot run (SPIR-V)";
+constexpr const char* native_note = "Needs native shaders, which this GPU backend or device cannot run";
 constexpr FeatureSetting feature_settings[] = {
     {"sonar.video.specialized_shaders", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
     {"sonar.video.exact_materials", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},

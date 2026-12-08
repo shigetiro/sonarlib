@@ -109,6 +109,39 @@
         "SONAR_WARNINGS_AS_ERRORS": "ON"
       },
       "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"}
+    },
+    {
+      "name": "ci-windows-dx12",
+      "displayName": "CI: Windows MSVC with DXIL shaders for Direct3D 12",
+      "inherits": "ci-msvc",
+      "cacheVariables": {
+        "SONAR_SHADERS_DXIL": "ON"
+      },
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"}
+    },
+    {
+      "name": "ci-windows-clang",
+      "displayName": "CI: Windows Clang with DXIL shaders for Direct3D 12",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "SONAR_SHADERS_DXIL": "ON",
+        "SONAR_WARNINGS_AS_ERRORS": "ON"
+      },
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"}
+    },
+    {
+      "name": "ci-macos",
+      "displayName": "CI: macOS Apple Clang with MSL shaders for Metal",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "SONAR_SHADERS_MSL": "ON",
+        "SONAR_WARNINGS_AS_ERRORS": "ON"
+      },
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin"}
     }
   ],
   "buildPresets": [
@@ -129,7 +162,10 @@
     },
     {"name": "ci-gcc", "configurePreset": "ci-gcc"},
     {"name": "ci-clang", "configurePreset": "ci-clang"},
-    {"name": "ci-msvc", "configurePreset": "ci-msvc"}
+    {"name": "ci-msvc", "configurePreset": "ci-msvc"},
+    {"name": "ci-windows-dx12", "configurePreset": "ci-windows-dx12"},
+    {"name": "ci-windows-clang", "configurePreset": "ci-windows-clang"},
+    {"name": "ci-macos", "configurePreset": "ci-macos"}
   ],
   "testPresets": [
     {"name": "dev", "configurePreset": "dev", "output": {"outputOnFailure": true}},
@@ -145,6 +181,12 @@
       "configurePreset": "shared",
       "output": {"outputOnFailure": true},
       "filter": {"include": {"name": "^(package|abi_exports|abi_check|example_saves)$"}}
-    }
+    },
+    {"name": "ci-gcc", "configurePreset": "ci-gcc", "output": {"outputOnFailure": true}},
+    {"name": "ci-clang", "configurePreset": "ci-clang", "output": {"outputOnFailure": true}},
+    {"name": "ci-msvc", "configurePreset": "ci-msvc", "output": {"outputOnFailure": true}},
+    {"name": "ci-windows-dx12", "configurePreset": "ci-windows-dx12", "output": {"outputOnFailure": true}},
+    {"name": "ci-windows-clang", "configurePreset": "ci-windows-clang", "output": {"outputOnFailure": true}},
+    {"name": "ci-macos", "configurePreset": "ci-macos", "output": {"outputOnFailure": true}}
   ]
 }

@@ -11,6 +11,7 @@
 #include "render/hit_textures.hpp"
 #include "render/lights.hpp"
 #include "render/material_lowering.hpp"
+#include <material_ir/msl.hpp>
 #include "render/normals.hpp"
 #include "render/null_sink.hpp"
 #include "render/pipeline_cache_file.hpp"
@@ -1792,6 +1793,10 @@ uint32_t library_formats() {
             has |= gpu::shader_dxil;
         if (set && sl_shader_blob_set_find(set, SL_SHADER_BLOB_MSL))
             has |= gpu::shader_msl;
+        if (set && sl_shader_blob_set_find(set, SL_SHADER_BLOB_GLSL))
+            has |= gpu::shader_glsl;
+        if (set && sl_shader_blob_set_find(set, SL_SHADER_BLOB_ESSL))
+            has |= gpu::shader_essl;
         formats &= has;
     };
     for (const char* name : shader_names)
@@ -2617,9 +2622,27 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint16_t find_specialization(const Specialization& special);
     // A specialized key's variant: the bits of the key and the sink its native modules depend on. Any thread.
     ShaderVariant shader_variant(const PipelineKey& key, const Specialization& special) const;
-    // Under native_lock_: the id of a module with these words, 1 + its index, found or added with no reference;
+    struct NativeShaderData {
+        Vector<uint8_t> bytes;
+        material_ir::Bindings bindings{};
+        uint32_t format = 0;
+        const char* entry = "main";
+    };
+    struct NativePair {
+        NativeShaderData vertex, fragment;
+    };
+    bool supports_native_shaders() const {
+        const gpu::Caps& caps = device_->caps();
+        return (caps.shader_formats & (gpu::shader_spirv | gpu::shader_msl)) != 0 || caps.shader_cross;
+    }
+    bool native_uses_msl() const {
+        const gpu::Caps& caps = device_->caps();
+        return (caps.shader_formats & gpu::shader_spirv) == 0 && (caps.shader_formats & gpu::shader_msl) != 0;
+    }
+    sl_result write_native_program(const material_ir::Program& program, NativeShaderData* out) const;
+    // Under native_lock_: the id of a module with these bytes, 1 + its index, found or added with no reference;
     // 0 when out of memory.
-    uint32_t intern_module(const material_ir::Spirv& module);
+    uint32_t intern_module(const NativeShaderData& module);
     // Under native_lock_: stores native entry `entry` (1 + its index; 0: none, its draws keep the general shader)
     // in a slot whose job is done, borrowing it, and ends the slot's pending.
     void fill_specialized(PipelineSlot& slot, uint32_t entry);
@@ -2628,7 +2651,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void release_native(PipelineSlot& slot);
     // Logs, once a record, that its native shaders could not be made. Under native_lock_.
     void log_unmade(uint16_t record, const ShaderVariant& variant, const char* why);
-    gpu::Shader* create_native_shader(const material_ir::Spirv& module, gpu::ShaderStage stage) const;
+    gpu::Shader* create_native_shader(const NativeShaderData& module, gpu::ShaderStage stage) const;
     // Main thread: whether draws take specialized pipelines, from the next present. The first time they are on,
     // the slots warm_pipelines() held are queued, once change_lock_ is let go.
     void use_specialized(bool on);
@@ -2648,7 +2671,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     void use_reflections(uint32_t mode);
     // A key's pipeline, null when it cannot be made. A specialized key's with `native`'s modules, which it must give.
     // Any thread.
-    gpu::GraphicsPipeline* create_pipeline(const PipelineKey& key, const LoweredShaders* native = nullptr) const;
+    gpu::GraphicsPipeline* create_pipeline(const PipelineKey& key, const NativePair* native = nullptr) const;
     // Small direct-mapped sampler cache for a run of lookups in prepare_view().
     struct LastSampler {
         SamplerKey keys[32];
@@ -3993,7 +4016,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // modules borrows; free with no modules. Their capacities are reserved at init, so neither moves.
     struct NativeModule {
         uint64_t hash = 0;
-        Vector<uint32_t> words;
+        Vector<uint8_t> bytes;
         uint32_t refs = 0; // the native pipelines naming it
     };
     struct NativePipeline {
@@ -4426,6 +4449,14 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
 
     gpu::DeviceDesc device_desc{};
     device_desc.backend = backend(static_cast<uint32_t>(desc.backend));
+    if (desc.backend == SL_GPU_BACKEND_AUTO) {
+        if (const char* env_backend = std::getenv("SONAR_GPU_BACKEND"); env_backend && *env_backend) {
+            if (std::strcmp(env_backend, "gl") == 0)
+                device_desc.backend = gpu::Backend::gl;
+            else if (std::strcmp(env_backend, "sdlgpu") == 0)
+                device_desc.backend = gpu::Backend::sdlgpu;
+        }
+    }
     device_desc.shader_formats = library_formats();
     // The driver's compiled pipelines beside the list, so that the pipelines the list makes again at the next start
     // are not compiled again: the file's data goes to the device only when the file is whole, and from the device to
@@ -4560,9 +4591,11 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         native_hook_ = native_hook_set;
         blend_hook_ = blend_hook_set;
     }
-    // The blend between ticks on the GPU, where the device takes SPIR-V (whose compiler keeps the CPU's operations
-    // exact) and runs compute; elsewhere, or when a part cannot be made, the presenter blends on the CPU.
-    if (!blend_hook_.cpu && device_->caps().compute && (device_->caps().shader_formats & gpu::shader_spirv) != 0) {
+    // The blend between ticks on the GPU, where the device runs compute and accepts one of the compiled compute
+    // formats (SPIR-V, MSL, DXIL or SPIR-V via SDL_shadercross); elsewhere the presenter blends on the CPU.
+    if (!blend_hook_.cpu && device_->caps().compute &&
+        ((device_->caps().shader_formats & (gpu::shader_spirv | gpu::shader_msl | gpu::shader_dxil)) != 0 ||
+         device_->caps().shader_cross)) {
         // With motion vectors the pair that reads the last present's transforms and writes the previous ones; without
         // them, nothing reads either, and the pair that binds neither (blend_pass.hlsli).
         const sl_shader_blob_set* set =
@@ -4587,11 +4620,11 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         if (!morph_pipeline_)
             SL_WARN("render", "the GPU sink cannot morph: meshes with morph targets draw their vertices as given");
     }
-    special_ready_ =
-        (device_->caps().shader_formats & gpu::shader_spirv) != 0 && specializations_.resize(specialization_slots_) &&
-        special_index_.resize(size_t{2} * specialization_slots_) &&
-        native_modules_.reserve(size_t{2} * pipeline_slots_) && native_pipelines_.reserve(pipeline_slots_) &&
-        native_waits_.reserve(pipeline_slots_) && unmade_logged_.resize(specialization_slots_);
+    special_ready_ = supports_native_shaders() && specializations_.resize(specialization_slots_) &&
+                     special_index_.resize(size_t{2} * specialization_slots_) &&
+                     native_modules_.reserve(size_t{2} * pipeline_slots_) &&
+                     native_pipelines_.reserve(pipeline_slots_) && native_waits_.reserve(pipeline_slots_) &&
+                     unmade_logged_.resize(specialization_slots_);
     if (special_ready_) {
         // Without workers a pipeline is made by the thread that queues it.
         const unsigned threads = (JobSystem::default_worker_count() + 1) / 4;
@@ -6144,9 +6177,14 @@ void GpuSink::make_specialized(uint32_t index) {
         format_native(special, variant, text);
         SL_DEBUG("render", "lowering record %u: %s", unsigned{record}, text);
     }
-    LoweredShaders lowered;
+    LoweredPrograms programs;
+    NativePair lowered;
     material_ir::Error error{};
-    const sl_result result = lower_material(special, variant, &lowered, &error);
+    sl_result result = lower_programs(special, variant, &programs, &error);
+    if (result == SL_OK)
+        result = write_native_program(programs.vertex, &lowered.vertex);
+    if (result == SL_OK)
+        result = write_native_program(programs.fragment, &lowered.fragment);
     uint32_t entry = 0;
     {
         const std::lock_guard<std::mutex> guard(native_lock_);
@@ -6283,22 +6321,21 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
     return v;
 }
 
-uint32_t GpuSink::intern_module(const material_ir::Spirv& module) {
-    const size_t size = module.words.size();
-    const uint64_t hash = sl_hash_xxh3(module.words.data(), size * sizeof(uint32_t), 0);
+uint32_t GpuSink::intern_module(const NativeShaderData& module) {
+    const size_t size = module.bytes.size();
+    const uint64_t hash = sl_hash_xxh3(module.bytes.data(), size, 0);
     uint32_t free = 0;
     for (uint32_t i = 0; i < native_modules_.size(); ++i) {
         const NativeModule& m = native_modules_[i];
-        if (m.words.empty()) {
+        if (m.bytes.empty()) {
             free = free ? free : i + 1;
             continue;
         }
-        if (m.hash == hash && m.words.size() == size &&
-            std::memcmp(m.words.data(), module.words.data(), size * sizeof(uint32_t)) == 0)
+        if (m.hash == hash && m.bytes.size() == size && std::memcmp(m.bytes.data(), module.bytes.data(), size) == 0)
             return i + 1;
     }
-    Vector<uint32_t> words;
-    if (size == 0 || !words.assign(module.words.data(), size))
+    Vector<uint8_t> bytes;
+    if (size == 0 || !bytes.assign(module.bytes.data(), size))
         return 0;
     if (!free) {
         // At most two a native pipeline, and one a slot, so the reserved capacity holds them all.
@@ -6308,7 +6345,7 @@ uint32_t GpuSink::intern_module(const material_ir::Spirv& module) {
     }
     NativeModule& m = native_modules_[free - 1u];
     m.hash = hash;
-    m.words = std::move(words);
+    m.bytes = std::move(bytes);
     m.refs = 0;
     ++native_modules_made_;
     return free;
@@ -8738,13 +8775,38 @@ void GpuSink::write_list_job(void* sink) {
     (void)self->write_list(self->list_count_);
 }
 
-gpu::Shader* GpuSink::create_native_shader(const material_ir::Spirv& module, gpu::ShaderStage stage) const {
+sl_result GpuSink::write_native_program(const material_ir::Program& program, NativeShaderData* out) const {
+    if (native_uses_msl()) {
+        material_ir::Msl msl;
+        const sl_result r = material_ir::write_msl(program, &msl);
+        if (r != SL_OK)
+            return r;
+        if (!out->bytes.assign(reinterpret_cast<const uint8_t*>(msl.source.data()), msl.source.size()))
+            return SL_ERROR_OUT_OF_MEMORY;
+        out->bindings = msl.bindings;
+        out->format = gpu::shader_msl;
+        out->entry = material_ir::msl_entry_point;
+        return SL_OK;
+    }
+    material_ir::Spirv spv;
+    const sl_result r = material_ir::write_spirv(program, &spv);
+    if (r != SL_OK)
+        return r;
+    if (!out->bytes.assign(reinterpret_cast<const uint8_t*>(spv.words.data()), spv.words.size() * sizeof(uint32_t)))
+        return SL_ERROR_OUT_OF_MEMORY;
+    out->bindings = spv.bindings;
+    out->format = gpu::shader_spirv;
+    out->entry = "main";
+    return SL_OK;
+}
+
+gpu::Shader* GpuSink::create_native_shader(const NativeShaderData& module, gpu::ShaderStage stage) const {
     gpu::ShaderDesc desc{};
     desc.stage = stage;
-    desc.format = gpu::shader_spirv;
-    desc.code = module.words.data();
-    desc.code_size = module.words.size() * sizeof(uint32_t);
-    desc.entry = "main";
+    desc.format = module.format;
+    desc.code = module.bytes.data();
+    desc.code_size = module.bytes.size();
+    desc.entry = module.entry;
     desc.samplers = module.bindings.samplers;
     desc.storage_textures = module.bindings.storage_textures;
     desc.storage_buffers = module.bindings.storage_buffers;
@@ -8754,7 +8816,7 @@ gpu::Shader* GpuSink::create_native_shader(const material_ir::Spirv& module, gpu
     return device_->create_shader(desc);
 }
 
-gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const LoweredShaders* native) const {
+gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const NativePair* native) const {
     const bool colored = key.color_format != no_color;
     const bool textured = key.uv_format != no_uv;
     const bool points = key.primitive == SL_PRIMITIVE_POINTS;
@@ -11173,7 +11235,7 @@ void GpuSink::tell_blend_hook(const Records& r, bool layer, uint32_t transform_c
 }
 
 gpu::GraphicsPipeline* GpuSink::main_zprepass_pipeline(const MeshMirror& mesh, uint8_t cull, bool depth_only) {
-    if ((device_->caps().shader_formats & gpu::shader_spirv) == 0)
+    if (!supports_native_shaders())
         return nullptr;
     const PipelineKey& l = mesh.layout;
     const uint8_t attachments =
@@ -11195,9 +11257,9 @@ gpu::GraphicsPipeline* GpuSink::main_zprepass_pipeline(const MeshMirror& mesh, u
     if (!main_zprepass_fs_) {
         material_ir::Builder b(material_ir::Stage::fragment);
         material_ir::Program prog;
-        material_ir::Spirv spv;
-        if (std::move(b).finish(&prog, nullptr) == SL_OK && material_ir::write_spirv(prog, &spv) == SL_OK)
-            main_zprepass_fs_ = create_native_shader(spv, gpu::ShaderStage::fragment);
+        NativeShaderData fs_data;
+        if (std::move(b).finish(&prog, nullptr) == SL_OK && write_native_program(prog, &fs_data) == SL_OK)
+            main_zprepass_fs_ = create_native_shader(fs_data, gpu::ShaderStage::fragment);
         if (!main_zprepass_fs_)
             return nullptr;
     }
@@ -13421,7 +13483,7 @@ bool GpuSink::upload_records(Records& r, gpu::CommandBuffer* cmd, bool written) 
 
 void GpuSink::draw_soft_depth(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current,
                               uint32_t views, const PreparedDraws& prepared) {
-    if ((device_->caps().shader_formats & gpu::shader_spirv) == 0 || !target_width_ || !target_height_)
+    if (!supports_native_shaders() || !target_width_ || !target_height_)
         return;
     const Records& r = records_;
     uint32_t chosen = UINT32_MAX;
@@ -13619,8 +13681,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     // In-pass opaque depth prepass (color write mask 0, no render pass split): populates the depth buffer at hardware
     // Z-only rate so Early-Z/ZCull rejects occluded opaque and cutout fragments in expensive shading presets.
     bool prepassed = false;
-    if (allow_zprepass && target == 0 && calls != Calls::hud &&
-        (device_->caps().shader_formats & gpu::shader_spirv) != 0 &&
+    if (allow_zprepass && target == 0 && calls != Calls::hud && supports_native_shaders() &&
         (shadow_level_ != 0 || reflections_ != 0 || (lighting_ & SL_LIGHTING_ADDED)) && lights_view(view)) {
         zprepass_sort_.clear();
         uint32_t eligible = 0;

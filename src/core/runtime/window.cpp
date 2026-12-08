@@ -1418,10 +1418,12 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
         created_pd.maximized = place.maximized;
 #if defined(__linux__)
         // On Linux (Wayland/X11), GlDevice presents via an embedded native child surface on a standard SDL_Window so
-        // live Vulkan <-> OpenGL switches never destroy, reopen, or move the top-level window.
-        created_pd.opengl = false;
+        // live Vulkan <-> OpenGL switches never destroy, reopen, or move the top-level window. FixedSink (GL 1.2)
+        // draws straight to the SDL window's GL backbuffer.
+        created_pd.opengl = custom_present_ != nullptr;
 #else
-        created_pd.opengl = default_gpu_ != nullptr && default_gpu_->caps().backend == gpu::Backend::gl;
+        created_pd.opengl =
+            (default_gpu_ != nullptr && default_gpu_->caps().backend == gpu::Backend::gl) || custom_present_ != nullptr;
 #endif
         created_pd.x = place.x;
         created_pd.y = place.y;

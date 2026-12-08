@@ -619,6 +619,12 @@ class FixedSink final : public RenderSink, public PresentTarget {
     void submitted(Frame& frame, const Resources& resources) override { checker_.submitted(frame, resources); }
 
     void present(const sl_resolved_frame& frame, const Frame& current, const Frame*, const Pairing*) override {
+        if (!window_attached_) {
+            if (WindowSystem* ws = window_system()) {
+                if (void* nw = ws->primary_native_window())
+                    window_attached_ = driver_->attach_window(nw, logical_width_, logical_height_);
+            }
+        }
         drain_pending_textures();
         if (!driver_->begin_frame())
             return;
@@ -1306,9 +1312,10 @@ class FixedSink final : public RenderSink, public PresentTarget {
         }
 
         const gpu::Primitive prim = to_gpu_primitive(mesh->primitive);
+        const uint32_t total = mesh->index_format == SL_INDEX_NONE ? mesh->vertex_count : mesh->index_count;
         const uint32_t first = dd.range.first;
-        const uint32_t count = dd.range.count;
-        if (!count)
+        const uint32_t count = dd.range.count ? dd.range.count : (first < total ? total - first : 0u);
+        if (!count || first + count > total)
             return;
 
         if (mesh->index_format == SL_INDEX_NONE) {
@@ -1338,9 +1345,11 @@ class FixedSink final : public RenderSink, public PresentTarget {
     void draw_particles(const sl_resolved_frame& frame, const sl_view_desc& vd, bool is_layer, const sl_draw_desc& dd,
                         const sl_mesh_desc& fmd, const LoweredMaterial& mat) {
         const auto* particles = static_cast<const sl_particle*>(fmd.vertices);
-        if (!particles || !dd.range.count || dd.range.first + dd.range.count > fmd.vertex_count)
+        const uint32_t pcount = dd.range.count
+                                    ? dd.range.count
+                                    : (dd.range.first < fmd.vertex_count ? fmd.vertex_count - dd.range.first : 0u);
+        if (!particles || !pcount || dd.range.first + pcount > fmd.vertex_count)
             return;
-        const uint32_t pcount = dd.range.count;
         if (!vert_scratch_.resize(size_t{pcount} * 4u) || !particle_idx_scratch_.resize(size_t{pcount} * 6u))
             return;
 
@@ -1423,6 +1432,7 @@ class FixedSink final : public RenderSink, public PresentTarget {
     FixedUiRenderer* ui_renderer_ = nullptr;
 #endif
     bool attached_ws_ = false;
+    bool window_attached_ = false;
     uint32_t logical_width_ = 640;
     uint32_t logical_height_ = 480;
     uint32_t samples_ = 1;

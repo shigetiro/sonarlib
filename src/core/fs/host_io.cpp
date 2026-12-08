@@ -3,6 +3,7 @@
 
 #include <sonar/base/config.h>
 
+#include <atomic>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
@@ -476,8 +477,12 @@ sl_result host_write_file_synced(const char* path, const void* data, size_t size
 }
 
 sl_result host_write_atomic(const char* path, const void* data, size_t size) {
+    static std::atomic<uint64_t> temp_seq{0};
+    char suffix[32];
+    std::snprintf(suffix, sizeof suffix, ".%llu.tmp",
+                  static_cast<unsigned long long>(temp_seq.fetch_add(1, std::memory_order_relaxed)));
     PathBuf temp;
-    if (!temp.assign(path) || !temp.append_raw(".tmp"))
+    if (!temp.assign(path) || !temp.append_raw(suffix))
         return SL_ERROR_INVALID_ARGUMENT;
     sl_result result = host_write_file_synced(temp.c_str(), data, size);
     if (result == SL_OK)

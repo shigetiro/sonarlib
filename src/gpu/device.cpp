@@ -753,7 +753,10 @@ sl_result create_device(const DeviceDesc& desc, Device** out) {
         if (r == SL_OK)
             return SL_OK;
 #if SONAR_WITH_GL
-        return create_gl_device(desc, out);
+        SL_WARN(log_module, "primary GPU backend unavailable (%d); falling back to OpenGL", static_cast<int>(r));
+        DeviceDesc gl_desc = desc;
+        gl_desc.driver = nullptr;
+        return create_gl_device(gl_desc, out);
 #else
         return r;
 #endif

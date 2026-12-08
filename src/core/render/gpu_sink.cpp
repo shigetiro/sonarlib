@@ -4472,6 +4472,15 @@ GpuSink::~GpuSink() {
     device_->destroy();
 }
 
+bool allow_gl_fallback(const sl_render_desc& desc, bool ignore_env) {
+    if (!gpu::has_gl_backend() || desc.backend != SL_GPU_BACKEND_AUTO || ignore_env)
+        return false;
+    if (const char* env_backend = std::getenv("SONAR_GPU_BACKEND"); env_backend && *env_backend)
+        return std::strcmp(env_backend, "sdlgpu") != 0 && std::strcmp(env_backend, "gl") != 0 &&
+               std::strcmp(env_backend, "opengl") != 0;
+    return true;
+}
+
 sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials, uint32_t max_textures,
                         const char* driver_override, bool ignore_env) {
     width_ = desc.width ? desc.width : default_width;
@@ -4775,7 +4784,11 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
 #endif
     if (WindowSystem* windows = window_system()) {
         windows->set_gpu_image(device_, color_, overlay());
-        windows->attach_gpu_device(device_);
+        if (!windows->attach_gpu_device(device_) && device_->caps().backend != gpu::Backend::gl &&
+            allow_gl_fallback(desc, ignore_env)) {
+            SL_WARN("render", "primary GPU backend could not present to any open window; falling back to OpenGL");
+            return SL_ERROR_UNSUPPORTED;
+        }
     }
 #if SONAR_WITH_UI
     if (ui_)
@@ -9265,30 +9278,6 @@ bool GpuSink::create_targets(uint32_t width, uint32_t height, Targets& out) {
         if (ms)
             t.cover_ms = make(cover_format, gpu::texture_color_target, samples_, "main cover samples");
     }
-    if ((covers_ && (!t.cover || (ms && !t.cover_ms))) || !t.color || !t.depth || (motion_vectors_ && !t.motion) ||
-        (ms && !t.color_ms) || (ms && motion_vectors_ && !t.motion_ms) ||
-        (depth_colors_ && (!t.depth_color || !t.depth_color_ms))) {
-        release(t);
-        return false;
-    }
-    out = t;
-    return true;
-}
-
-void GpuSink::set_targets(const Targets& t) {
-    color_ = t.color;
-    depth_ = t.depth;
-    motion_ = t.motion;
-    color_ms_ = t.color_ms;
-    motion_ms_ = t.motion_ms;
-    depth_color_ = t.depth_color;
-    depth_color_ms_ = t.depth_color_ms;
-    cover_ = t.cover;
-    cover_ms_ = t.cover_ms;
-}
-
-void GpuSink::release(const Targets& t) {
-    for (gpu::Texture* texture :
          {t.color, t.depth, t.motion, t.color_ms, t.motion_ms, t.depth_color, t.depth_color_ms, t.cover, t.cover_ms})
         device_->release(texture);
 }
@@ -14414,13 +14403,32 @@ void set_pass_switches(bool straight, bool first_clear) {
 sl_result create_gpu_sink(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials,
                           uint32_t max_textures, bool hash, RenderSink** out, const char* driver_override,
                           bool ignore_env) {
-    GpuSink* sink =
-        mem_new<GpuSink>(hash, desc.width ? desc.width : default_width, desc.height ? desc.height : default_height);
+    const uint32_t w = desc.width ? desc.width : default_width;
+    const uint32_t h = desc.height ? desc.height : default_height;
+    GpuSink* sink = mem_new<GpuSink>(hash, w, h);
     if (!sink)
         return SL_ERROR_OUT_OF_MEMORY;
     const sl_result result = sink->init(desc, max_meshes, max_materials, max_textures, driver_override, ignore_env);
     if (result != SL_OK) {
+        const bool was_gl = sink->active_backend() == SL_GPU_BACKEND_GL;
         sink->destroy();
+        if (!was_gl && allow_gl_fallback(desc, ignore_env)) {
+            SL_WARN("render", "primary GPU backend failed during startup (%s); falling back to OpenGL",
+                    sl_result_string(result));
+            sl_render_desc gl_desc = desc;
+            gl_desc.backend = SL_GPU_BACKEND_GL;
+            GpuSink* fallback = mem_new<GpuSink>(hash, w, h);
+            if (!fallback)
+                return SL_ERROR_OUT_OF_MEMORY;
+            const sl_result gl_result =
+                fallback->init(gl_desc, max_meshes, max_materials, max_textures, nullptr, /*ignore_env=*/true);
+            if (gl_result == SL_OK) {
+                *out = fallback;
+                return SL_OK;
+            }
+            fallback->destroy();
+            return gl_result;
+        }
         return result;
     }
     *out = sink;

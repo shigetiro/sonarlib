@@ -301,9 +301,9 @@ class WindowSystem {
     // (SwapchainTarget::set_image), now and once it moves to the device; a null image is black, a null overlay none.
     // One device's image at a time: setting another's replaces it.
     void set_gpu_image(gpu::Device* device, gpu::Texture* image, SwapchainOverlay* overlay = nullptr);
-    // Makes the device the default and moves every window to it. A window the device cannot present to keeps
-    // its surface; on Wayland that is any window that already made one.
-    void attach_gpu_device(gpu::Device* device);
+    // Makes the device the default and moves every window to it. Returns false only when at least one window was
+    // open and none of them could attach a swapchain on the device (used to trigger automatic OpenGL fallback).
+    bool attach_gpu_device(gpu::Device* device);
     // Before the device is destroyed: moves every window presenting through it back to its surface, and forgets
     // it as the default device and as the image's, with the overlay.
     void drop_gpu_device(gpu::Device* device);

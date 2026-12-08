@@ -1440,11 +1440,25 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
         const sl_result attached = is_virtual
                                        ? w->swapchain.attach_offscreen(*default_gpu_, width, height)
                                        : w->swapchain.attach(*default_gpu_, platform::native_window(platform_id));
-        if (attached != SL_OK)
-            SL_WARN(log_module, "%s %u: no swapchain, it presents through its surface",
-                    is_virtual ? "virtual window" : "window", is_virtual ? id : platform_id);
-        else if (!is_virtual)
+        if (attached != SL_OK) {
+            const char* env_backend = std::getenv("SONAR_GPU_BACKEND");
+            const bool env_forces_sdlgpu = env_backend && std::strcmp(env_backend, "sdlgpu") == 0;
+            if (!is_virtual && default_gpu_->caps().backend != gpu::Backend::gl && gpu::has_gl_backend() &&
+                !env_forces_sdlgpu && render_can_fallback_to_gl()) {
+                SL_WARN(log_module,
+                        "window %u: primary GPU backend could not claim window (%s); falling back to OpenGL",
+                        platform_id, sl_result_string(attached));
+                if (render_switch_backend(SL_GPU_BACKEND_GL, nullptr) == SL_OK) {
+                    w = windows_.get(id);
+                    platform_id = w ? w->id : 0;
+                }
+            }
+            if (w && !w->swapchain.attached())
+                SL_WARN(log_module, "%s %u: no swapchain, it presents through its surface",
+                        is_virtual ? "virtual window" : "window", is_virtual ? id : platform_id);
+        } else if (!is_virtual) {
             std::snprintf(w->last_driver, sizeof w->last_driver, "%s", default_gpu_->caps().driver);
+        }
     }
     if (!w->swapchain.attached())
         w->surface.reset();
@@ -2751,12 +2765,15 @@ void WindowSystem::set_gpu_image(gpu::Device* device, gpu::Texture* image, Swapc
     });
 }
 
-void WindowSystem::attach_gpu_device(gpu::Device* device) {
+bool WindowSystem::attach_gpu_device(gpu::Device* device) {
     default_gpu_ = device;
+    uint32_t attempted = 0, attached = 0;
     windows_.for_each([&](uint32_t, Window& w) {
-        if (w.swapchain.device() != device)
-            (void)move_to(w, device); // logs a refusal
+        ++attempted;
+        if (w.swapchain.device() == device || move_to(w, device) == SL_OK)
+            ++attached;
     });
+    return attempted == 0 || attached > 0;
 }
 
 void WindowSystem::drop_gpu_device(gpu::Device* device) {

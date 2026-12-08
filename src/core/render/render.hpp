@@ -301,6 +301,7 @@ class Renderer {
         const std::shared_lock lock(sink_mutex_);
         return sink_ ? sink_->active_backend() : SL_GPU_BACKEND_AUTO;
     }
+    bool can_fallback_to_gl() const { return on_gpu_ && init_desc_.backend == SL_GPU_BACKEND_AUTO; }
     sl_result samples(uint32_t* samples) const;
     sl_result set_samples(uint32_t samples) {
         return valid_samples(samples) ? sink_->set_samples(samples) : SL_ERROR_INVALID_ARGUMENT;
@@ -803,5 +804,8 @@ sl_result render_switch_backend(sl_gpu_backend backend, const char* driver = nul
 const char* render_active_driver();
 // Active GPU backend enum, or SL_GPU_BACKEND_AUTO while stopped / on null sink.
 sl_gpu_backend render_active_backend();
+// Whether the active GPU renderer was started in automatic backend mode and may auto-fall back to OpenGL if the
+// primary backend fails to claim a window.
+bool render_can_fallback_to_gl();
 
 } // namespace sonar

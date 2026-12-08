@@ -486,3 +486,14 @@ TEST_CASE("gl: compute pipeline dispatch and hardware GPU timer queries") {
 
     close_gl(device);
 }
+
+TEST_CASE("gl: Backend::any falls back to OpenGL when the primary driver is unavailable") {
+    gpu::DeviceDesc desc{};
+    desc.backend = gpu::Backend::any;
+    desc.driver = "nonexistent_driver";
+    gpu::Device* device = nullptr;
+    REQUIRE_EQ(gpu::create_device(desc, &device), SL_OK);
+    REQUIRE(device != nullptr);
+    CHECK_EQ(device->caps().backend, gpu::Backend::gl);
+    close_gl(device);
+}

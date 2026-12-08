@@ -3253,3 +3253,23 @@ TEST_CASE("gpu window: live backend switch preserves meshes, textures, overlay a
     CHECK(!(ui_on_gl == after_fail));
 #endif
 }
+
+TEST_CASE("gpu window: startup auto-falls back when a saved backend driver is unavailable") {
+    Library lib;
+    // Simulate a saved config naming a driver unavailable on this platform (e.g., Metal on Linux, Vulkan on a PC
+    // without Vulkan drivers): sl_render_init must fall back cleanly instead of failing to open.
+#if defined(__APPLE__)
+    REQUIRE_EQ(sl_settings_override("sonar.video.backend=direct3d12"), SL_OK);
+#else
+    REQUIRE_EQ(sl_settings_override("sonar.video.backend=metal"), SL_OK);
+#endif
+    Library::start_render_at(size, size);
+    const sl_window window = virtual_window(32, 32);
+    REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
+    CHECK(sonar::render_active_driver()[0] != '\0');
+    REQUIRE(sl_window_frame_begin(window) != 0);
+    render_red();
+    REQUIRE_EQ(sl_window_present(window, 1.0f), SL_OK);
+    const Pixels px(window, 32, 32);
+    CHECK_PIXEL(px, 16, 16, 255, 0, 0, 255);
+}

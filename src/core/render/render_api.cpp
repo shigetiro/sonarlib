@@ -271,6 +271,11 @@ sl_gpu_backend render_active_backend() {
     return r ? r->active_backend() : SL_GPU_BACKEND_AUTO;
 }
 
+bool render_can_fallback_to_gl() {
+    Use r;
+    return r && r->can_fallback_to_gl();
+}
+
 namespace {
 std::atomic<bool> g_gpu_time_wanted{false};
 std::atomic<uint64_t> g_gpu_frame_ns{0};

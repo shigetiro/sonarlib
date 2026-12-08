@@ -1016,8 +1016,15 @@ sl_result Renderer::switch_backend(sl_gpu_backend backend, const char* driver) {
                     live_slots[live_count++] = s;
             }
         }
-        std::sort(live_slots, live_slots + live_count,
-                  [this](uint32_t a, uint32_t b) { return frames_[a].serial < frames_[b].serial; });
+        for (uint32_t i = 1; i < live_count; ++i) {
+            const uint32_t slot = live_slots[i];
+            uint32_t j = i;
+            while (j > 0 && frames_[live_slots[j - 1]].serial > frames_[slot].serial) {
+                live_slots[j] = live_slots[j - 1];
+                --j;
+            }
+            live_slots[j] = slot;
+        }
         for (uint32_t i = 0; i < live_count; ++i) {
             Frame& f = frames_[live_slots[i]];
             sink_->submitted(f, resources_);

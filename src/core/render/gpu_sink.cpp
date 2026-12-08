@@ -9278,6 +9278,30 @@ bool GpuSink::create_targets(uint32_t width, uint32_t height, Targets& out) {
         if (ms)
             t.cover_ms = make(cover_format, gpu::texture_color_target, samples_, "main cover samples");
     }
+    if ((covers_ && (!t.cover || (ms && !t.cover_ms))) || !t.color || !t.depth || (motion_vectors_ && !t.motion) ||
+        (ms && !t.color_ms) || (ms && motion_vectors_ && !t.motion_ms) ||
+        (depth_colors_ && (!t.depth_color || !t.depth_color_ms))) {
+        release(t);
+        return false;
+    }
+    out = t;
+    return true;
+}
+
+void GpuSink::set_targets(const Targets& t) {
+    color_ = t.color;
+    depth_ = t.depth;
+    motion_ = t.motion;
+    color_ms_ = t.color_ms;
+    motion_ms_ = t.motion_ms;
+    depth_color_ = t.depth_color;
+    depth_color_ms_ = t.depth_color_ms;
+    cover_ = t.cover;
+    cover_ms_ = t.cover_ms;
+}
+
+void GpuSink::release(const Targets& t) {
+    for (gpu::Texture* texture :
          {t.color, t.depth, t.motion, t.color_ms, t.motion_ms, t.depth_color, t.depth_color_ms, t.cover, t.cover_ms})
         device_->release(texture);
 }

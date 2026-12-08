@@ -347,14 +347,15 @@ class Gl1Driver final : public FixedDriver {
         caps_.has_pvr_vq = true;
         caps_.has_vsync = true;
         samples_ = samples_ >= 2 ? 2 : 1;
-#if defined(GL_KOS_INIT_CONFIG_VERSION) || defined(GLDC_VERSION)
+#if defined(GL_NEARZ_CLIPPING_KOS)
         GLdcConfig config;
         glKosInitConfig(&config);
-        config.autosort_enabled = GL_TRUE;
+        config.autosort_enabled = GL_FALSE;
         config.fsaa_enabled = samples_ >= 2 ? GL_TRUE : GL_FALSE;
-        config.initial_op_capacity = 4096;
-        config.initial_pt_capacity = 1024;
-        config.initial_tr_capacity = 2048;
+        config.initial_op_capacity = 2048;
+        config.initial_pt_capacity = 512;
+        config.initial_tr_capacity = 1024;
+        config.initial_immediate_capacity = 512;
         glKosInitEx(&config);
 #else
         glKosInit();

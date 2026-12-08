@@ -64,7 +64,13 @@ void* host_entry(void* param) {
 
 } // namespace
 
-size_t host_thread_default_stack() { return SL_OS_SANITIZED ? size_t{4} << 20 : size_t{1} << 20; }
+size_t host_thread_default_stack() {
+#if defined(SL_PLATFORM_DREAMCAST)
+    return size_t{64} << 10;
+#else
+    return SL_OS_SANITIZED ? size_t{4} << 20 : size_t{1} << 20;
+#endif
+}
 
 bool host_thread_start(HostThread& thread, void (*fn)(void* arg), void* arg, size_t stack_size) {
     thread.fn = fn;

@@ -611,3 +611,99 @@ TEST_CASE("a package mount refuses writes and bad descs") {
     fs.stop();
     CHECK(read_host_file(path) == good);
 }
+
+TEST_CASE("format v2 packed packages roundtrip, seek across LZ4 blocks, verify, extract and detect damage") {
+    TempDir tmp("pack_v2");
+    const std::string image = tmp / "disc.iso";
+    std::vector<unsigned char> disc = disc_image::make_image();
+    write_host_file(image, std::string(disc.begin(), disc.end()));
+    const std::string raw_path = tmp / "raw.slpack";
+    const std::string packed_path = tmp / "packed.slpack";
+    const std::string cache = tmp / "cache";
+
+    // Build a package with a highly compressible multi-block entry (200 KiB > 3 x 64 KiB blocks),
+    // a small entry (< 256 B, stored raw), and an incompressible pseudo-random entry (stored raw).
+    std::string compressible;
+    compressible.reserve(200 * 1024);
+    for (size_t i = 0; i < 200 * 1024; ++i)
+        compressible.push_back(static_cast<char>((i % 37) + ((i / 4096) & 7)));
+    std::string tiny = "small";
+    std::string random_data(80 * 1024, '\0');
+    uint32_t rng = 0x12345678u;
+    for (char& c : random_data) {
+        rng = rng * 1664525u + 1013904223u;
+        c = static_cast<char>(rng >> 24);
+    }
+
+    auto write_str = [](void* user, const void* const*, const size_t*, sl_import_output* out) -> sl_result {
+        const auto* s = static_cast<const std::string*>(user);
+        return sl_import_write(out, s->data(), s->size());
+    };
+
+    const sl_import_desc idesc{image.c_str(), raw_path.c_str(), cache.c_str(), importer, importer_version};
+    sl_import* imp = nullptr;
+    REQUIRE_EQ(sl_import_begin(&idesc, &imp), SL_OK);
+    const sl_import_entry entries[] = {
+        {"big.bin", nullptr, 0, "big", 1, write_str, &compressible},
+        {"tiny.bin", nullptr, 0, "tiny", 1, write_str, &tiny},
+        {"rand.bin", nullptr, 0, "rand", 1, write_str, &random_data},
+    };
+    for (const sl_import_entry& e : entries)
+        REQUIRE_EQ(sl_import_add(imp, &e), SL_OK);
+    REQUIRE_EQ(sl_import_finish(imp, nullptr), SL_OK);
+
+    const std::string pack_cmd = std::string("\"") + SL_TEST_PACKAGE_TOOL + "\" pack \"" + raw_path + "\" \"" +
+                                 packed_path + "\" > /dev/null";
+    REQUIRE_EQ(std::system(pack_cmd.c_str()), 0);
+    CHECK_EQ(verify(packed_path), 0);
+
+    const std::string raw_bytes = read_host_file(raw_path);
+    const std::string packed_bytes = read_host_file(packed_path);
+    CHECK(packed_bytes.size() < raw_bytes.size());
+    CHECK_EQ(sl_load_le16(reinterpret_cast<const uint8_t*>(packed_bytes.data()) + 8), uint16_t{2});
+
+    // Mount the v2 package and verify full reads + cross-block random-access reads.
+    FileSystem fs;
+    const sl_fs_desc fdesc = local_desc();
+    REQUIRE_EQ(fs.start(&fdesc), SL_OK);
+    REQUIRE_EQ(mount_package(fs, packed_path), SL_OK);
+    CHECK(read_all(fs, "game:big.bin") == compressible);
+    CHECK(read_all(fs, "game:tiny.bin") == tiny);
+    CHECK(read_all(fs, "game:rand.bin") == random_data);
+
+    sl_file f{};
+    REQUIRE_EQ(fs.open("game:big.bin", 0, &f), SL_OK);
+    // Straddle the 64 KiB and 128 KiB block boundaries with unaligned offsets and sizes.
+    const size_t offsets[] = {0, 65500, 65536, 131000, compressible.size() - 17};
+    const size_t sizes[] = {100, 128, 70000, 1000, 17};
+    for (size_t k = 0; k < 5; ++k) {
+        std::string slice(sizes[k], '\0');
+        size_t got = 0;
+        REQUIRE_EQ(fs.read(f, offsets[k], slice.data(), slice.size(), &got), SL_OK);
+        CHECK_EQ(got, sizes[k]);
+        CHECK(slice == compressible.substr(offsets[k], sizes[k]));
+    }
+    CHECK_EQ(fs.close(f), SL_OK);
+    fs.stop();
+
+    // sl-package extract restores exact original bytes for compressed and uncompressed entries alike.
+    const std::string extracted = tmp / "extracted";
+    const std::string ext_cmd = std::string("\"") + SL_TEST_PACKAGE_TOOL + "\" extract \"" + packed_path + "\" \"" +
+                                extracted + "\"";
+    REQUIRE_EQ(std::system(ext_cmd.c_str()), 0);
+    CHECK(read_host_file(extracted + "/big.bin") == compressible);
+    CHECK(read_host_file(extracted + "/tiny.bin") == tiny);
+    CHECK(read_host_file(extracted + "/rand.bin") == random_data);
+
+    // Flipping a byte inside the compressed entry payload fails open and verify with SL_ERROR_IO.
+    const Layout pl = layout(packed_bytes);
+    const std::string corrupt_path = tmp / "corrupt.slpack";
+    write_host_file(corrupt_path, flipped(packed_bytes, static_cast<size_t>(pl.data_offset(packed_bytes, 0)) + 20));
+    CHECK(verify(corrupt_path) != 0);
+    REQUIRE_EQ(fs.start(&fdesc), SL_OK);
+    REQUIRE_EQ(mount_package(fs, corrupt_path), SL_OK);
+    sl_file bad{};
+    CHECK_EQ(fs.open("game:big.bin", 0, &bad), SL_ERROR_IO);
+    CHECK(read_all(fs, "game:tiny.bin") == tiny);
+    fs.stop();
+}

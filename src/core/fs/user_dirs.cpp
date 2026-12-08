@@ -23,8 +23,10 @@
 namespace sonar::fs {
 namespace {
 
+#if !defined(SL_PLATFORM_DREAMCAST)
 // Appends "<org>/<app>", or "<app>" without an org.
 bool join_app(PathBuf& path, const char* org, const char* app) { return (!org || path.join(org)) && path.join(app); }
+#endif
 
 #if defined(SL_PLATFORM_WINDOWS)
 
@@ -134,11 +136,16 @@ sl_result compute_user_dirs(const char* org, const char* app, const char* root, 
         if (!join_app(out.data, org, app) || !join_app(out.cache, org, app) || !out.cache.join("cache") ||
             !out.config.assign(out.data.c_str()))
             return SL_ERROR_INVALID_ARGUMENT;
+#elif defined(SL_PLATFORM_DREAMCAST)
+        (void)result;
+        // KallistiOS /ram is a flat writable root directory (neither /ram nor /vmu/a1 implements mkdir).
+        if (!out.data.assign("/ram") || !out.config.assign("/ram") || !out.cache.assign("/ram") ||
+            !out.saves.assign("/ram"))
+            return SL_ERROR_INVALID_ARGUMENT;
+        return SL_OK;
 #elif defined(SL_PLATFORM_CONSOLE)
         (void)result;
-#if defined(SL_PLATFORM_DREAMCAST)
-        const char* base = "/vmu/a1";
-#elif defined(SL_PLATFORM_PSP)
+#if defined(SL_PLATFORM_PSP)
         const char* base = "ms0:/PSP/SAVEDATA";
 #elif defined(SL_PLATFORM_VITA)
         const char* base = "ux0:data";

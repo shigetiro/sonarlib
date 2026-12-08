@@ -15,6 +15,11 @@ using package::Index;
 class PackageBackendFile final : public BackendFile {
   public:
     PackageBackendFile(const HostFile& file, const Index::File& entry) : file_(file), entry_(entry) {}
+    sl_result init_compressed() {
+        if (entry_.flags != package::entry_flag_lz4_blocks)
+            return SL_OK;
+        return package::read_block_table(file_, entry_, blocks_);
+    }
     sl_result read_at(uint64_t offset, void* buffer, size_t size, size_t* bytes_read) override {
         if (offset >= entry_.data_size) {
             if (bytes_read)
@@ -23,7 +28,39 @@ class PackageBackendFile final : public BackendFile {
         }
         const uint64_t left = entry_.data_size - offset;
         const size_t take = left < size ? static_cast<size_t>(left) : size;
-        return file_.read_at(entry_.data_offset + offset, buffer, take, bytes_read);
+        if (entry_.flags != package::entry_flag_lz4_blocks)
+            return file_.read_at(entry_.data_offset + offset, buffer, take, bytes_read);
+
+        std::lock_guard lock(block_mutex_);
+        if (block_buf_.size() < blocks_.block_size && !block_buf_.resize(blocks_.block_size))
+            return SL_ERROR_OUT_OF_MEMORY;
+        size_t done = 0;
+        while (done < take) {
+            const uint64_t pos = offset + done;
+            const uint32_t blk = static_cast<uint32_t>(pos / blocks_.block_size);
+            const size_t in_blk = static_cast<size_t>(pos % blocks_.block_size);
+            if (!has_cached_ || cached_block_ != blk) {
+                sl_result result =
+                    package::read_block(file_, entry_, blocks_, blk, comp_buf_, block_buf_.data(), &cached_size_);
+                if (result != SL_OK) {
+                    has_cached_ = false;
+                    if (bytes_read)
+                        *bytes_read = done;
+                    return result;
+                }
+                cached_block_ = blk;
+                has_cached_ = true;
+            }
+            if (in_blk >= cached_size_)
+                break;
+            const size_t avail = cached_size_ - in_blk;
+            const size_t copy = std::min(take - done, avail);
+            std::memcpy(static_cast<uint8_t*>(buffer) + done, block_buf_.data() + in_blk, copy);
+            done += copy;
+        }
+        if (bytes_read)
+            *bytes_read = done;
+        return SL_OK;
     }
     sl_result write_at(uint64_t, const void*, size_t) override { return SL_ERROR_UNSUPPORTED; }
     sl_result size(uint64_t* size) override {
@@ -35,6 +72,13 @@ class PackageBackendFile final : public BackendFile {
   private:
     const HostFile& file_; // the backend's, which outlives its open files
     const Index::File& entry_;
+    package::BlockTable blocks_;
+    std::mutex block_mutex_;
+    ByteBuffer block_buf_;
+    ByteBuffer comp_buf_;
+    uint32_t cached_block_ = 0;
+    size_t cached_size_ = 0;
+    bool has_cached_ = false;
 };
 
 class PackageBackend final : public MountBackend {
@@ -75,9 +119,14 @@ class PackageBackend final : public MountBackend {
             if (check == Check::damaged)
                 return SL_ERROR_IO;
         }
-        BackendFile* file = mem_new<PackageBackendFile>(file_, entry);
+        PackageBackendFile* file = mem_new<PackageBackendFile>(file_, entry);
         if (!file)
             return SL_ERROR_OUT_OF_MEMORY;
+        const sl_result init_result = file->init_compressed();
+        if (init_result != SL_OK) {
+            file->destroy();
+            return init_result;
+        }
         *out = file;
         return SL_OK;
     }
@@ -174,7 +223,7 @@ class PackageBackend final : public MountBackend {
     bool read_left() {
         left_.clear();
         const char* at = index_.provenance;
-        const char* const end = at + static_cast<size_t>(index_.header.provenance_size);
+        const char* const end = at + index_.provenance_loaded_size;
         for (bool first = true; at < end; first = false) {
             const char* line_end = static_cast<const char*>(std::memchr(at, '\n', static_cast<size_t>(end - at)));
             if (!line_end)

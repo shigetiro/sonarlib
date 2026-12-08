@@ -3,15 +3,23 @@
 // and fs mounts (src/core/fs/package_format.hpp).
 #include "fs/host_io.hpp"
 #include "fs/package_format.hpp"
+#include "fs/package_lz4.hpp"
 #include "tool_options.hpp"
 
+#include <sonar/endian.h>
+#include <sonar/hash.h>
 #include <sonar/sonar.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -20,9 +28,10 @@ namespace fs = sonar::fs;
 namespace package = sonar::fs::package;
 
 constexpr std::string_view usage_text =
-    "usage: sl-package list PACKAGE [--provenance]\n"
-    "       sl-package verify PACKAGE\n"
-    "       sl-package extract PACKAGE DIRECTORY\n"
+    "usage: sl-package list PACKAGE [--provenance] [--any-abi]\n"
+    "       sl-package verify PACKAGE [--any-abi]\n"
+    "       sl-package extract PACKAGE DIRECTORY [--any-abi]\n"
+    "       sl-package pack INPUT OUTPUT [--any-abi] [--block-size KIB]\n"
     "\n"
     "list     prints the importer, its version and the ABI the package was written for, then each\n"
     "         entry's data hash, size and path. --provenance adds the disc it was imported from, the\n"
@@ -30,7 +39,9 @@ constexpr std::string_view usage_text =
     "         each entry's recipe and inputs: offset, size, SHA-1 and disc path.\n"
     "verify   checks the package as a mount does, but for the importer it has no id or version to\n"
     "         compare with, and every entry's data hash. Exits 1 at the first failure, naming it.\n"
-    "extract  writes each entry as a file under DIRECTORY.\n";
+    "extract  writes each entry as a file under DIRECTORY.\n"
+    "pack     writes a format v2 package at OUTPUT with seekable LZ4-block compression on compressible\n"
+    "         entries, preserving the input package's ABI, importer metadata, hashes and provenance.\n";
 
 void usage() { std::fwrite(usage_text.data(), 1, usage_text.size(), stderr); }
 
@@ -40,13 +51,13 @@ struct Package {
     package::Index index;
 
     // Exits with 2 when the file cannot be opened and with 1 when it is not a good package, else 0.
-    int open(const char* path) {
+    int open(const char* path, bool check_abi = true) {
         if (fs::host_stat(path).kind != fs::HostKind::file || file.open_read(path) != SL_OK) {
             std::fprintf(stderr, "sl-package: cannot read %s\n", path);
             return 2;
         }
         const char* failure = "";
-        const sl_result result = package::read_index(file, nullptr, 0, index, &failure);
+        const sl_result result = package::read_index(file, nullptr, 0, index, &failure, check_abi);
         if (result != SL_OK) {
             std::fprintf(stderr, "sl-package: %s: %s (%s)\n", path, failure, sl_result_string(result));
             return 1;
@@ -90,9 +101,9 @@ void print_fields(const char* label, const std::vector<std::string_view>& values
     std::printf("\n");
 }
 
-int list(const char* path, bool provenance) {
+int list(const char* path, bool provenance, bool check_abi) {
     Package pkg;
-    if (const int status = pkg.open(path))
+    if (const int status = pkg.open(path, check_abi))
         return status;
     const package::Header& h = pkg.index.header;
     std::printf("importer %s version %" PRIu32 "\n", h.importer, h.importer_version);
@@ -135,9 +146,9 @@ int list(const char* path, bool provenance) {
     return 0;
 }
 
-int verify(const char* path) {
+int verify(const char* path, bool check_abi) {
     Package pkg;
-    if (const int status = pkg.open(path))
+    if (const int status = pkg.open(path, check_abi))
         return status;
     for (const package::Index::File& f : pkg.index.files) {
         if (package::check_data(pkg.file, f) != SL_OK) {
@@ -150,9 +161,36 @@ int verify(const char* path) {
     return 0;
 }
 
-int extract(const char* path, const char* directory) {
+sl_result read_entry_uncompressed(const fs::HostFile& file, const package::Index::File& f, std::vector<uint8_t>& out) {
+    if (f.data_size > SIZE_MAX)
+        return SL_ERROR_OUT_OF_MEMORY;
+    out.resize(static_cast<size_t>(f.data_size));
+    if (f.data_size == 0)
+        return SL_OK;
+    if (f.flags == package::entry_flag_lz4_blocks) {
+        package::BlockTable table;
+        sl_result result = package::read_block_table(file, f, table);
+        if (result != SL_OK)
+            return result;
+        sonar::ByteBuffer scratch;
+        const uint32_t block_count = static_cast<uint32_t>(table.offsets.size() - 1);
+        for (uint32_t b = 0; b < block_count; ++b) {
+            size_t raw_len = 0;
+            result = package::read_block(file, f, table, b, scratch, out.data() + size_t{b} * table.block_size,
+                                         &raw_len);
+            if (result != SL_OK)
+                return result;
+        }
+        return SL_OK;
+    }
+    size_t read = 0;
+    const sl_result result = file.read_at(f.data_offset, out.data(), out.size(), &read);
+    return result == SL_OK && read == out.size() ? SL_OK : (result != SL_OK ? result : SL_ERROR_IO);
+}
+
+int extract(const char* path, const char* directory, bool check_abi) {
     Package pkg;
-    if (const int status = pkg.open(path))
+    if (const int status = pkg.open(path, check_abi))
         return status;
     std::vector<uint8_t> buffer(1 << 16);
     for (const package::Index::File& f : pkg.index.files) {
@@ -162,16 +200,34 @@ int extract(const char* path, const char* directory) {
         sl_result result = fs::host_create_directories(parent.c_str());
         if (result == SL_OK)
             result = file.open_write(out.c_str());
-        for (uint64_t at = 0; at < f.data_size && result == SL_OK;) {
-            const uint64_t left = f.data_size - at;
-            const size_t take = left < buffer.size() ? static_cast<size_t>(left) : buffer.size();
-            size_t read = 0;
-            result = pkg.file.read_at(f.data_offset + at, buffer.data(), take, &read);
-            if (result == SL_OK && read != take)
-                result = SL_ERROR_IO;
-            if (result == SL_OK)
-                result = file.write_at(at, buffer.data(), take);
-            at += take;
+        if (result == SL_OK && f.flags == package::entry_flag_lz4_blocks) {
+            package::BlockTable table;
+            result = package::read_block_table(pkg.file, f, table);
+            if (result == SL_OK) {
+                sonar::ByteBuffer raw_buf;
+                sonar::ByteBuffer scratch;
+                if (!raw_buf.resize(table.block_size))
+                    result = SL_ERROR_OUT_OF_MEMORY;
+                const uint32_t block_count = static_cast<uint32_t>(table.offsets.size() - 1);
+                for (uint32_t b = 0; b < block_count && result == SL_OK; ++b) {
+                    size_t raw_len = 0;
+                    result = package::read_block(pkg.file, f, table, b, scratch, raw_buf.data(), &raw_len);
+                    if (result == SL_OK)
+                        result = file.write_at(uint64_t{b} * table.block_size, raw_buf.data(), raw_len);
+                }
+            }
+        } else {
+            for (uint64_t at = 0; at < f.data_size && result == SL_OK;) {
+                const uint64_t left = f.data_size - at;
+                const size_t take = left < buffer.size() ? static_cast<size_t>(left) : buffer.size();
+                size_t read = 0;
+                result = pkg.file.read_at(f.data_offset + at, buffer.data(), take, &read);
+                if (result == SL_OK && read != take)
+                    result = SL_ERROR_IO;
+                if (result == SL_OK)
+                    result = file.write_at(at, buffer.data(), take);
+                at += take;
+            }
         }
         if (result != SL_OK) {
             std::fprintf(stderr, "sl-package: cannot write %s: %s\n", out.c_str(), sl_result_string(result));
@@ -181,19 +237,340 @@ int extract(const char* path, const char* directory) {
     return 0;
 }
 
+// Compresses `raw` into a seekable LZ4-block payload if it saves at least 5% over `raw.size()`.
+// Returns true and fills `out` with the compressed payload; returns false if the entry should be stored raw.
+bool compress_entry_lz4(const std::vector<uint8_t>& raw, uint32_t block_size, std::vector<uint8_t>& out) {
+    out.clear();
+    if (raw.size() < 256)
+        return false;
+    const uint64_t block_count64 = (raw.size() + block_size - 1) / block_size;
+    if (block_count64 == 0 || block_count64 > UINT32_MAX)
+        return false;
+    const uint32_t block_count = static_cast<uint32_t>(block_count64);
+    const size_t header_bytes = 8 + size_t{block_count + 1} * 4;
+    if (header_bytes >= raw.size())
+        return false;
+
+    std::vector<uint8_t> comp_buf(package::lz4_compress_bound(block_size));
+
+    // Fast probe on large streaming media (>= 4 blocks): if neither block 0 nor block 1 saves >= 4%, skip.
+    if (block_count >= 4) {
+        size_t probe_raw = 0;
+        size_t probe_comp = 0;
+        for (uint32_t b = 0; b < 2; ++b) {
+            const size_t off = size_t{b} * block_size;
+            const size_t len = std::min<size_t>(block_size, raw.size() - off);
+            const size_t c = package::lz4_compress_block(raw.data() + off, len, comp_buf.data(), comp_buf.size());
+            probe_raw += len;
+            probe_comp += (c > 0 && c < len) ? c : len;
+        }
+        if (probe_comp + probe_raw / 25 >= probe_raw)
+            return false;
+    }
+
+    out.resize(header_bytes, 0);
+    sl_store_le32(out.data(), block_size);
+    sl_store_le32(out.data() + 4, block_count);
+    std::vector<uint32_t> offsets(block_count + 1);
+    offsets[0] = static_cast<uint32_t>(header_bytes);
+
+    for (uint32_t b = 0; b < block_count; ++b) {
+        const size_t off = size_t{b} * block_size;
+        const size_t len = std::min<size_t>(block_size, raw.size() - off);
+        const size_t c = package::lz4_compress_block(raw.data() + off, len, comp_buf.data(), comp_buf.size());
+        if (c > 0 && c < len) {
+            out.insert(out.end(), comp_buf.data(), comp_buf.data() + c);
+        } else {
+            out.insert(out.end(), raw.data() + off, raw.data() + off + len);
+        }
+        if (out.size() > UINT32_MAX || out.size() + raw.size() / 20 >= raw.size()) {
+            out.clear();
+            return false;
+        }
+        offsets[b + 1] = static_cast<uint32_t>(out.size());
+    }
+    for (uint32_t i = 0; i <= block_count; ++i)
+        sl_store_le32(out.data() + 8 + size_t{i} * 4, offsets[i]);
+    return true;
+}
+
+int pack(const char* in_path, const char* out_path, bool check_abi, uint32_t block_size) {
+    Package pkg;
+    if (const int status = pkg.open(in_path, check_abi))
+        return status;
+    const package::Header& ih = pkg.index.header;
+    const size_t count = pkg.index.files.size();
+
+    const std::string out_str(out_path);
+    const std::string temp_path = out_str + ".tmp";
+    const size_t slash = out_str.find_last_of("/\\");
+    const std::string parent = slash == std::string::npos ? "." : out_str.substr(0, slash == 0 ? 1 : slash);
+    if (fs::host_create_directories(parent.c_str()) != SL_OK) {
+        std::fprintf(stderr, "sl-package: cannot create directory %s\n", parent.c_str());
+        return 2;
+    }
+
+    fs::HostFile out_file;
+    if (out_file.open_write(temp_path.c_str()) != SL_OK) {
+        std::fprintf(stderr, "sl-package: cannot write %s\n", temp_path.c_str());
+        return 2;
+    }
+
+    const uint64_t tables_end = ih.provenance_offset + ih.provenance_size;
+    std::vector<uint64_t> out_offsets(count, 0);
+    std::vector<uint32_t> out_flags(count, 0);
+    std::vector<uint64_t> out_stored(count, 0);
+    const uint8_t zeros[package::data_alignment] = {};
+
+    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned workers = std::clamp(hw ? hw : 4u, 1u, 16u);
+    uint64_t cursor = tables_end;
+    size_t compressed_count = 0;
+    sl_result write_err = SL_OK;
+
+    // Process entries in bounded-memory batches so multi-GB packages never exhaust host RAM.
+    size_t batch_start = 0;
+    while (batch_start < count && write_err == SL_OK) {
+        size_t batch_end = batch_start;
+        uint64_t batch_bytes = 0;
+        constexpr uint64_t batch_budget = 128ull << 20;
+        while (batch_end < count && (batch_end == batch_start || batch_bytes + pkg.index.files[batch_end].data_size <= batch_budget)) {
+            batch_bytes += pkg.index.files[batch_end].data_size;
+            ++batch_end;
+        }
+        const size_t n = batch_end - batch_start;
+
+        struct PackedEntry {
+            std::vector<uint8_t> bytes;
+            uint32_t flags = 0;
+            bool stream_copy = false;
+            sl_result err = SL_OK;
+        };
+        std::vector<PackedEntry> packed(n);
+
+        // Large entries (> 32 MiB) that don't benefit from batching into RAM are checked/streamed on one thread;
+        // regular entries compress in parallel across workers.
+        std::atomic<size_t> next_idx{0};
+        const unsigned batch_workers = static_cast<unsigned>(std::min<size_t>(workers, n));
+        std::vector<std::thread> threads;
+        threads.reserve(batch_workers);
+        for (unsigned w = 0; w < batch_workers; ++w) {
+            threads.emplace_back([&] {
+                for (;;) {
+                    const size_t local = next_idx.fetch_add(1, std::memory_order_relaxed);
+                    if (local >= n)
+                        break;
+                    const package::Index::File& f = pkg.index.files[batch_start + local];
+                    PackedEntry& dst = packed[local];
+                    // Very large already-uncompressed streaming media (> 32 MiB): probe first 2 blocks before
+                    // reading the whole file into RAM.
+                    if (f.flags == 0 && f.data_size > (32ull << 20)) {
+                        std::vector<uint8_t> probe(size_t{block_size} * 2u);
+                        size_t got = 0;
+                        if (pkg.file.read_at(f.data_offset, probe.data(), probe.size(), &got) == SL_OK &&
+                            got == probe.size()) {
+                            std::vector<uint8_t> cbuf(package::lz4_compress_bound(block_size));
+                            size_t c0 = package::lz4_compress_block(probe.data(), block_size, cbuf.data(), cbuf.size());
+                            size_t c1 = package::lz4_compress_block(probe.data() + block_size, block_size, cbuf.data(),
+                                                                    cbuf.size());
+                            const size_t pcomp = ((c0 > 0 && c0 < block_size) ? c0 : block_size) +
+                                                 ((c1 > 0 && c1 < block_size) ? c1 : block_size);
+                            if (pcomp + probe.size() / 25 >= probe.size()) {
+                                dst.flags = 0;
+                                dst.stream_copy = true;
+                                continue;
+                            }
+                        }
+                    }
+                    std::vector<uint8_t> raw;
+                    dst.err = read_entry_uncompressed(pkg.file, f, raw);
+                    if (dst.err != SL_OK)
+                        continue;
+                    if (sl_hash_xxh3(raw.data(), raw.size(), 0) != f.data_hash) {
+                        dst.err = SL_ERROR_IO;
+                        continue;
+                    }
+                    std::vector<uint8_t> comp;
+                    if (compress_entry_lz4(raw, block_size, comp)) {
+                        dst.bytes = std::move(comp);
+                        dst.flags = package::entry_flag_lz4_blocks;
+                    } else {
+                        dst.bytes = std::move(raw);
+                        dst.flags = 0;
+                    }
+                }
+            });
+        }
+        for (std::thread& t : threads)
+            t.join();
+
+        std::vector<uint8_t> stream_buf;
+        for (size_t local = 0; local < n && write_err == SL_OK; ++local) {
+            const size_t idx = batch_start + local;
+            const package::Index::File& f = pkg.index.files[idx];
+            PackedEntry& pe = packed[local];
+            if (pe.err != SL_OK) {
+                write_err = pe.err;
+                break;
+            }
+            const uint64_t aligned = package::align_data(cursor);
+            if (aligned > cursor) {
+                write_err = out_file.write_at(cursor, zeros, static_cast<size_t>(aligned - cursor));
+                if (write_err != SL_OK)
+                    break;
+            }
+            out_offsets[idx] = aligned;
+            out_flags[idx] = pe.flags;
+            if (pe.stream_copy) {
+                if (stream_buf.empty())
+                    stream_buf.resize(1u << 20);
+                sl_hash_state hs;
+                sl_hash_reset(&hs, 0);
+                for (uint64_t done = 0; done < f.data_size && write_err == SL_OK;) {
+                    const size_t take = static_cast<size_t>(std::min<uint64_t>(stream_buf.size(), f.data_size - done));
+                    size_t got = 0;
+                    write_err = pkg.file.read_at(f.data_offset + done, stream_buf.data(), take, &got);
+                    if (write_err == SL_OK && got != take)
+                        write_err = SL_ERROR_IO;
+                    if (write_err == SL_OK) {
+                        sl_hash_update(&hs, stream_buf.data(), take);
+                        write_err = out_file.write_at(aligned + done, stream_buf.data(), take);
+                    }
+                    done += take;
+                }
+                if (write_err == SL_OK && sl_hash_digest(&hs) != f.data_hash)
+                    write_err = SL_ERROR_IO;
+                out_stored[idx] = f.data_size;
+                cursor = aligned + f.data_size;
+            } else {
+                if (!pe.bytes.empty())
+                    write_err = out_file.write_at(aligned, pe.bytes.data(), pe.bytes.size());
+                out_stored[idx] = pe.bytes.size();
+                if (pe.flags != 0)
+                    ++compressed_count;
+                cursor = aligned + pe.bytes.size();
+                pe.bytes.clear();
+                pe.bytes.shrink_to_fit();
+            }
+        }
+        batch_start = batch_end;
+    }
+
+    if (write_err == SL_OK) {
+        std::vector<uint8_t> tables(pkg.index.tables.data(), pkg.index.tables.data() + pkg.index.tables.size());
+        uint64_t name_at = ih.names_offset;
+        for (size_t i = 0; i < count; ++i) {
+            const package::Index::File& f = pkg.index.files[i];
+            package::Entry e{};
+            e.name_offset = name_at;
+            e.name_size = static_cast<uint32_t>(f.path_size);
+            e.data_offset = out_offsets[i];
+            e.data_size = f.data_size;
+            e.data_hash = f.data_hash;
+            e.flags = out_flags[i];
+            e.stored_size = out_flags[i] != 0 ? out_stored[i] : 0;
+            package::store_entry(e, tables.data() + i * package::entry_size);
+            name_at += f.path_size + 1;
+        }
+
+        package::Header oh = ih;
+        oh.version = package::format_version_compressed;
+        oh.file_size = cursor;
+        oh.tables_hash = sl_hash_xxh3(tables.data(), tables.size(), 0);
+        uint8_t header_bytes[package::header_size];
+        package::store_header(oh, header_bytes);
+
+        write_err = out_file.write_at(package::header_size, tables.data(), tables.size());
+        if (write_err == SL_OK)
+            write_err = out_file.write_at(0, header_bytes, sizeof header_bytes);
+        if (write_err == SL_OK)
+            write_err = out_file.sync();
+    }
+    out_file.close();
+    if (write_err != SL_OK || fs::host_rename(temp_path.c_str(), out_path) != SL_OK) {
+        (void)fs::host_remove(temp_path.c_str());
+        std::fprintf(stderr, "sl-package: failed to pack %s -> %s: %s\n", in_path, out_path,
+                     sl_result_string(write_err != SL_OK ? write_err : SL_ERROR_IO));
+        return 1;
+    }
+    (void)fs::host_sync_directory(parent.c_str());
+    const double pct = ih.file_size ? (100.0 * static_cast<double>(cursor) / static_cast<double>(ih.file_size)) : 100.0;
+    std::printf("sl-package: packed %s -> %s (%" PRIu64 " -> %" PRIu64 " bytes, %.1f%%, %zu/%zu entries compressed)\n",
+                in_path, out_path, ih.file_size, cursor, pct, compressed_count, count);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     if (const int status = sonar::tools::answer_standard_options(argc, argv, "sl-package", usage_text); status >= 0)
         return status;
-    if (argc == 3 && std::strcmp(argv[1], "list") == 0)
-        return list(argv[2], false);
-    if (argc == 4 && std::strcmp(argv[1], "list") == 0 && std::strcmp(argv[3], "--provenance") == 0)
-        return list(argv[2], true);
-    if (argc == 3 && std::strcmp(argv[1], "verify") == 0)
-        return verify(argv[2]);
-    if (argc == 4 && std::strcmp(argv[1], "extract") == 0)
-        return extract(argv[2], argv[3]);
+    if (argc < 3) {
+        usage();
+        return 2;
+    }
+    const char* cmd = argv[1];
+    if (std::strcmp(cmd, "list") == 0) {
+        bool provenance = false;
+        bool check_abi = true;
+        for (int i = 3; i < argc; ++i) {
+            if (std::strcmp(argv[i], "--provenance") == 0)
+                provenance = true;
+            else if (std::strcmp(argv[i], "--any-abi") == 0)
+                check_abi = false;
+            else {
+                usage();
+                return 2;
+            }
+        }
+        return list(argv[2], provenance, check_abi);
+    }
+    if (std::strcmp(cmd, "verify") == 0) {
+        bool check_abi = true;
+        for (int i = 3; i < argc; ++i) {
+            if (std::strcmp(argv[i], "--any-abi") == 0)
+                check_abi = false;
+            else {
+                usage();
+                return 2;
+            }
+        }
+        return verify(argv[2], check_abi);
+    }
+    if (std::strcmp(cmd, "extract") == 0 && argc >= 4) {
+        bool check_abi = true;
+        for (int i = 4; i < argc; ++i) {
+            if (std::strcmp(argv[i], "--any-abi") == 0)
+                check_abi = false;
+            else {
+                usage();
+                return 2;
+            }
+        }
+        return extract(argv[2], argv[3], check_abi);
+    }
+    if (std::strcmp(cmd, "pack") == 0 && argc >= 4) {
+        bool check_abi = true;
+        uint32_t block_size = package::default_lz4_block_size;
+        for (int i = 4; i < argc; ++i) {
+            if (std::strcmp(argv[i], "--any-abi") == 0) {
+                check_abi = false;
+            } else if (std::strcmp(argv[i], "--block-size") == 0 && i + 1 < argc) {
+                const unsigned long kib = std::strtoul(argv[++i], nullptr, 10);
+                const uint64_t bytes = uint64_t{kib} * 1024u;
+                if (bytes < package::min_lz4_block_size || bytes > package::max_lz4_block_size ||
+                    (bytes & (bytes - 1)) != 0) {
+                    std::fprintf(stderr, "sl-package: --block-size must be a power of two between 4 and 1024 KiB\n");
+                    return 2;
+                }
+                block_size = static_cast<uint32_t>(bytes);
+            } else {
+                usage();
+                return 2;
+            }
+        }
+        return pack(argv[2], argv[3], check_abi, block_size);
+    }
     usage();
     return 2;
 }

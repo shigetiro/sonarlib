@@ -585,7 +585,12 @@ sl_result sl_os_start(const sl_os_desc* desc) {
     c->start_ticks = calendar_start_ticks(desc->start_calendar, c->hz);
     c->stack_size = desc->stack_size ? desc->stack_size : host_thread_default_stack();
     if (!c->deterministic) {
-        if (!host_thread_start(c->service, service_main, c, 256 * 1024)) {
+#if defined(SL_PLATFORM_DREAMCAST)
+        constexpr size_t service_stack = 32 * 1024;
+#else
+        constexpr size_t service_stack = 256 * 1024;
+#endif
+        if (!host_thread_start(c->service, service_main, c, service_stack)) {
             c->~Cpu();
             SL_ERROR("os", "cannot start the os service thread");
             return SL_ERROR_OUT_OF_MEMORY;

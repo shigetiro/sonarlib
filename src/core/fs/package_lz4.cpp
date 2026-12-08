@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "fs/package_lz4.hpp"
+
+#include <sonar/base/vector.hpp>
+#include <sonar/endian.h>
+
+#include <algorithm>
+#include <cstring>
+
+namespace sonar::fs::package {
+namespace {
+
+constexpr uint32_t hash_bits = 14;
+constexpr size_t hash_size = size_t{1} << hash_bits;
+constexpr uint32_t max_distance = 65535;
+constexpr size_t min_match = 4;
+constexpr size_t last_literals = 5;
+constexpr size_t mf_limit = 12;
+constexpr uint32_t max_chain_steps = 16;
+
+uint32_t hash4(const uint8_t* p) {
+    uint32_t v = 0;
+    std::memcpy(&v, p, 4);
+    return (v * 2654435761u) >> (32u - hash_bits);
+}
+
+bool emit_length(size_t len, uint8_t*& op, uint8_t* oend) {
+    while (len >= 255) {
+        if (op >= oend)
+            return false;
+        *op++ = 255;
+        len -= 255;
+    }
+    if (op >= oend)
+        return false;
+    *op++ = static_cast<uint8_t>(len);
+    return true;
+}
+
+bool emit_sequence(const uint8_t* anchor, size_t lit_len, uint32_t offset, size_t match_len, uint8_t*& op,
+                   uint8_t* oend) {
+    if (op >= oend)
+        return false;
+    uint8_t* token = op++;
+    const size_t lit_code = lit_len < 15 ? lit_len : 15;
+    *token = static_cast<uint8_t>(lit_code << 4);
+    if (lit_len >= 15 && !emit_length(lit_len - 15, op, oend))
+        return false;
+    if (static_cast<size_t>(oend - op) < lit_len)
+        return false;
+    if (lit_len > 0) {
+        std::memcpy(op, anchor, lit_len);
+        op += lit_len;
+    }
+    if (match_len == 0)
+        return true;
+    if (static_cast<size_t>(oend - op) < 2)
+        return false;
+    sl_store_le16(op, static_cast<uint16_t>(offset));
+    op += 2;
+    const size_t mlen = match_len - min_match;
+    const size_t match_code = mlen < 15 ? mlen : 15;
+    *token |= static_cast<uint8_t>(match_code);
+    if (mlen >= 15 && !emit_length(mlen - 15, op, oend))
+        return false;
+    return true;
+}
+
+} // namespace
+
+size_t lz4_compress_block(const uint8_t* src, size_t src_size, uint8_t* dst, size_t dst_capacity) {
+    if (!src || !dst || src_size == 0 || dst_capacity == 0)
+        return 0;
+
+    uint8_t* op = dst;
+    uint8_t* const oend = dst + dst_capacity;
+    if (src_size < mf_limit) {
+        if (!emit_sequence(src, src_size, 0, 0, op, oend))
+            return 0;
+        return static_cast<size_t>(op - dst);
+    }
+
+    // Hash-chain match finder over a single block (at most 1 MiB, typically 64 KiB).
+    constexpr uint32_t no_pos = UINT32_MAX;
+    constexpr size_t chain_mask = 65535;
+    Vector<uint32_t> head;
+    Vector<uint32_t> prev;
+    if (!head.resize(hash_size, no_pos) || !prev.resize(chain_mask + 1, no_pos))
+        return 0;
+
+    const size_t match_limit = src_size - last_literals;
+    const size_t mf_end = src_size - mf_limit;
+    size_t anchor = 0;
+    size_t ip = 0;
+
+    auto insert_pos = [&](size_t pos) {
+        const uint32_t h = hash4(src + pos);
+        prev[pos & chain_mask] = head[h];
+        head[h] = static_cast<uint32_t>(pos);
+    };
+
+    auto find_best_match = [&](size_t pos, uint32_t& best_offset) -> size_t {
+        const uint32_t h = hash4(src + pos);
+        uint32_t cand = head[h];
+        size_t best_len = min_match - 1;
+        best_offset = 0;
+        const size_t max_len = match_limit - pos;
+        for (uint32_t step = 0; step < max_chain_steps && cand != no_pos; ++step) {
+            if (cand >= pos || pos - cand > max_distance)
+                break;
+            if (best_len >= min_match && src[cand + best_len] != src[pos + best_len]) {
+                const uint32_t next = prev[cand & chain_mask];
+                if (next >= cand)
+                    break;
+                cand = next;
+                continue;
+            }
+            if (std::memcmp(src + cand, src + pos, min_match) == 0) {
+                size_t len = min_match;
+                while (len + 8 <= max_len && std::memcmp(src + cand + len, src + pos + len, 8) == 0)
+                    len += 8;
+                while (len < max_len && src[cand + len] == src[pos + len])
+                    ++len;
+                if (len > best_len) {
+                    best_len = len;
+                    best_offset = static_cast<uint32_t>(pos - cand);
+                    if (best_len >= 128 || best_len == max_len)
+                        break;
+                }
+            }
+            const uint32_t next = prev[cand & chain_mask];
+            if (next >= cand)
+                break;
+            cand = next;
+        }
+        return best_len >= min_match ? best_len : 0;
+    };
+
+    while (ip <= mf_end) {
+        uint32_t offset = 0;
+        size_t match_len = find_best_match(ip, offset);
+        insert_pos(ip);
+        if (match_len == 0) {
+            ++ip;
+            continue;
+        }
+        // Lazy evaluation: check if starting one byte later yields a strictly longer match.
+        if (ip + 1 <= mf_end && match_len < 128) {
+            uint32_t next_offset = 0;
+            const size_t next_len = find_best_match(ip + 1, next_offset);
+            if (next_len > match_len + 1) {
+                ++ip;
+                insert_pos(ip);
+                offset = next_offset;
+                match_len = next_len;
+            }
+        }
+        if (!emit_sequence(src + anchor, ip - anchor, offset, match_len, op, oend))
+            return 0;
+        const size_t next_ip = ip + match_len;
+        const size_t insert_end = std::min(next_ip, mf_end + 1);
+        for (size_t p = ip + 1; p < insert_end; ++p)
+            insert_pos(p);
+        ip = next_ip;
+        anchor = ip;
+    }
+
+    if (!emit_sequence(src + anchor, src_size - anchor, 0, 0, op, oend))
+        return 0;
+    return static_cast<size_t>(op - dst);
+}
+
+bool lz4_decompress_block(const uint8_t* src, size_t src_size, uint8_t* dst, size_t expected_size) {
+    if ((!src && src_size != 0) || (!dst && expected_size != 0))
+        return false;
+    if (expected_size == 0)
+        return src_size == 0;
+    const uint8_t* ip = src;
+    const uint8_t* const iend = src + src_size;
+    uint8_t* op = dst;
+    uint8_t* const oend = dst + expected_size;
+
+    while (ip < iend) {
+        const uint8_t token = *ip++;
+        size_t lit_len = token >> 4;
+        if (lit_len == 15) {
+            uint8_t s = 0;
+            do {
+                if (ip >= iend)
+                    return false;
+                s = *ip++;
+                if (lit_len > SIZE_MAX - s)
+                    return false;
+                lit_len += s;
+            } while (s == 255);
+        }
+        if (lit_len > static_cast<size_t>(iend - ip) || lit_len > static_cast<size_t>(oend - op))
+            return false;
+        if (lit_len > 0) {
+            std::memcpy(op, ip, lit_len);
+            ip += lit_len;
+            op += lit_len;
+        }
+        if (ip == iend)
+            break;
+
+        if (static_cast<size_t>(iend - ip) < 2)
+            return false;
+        const uint32_t offset = sl_load_le16(ip);
+        ip += 2;
+        if (offset == 0 || offset > static_cast<size_t>(op - dst))
+            return false;
+
+        size_t match_len = (token & 0x0Fu) + min_match;
+        if ((token & 0x0Fu) == 15) {
+            uint8_t s = 0;
+            do {
+                if (ip >= iend)
+                    return false;
+                s = *ip++;
+                if (match_len > SIZE_MAX - s)
+                    return false;
+                match_len += s;
+            } while (s == 255);
+        }
+        if (match_len > static_cast<size_t>(oend - op))
+            return false;
+
+        const uint8_t* match = op - offset;
+        if (offset >= match_len) {
+            std::memcpy(op, match, match_len);
+            op += match_len;
+        } else {
+            for (size_t i = 0; i < match_len; ++i)
+                op[i] = match[i];
+            op += match_len;
+        }
+    }
+
+    return ip == iend && op == oend;
+}
+
+} // namespace sonar::fs::package

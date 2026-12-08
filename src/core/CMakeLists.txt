@@ -20,6 +20,7 @@ add_library(sonar_core STATIC
     fs/host_io.cpp
     fs/host_mount.cpp
     fs/package_format.cpp
+    fs/package_lz4.cpp
     fs/package_mount.cpp
     fs/path.cpp
     fs/save_format.cpp

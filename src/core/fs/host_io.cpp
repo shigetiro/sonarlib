@@ -7,6 +7,9 @@
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
+#if defined(SL_PLATFORM_CONSOLE)
+#include <mutex>
+#endif
 
 #if defined(SL_PLATFORM_WINDOWS)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -79,6 +82,13 @@ sl_result from_errno(int error) {
 }
 
 int as_fd(intptr_t h) { return static_cast<int>(h); }
+
+#if defined(SL_PLATFORM_CONSOLE)
+std::mutex& console_io_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+#endif
 
 #endif
 
@@ -298,9 +308,13 @@ sl_result HostFile::read_at(uint64_t offset, void* buffer, size_t size, size_t* 
         }
         const size_t chunk = size - done < max_chunk ? size - done : max_chunk;
 #if defined(SL_PLATFORM_CONSOLE)
-        const ssize_t got = ::lseek(as_fd(handle_), static_cast<off_t>(at), SEEK_SET) == static_cast<off_t>(-1)
-                                ? -1
-                                : ::read(as_fd(handle_), static_cast<char*>(buffer) + done, chunk);
+        ssize_t got = -1;
+        {
+            std::lock_guard lock(console_io_mutex());
+            got = ::lseek(as_fd(handle_), static_cast<off_t>(at), SEEK_SET) == static_cast<off_t>(-1)
+                      ? -1
+                      : ::read(as_fd(handle_), static_cast<char*>(buffer) + done, chunk);
+        }
 #else
         const ssize_t got = ::pread(as_fd(handle_), static_cast<char*>(buffer) + done, chunk, static_cast<off_t>(at));
 #endif
@@ -327,9 +341,13 @@ sl_result HostFile::write_at(uint64_t offset, const void* data, size_t size) con
             return SL_ERROR_INVALID_ARGUMENT;
         const size_t chunk = size - done < max_chunk ? size - done : max_chunk;
 #if defined(SL_PLATFORM_CONSOLE)
-        const ssize_t wrote = ::lseek(as_fd(handle_), static_cast<off_t>(at), SEEK_SET) == static_cast<off_t>(-1)
-                                  ? -1
-                                  : ::write(as_fd(handle_), static_cast<const char*>(data) + done, chunk);
+        ssize_t wrote = -1;
+        {
+            std::lock_guard lock(console_io_mutex());
+            wrote = ::lseek(as_fd(handle_), static_cast<off_t>(at), SEEK_SET) == static_cast<off_t>(-1)
+                        ? -1
+                        : ::write(as_fd(handle_), static_cast<const char*>(data) + done, chunk);
+        }
 #else
         const ssize_t wrote =
             ::pwrite(as_fd(handle_), static_cast<const char*>(data) + done, chunk, static_cast<off_t>(at));
@@ -380,11 +398,32 @@ void HostFile::close() {
 
 HostEntry host_stat(const char* path) {
     struct stat st;
-    if (::stat(path, &st) != 0)
-        return {HostKind::missing, 0};
-    if (S_ISDIR(st.st_mode))
+    if (::stat(path, &st) == 0) {
+        if (S_ISDIR(st.st_mode))
+            return {HostKind::directory, 0};
+        return {HostKind::file, static_cast<uint64_t>(st.st_size)};
+    }
+#if defined(SL_PLATFORM_CONSOLE)
+    // KallistiOS fs_iso9660 may fail stat() on /cd/ paths before directory traversal while open()+fstat() succeeds.
+    int fd;
+    do {
+        fd = ::open(path, O_RDONLY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    if (fd >= 0) {
+        const bool ok = ::fstat(fd, &st) == 0;
+        ::close(fd);
+        if (ok) {
+            if (S_ISDIR(st.st_mode))
+                return {HostKind::directory, 0};
+            return {HostKind::file, static_cast<uint64_t>(st.st_size)};
+        }
+    }
+    if (DIR* dir = ::opendir(path)) {
+        ::closedir(dir);
         return {HostKind::directory, 0};
-    return {HostKind::file, static_cast<uint64_t>(st.st_size)};
+    }
+#endif
+    return {HostKind::missing, 0};
 }
 
 sl_result host_rename(const char* from, const char* to) { return ::rename(from, to) == 0 ? SL_OK : from_errno(errno); }

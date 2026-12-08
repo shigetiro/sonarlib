@@ -57,8 +57,15 @@ bool FixedUiRenderer::init() {
     sampler.min_filter = gpu::Filter::nearest;
     sampler.mag_filter = gpu::Filter::nearest;
     if (driver_.caps().prefer_16bit_textures) {
+#if defined(SL_PLATFORM_DREAMCAST)
+        // PowerVR2 requires textures to be at least 8x8 pixels.
+        uint16_t white16[64];
+        std::fill_n(white16, 64, uint16_t{0xFFFFu});
+        white_tex_ = driver_.create_texture(8, 8, gpu::FixedTexFormat::rgba4444, 1, white16, sizeof white16, sampler);
+#else
         const uint16_t white16 = 0xFFFFu;
         white_tex_ = driver_.create_texture(1, 1, gpu::FixedTexFormat::rgba4444, 1, &white16, sizeof white16, sampler);
+#endif
     } else {
         const uint8_t white32[4] = {255, 255, 255, 255};
         white_tex_ = driver_.create_texture(1, 1, gpu::FixedTexFormat::rgba8, 1, white32, sizeof white32, sampler);

@@ -2,6 +2,7 @@
 /* The kit's set-up (sonar/kit/dolphin_sdk/dolphin_sdk.h). */
 #include "internal.h"
 
+#include <sonar/base/config.h>
 #include <sonar/base/sized.h>
 
 #include <string.h>
@@ -31,7 +32,12 @@ sl_result sl_dolphin_sdk_init(const sl_dolphin_sdk_desc* desc) {
         d.aram_size = SL_DSDK_ARAM_DEFAULT;
     if (d.disc == NULL)
         d.disc = default_desc.disc;
-    if (d.main_memory_size < SL_DSDK_MAIN_MEMORY_DEFAULT || d.main_memory_size > (64u << 20) ||
+#if defined(SL_PLATFORM_CONSOLE)
+    const uint32_t min_main_memory = 1u << 20;
+#else
+    const uint32_t min_main_memory = SL_DSDK_MAIN_MEMORY_DEFAULT;
+#endif
+    if (d.main_memory_size < min_main_memory || d.main_memory_size > (64u << 20) ||
         d.aram_size > SL_DSDK_ARAM_DEFAULT || d.tv_format > 5)
         return SL_ERROR_INVALID_ARGUMENT;
     kept = d;

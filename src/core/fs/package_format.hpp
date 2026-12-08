@@ -4,7 +4,7 @@
 //
 // Header, 128 bytes at offset 0:
 //     0  u8[8]    magic "SLPACK\x1A\n" (53 4C 50 41 43 4B 1A 0A)
-//     8  u16      format version, 1
+//     8  u16      format version, 1 (uncompressed) or 2 (optional per-entry seekable LZ4 blocks)
 //    10  u16      header size, 128
 //    12  u32      flags, 0
 //    16  u8       pointer size (bytes 16 to 18 are the ABI of the importer's build, which laid out the converted
@@ -30,11 +30,11 @@
 // Entry table at offset 128: one 48-byte entry per file, in byte-wise order of the paths.
 //     0  u64  name offset
 //     8  u32  name length, without the NUL
-//    12  u32  flags, 0
+//    12  u32  flags: 0 (uncompressed), or 1 in format v2 (seekable LZ4 blocks)
 //    16  u64  data offset
-//    24  u64  data size
-//    32  u64  data hash: XXH3-64, seed 0, of the entry's bytes
-//    40  u64  reserved, 0
+//    24  u64  data size (uncompressed size)
+//    32  u64  data hash: XXH3-64, seed 0, of the entry's uncompressed bytes
+//    40  u64  stored size: 0 when flags == 0, or compressed byte count when flags == 1 (format v2)
 //
 // Names follow the table: each path NUL-terminated, in table order. A path is normalized as fs normalizes a path
 // inside a mount (fs.h, Virtual paths), and no two paths are equal under ASCII case folding, nor is one equal so to
@@ -59,6 +59,12 @@ namespace sonar::fs::package {
 
 inline constexpr uint8_t magic[8] = {0x53, 0x4C, 0x50, 0x41, 0x43, 0x4B, 0x1A, 0x0A};
 inline constexpr uint16_t format_version = 1;
+inline constexpr uint16_t format_version_compressed = 2;
+inline constexpr uint16_t format_version_max = 2;
+inline constexpr uint32_t entry_flag_lz4_blocks = 1u;
+inline constexpr uint32_t default_lz4_block_size = 64u * 1024u;
+inline constexpr uint32_t min_lz4_block_size = 4u * 1024u;
+inline constexpr uint32_t max_lz4_block_size = 1024u * 1024u;
 inline constexpr size_t header_size = 128;
 inline constexpr size_t entry_size = 48;
 inline constexpr size_t importer_field_size = 32;
@@ -92,6 +98,7 @@ struct Header {
     uint64_t provenance_size;
     uint64_t tables_hash;
     char importer[importer_field_size]; // NUL-terminated
+    uint16_t version = format_version;
 };
 
 struct Entry {
@@ -100,6 +107,14 @@ struct Entry {
     uint64_t data_offset;
     uint64_t data_size;
     uint64_t data_hash;
+    uint32_t flags = 0;
+    uint64_t stored_size = 0; // 0 when flags == 0; compressed byte count when flags == entry_flag_lz4_blocks
+};
+
+// Seek table for a format v2 LZ4-block compressed entry.
+struct BlockTable {
+    uint32_t block_size = 0;
+    Vector<uint32_t> offsets; // block_count + 1 byte offsets relative to entry.data_offset
 };
 
 // Writes a header, its hash included. The importer id must be valid.
@@ -109,7 +124,7 @@ void store_entry(const Entry& entry, uint8_t out[entry_size]);
 // A checked package's index.
 struct Index {
     Header header{};
-    // The entry table, the names and the provenance, as the file holds them.
+    // The entry table, the names and the provenance (or its "left" prefix on console targets), as the file holds them.
     ByteBuffer tables;
     struct File {
         const char* path; // into tables
@@ -117,19 +132,27 @@ struct Index {
         uint64_t data_offset;
         uint64_t data_size;
         uint64_t data_hash;
+        uint32_t flags;
+        uint64_t stored_size; // on-disk byte count (equals data_size when flags == 0)
     };
     Vector<File> files;
     // Indices into files, in the folded order of their paths.
     Vector<uint32_t> folded;
-    const char* provenance = nullptr; // into tables, provenance_size bytes, not NUL-terminated
+    const char* provenance = nullptr; // into tables, provenance_loaded_size bytes, not NUL-terminated
+    size_t provenance_loaded_size = 0;
 };
 
 // Reads and checks everything of a package but its data hashes: SL_ERROR_IO when it is damaged, and
-// SL_ERROR_VERSION_MISMATCH when it has a newer format version, another ABI than this build's, or another importer id
-// or version than `importer` and `importer_version`. A NULL importer compares neither. On a failure, `*failure`
-// names it, when failure is not NULL.
+// SL_ERROR_VERSION_MISMATCH when it has a newer format version, another ABI than this build's (when `check_abi` is
+// true), or another importer id or version than `importer` and `importer_version`. A NULL importer compares neither.
+// On a failure, `*failure` names it, when failure is not NULL.
 sl_result read_index(const HostFile& file, const char* importer, uint32_t importer_version, Index& out,
-                     const char** failure = nullptr);
+                     const char** failure = nullptr, bool check_abi = true);
+// Reads and validates the block seek table of an entry with `entry_flag_lz4_blocks`.
+sl_result read_block_table(const HostFile& file, const Index::File& entry, BlockTable& out);
+// Reads and decompresses block `block_index` of a compressed entry into `dst` (at least `table.block_size` bytes).
+sl_result read_block(const HostFile& file, const Index::File& entry, const BlockTable& table, uint32_t block_index,
+                     ByteBuffer& scratch, uint8_t* dst, size_t* raw_size_out);
 // Checks a file's data against its hash: SL_ERROR_IO when it differs or cannot be read.
 sl_result check_data(const HostFile& file, const Index::File& entry);
 

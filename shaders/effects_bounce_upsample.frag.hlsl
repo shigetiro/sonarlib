@@ -64,14 +64,13 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float3 srgb = saturate(color_texture.Load(int3(int2(v.position.xy), 0)).rgb);
     const float3 scene_lin = srgb * (srgb * (srgb * 0.305306011 + 0.682171111) + 0.012522878);
     const float scene_luma = dot(scene_lin, float3(0.2126, 0.7152, 0.0722));
-    // Estimate surface diffuse albedo from the lit frame without squaring direct-light darkness: preserve surface
-    // chromaticity while mapping non-black shaded geometry into a plausible diffuse reflectance band so shadows and
-    // dark floors visibly catch colored indirect bounce, while pure black void stays unlit and bright highlights stay
-    // crisp.
+    // Modulate bounce by the surface's own linear reflectance so dark dirt, bark, metal, and shaded walls keep deep
+    // black levels and texture contrast while midtone and lit surfaces catch vivid colored indirect bounce without
+    // washing out.
     const float3 chroma = scene_lin / max(scene_luma, 1.0e-4);
-    const float target_refl = lerp(0.45, 0.70, saturate(sqrt(max(scene_luma, 0.0))));
-    const float3 albedo = min(chroma * target_refl, 0.92) * smoothstep(0.001, 0.015, scene_luma);
-    const float highlight_guard = 1.0 / (1.0 + 2.60 * scene_luma);
+    const float target_refl = min(scene_luma * 1.35 + 0.075 * sqrt(max(scene_luma, 0.0)), 0.75);
+    const float3 albedo = min(chroma * target_refl, 0.80) * smoothstep(0.002, 0.020, scene_luma);
+    const float highlight_guard = 1.0 / (1.0 + 2.8 * scene_luma);
     const float3 added_lin = max(irr, 0.0) * albedo * highlight_guard;
     const float3 lin_out = max(scene_lin + added_lin, 0.0);
     const float3 s1 = sqrt(lin_out);

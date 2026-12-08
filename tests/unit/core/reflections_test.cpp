@@ -553,27 +553,40 @@ TEST_CASE("the rays' block and the added lights a hit takes") {
         light(0.0f, 10.0f, -1100.0f, 400.0f, 0, 0, 0.0f), // 1120 from it: taken
         light(1.0f, 2.0f, 3.0f, 0.0f, 0, 0, 0.0f),        // no reach
     };
-    for (uint32_t k = 0; k < 10; ++k)
-        lights.push_back(light(static_cast<float>(k), 0.0f, 0.0f, 5.0f, 0, 0, 0.0f));
-    const uint32_t n =
-        sonar::render::place_hit_lights(lights.data(), static_cast<uint32_t>(lights.size()), views, 3, 0, 1000.0, u);
-    CHECK_EQ(n, sonar::render::ray_hit_lights);
-    CHECK(u.light_count[0] == static_cast<float>(sonar::render::ray_hit_lights));
     const auto place = [&](uint32_t i, double x, double y, double z, double reach) {
         CHECK_NEAR(u.lights[i][0][0], x, 1e-3);
         CHECK_NEAR(u.lights[i][0][1], y, 1e-3);
         CHECK_NEAR(u.lights[i][0][2], z, 1e-3);
         CHECK_NEAR(u.lights[i][0][3], reach, 1e-4);
     };
-    place(0, -4.0, 2.0, 3.0, 10.0);
+    // With fewer than ray_hit_lights valid lights, all valid ones are taken, ordered by influence near the eye.
+    CHECK_EQ(
+        sonar::render::place_hit_lights(lights.data(), static_cast<uint32_t>(lights.size()), views, 3, 0, 1000.0, u),
+        3u);
+    CHECK(u.light_count[0] == 3.0f);
+    place(0, 1.0, 2.0, 3.0, 10.0);
     CHECK(u.lights[0][1][0] == 0.5f);
     CHECK(u.lights[0][1][1] == 0.25f);
-    CHECK(u.lights[0][1][3] == 1.0f);
-    place(1, 1.0, 2.0, 3.0, 10.0);
-    CHECK(u.lights[1][1][3] == 2.0f);
+    CHECK(u.lights[0][1][3] == 2.0f);
+    place(1, -4.0, 2.0, 3.0, 10.0);
+    CHECK(u.lights[1][1][3] == 1.0f);
     place(2, 0.0, 10.0, -1100.0, 400.0);
-    for (uint32_t i = 3; i < sonar::render::ray_hit_lights; ++i)
-        place(i, i - 3.0, 0.0, 0.0, 5.0);
+    // When more than ray_hit_lights are valid, the most influential around the eye win over distant dim ones.
+    for (uint32_t k = 0; k < 10; ++k)
+        lights.push_back(light(static_cast<float>(k), 0.0f, 0.0f, 5.0f, 0, 0, 0.0f));
+    const uint32_t n =
+        sonar::render::place_hit_lights(lights.data(), static_cast<uint32_t>(lights.size()), views, 3, 0, 1000.0, u);
+    CHECK_EQ(n, sonar::render::ray_hit_lights);
+    CHECK(u.light_count[0] == static_cast<float>(sonar::render::ray_hit_lights));
+    // The brightest nearby lights (k = 9..5) and the two close reach-10 lights outrank the far dim one at z = -1100.
+    place(0, 9.0, 0.0, 0.0, 5.0);
+    place(1, 8.0, 0.0, 0.0, 5.0);
+    place(2, 7.0, 0.0, 0.0, 5.0);
+    place(3, 6.0, 0.0, 0.0, 5.0);
+    place(4, 5.0, 0.0, 0.0, 5.0);
+    place(5, 1.0, 2.0, 3.0, 10.0);
+    place(6, -4.0, 2.0, 3.0, 10.0);
+    place(7, 4.0, 0.0, 0.0, 5.0);
     // None, or a view past the views: none, and the rows zeroed.
     CHECK_EQ(sonar::render::place_hit_lights(lights.data(), 0, views, 3, 0, 1000.0, u), 0u);
     CHECK(u.light_count[0] == 0.0f);

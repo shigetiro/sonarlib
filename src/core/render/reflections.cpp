@@ -830,8 +830,19 @@ uint32_t place_hit_lights(const PlacedLight* lights, uint32_t light_count, const
     };
     const double world_scale = scale_of(out.world);
     const double eye[3] = {out.world[0][3], out.world[1][3], out.world[2][3]};
+    // Pick the ray_hit_lights most influential owner-0 lights around the camera rather than the first 8 in slant order,
+    // so ray-traced reflections always receive the local lights closest to the viewer.
+    struct Candidate {
+        double score;
+        double w[3];
+        double reach;
+        float color[3];
+        float kind;
+        uint32_t index;
+    };
+    Candidate best[ray_hit_lights];
     uint32_t n = 0;
-    for (uint32_t i = 0; i < light_count && n < ray_hit_lights; ++i) {
+    for (uint32_t i = 0; i < light_count; ++i) {
         const PlacedLight& light = lights[i];
         if (light.owner != 0 || !(light.reach > 0.0f) || !std::isfinite(light.reach))
             continue;
@@ -850,13 +861,33 @@ uint32_t place_hit_lights(const PlacedLight* lights, uint32_t light_count, const
                                       (w[2] - eye[2]) * (w[2] - eye[2]));
         if (!std::isfinite(away) || !(reach > 0.0) || !std::isfinite(reach) || !(away - reach < far * world_scale))
             continue;
-        for (int k = 0; k < 3; ++k) {
-            out.lights[n][0][k] = static_cast<float>(w[k]);
-            out.lights[n][1][k] = light.color[k];
+        const double peak = std::max({double{light.color[0]}, double{light.color[1]}, double{light.color[2]}, 1e-4});
+        const double ratio = away / reach;
+        const double score = peak / (1.0 + ratio * ratio);
+        Candidate cand{score, {w[0], w[1], w[2]}, reach, {light.color[0], light.color[1], light.color[2]}, light.kind,
+                       i};
+        if (n < ray_hit_lights) {
+            best[n++] = cand;
+        } else {
+            uint32_t worst = 0;
+            for (uint32_t j = 1; j < ray_hit_lights; ++j)
+                if (best[j].score < best[worst].score ||
+                    (best[j].score == best[worst].score && best[j].index > best[worst].index))
+                    worst = j;
+            if (cand.score > best[worst].score)
+                best[worst] = cand;
         }
-        out.lights[n][0][3] = static_cast<float>(reach);
-        out.lights[n][1][3] = light.kind;
-        ++n;
+    }
+    std::sort(best, best + n, [](const Candidate& a, const Candidate& b) {
+        return a.score != b.score ? a.score > b.score : a.index < b.index;
+    });
+    for (uint32_t i = 0; i < n; ++i) {
+        for (int k = 0; k < 3; ++k) {
+            out.lights[i][0][k] = static_cast<float>(best[i].w[k]);
+            out.lights[i][1][k] = best[i].color[k];
+        }
+        out.lights[i][0][3] = static_cast<float>(best[i].reach);
+        out.lights[i][1][3] = best[i].kind;
     }
     out.light_count[0] = static_cast<float>(n);
     return n;

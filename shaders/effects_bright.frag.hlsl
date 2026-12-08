@@ -26,13 +26,13 @@ float3 bright_tap(float2 p) {
     const float lo = min(c.r, min(c.g, c.b));
     const float chroma = peak > 1.0e-5 ? (peak - lo) / peak : 0.0;
     // Vividly saturated light sources (neon cyan, golden lamps, orange lasers, green teleporters, pink signs) bloom
-    // well below the neutral white threshold so bright emissives emit rich ENB-style colored halos while white floors,
-    // armor, and neutral walls stay crisp and unwashed.
-    const float eff_threshold = max(threshold - 0.24 * chroma, 0.42);
+    // modestly below the neutral white threshold so bright emissives emit colored halos while white floors, armor,
+    // neutral walls, and bright windows stay crisp and never blow out into flat white sunbursts.
+    const float eff_threshold = max(threshold - 0.14 * chroma, 0.56);
     const float e = max(peak - eff_threshold, 0.0);
     if (e <= 0.0)
         return float3(0.0, 0.0, 0.0);
-    const float amount = (e * e / max(e + knee, 1.0e-6)) * (0.85 + 1.65 * chroma);
+    const float amount = (e * e / max(e + knee, 1.0e-6)) * (0.85 + 0.85 * chroma);
     const float3 chroma_rgb = pow(saturate(c / max(peak, 1.0e-5)), 2.2);
     return chroma_rgb * amount;
 }

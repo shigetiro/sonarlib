@@ -4931,25 +4931,31 @@ Value FragmentLowering::reflected(Value color) {
             glint[k] = lighting_->specular_light(k);
             glint_max = k == 0 ? glint[k] : g_.max(glint_max, glint[k]);
         }
+        // Apply the same hue-preserving highlight shoulder as add_specular so flat glass panels and water catch crisp
+        // specular glints without blowing out into flat white sheets.
+        const Value glint_shoulder = g_.div(one, g_.add(one, g_.mul(g_.cf(0.50f), glint_max)));
+        for (uint32_t k = 0; k < 3; ++k) {
+            glint[k] = g_.mul(glint[k], glint_shoulder);
+        }
     }
     const Value keep = g_.sub(one, share);
     std::array<Value, 4> out{};
     if (variant_.reflects == reflects_blended) {
         // What the layer lets through dimmed by the share the reflection takes: alpha 1 - (1 - a)(1 - F), and its color
-        // what the blend over it gives back c a (1 - F) + m F + glint, in linear radiance (surface glints stay at full
-        // strength even on clear water instead of being attenuated by internal opacity a).
+        // what the blend over it gives back c a (1 - F) + m F + glint, in linear radiance. Bound the glint's 1/alpha
+        // boost on very transparent glass so grazing highlights stay physical instead of exploding to flat white.
         const Value a = g_.extract(color, 3);
         const Value alpha = g_.sub(one, g_.mul(g_.sub(one, a), keep));
         const Value inverse = g_.div(one, g_.max(alpha, g_.cf(1e-6f)));
+        const Value glint_inv = g_.div(one, g_.max(alpha, g_.cf(0.35f)));
         for (uint32_t k = 0; k < 3; ++k) {
             const Value base_lin = g_.mul(to_linear(g_.extract(color, k)), water_depth_tint);
             const Value c_lin = g_.add(g_.mul(base_lin, caustic_boost), caustic_add);
             const Value kept_share = g_.mul(a, g_.sub(one, share_rgb[k]));
-            Value sum_lin = g_.add(g_.mul(c_lin, kept_share), g_.mul(m[k], share_rgb[k]));
+            Value blended = g_.mul(g_.add(g_.mul(c_lin, kept_share), g_.mul(m[k], share_rgb[k])), inverse);
             if (surface_glint) {
-                sum_lin = g_.add(sum_lin, glint[k]);
+                blended = g_.add(blended, g_.mul(glint[k], glint_inv));
             }
-            const Value blended = g_.mul(sum_lin, inverse);
             out[k] = g_.min(to_srgb(blended), one);
         }
         out[3] = alpha;

@@ -64,7 +64,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
         b[i] = s.rgb;
         apart = apart || abs(s.a - expected) > 0.05 * expected;
     }
-    if (apart && all(first >= int2(1, 1))) {
+    if (apart && all(first >= int2(1, 1)) && all(first + int2(1, 1) <= history_high)) {
         const float before_x = kept_texture.Load(int3(first + int2(-1, 0), 0)).a;
         const float before_y = kept_texture.Load(int3(first + int2(0, -1), 0)).a;
         if (on_plane(r, before_x > 0.0 ? 1.0 / before_x : 0.0, before_y > 0.0 ? 1.0 / before_y : 0.0, f,

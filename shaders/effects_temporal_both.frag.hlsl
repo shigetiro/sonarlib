@@ -85,7 +85,7 @@ TemporalOut main(FullscreenVertex v) {
         b[i] = sb;
         apart = apart || abs(so.y - expected) > 0.05 * expected;
     }
-    if (apart && all(first >= int2(1, 1))) {
+    if (apart && all(first >= int2(1, 1)) && all(first + int2(1, 1) <= history_high)) {
         const float before_x = occlusion_kept.Load(int3(first + int2(-1, 0), 0)).g;
         const float before_y = occlusion_kept.Load(int3(first + int2(0, -1), 0)).g;
         if (on_plane(r, before_x > 0.0 ? 1.0 / before_x : 0.0, before_y > 0.0 ? 1.0 / before_y : 0.0, f,

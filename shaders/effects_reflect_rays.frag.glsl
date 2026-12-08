@@ -482,7 +482,7 @@ void main() {
         uint visits = 0u;
         while (rayQueryProceedEXT(qb)) {
             if (rayQueryGetIntersectionTypeEXT(qb, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-                if (++visits > 48u)
+                if (++visits > 96u)
                     break;
                 const uint cr =
                     (uint(rayQueryGetIntersectionInstanceCustomIndexEXT(qb, false)) & 0x3FFFFFu) * record_words;
@@ -554,6 +554,12 @@ void main() {
             }
         }
     }
+    // Softly compress stacked additive layers and bound linear radiance so multi-layered holograms/teleporter rings
+    // keep vivid hue without blowing out reflections or injecting fireflies into rough reflection mipmaps.
+    const float em_peak = max(emissive_add.r, max(emissive_add.g, emissive_add.b));
+    if (em_peak > 0.0)
+        emissive_add *= 1.0 / (1.0 + 0.55 * em_peak);
     const vec3 trans_contrib = trans_a > 1e-4 ? (trans_rgb / trans_a) * (1.0 - trans_keep) : vec3(0.0);
-    result = vec4(bg_lin * trans_keep + trans_contrib + emissive_add, 1.0);
+    const vec3 combined = min(max(bg_lin * trans_keep + trans_contrib + emissive_add, vec3(0.0)), vec3(2.5));
+    result = vec4(combined, 1.0);
 }

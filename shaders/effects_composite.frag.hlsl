@@ -21,8 +21,11 @@ SamplerState bloom_sampler : register(s0, space2);
 
 float4 main(FullscreenVertex v) : SV_Target0 {
     const float2 at = clamp((v.position.xy - origin) * ratio, float2(0.5, 0.5), high) * texel;
-    const float3 glow = bloom_texture.SampleLevel(bloom_sampler, at, 0.0).rgb * strength;
-    if (all(glow <= 1.0e-4))
+    float3 glow = bloom_texture.SampleLevel(bloom_sampler, at, 0.0).rgb * strength;
+    const float peak = max(glow.r, max(glow.g, glow.b));
+    if (peak <= 1.0e-4)
         discard;
+    // Hue-preserving highlight roll-off so intense overlapping emitters keep vivid color instead of clipping to white.
+    glow *= 1.0 / (1.0 + 0.65 * peak);
     return float4(glow, 0.0);
 }

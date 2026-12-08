@@ -7270,9 +7270,11 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
             (void)shadow_views_.push_back(sv);
     }
     // Tight caster-bounded scissor and per-entry blocker cull (bits 4..7 of shadow_reach_) for Pass 0 and Pass 2.
+    // Pad generously (28/24 texels) so 3-tier PCSS penumbra searches (up to 1.65x filter radius) never sample cleared
+    // texels outside the blocker scissor and leak hard rectangular shadow seams onto floors.
     const uint32_t blocker_px = std::max(shadow_.size / blocker_scale, 1u);
     const float blocker_side_f = static_cast<float>(blocker_px);
-    const double blocker_ndc_pad = 8.0 * 2.0 / static_cast<double>(blocker_px);
+    const double blocker_ndc_pad = 28.0 * 2.0 / static_cast<double>(blocker_px);
     gpu::Rect blocker_sc0[max_cascades];
     gpu::Rect blocker_sc2[max_cascades];
     double blocker_ndc[max_cascades][4];
@@ -7292,17 +7294,17 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
             const double v0 = (1.0 - caster_ndc[c][3]) * 0.5;
             const double v1 = (1.0 - caster_ndc[c][2]) * 0.5;
             const int32_t lim = static_cast<int32_t>(blocker_px);
-            const int32_t x0 = std::clamp(static_cast<int32_t>(std::floor(u0 * blocker_side_f)) - 8, 0, lim);
-            const int32_t x1 = std::clamp(static_cast<int32_t>(std::ceil(u1 * blocker_side_f)) + 8, 0, lim);
-            const int32_t y0 = std::clamp(static_cast<int32_t>(std::floor(v0 * blocker_side_f)) - 8, 0, lim);
-            const int32_t y1 = std::clamp(static_cast<int32_t>(std::ceil(v1 * blocker_side_f)) + 8, 0, lim);
+            const int32_t x0 = std::clamp(static_cast<int32_t>(std::floor(u0 * blocker_side_f)) - 28, 0, lim);
+            const int32_t x1 = std::clamp(static_cast<int32_t>(std::ceil(u1 * blocker_side_f)) + 28, 0, lim);
+            const int32_t y0 = std::clamp(static_cast<int32_t>(std::floor(v0 * blocker_side_f)) - 28, 0, lim);
+            const int32_t y1 = std::clamp(static_cast<int32_t>(std::ceil(v1 * blocker_side_f)) + 28, 0, lim);
             if (x0 >= x1 || y0 >= y1)
                 continue;
             blocker_sc0[c] = {x0, y0, x1 - x0, y1 - y0};
-            const int32_t x0_2 = std::clamp(static_cast<int32_t>(std::floor(u0 * blocker_side_f)) - 4, 0, lim);
-            const int32_t x1_2 = std::clamp(static_cast<int32_t>(std::ceil(u1 * blocker_side_f)) + 4, 0, lim);
-            const int32_t y0_2 = std::clamp(static_cast<int32_t>(std::floor(v0 * blocker_side_f)) - 4, 0, lim);
-            const int32_t y1_2 = std::clamp(static_cast<int32_t>(std::ceil(v1 * blocker_side_f)) + 4, 0, lim);
+            const int32_t x0_2 = std::clamp(static_cast<int32_t>(std::floor(u0 * blocker_side_f)) - 24, 0, lim);
+            const int32_t x1_2 = std::clamp(static_cast<int32_t>(std::ceil(u1 * blocker_side_f)) + 24, 0, lim);
+            const int32_t y0_2 = std::clamp(static_cast<int32_t>(std::floor(v0 * blocker_side_f)) - 24, 0, lim);
+            const int32_t y1_2 = std::clamp(static_cast<int32_t>(std::ceil(v1 * blocker_side_f)) + 24, 0, lim);
             blocker_sc2[c] =
                 (x0_2 < x1_2 && y0_2 < y1_2) ? gpu::Rect{x0_2, y0_2, x1_2 - x0_2, y1_2 - y0_2} : blocker_sc0[c];
             blocker_ndc[c][0] = caster_ndc[c][0] - blocker_ndc_pad;

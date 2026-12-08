@@ -23,12 +23,18 @@ SamplerState source_sampler : register(s0, space2);
 float3 bright_tap(float2 p) {
     const float3 c = source_texture.SampleLevel(source_sampler, clamp(p, low, high) * texel, 0.0).rgb;
     const float peak = max(c.r, max(c.g, c.b));
-    const float e = max(peak - threshold, 0.0);
+    const float lo = min(c.r, min(c.g, c.b));
+    const float chroma = peak > 1.0e-5 ? (peak - lo) / peak : 0.0;
+    // Vividly saturated light sources (neon cyan, golden lamps, orange lasers, green teleporters, pink signs) bloom
+    // below the neutral white threshold so bright emissives emit rich ENB-style colored halos without washing out
+    // neutral walls or UI text.
+    const float eff_threshold = max(threshold - 0.16 * chroma, 0.0);
+    const float e = max(peak - eff_threshold, 0.0);
     if (e <= 0.0)
         return float3(0.0, 0.0, 0.0);
-    const float amount = e * e / max(e + knee, 1.0e-6);
-    const float3 chroma = pow(saturate(c / max(peak, 1.0e-5)), 2.2);
-    return chroma * amount;
+    const float amount = (e * e / max(e + knee, 1.0e-6)) * (1.0 + 1.35 * chroma);
+    const float3 chroma_rgb = pow(saturate(c / max(peak, 1.0e-5)), 2.2);
+    return chroma_rgb * amount;
 }
 
 float karis_weight(float3 box) {

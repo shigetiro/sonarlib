@@ -69,9 +69,9 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     // dark floors visibly catch colored indirect bounce, while pure black void stays unlit and bright highlights stay
     // crisp.
     const float3 chroma = scene_lin / max(scene_luma, 1.0e-4);
-    const float target_refl = lerp(0.24, 0.48, saturate(sqrt(max(scene_luma, 0.0))));
-    const float3 albedo = min(chroma * target_refl, 0.90) * smoothstep(0.001, 0.015, scene_luma);
-    const float highlight_guard = 1.0 / (1.0 + 3.0 * scene_luma);
+    const float target_refl = lerp(0.40, 0.72, saturate(sqrt(max(scene_luma, 0.0))));
+    const float3 albedo = min(chroma * target_refl, 0.92) * smoothstep(0.001, 0.015, scene_luma);
+    const float highlight_guard = 1.0 / (1.0 + 1.85 * scene_luma);
     const float3 added_lin = max(irr, 0.0) * albedo * highlight_guard;
     const float3 lin_out = max(scene_lin + added_lin, 0.0);
     const float3 s1 = sqrt(lin_out);

@@ -37,8 +37,8 @@ SamplerState surroundings_sampler : register(s2, space2);
 Texture2D<float4> normal_texture : register(t3, space2);
 SamplerState normal_sampler : register(s3, space2);
 
-static const int slices = 3;
-static const int steps = 3;
+static const int slices = 4;
+static const int steps = 4;
 static const float pi = 3.14159265;
 
 float2 pixel_of(int2 q) { return clamp(origin + (float2(q) + 0.5) * ratio, float2(low) + 0.5, float2(high) + 0.5); }
@@ -97,7 +97,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     // the horizon elevation in each slice plane so intervening walls, pillars, and ledges block indirect light behind
     // them instead of leaking through. The same horizon angles yield hemispherical visibility and a bent normal for the
     // 360-degree probe bounce.
-    const float bounce_screen = min(radius * 4.5, float(high.y - low.y + 1) * 0.25);
+    const float bounce_screen = min(radius * 7.5, float(high.y - low.y + 1) * 0.42);
     const float half_radius = max(bounce_screen / max(ratio.y, 1.0e-4), 4.0);
     const float bounce_world = bounce_screen * w / max(abs(focal.y), 1.0e-4);
     const float bounce_world2 = bounce_world * bounce_world;
@@ -194,10 +194,13 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 if (facing <= 0.0)
                     continue;
                 const float3 raw_rad = decode_srgb(color_texture.Load(int3(sq, mip)).rgb);
-                // Soft-compress extreme emitters so bright neon strips or highlights give rich colored bounce without
-                // blowing out nearby geometry.
-                const float luma = dot(raw_rad, float3(0.2126, 0.7152, 0.0722));
-                const float3 rad = raw_rad / (1.0 + 0.14 * luma);
+                // Expand bright saturated screen emitters (teleporters, neon beams, lamps, laser fences, spells, signs)
+                // into virtual HDR radiance so 8-bit sRGB light sources radiate rich colored GI onto nearby geometry.
+                const float peak = max(raw_rad.r, max(raw_rad.g, raw_rad.b));
+                const float lo = min(raw_rad.r, min(raw_rad.g, raw_rad.b));
+                const float chroma = peak > 1.0e-4 ? (peak - lo) / peak : 0.0;
+                const float emissive = smoothstep(0.32, 0.85, peak) * (0.35 + 1.15 * chroma);
+                const float3 rad = raw_rad * (1.0 + 3.4 * emissive);
                 ssgi_sum += rad * (dw * facing);
             }
 
@@ -211,13 +214,13 @@ float4 main(FullscreenVertex v) : SV_Target0 {
 
     const float inv_total = 1.0 / max(total_weight, 1.0e-4);
     const float hemi_vis = saturate(vis_sum * inv_total);
-    float3 ssgi = ssgi_sum * (3.2 * inv_total);
-    ssgi = ssgi / (1.0 + 0.42 * ssgi);
+    float3 ssgi = ssgi_sum * (5.5 * inv_total);
+    ssgi = ssgi / (1.0 + 0.30 * ssgi);
     const float ssgi_luma = dot(ssgi, float3(0.2126, 0.7152, 0.0722));
-    ssgi = max(lerp(float3(ssgi_luma, ssgi_luma, ssgi_luma), ssgi, 1.28), 0.0);
+    ssgi = max(lerp(float3(ssgi_luma, ssgi_luma, ssgi_luma), ssgi, 1.42), 0.0);
 
     // 2. Visibility-occluded 360-degree live probe bounce sampled along the bent normal, so crevices and undersides of
-    // overhangs stay grounded while open surfaces catch directional color from overhead lights, skies, and rooms.
+    // overhangs stay grounded while open surfaces catch vibrant directional color from overhead lights, skies, and rooms.
     float3 env_bounce = float3(0.0, 0.0, 0.0);
     if (probe_side > 0.5 && hemi_vis > 1.0e-4) {
         const float bent2 = dot(bent_sum, bent_sum);
@@ -226,9 +229,9 @@ float4 main(FullscreenVertex v) : SV_Target0 {
             normalize(float3(dot(world_x.xyz, bent_n), dot(world_y.xyz, bent_n), dot(world_z.xyz, bent_n)));
         float3 hemi = sample_probe_irradiance(bent_nw);
         const float hemi_luma = dot(hemi, float3(0.2126, 0.7152, 0.0722));
-        hemi = hemi / (1.0 + 0.60 * hemi_luma);
+        hemi = hemi / (1.0 + 0.45 * hemi_luma);
         const float comp_luma = dot(hemi, float3(0.2126, 0.7152, 0.0722));
-        env_bounce = max(lerp(float3(comp_luma, comp_luma, comp_luma), hemi, 1.22), 0.0) * (0.17 * hemi_vis);
+        env_bounce = max(lerp(float3(comp_luma, comp_luma, comp_luma), hemi, 1.35), 0.0) * (0.30 * hemi_vis);
     }
 
     const float far_fade = far_w > 0.0 ? smoothstep(far_w, fade * far_w, w) : 1.0;

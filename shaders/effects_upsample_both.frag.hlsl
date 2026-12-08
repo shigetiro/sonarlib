@@ -117,9 +117,9 @@ UpsampleOut main(FullscreenVertex v) {
         const float3 scene_lin = srgb * (srgb * (srgb * 0.305306011 + 0.682171111) + 0.012522878);
         const float scene_luma = dot(scene_lin, float3(0.2126, 0.7152, 0.0722));
         const float3 chroma = scene_lin / max(scene_luma, 1.0e-4);
-        const float target_refl = lerp(0.24, 0.48, saturate(sqrt(max(scene_luma, 0.0))));
-        const float3 albedo = min(chroma * target_refl, 0.90) * smoothstep(0.001, 0.015, scene_luma);
-        const float highlight_guard = 1.0 / (1.0 + 3.0 * scene_luma);
+        const float target_refl = lerp(0.40, 0.72, saturate(sqrt(max(scene_luma, 0.0))));
+        const float3 albedo = min(chroma * target_refl, 0.92) * smoothstep(0.001, 0.015, scene_luma);
+        const float highlight_guard = 1.0 / (1.0 + 1.85 * scene_luma);
         const float3 added_lin = max(irr, 0.0) * albedo * highlight_guard;
         const float3 lin_out = max(scene_lin + added_lin, 0.0);
         const float3 s1 = sqrt(lin_out);

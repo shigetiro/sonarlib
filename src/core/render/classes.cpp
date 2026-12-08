@@ -64,8 +64,8 @@ constexpr uint32_t frame_glow_samples = 512; // the same for a frame mesh's, fou
 // a glow wider than that, a flash across the screen, its texture's glow in linear light times its tint as it is (the
 // color it shows over a white texture), as pso-rewritten's particle lights take it. Its coverage is its glow's area
 // against a fifth of its reach squared, so many small sparks light as much as one glow of their area (merge_lights).
-constexpr float fixed_reach_meters = 11.0f, moving_reach_meters = 5.0f;
-constexpr float fixed_intensity = 0.6f, moving_intensity = 1.0f;
+constexpr float fixed_reach_meters = 14.0f, moving_reach_meters = 7.5f;
+constexpr float fixed_intensity = 1.10f, moving_intensity = 1.75f;
 constexpr float fixed_least_peak = 0.01f, fixed_least_reach = 0.4f;
 constexpr float coverage_side = 0.2f;
 // An effect's glow near grey (spray, mist, rain, ripples) shows the light around it rather than giving its own: its
@@ -1939,12 +1939,15 @@ void Classes::classify(Frame& f, Resources& r) {
                 sky_shell = dx * dx + dy * dy + dz * dz < radius * radius;
             }
         }
-        // A character casts, and of the world what the game lights or moves. A prelit part of the world, whose
-        // material lights no channel, has its shade in its colors: it would cast on the world its maker shaded already.
-        // One the game has moved through the world, a ship that flies or a door that slides, its maker could not shade
-        // into the world under it: not one it holds before the camera, nor at a cut, where what holds is not known.
+        // A character casts, and of the world what the game lights or moves (excluding flat level static floor slabs
+        // whose own coplanar quads would self-shadow adjacent floor tiles). A prelit part of the world, whose material
+        // lights no channel, has its shade in its colors: it would cast on the world its maker shaded already. One the
+        // game has moved through the world, a ship that flies or a door that slides, its maker could not shade into
+        // the world under it: not one it holds before the camera, nor at a cut, where what holds is not known.
+        const bool static_now = tracked ? !ever : !xf && !own;
+        const bool static_lit_floor = cls == SL_DRAW_CLASS_WORLD && static_now && flat && level;
         if (solid && !sky_shell && !blended && !no_depth_write &&
-            (cls == SL_DRAW_CLASS_CHARACTER || (flags & SL_DRAW_LIT) || (ever && !held)))
+            (cls == SL_DRAW_CLASS_CHARACTER || ((flags & SL_DRAW_LIT) && !static_lit_floor) || (ever && !held)))
             flags |= SL_DRAW_CASTS_SHADOWS;
         // A prelit part of the world stops the added lights all the same: its maker shaded none of them.
         bool occludes = solid && !sky_shell && !blended && !no_depth_write;
@@ -2024,13 +2027,14 @@ void Classes::classify(Frame& f, Resources& r) {
         if (tracked ? !ever : !xf && !own)
             flags |= SL_DRAW_STATIC;
         // What glows: an additive draw whose material lights no channel. Of effects and characters (photon weapons,
-        // mags, energy cores), every one; of the world, one that moves, scrolls its UVs (laser fences, teleporters,
-        // animated energy strips), or is fogged (map lamp halos and panels). A static non-scrolling unfogged one is
-        // left out: a distant godray/shaft that lights nothing near it.
+        // mags, energy cores), every one; of the world, one that moves, scrolls its UVs on a real combiner material
+        // (laser fences, teleporters, animated energy strips), or is fogged (map lamp halos and panels). A static
+        // non-scrolling unfogged one is left out: a distant godray/shaft that lights nothing near it.
         if (additive && !(flags & SL_DRAW_LIT) &&
             (cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_CHARACTER ||
              (cls == SL_DRAW_CLASS_WORLD &&
-              (!(flags & SL_DRAW_STATIC) || (scrolled_coords != 0 && reason != ClassReason::kit) ||
+              (!(flags & SL_DRAW_STATIC) ||
+               (scrolled_coords != 0 && (material->has_combiner || reason != ClassReason::kit)) ||
                (material->has_combiner && material->combiner.fog != SL_FOG_NONE)))))
             flags |= SL_DRAW_GIVES_LIGHT;
         if (rule_index != UINT32_MAX) {
@@ -2271,19 +2275,46 @@ void Classes::classify(Frame& f, Resources& r) {
             !(shown_luminance(shown(false, shape_ras)) > 0.5f))
             (void)s.ground_shades.push_back(i);
 
-        // Actively moving or UV-scrolling unlit, depth-non-writing alpha-blended glows whose color is bright and
-        // vividly saturated (energy bolts, photon bullets, teleporter rings, laser fence beams, fireballs) also emit
-        // dynamic light; pale smoke, mist, dust, water spray, and static non-scrolling banners stay unlit.
+        // Unlit depth-non-writing alpha-blended glows whose color is bright and vividly saturated (energy bolts,
+        // photon bullets, teleporter rings, laser fence beams, fireballs, Rico message cones, glowing neon signs and
+        // holo-boards) also emit dynamic light; pale smoke, mist, dust, water spray, and giant sky layers stay unlit.
+        const bool rule_no_light =
+            rule_index != UINT32_MAX && (s.rules.rules[rule_index].remove & SL_DRAW_GIVES_LIGHT) != 0;
         if ((cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER) && blended &&
-            !additive && !(flags & SL_DRAW_LIT) && no_depth_write &&
-            (moved || (scrolled_coords != 0 && reason != ClassReason::kit)) && !(flags & SL_DRAW_GIVES_LIGHT) &&
-            (rule_index == UINT32_MAX || !(s.rules.rules[rule_index].remove & SL_DRAW_GIVES_LIGHT))) {
+            !additive && !(flags & SL_DRAW_LIT) && no_depth_write && !sky_shell &&
+            (moved || (scrolled_coords != 0 && ((material && material->has_combiner) || reason != ClassReason::kit)) ||
+             (cls == SL_DRAW_CLASS_WORLD && material && material->has_combiner && d.texture_count > 0 &&
+              world_meter_ > 0.0f && shape.ok &&
+              shape.largest * (xf ? largest_scale(xf->world) : 1.0f) <= 22.0f * world_meter_)) &&
+            !(flags & SL_DRAW_GIVES_LIGHT) && !rule_no_light) {
             const uint32_t c_glow = shown(true, shape_ras);
             if (c_glow != 0) {
                 const uint32_t r8 = c_glow >> 16 & 255u, g8 = c_glow >> 8 & 255u, b8 = c_glow & 255u;
                 const uint32_t hi = std::max({r8, g8, b8});
                 const uint32_t lo = std::min({r8, g8, b8});
-                if (hi >= 140u && (hi - lo) * 2u >= hi) {
+                const uint32_t min_hi = moved || scrolled_coords != 0 ? 140u : 175u;
+                if (hi >= min_hi && (hi - lo) * 2u >= hi) {
+                    flags |= SL_DRAW_GIVES_LIGHT;
+                    out.flags = flags;
+                }
+            }
+        }
+        // Opaque unlit map light fixtures (yellow walkway floor lamps, cyan neon ceiling/rail beams, teleporter
+        // console strips, glowing wall switches/panels): high-luminance, vividly saturated textures on prelit world
+        // geometry emit local colored light at each of their pieces via find_glow_pieces, while ordinary painted walls,
+        // dark metal floors, and natural foliage stay below the brightness and saturation thresholds.
+        if (cls == SL_DRAW_CLASS_WORLD && !blended && !(flags & SL_DRAW_LIT) && !sky_shell && material &&
+            material->has_combiner && d.texture_count > 0 && world_meter_ > 0.0f && shape.ok &&
+            !(flags & SL_DRAW_GIVES_LIGHT) && !rule_no_light) {
+            const uint32_t c_mean = shown(false, shape_ras);
+            const uint32_t c_glow = shown(true, shape_ras);
+            if (c_mean != 0 && c_glow != 0) {
+                const uint32_t mr = c_mean >> 16 & 255u, mg = c_mean >> 8 & 255u, mb = c_mean & 255u;
+                const uint32_t m_hi = std::max({mr, mg, mb}), m_lo = std::min({mr, mg, mb});
+                const uint32_t gr = c_glow >> 16 & 255u, gg = c_glow >> 8 & 255u, gb = c_glow & 255u;
+                const uint32_t g_hi = std::max({gr, gg, gb}), g_lo = std::min({gr, gg, gb});
+                if (m_hi >= 190u && g_hi >= 215u && (m_hi - m_lo) * 20u >= m_hi * 9u &&
+                    (g_hi - g_lo) * 20u >= g_hi * 9u) {
                     flags |= SL_DRAW_GIVES_LIGHT;
                     out.flags = flags;
                 }
@@ -2386,13 +2417,15 @@ void Classes::classify(Frame& f, Resources& r) {
             const float area = pieces == &whole ? side * side : pieces[p].area * scale * scale;
             const float cover = coverage_side * reach;
             const float area_cov = std::isfinite(area) ? std::min(area / (cover * cover), 1.0f) : 1.0f;
-            // Compact moving glows (projectiles, bolts, sparks, photon weapons, teleporter rings, laser beams) scale
-            // by diameter rather than area squared so they visibly illuminate nearby surfaces.
-            const float coverage = !fixed ? std::sqrt(area_cov) : area_cov;
+            // Scale compact light fixtures and moving glows by diameter (with a sensible minimum floor) so lamps,
+            // neon strips, wall switches, teleporter rings, and photon bolts cast real, visible colored light instead
+            // of getting crushed by area squared.
+            const float root_cov = std::sqrt(area_cov);
+            const float coverage = !fixed ? std::clamp(root_cov, 0.45f, 1.0f) : std::clamp(root_cov, 0.35f, 1.0f);
             // For elongated single-piece glows (such as laser fence beams or neon light bars), place three lights along
             // the long axis so both ends and the middle illuminate nearby walls, pillars, and ground evenly.
             int long_axis = -1;
-            if (piece_count == 1 && side > 0.5f * reach && world_meter_ > 0.0f) {
+            if (piece_count == 1 && side > 0.35f * reach && world_meter_ > 0.0f) {
                 const float h[3] = {shape.half[0], shape.half[1], shape.half[2]};
                 int a0 = 0, a1 = 1, a2 = 2;
                 if (h[a0] < h[a1])
@@ -2444,12 +2477,22 @@ void Classes::classify(Frame& f, Resources& r) {
             const float scale = s.flats[lo].world ? largest_scale(*s.flats[lo].world) : 1.0f;
             for (size_t k = lo; k < hi; ++k) {
                 const FlatOccluder& layer = s.flats[k];
-                if (!layer.cutout)
-                    continue;
+                const float layer_area = layer.half[0] * layer.half[1];
                 for (size_t j = lo; j < hi; ++j) {
+                    if (j == k)
+                        continue;
                     const FlatOccluder& under = s.flats[j];
                     if (under.cutout)
                         continue;
+                    // For a non-cutout flat overlay (floor trim, recessed grate border, panel plate laid flush on a
+                    // larger slab), require it to be strictly smaller and contained inside the backing slab so the
+                    // backing slab stays the sole occluder and coplanar overlays never self-block shadows.
+                    if (!layer.cutout) {
+                        const float under_area = under.half[0] * under.half[1];
+                        if (!(layer_area < 0.98f * under_area) || layer.half[0] > under.half[0] ||
+                            layer.half[1] > under.half[1])
+                            continue;
+                    }
                     // Within the gap in the world's units, or a share of the surface's size without them.
                     const float largest = 2.0f * std::max(under.half[0], under.half[1]);
                     const float gap = world_meter_ > 0.0f && scale > 0.0f ? layer_meters * world_meter_ / scale

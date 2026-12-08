@@ -1355,7 +1355,8 @@ class ChannelLighting {
                 // Soften extra key-shadow darkening in areas already darkly shaded in the map's baked colors so dark
                 // alcoves and overhangs do not crush to pure black while open lit and diagonal surfaces keep clear
                 // shadow contrast.
-                const Value baked_vis = g_.min(g_.mul(seen, g_.cf(2.0f)), one);
+                const Value baked_vis =
+                    has_shadow_baked_vis_ ? shadow_baked_vis_ : g_.min(g_.mul(seen, g_.cf(2.0f)), one);
                 const Value baked_scale = g_.add(g_.cf(0.55f), g_.mul(g_.cf(0.45f), baked_vis));
                 const Value shadow_keep = g_.sub(one, g_.mul(g_.sub(one, prelit_shadow_), baked_scale));
                 factor = g_.mul(factor, shadow_keep);
@@ -1368,23 +1369,32 @@ class ChannelLighting {
         return g_.sel(has_light, encode(g_.add(decode(color), light)), color);
     }
     // How far a fixed light reaches a point whose channel lights nothing, by its colors' luminance in linear light
-    // (material01, 0 to 1): wholly where that is 0.3 or more, less below it, not where its maker baked them black,
-    // where the lamp's light does not reach.
+    // (material01, 0 to 1): 0 where its maker baked pure black void, ramping rapidly out of black with a 0.40 floor
+    // on shaded metal/stone/consoles up to 1.0 at 0.25+ so real colored lamps and neon strips visibly wash nearby
+    // dark geometry without lighting pitch-black space void.
     Value baked_visibility(const F4& material01) {
         Value luma = g_.mul(decode(material01[0]), g_.cf(0.2126f));
         luma = g_.add(luma, g_.mul(decode(material01[1]), g_.cf(0.7152f)));
         luma = g_.add(luma, g_.mul(decode(material01[2]), g_.cf(0.0722f)));
-        return g_.clamp(g_.div(luma, g_.cf(0.3f)), g_.cf(0.0f), g_.cf(1.0f));
+        const Value non_void = g_.clamp(g_.div(luma, g_.cf(0.02f)), g_.cf(0.0f), g_.cf(1.0f));
+        const Value ramp =
+            g_.add(g_.cf(0.40f), g_.mul(g_.cf(0.60f), g_.clamp(g_.div(luma, g_.cf(0.25f)), g_.cf(0.0f), g_.cf(1.0f))));
+        return g_.mul(non_void, ramp);
     }
-    // How much of a fixed light's diffuse light an unlit channel takes: half its baked_visibility, as the lamp's light
-    // is in its colors already. Channel 0's visibility is kept for the fixed lights' specular light (add_specular).
+    // How much of a fixed light's diffuse light an unlit channel takes: 0.85 of its baked_visibility so lamps,
+    // teleporters, neon strips, and glowing consoles clearly paint nearby walls and floors with colored light.
     Value baked_seen(uint32_t j, const F4& material01) {
         const Value visibility = baked_visibility(material01);
         if (j == 0) {
             specular_seen_ = visibility;
             has_specular_seen_ = true;
+            Value luma = g_.mul(decode(material01[0]), g_.cf(0.2126f));
+            luma = g_.add(luma, g_.mul(decode(material01[1]), g_.cf(0.7152f)));
+            luma = g_.add(luma, g_.mul(decode(material01[2]), g_.cf(0.0722f)));
+            shadow_baked_vis_ = g_.clamp(g_.div(luma, g_.cf(0.3f)), g_.cf(0.0f), g_.cf(1.0f));
+            has_shadow_baked_vis_ = true;
         }
-        return g_.mul(g_.cf(0.5f), visibility);
+        return g_.mul(g_.cf(0.85f), visibility);
     }
     bool adds_to(uint32_t c, uint32_t part) const { return added_on_ && part == 0 && ((c & 1) != 0 || scale_unlit_); }
     // At SL_SHADOWS_RAYS, before add_lights' loop: where its rays start, the eye position moved along normal as
@@ -1411,8 +1421,8 @@ class ChannelLighting {
     // none, as GX lights with them already; and how much of the fixed lights' channel 0 takes, where it lights nothing
     // (baked_seen).
     F3 specular_fixed_{}, specular_moving_{}, specular_key_{}, shine_f0_{};
-    Value specular_seen_{};
-    bool has_specular_seen_ = false;
+    Value specular_seen_{}, shadow_baked_vis_{};
+    bool has_specular_seen_ = false, has_shadow_baked_vis_ = false;
     Value visibility_{}, stand_in_{}, ambient_{}, relief_{}, cavity_{}, key_visibility_{}, prelit_shadow_{}, key_row_{};
     bool added_on_ = false, scale_unlit_ = false, shadowed_ = false, relieved_ = false, has_key_visibility_ = false,
          has_prelit_shadow_ = false, has_key_specular_ = false, has_shine_f0_ = false;
@@ -1507,7 +1517,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const Value color = row(g_.add(l8, g_.cu(4)));
     const Value x2 = g_.div(d2, reach2);
     const Value window = g_.max(zero, g_.sub(one, g_.mul(x2, x2)));
-    const Value spread = g_.add(one, g_.mul(g_.cf(8.0f), x2));
+    const Value spread = g_.add(one, g_.mul(g_.cf(4.5f), x2));
     const Value falloff = g_.div(g_.mul(window, window), spread);
     const Value near = g_.gt(d2, zero);
     const Value inverse = g_.rsqrt(g_.max(d2, g_.cf(1e-12f)));
@@ -1564,8 +1574,15 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     for (uint32_t c = 0; c < 3; ++c) {
         fresnel[c] = g_.add(f0[c], g_.mul(g_.sub(one, f0[c]), schlick));
     }
-    const Value specular = g_.mul(g_.mul(distribution, visibility), nl);
-    const Value shone = g_.mul(g_.mul(rgb, g_.construct({fresnel[0], fresnel[1], fresnel[2]})), g_.mul(lit, specular));
+    const Value specular = g_.mul(g_.mul(g_.mul(distribution, visibility), nl), g_.cf(1.55f));
+    // Colored grazing Fresnel rim from local light sources so characters, armor, hair, consoles, and metallic rails
+    // catch crisp colored edge highlights revealing every nearby teleporter, lamp, beam, or explosion.
+    const Value lrim_g = g_.sub(one, nv);
+    const Value lrim_w = g_.mul(g_.mul(g_.mul(lrim_g, lrim_g), lrim_g), g_.mul(nl, g_.cf(0.22f)));
+    const Value spec_f =
+        g_.construct({g_.add(g_.mul(fresnel[0], specular), lrim_w), g_.add(g_.mul(fresnel[1], specular), lrim_w),
+                      g_.add(g_.mul(fresnel[2], specular), lrim_w)});
+    const Value shone = g_.mul(g_.mul(rgb, spec_f), lit);
     const Value spec_fixed_in = g_.add(specular_fixed_sum, g_.mul(shone, fixed));
     const Value spec_moving_in = g_.add(specular_moving_sum, g_.mul(shone, moving));
     g_.if_end();
@@ -2075,18 +2092,24 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, bool
     const Value check_blockers = g.land(any_first, has_prelit);
     const Value neg_one = g.cf(-1.0f);
     const Value no = g.cb(false);
-    // 2a-1. Central ray from receiver toward key against casts | occludes.
+    // 2a-1. Central ray from receiver toward key against casts | occludes, starting past a small receiver-surface
+    // self-clearance so coplanar floor trims, beveled metal tile seams, and double-layered slabs never self-block
+    // shadows into hard rectangular cutouts.
+    const Value lift_dist = g.max(g.mul(g.abs(eye[2]), g.extract(lift, 0)), g.extract(lift, 1));
+    const Value self_gap = g.max(g.mul(lift_dist, g.cf(3.0f)), g.cf(0.05f));
     g.loop_begin(g.sel(check_blockers, g.cu(1), g.cu(0)));
     const Value occ_t = g.loop_carry(neg_one);
     const Value has_occ = g.loop_carry(no);
     const Value occ_need_coplanar = g.loop_carry(no);
     {
+        std::array<Value, 4> occ_from = {g.extract(from, 0), g.extract(from, 1), g.extract(from, 2), self_gap};
         std::array<Value, 4> center_dir{};
         for (uint32_t c = 0; c < 3; ++c) {
             center_dir[c] = g.extract(toward, c);
         }
         center_dir[3] = reach;
-        const Value occ_cand = g.ray_candidates(ray_scene_slot, from, g.construct(center_dir), both_mask);
+        const Value occ_cand =
+            g.ray_candidates(ray_scene_slot, g.construct(occ_from), g.construct(center_dir), both_mask);
         const Value occ_pair = g.ray_nearest_hit_end(occ_cand, cutout_candidate_passes(g, occ_cand));
         const Value t = g.cast(g.extract(occ_pair, 0), f32);
         const Value cid = g.extract(occ_pair, 1);
@@ -2327,8 +2350,8 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
             const Value v_texel = g.mul(texel, g.sqrt(v_len2));
             const Value bilinear_slope =
                 g.mul(g.add(g.mul(g.abs(dz_du), u_texel), g.mul(g.abs(dz_dv), v_texel)), g.cf(0.5f));
-            const Value slope_pad = g.min(bilinear_slope, g.mul(texel_depth, g.cf(1.5f)));
-            margin = g.add(base_margin, slope_pad);
+            const Value slope_pad = g.min(bilinear_slope, g.mul(texel_depth, g.cf(1.75f)));
+            margin = g.add(g.add(base_margin, slope_pad), g.mul(texel_depth, g.cf(0.35f)));
         }
         return MapPoint{dot_point(r_u, p),
                         dot_point(r_v, p),
@@ -2507,8 +2530,9 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     g.loop_end();
     const Value toward = g.sel(is_last, one, next);
     visibility = g.add(visibility, g.mul(g.sub(toward, visibility), t));
-    // Indoor/under-roof shadow attenuation: sample Pass 0's prelit roof depth only when the pixel is actually in
-    // shadow (visibility < 1) and a roof prepass exists.
+    // Indoor/under-roof shadow attenuation: sample Pass 0's prelit roof depth with a 4-tap rotated filter matching the
+    // outer shadow probe whenever the pixel is in shadow (visibility < 1) so overhang/roof shadow edges transition
+    // smoothly instead of snapping along hard texel boundaries.
     const Value has_roof = g.gt(g.extract(info, 2), g.cf(0.5f));
     const Value inside_here =
         g.land(g.land(g.ge(here.u, zero), g.le(here.u, one)), g.land(g.ge(here.v, zero), g.le(here.v, one)));
@@ -2518,8 +2542,16 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     {
         const Value roof_margin = self_blocks ? g.add(here.margin, g.mul(here.texel_depth, g.cf(0.5f))) : here.margin;
         const Value roof_layer = g.add(here.layer, g.to(count, f32));
-        g.loop_next(roof_open, g.sample_compare(blocker_texture_slot, g.construct({here.u, here.v, roof_layer}),
-                                                g.sub(here.depth, roof_margin)));
+        Value rsum = zero;
+        for (uint32_t k = 0; k < 4; ++k) {
+            const Value r_dd = self_blocks ? g.mul(outer_tc[k].dd, here.slope_trust)
+                                           : g.min(g.mul(outer_tc[k].dd, here.slope_trust), zero);
+            const Value r_depth = g.sub(g.add(here.depth, r_dd), roof_margin);
+            rsum =
+                g.add(rsum, g.sample_compare(blocker_texture_slot,
+                                             g.construct({outer_tc[k].u_tap, outer_tc[k].v_tap, roof_layer}), r_depth));
+        }
+        g.loop_next(roof_open, g.mul(rsum, quarter));
     }
     g.loop_end();
     const Value roof_scale = g.add(g.cf(0.45f), g.mul(g.cf(0.55f), roof_open));

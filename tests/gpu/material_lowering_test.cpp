@@ -1674,22 +1674,26 @@ struct LampLight {
 LampLight lamp_light(uint32_t color, bool fixed) {
     LampLight out{};
     double peak = 0.0;
+    const double intensity = fixed ? 1.10 : 1.75;
     for (int k = 0; k < 3; ++k) {
-        out.color[k] = (fixed ? 0.6 : 1.0) * std::pow(lamp_glows[color][k] / 255.0, 2.2);
+        out.color[k] = intensity * std::pow(lamp_glows[color][k] / 255.0, 2.2);
         peak = std::max(peak, out.color[k]);
     }
-    out.reach = fixed ? 10.0 * std::clamp(std::sqrt(peak / 0.6), 0.4, 1.0) : 2.0;
-    const double cover = 0.2 * out.reach, coverage = fixed ? std::min(1.5 / (cover * cover), 1.0) : 1.0;
+    out.reach = fixed ? 10.0 * std::clamp(std::sqrt(peak / 1.10), 0.4, 1.0) : 2.0;
+    const double cover = 0.2 * out.reach;
+    const double area_cov = std::min(1.5 / (cover * cover), 1.0);
+    const double coverage =
+        fixed ? std::clamp(std::sqrt(area_cov), 0.35, 1.0) : std::clamp(std::sqrt(area_cov), 0.45, 1.0);
     for (double& c : out.color)
         c *= coverage;
     return out;
 }
 
-// A lamp's light at d^2 from it, by its reach r: w^2 / (1 + 8 x) where x = d^2 / r^2 and w = 1 - x^2, 0 past r.
+// A lamp's light at d^2 from it, by its reach r: w^2 / (1 + 4.5 x) where x = d^2 / r^2 and w = 1 - x^2, 0 past r.
 double lamp_falloff(double d2, double reach) {
     const double x = d2 / (reach * reach);
     const double window = std::max(0.0, 1.0 - x * x);
-    return window * window / (1.0 + 8.0 * x);
+    return window * window / (1.0 + 4.5 * x);
 }
 
 // The light the lamps add at the facing quad's pixel (x, y), linear: each lamp's light lamp_falloff by its reach,
@@ -1736,9 +1740,10 @@ std::array<double, 3> lamps_specular(double x, double y, const std::vector<Lamp>
         const double lobe = nh * nh * (sphere2 - 1.0) + 1.0;
         const double visibility = 0.5 / std::max(nl * smith(nv) + nv * smith(nl), 1e-5);
         const double fresnel = 0.04 + 0.96 * std::pow(1.0 - vh, 5.0);
-        const double specular = sphere2 / (lobe * lobe) * visibility * fresnel * nl;
+        const double specular = sphere2 / (lobe * lobe) * visibility * fresnel * nl * 1.55;
+        const double rim = std::pow(1.0 - nv, 3.0) * nl * 0.22;
         for (size_t k = 0; k < 3; ++k)
-            added[k] += light.color[k] * lamp_falloff(d2, light.reach) * specular;
+            added[k] += light.color[k] * lamp_falloff(d2, light.reach) * (specular + rim);
     }
     return added;
 }
@@ -1836,8 +1841,10 @@ std::array<int, 4> prelit_by_hand(uint32_t px, uint32_t py, const std::vector<La
     const std::array<double, 3> added = lamps_at(x, y, lamps, baked);
     const std::array<double, 3> specular = lamps_specular(x, y, lamps, baked);
     const double m = options.level / 255.0;
-    const double visibility = baked ? std::clamp(decode(m) / 0.3, 0.0, 1.0) : 1.0;
-    const double seen = baked ? 0.5 * visibility : 1.0;
+    const double dm = decode(m);
+    const double visibility =
+        baked ? std::clamp(dm / 0.02, 0.0, 1.0) * (0.40 + 0.60 * std::clamp(dm / 0.25, 0.0, 1.0)) : 1.0;
+    const double seen = baked ? 0.85 * visibility : 1.0;
     std::array<int, 4> out{0, 0, 0, 255};
     for (size_t k = 0; k < 3; ++k) {
         const int konst = options.konst;
@@ -2992,10 +2999,10 @@ TEST_CASE("material lowering: a prelit floor's shadow by numbers") {
     };
     std::vector<uint8_t> unlamped; // the first scene's frame without shadows, in GX's steps with no lamp
     // With made normals and added lights on (lamp), the directional key light adds a specular + grazing Fresnel rim
-    // highlight to the unshadowed floor that deep shadow removes completely (not scaled by 1 - share), up to 4 sRGB
-    // levels.
+    // highlight to the unshadowed floor that deep shadow removes completely (not scaled by 1 - share), and the bright
+    // local lamp fills into the shadow in linear light, up to 8 sRGB levels.
     for (const Run& run : {Run{"GX's steps", true, false, 0}, Run{"floats", false, false, 1},
-                           Run{"GX's steps, lit at each pixel beside a lamp", true, true, 4}}) {
+                           Run{"GX's steps, lit at each pixel beside a lamp", true, true, 8}}) {
         const ShadowFrames frames = draw_shadows(scenes, run.exact, run.lamp);
         REQUIRE_EQ(frames.pixels.size(), scenes.size());
         std::printf("  %s: %llu presents with shadows, %llu without a key, %llu caster batches, %llu lights added\n",

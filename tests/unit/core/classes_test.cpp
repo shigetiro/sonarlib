@@ -1408,12 +1408,15 @@ struct WantLight {
 // glow's, 0.6 of it in linear light; a moving one's, its glow's light times its tint as it is (the color it shows over
 // white), so the glow in linear light where its texture's glow sets the color over white, and the color as it is where
 // no texture does.
-float fixed_part(float shown) { return 0.6f * std::pow(shown / 255.0f, 2.2f); }
-float linear_part(float shown) { return std::pow(shown / 255.0f, 2.2f); }
-float tinted_part(float shown) { return shown / 255.0f; }
-// A fixed light's reach from its reach in sides, by its brightest part: that over 0.6, square-rooted, at least 0.4.
+constexpr float test_fixed_intensity = 1.10f;
+constexpr float test_moving_intensity = 1.75f;
+float fixed_part(float shown) { return test_fixed_intensity * std::pow(shown / 255.0f, 2.2f); }
+float linear_part(float shown) { return test_moving_intensity * std::pow(shown / 255.0f, 2.2f); }
+float tinted_part(float shown) { return test_moving_intensity * (shown / 255.0f); }
+// A fixed light's reach from its reach in sides, by its brightest part: that over fixed_intensity, square-rooted, at
+// least 0.4.
 float fixed_reach(float sides_reach, float peak) {
-    return sides_reach * std::clamp(std::sqrt(peak / 0.6f), 0.4f, 1.0f);
+    return sides_reach * std::clamp(std::sqrt(peak / test_fixed_intensity), 0.4f, 1.0f);
 }
 
 void check_lights(const sl_frame* f, const WantLight* want, size_t count, const char* file, int line) {
@@ -1575,27 +1578,27 @@ TEST_CASE("what gives light") {
         const float glow_fixed[3] = {fixed_part(195), fixed_part(98), fixed_part(17)};
         const float glow_reach = fixed_reach(20.0f, glow_fixed[0]);
         const WantLight want[] = {
-            {d_custom, {3.5f, 0.5f, 0.5f}, 4.0f, {1.0f, tinted_part(100), 0.0f}},
+            {d_custom, {3.5f, 0.5f, 0.5f}, 4.0f, {test_moving_intensity, tinted_part(100), 0.0f}},
             {d_add, {2.5f, 0.5f, 0.5f}, 4.0f, {linear_part(195), linear_part(98), linear_part(17)}},
+            {d_kit, {1.5f, 0.5f, 0.5f}, 20.0f, {test_fixed_intensity, test_fixed_intensity, test_fixed_intensity}},
+            {d_bare, {9.5f, 0.5f, 0.5f}, 20.0f, {test_fixed_intensity, test_fixed_intensity, test_fixed_intensity}},
             {d_bad, {0.5f, 0.5f, 0.5f}, glow_reach, {glow_fixed[0], glow_fixed[1], glow_fixed[2]}},
-            {d_kit, {1.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}},
             {d_lamp,
              {5.0f, 1.0f, 1.0f},
              fixed_reach(40.0f, glow_fixed[0]),
              {glow_fixed[0], glow_fixed[1], glow_fixed[2]}},
-            {d_bare, {9.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}},
-            {d_red, {6.5f, 0.5f, 0.5f}, 3.0f, {0.6f, 0.0f, 0.0f}},
+            {d_red, {6.5f, 0.5f, 0.5f}, 3.0f, {test_fixed_intensity, 0.0f, 0.0f}},
         };
         CHECK_LIGHTS(r.f, want);
-        CHECK_EQ(r.f->given_lights[2].xform, UINT32_MAX);
-        REQUIRE(r.f->given_lights[3].xform < r.f->xform_count);
-        CHECK_EQ(r.f->xforms[r.f->given_lights[3].xform].id, xid(80));
+        CHECK_EQ(r.f->given_lights[4].xform, UINT32_MAX);
+        REQUIRE(r.f->given_lights[2].xform < r.f->xform_count);
+        CHECK_EQ(r.f->xforms[r.f->given_lights[2].xform].id, xid(80));
         for (int k = 0; k < 3; ++k)
-            CHECK_EQ(r.f->given_lights[4].center[k], 0.5f);
+            CHECK_EQ(r.f->given_lights[5].center[k], 0.5f);
         // Each an area light, the sphere around its box: half the box's diagonal by its transform's scale
         // (FrameLight::size), a unit cube's half of the square root of 3.
         const float half = std::sqrt(0.75f);
-        const float sizes[] = {half, half, half, half, 2.0f * half, half, half};
+        const float sizes[] = {half, half, half, half, half, 2.0f * half, half};
         for (size_t k = 0; k < 7; ++k)
             CHECK_EQ(r.f->given_lights[k].size, sizes[k]);
     }
@@ -1753,9 +1756,9 @@ TEST_CASE("what glows: every additive effect, and a map's fogged glows") {
         {d_frame, {0.5f, 0.5f, 0.5f}, 4.0f, {tinted_part(100), tinted_part(50), 0.0f}},
         {d_object, {0.5f, 0.5f, 0.5f}, 4.0f, {tinted_part(100), tinted_part(50), 0.0f}},
         {d_sparks, {10.5f, 0.0f, 0.0f}, 12.0f, {0.0f, tinted_part(128), tinted_part(64)}},
-        {d_glow, {20.5f, 0.5f, 0.5f}, 8.0f, {fixed_part(100), fixed_part(50), 0.0f}},
         {d_halos, {40.5f, 0.5f, 0.0f}, fixed_reach(20.0f, halo_peak), {halo_peak, fixed_part(100), 0.0f}},
         {d_halos, {50.5f, 0.5f, 0.0f}, fixed_reach(20.0f, halo_peak), {halo_peak, fixed_part(100), 0.0f}},
+        {d_glow, {20.5f, 0.5f, 0.5f}, 8.0f, {fixed_part(100), fixed_part(50), 0.0f}},
     };
     CHECK_CLASS(r.f, d_halos, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | SL_DRAW_GIVES_LIGHT);
     CHECK_CLASS(r.f, d_object, SL_DRAW_CLASS_WORLD, R::kit, f_receives | SL_DRAW_GIVES_LIGHT);
@@ -1850,8 +1853,11 @@ TEST_CASE("an effect's glow near grey gives no light") {
     r.submit();
     const float t = (1.0f - 209.0f / 255.0f - 0.1f) / 0.15f, part = t * t * (3.0f - 2.0f * t);
     const WantLight want[] = {
-        {d_orange, {4.5f, 0.5f, 0.5f}, 4.0f, {1.0f, tinted_part(100), 0.0f}},
-        {d_part, {3.5f, 0.5f, 0.5f}, 4.0f, {part, part * tinted_part(209), part * tinted_part(209)}},
+        {d_orange, {4.5f, 0.5f, 0.5f}, 4.0f, {test_moving_intensity, tinted_part(100), 0.0f}},
+        {d_part,
+         {3.5f, 0.5f, 0.5f},
+         4.0f,
+         {part * test_moving_intensity, part * tinted_part(209), part * tinted_part(209)}},
     };
     CHECK_LIGHTS(r.f, want);
 }
@@ -1900,20 +1906,21 @@ TEST_CASE("a light comes and goes by steps") {
         return r;
     };
     const uint32_t none = UINT32_MAX;
-    const float in = 0.6f / 6.0f, out = 0.6f * (1.0f - 1.0f / 8.0f);
+    const float fi = test_fixed_intensity;
+    const float in = fi / 6.0f, out = fi * (1.0f - 1.0f / 8.0f);
     {
         // The view's first frame: at once.
         const auto r = frame({1.0f}, false, false);
-        const WantLight want[] = {{0, {1.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}}};
+        const WantLight want[] = {{0, {1.5f, 0.5f, 0.5f}, 20.0f, {fi, fi, fi}}};
         CHECK_LIGHTS(r->f, want);
     }
     {
         // The first again; a second, new, from a sixth; the kit's and the effect's at once.
         const auto r = frame({1.0f, 40.0f}, true, true);
-        const WantLight want[] = {{0, {1.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}},
+        const WantLight want[] = {{0, {1.5f, 0.5f, 0.5f}, 20.0f, {fi, fi, fi}},
                                   {1, {40.5f, 0.5f, 0.5f}, 20.0f, {in, in, in}},
                                   {none, {60.0f, 0.0f, 0.0f}, 4.0f, {1.0f, 0.5f, 0.25f}},
-                                  {2, {80.5f, 0.5f, 0.5f}, 4.0f, {1.0f, tinted_part(100), 0.0f}}};
+                                  {2, {80.5f, 0.5f, 0.5f}, 4.0f, {test_moving_intensity, tinted_part(100), 0.0f}}};
         CHECK_LIGHTS(r->f, want);
     }
     {
@@ -1929,8 +1936,8 @@ TEST_CASE("a light comes and goes by steps") {
         (void)frame({40.0f}, false, false);
         classes_want(classes_want_lights, true);
         const auto r = frame({20.0f, 40.0f}, false, false);
-        const WantLight want[] = {{0, {20.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}},
-                                  {1, {40.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}}};
+        const WantLight want[] = {{0, {20.5f, 0.5f, 0.5f}, 20.0f, {fi, fi, fi}},
+                                  {1, {40.5f, 0.5f, 0.5f}, 20.0f, {fi, fi, fi}}};
         CHECK_LIGHTS(r->f, want);
     }
     {
@@ -1943,7 +1950,7 @@ TEST_CASE("a light comes and goes by steps") {
         d.flags = SL_DRAW_GIVES_LIGHT;
         r->draw_at(0, w, d);
         r->submit();
-        const WantLight want[] = {{0, {40.5f, 0.5f, 0.5f}, 20.0f, {0.6f, 0.6f, 0.6f}}};
+        const WantLight want[] = {{0, {40.5f, 0.5f, 0.5f}, 20.0f, {fi, fi, fi}}};
         CHECK_LIGHTS(r->f, want);
     }
 }

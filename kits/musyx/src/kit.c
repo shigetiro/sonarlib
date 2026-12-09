@@ -34,6 +34,7 @@ void (*sl_mx_aram_unmap_cb)(void* user, uint32_t ar_addr, uint32_t size);
 u32 sl_mx_aram_spu_size;
 void* sl_mx_aram_user;
 const char* sl_mx_samp_vfs_path;
+sl_file sl_mx_samp_vfs_file;
 uint64_t sl_mx_samp_vfs_offset;
 u32 sl_mx_samp_vfs_size;
 u32 sl_mx_flags;
@@ -343,6 +344,7 @@ sl_result sl_musyx_init(const sl_musyx_desc* desc) {
     sl_mx_aram_spu_size = has_cb ? desc->aram_spu_size : 0u;
     sl_mx_aram_user = has_cb ? desc->aram_user : NULL;
     sl_mx_samp_vfs_path = NULL;
+    sl_mx_samp_vfs_file.id = 0;
     sl_mx_samp_vfs_offset = 0;
     sl_mx_samp_vfs_size = 0;
     sl_mx_flags = desc ? desc->flags : 0u;
@@ -352,9 +354,18 @@ sl_result sl_musyx_init(const sl_musyx_desc* desc) {
 }
 
 void sl_musyx_bind_samp_file(const char* vfs_path, uint64_t file_offset, uint32_t file_size) {
+    if (sl_mx_samp_vfs_file.id != 0) {
+        (void)sl_fs_close(sl_mx_samp_vfs_file);
+        sl_mx_samp_vfs_file.id = 0;
+    }
     sl_mx_samp_vfs_path = vfs_path;
     sl_mx_samp_vfs_offset = file_offset;
     sl_mx_samp_vfs_size = file_size;
+    if (vfs_path != NULL && sl_mx_aram_spu_size != 0 && sl_mx_aram_write_cb != NULL) {
+        sl_file f = {0};
+        if (sl_fs_open(vfs_path, 0, &f) == SL_OK)
+            sl_mx_samp_vfs_file = f;
+    }
 }
 
 sl_result sl_mx_setup_default(void) {
@@ -396,6 +407,10 @@ void sl_musyx_shutdown(void) {
     sl_mx_aram_unmap_cb = NULL;
     sl_mx_aram_spu_size = 0;
     sl_mx_aram_user = NULL;
+    if (sl_mx_samp_vfs_file.id != 0) {
+        (void)sl_fs_close(sl_mx_samp_vfs_file);
+        sl_mx_samp_vfs_file.id = 0;
+    }
     sl_mx_samp_vfs_path = NULL;
     sl_mx_samp_vfs_offset = 0;
     sl_mx_samp_vfs_size = 0;

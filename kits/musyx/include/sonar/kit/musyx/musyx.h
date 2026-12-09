@@ -98,13 +98,17 @@ typedef struct sl_musyx_desc {
         order, so by default the kit plays a 16-bit PCM stream in the host's order; ADPCM streams and every sample are
         bytes, in the console's order either way. */
     uint32_t flags;
-    /** Optional tiered ARAM callbacks (used when aram == NULL for console hardware sound RAM + VFS-backed ARAM).
+    /** Optional tiered ARAM read callback (used when aram == NULL for console hardware sound RAM + VFS-backed ARAM).
         When aram_read and aram_write are both non-NULL, the kit does not allocate host RAM for ARAM and reads
         samples through aram_read on demand. */
     void (*aram_read)(void* user, uint32_t ar_addr, void* dst, uint32_t size);
+    /** Optional tiered ARAM write callback paired with aram_read to store sample or stream bytes at ar_addr. */
     void (*aram_write)(void* user, uint32_t ar_addr, const void* src, uint32_t size);
+    /** Optional tiered ARAM zero-fill callback used to clear sample tail padding and the ARAM zero buffer. */
     void (*aram_zero)(void* user, uint32_t ar_addr, uint32_t size);
+    /** Optional tiered ARAM callback that maps a read-only VFS file slice directly into ARAM at ar_addr. */
     sl_result (*aram_map_file)(void* user, uint32_t ar_addr, uint32_t size, const char* vfs_path, uint64_t file_offset);
+    /** Optional tiered ARAM callback that unmaps a previously mapped VFS slice or frees pages when samples unload. */
     void (*aram_unmap)(void* user, uint32_t ar_addr, uint32_t size);
     uint32_t aram_spu_size; /**< low ARAM bytes backed by fast hardware sound RAM (streamed directly from VFS) */
     void* aram_user;        /**< passed as first argument to aram_* callbacks */

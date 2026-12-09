@@ -422,116 +422,212 @@ static int same_loop(const sl_voice_loop* a, const sl_voice_loop* b) {
            a->loop_adpcm.yn2 == b->loop_adpcm.yn2;
 }
 
+/* Refills a 256-byte aligned burst buffer from callback-backed ARAM only when crossing a 256-byte boundary. */
+static inline void mx_aram_burst_load(u32 byte_off, u8 chunk[256], u32* chunk_base) {
+    const u32 want_base = byte_off & ~255u;
+    if (want_base != *chunk_base) {
+        const u32 avail = sl_mx_aram_size - want_base;
+        const u32 n = avail < 256u ? avail : 256u;
+        sl_mx_aram_read_cb(sl_mx_aram_user, want_base, chunk, n);
+        if (n < 256u)
+            memset(chunk + n, 0, 256u - n);
+        *chunk_base = want_base;
+    }
+}
+
 /* Streaming fill callback used when MusyX ARAM is callback-backed (AICA SPU RAM / VFS / demand pages).
-   Matches sonar::audio::read_sample() bit-for-bit using a tiny 64-byte stack burst cache. */
+   Decodes contiguous ADPCM frame runs and PCM runs inside a 256-byte stack burst cache, matching
+   sonar::audio::read_samples() bit-for-bit. */
 static uint32_t mx_aram_voice_fill(void* user, float* out, uint32_t count) {
     DSPvoice* v = (DSPvoice*)user;
-    u8 chunk[64];
+    u8 chunk[256];
     u32 chunk_base = 0xFFFFFFFFu;
     u32 produced = 0;
 
-    if (v == NULL || v->fill.stopped || sl_mx_aram_read_cb == NULL)
+    if (v == NULL || v->fill.stopped || sl_mx_aram_read_cb == NULL || count == 0)
         return 0;
 
-    while (produced < count && !v->fill.stopped) {
-        u32 read = v->fill.current;
-        f32 sample = 0.0f;
+    if (v->fill.format == 0x00) {
+        const u64 nibbles = (u64)sl_mx_aram_size * 2u;
+        const s16* const coefs = v->fill.coefs;
+        u32 at = v->fill.current;
+        u8 pred_scale = (u8)(v->fill.adpcm.pred_scale & 0xffu);
+        s32 predictor = (pred_scale >> 4) & 7;
+        s32 c1 = coefs[predictor * 2];
+        s32 c2 = coefs[predictor * 2 + 1];
+        s32 scale = 1 << (pred_scale & 0xf);
+        s32 yn1 = v->fill.adpcm.yn1;
+        s32 yn2 = v->fill.adpcm.yn2;
 
-        if (v->fill.format == 0x00) {
-            const u32 at = v->fill.current;
-            const u32 frame_byte = (at >> 4) << 3;
-            if (frame_byte + 8u > sl_mx_aram_size) {
-                v->fill.stopped = 1;
-                break;
-            }
-            const u32 want_base = frame_byte & ~63u;
-            if (want_base != chunk_base) {
-                const u32 avail = sl_mx_aram_size - want_base;
-                const u32 n = avail < 64u ? avail : 64u;
-                sl_mx_aram_read_cb(sl_mx_aram_user, want_base, chunk, n);
-                if (n < 64u)
-                    memset(chunk + n, 0, 64u - n);
-                chunk_base = want_base;
-            }
-            const u8* frame = chunk + (frame_byte - chunk_base);
-            uint32_t local_at = at & 15u;
-            int16_t value = 0;
-            if (sl_adpcm_dsp_decode(frame, 8u, v->fill.coefs, &v->fill.adpcm, &local_at, &value, 1u) != 1u) {
-                v->fill.stopped = 1;
-                break;
-            }
-            u32 next_at = ((at >> 4) << 4) + local_at;
-            read = next_at - 1u;
-            if ((next_at & 15u) == 0 && (next_at >> 1) < sl_mx_aram_size) {
-                const u32 hdr_byte = next_at >> 1;
-                const u32 hbase = hdr_byte & ~63u;
-                if (hbase != chunk_base) {
-                    const u32 avail = sl_mx_aram_size - hbase;
-                    const u32 n = avail < 64u ? avail : 64u;
-                    sl_mx_aram_read_cb(sl_mx_aram_user, hbase, chunk, n);
-                    if (n < 64u)
-                        memset(chunk + n, 0, 64u - n);
-                    chunk_base = hbase;
+        while (produced < count) {
+            if ((at & 15u) < 2u) {
+                const u32 hdr_byte = (at >> 1) & ~7u;
+                if ((at >> 1) >= sl_mx_aram_size) {
+                    v->fill.stopped = 1;
+                    break;
                 }
-                v->fill.adpcm.pred_scale = chunk[hdr_byte - chunk_base];
-                next_at += 2u;
+                mx_aram_burst_load(hdr_byte, chunk, &chunk_base);
+                pred_scale = chunk[hdr_byte - chunk_base];
+                predictor = (pred_scale >> 4) & 7;
+                c1 = coefs[predictor * 2];
+                c2 = coefs[predictor * 2 + 1];
+                scale = 1 << (pred_scale & 0xf);
+                at = (at & ~15u) + 2u;
             }
-            v->fill.current = next_at;
-            sample = (f32)value / 32768.0f;
-        } else if (v->fill.format == 0x0A) {
-            const u32 byte_off = read << 1;
-            if (byte_off + 2u > sl_mx_aram_size) {
+            if ((u64)at >= nibbles) {
                 v->fill.stopped = 1;
                 break;
             }
-            const u32 want_base = byte_off & ~63u;
-            if (want_base != chunk_base) {
-                const u32 avail = sl_mx_aram_size - want_base;
-                const u32 n = avail < 64u ? avail : 64u;
-                sl_mx_aram_read_cb(sl_mx_aram_user, want_base, chunk, n);
-                chunk_base = want_base;
-            }
-            const u8* p = chunk + (byte_off - chunk_base);
-            const s16 s = v->fill.host_order ? (s16)((u16)p[0] | ((u16)p[1] << 8)) : (s16)(((u16)p[0] << 8) | p[1]);
-            sample = (f32)s / 32768.0f;
-            v->fill.current = read + 1u;
-        } else if (v->fill.format == 0x19) {
-            if (read >= sl_mx_aram_size) {
-                v->fill.stopped = 1;
-                break;
-            }
-            const u32 want_base = read & ~63u;
-            if (want_base != chunk_base) {
-                const u32 avail = sl_mx_aram_size - want_base;
-                const u32 n = avail < 64u ? avail : 64u;
-                sl_mx_aram_read_cb(sl_mx_aram_user, want_base, chunk, n);
-                chunk_base = want_base;
-            }
-            sample = (f32)(s8)chunk[read - chunk_base] / 128.0f;
-            v->fill.current = read + 1u;
-        } else {
-            v->fill.stopped = 1;
-            break;
-        }
+            const u32 frame_byte = (at >> 4) << 3;
+            mx_aram_burst_load(frame_byte, chunk, &chunk_base);
+            const u8* frame = chunk + (frame_byte - chunk_base);
 
-        out[produced++] = sample;
+            u32 limit = (at & ~15u) + 16u;
+            if ((u64)limit > nibbles)
+                limit = (u32)nibbles;
+            if (at <= v->fill.end && v->fill.end + 1u < limit)
+                limit = v->fill.end + 1u;
+            u32 run = limit - at;
+            if (run > count - produced)
+                run = count - produced;
 
-        if (read == v->fill.end) {
-            v->fill.current = v->fill.loop;
-            if (v->fill.looping) {
-                v->fill.adpcm.pred_scale = v->fill.loop_adpcm.pred_scale;
-                if (v->fill.stream) {
-                    ++v->fill.loops;
+            for (u32 k = 0; k < run; ++k) {
+                const u32 local = at & 15u;
+                const u8 byte = frame[local >> 1];
+                s32 value = (local & 1u) ? (byte & 0xf) : (byte >> 4);
+                if (value >= 8)
+                    value -= 16;
+                s32 raw_sample = value * scale + ((0x400 + c1 * yn1 + c2 * yn2) >> 11);
+                if (raw_sample > 32767)
+                    raw_sample = 32767;
+                else if (raw_sample < -32768)
+                    raw_sample = -32768;
+                yn2 = yn1;
+                yn1 = raw_sample;
+                out[produced++] = (f32)raw_sample * (1.0f / 32768.0f);
+                ++at;
+            }
+
+            const u32 read = at - 1u;
+            if ((at & 15u) == 0 && (at >> 1) < sl_mx_aram_size) {
+                const u32 hdr_byte = at >> 1;
+                mx_aram_burst_load(hdr_byte, chunk, &chunk_base);
+                pred_scale = chunk[hdr_byte - chunk_base];
+                predictor = (pred_scale >> 4) & 7;
+                c1 = coefs[predictor * 2];
+                c2 = coefs[predictor * 2 + 1];
+                scale = 1 << (pred_scale & 0xf);
+                at += 2u;
+            }
+            if (read == v->fill.end) {
+                at = v->fill.loop;
+                if (v->fill.looping) {
+                    pred_scale = (u8)(v->fill.loop_adpcm.pred_scale & 0xffu);
+                    predictor = (pred_scale >> 4) & 7;
+                    c1 = coefs[predictor * 2];
+                    c2 = coefs[predictor * 2 + 1];
+                    scale = 1 << (pred_scale & 0xf);
+                    if (v->fill.stream) {
+                        ++v->fill.loops;
+                    } else {
+                        yn1 = v->fill.loop_adpcm.yn1;
+                        yn2 = v->fill.loop_adpcm.yn2;
+                    }
                 } else {
-                    v->fill.adpcm.yn1 = v->fill.loop_adpcm.yn1;
-                    v->fill.adpcm.yn2 = v->fill.loop_adpcm.yn2;
+                    v->fill.stopped = 1;
+                    break;
+                }
+            }
+        }
+        v->fill.current = at;
+        v->fill.adpcm.pred_scale = pred_scale;
+        v->fill.adpcm.yn1 = (s16)yn1;
+        v->fill.adpcm.yn2 = (s16)yn2;
+        return produced;
+    }
+
+    if (v->fill.format == 0x0A) {
+        const u32 max_samples = sl_mx_aram_size >> 1;
+        u32 cur = v->fill.current;
+        while (produced < count) {
+            if (cur >= max_samples) {
+                v->fill.stopped = 1;
+                break;
+            }
+            const u32 byte_off = cur << 1;
+            mx_aram_burst_load(byte_off, chunk, &chunk_base);
+            const u32 chunk_end_samples = (chunk_base + 256u) >> 1;
+            u32 limit = chunk_end_samples < max_samples ? chunk_end_samples : max_samples;
+            if (cur <= v->fill.end && v->fill.end + 1u < limit)
+                limit = v->fill.end + 1u;
+            u32 run = limit - cur;
+            if (run > count - produced)
+                run = count - produced;
+            const u8* p = chunk + (byte_off - chunk_base);
+            if (v->fill.host_order) {
+                for (u32 k = 0; k < run; ++k, p += 2) {
+                    const s16 s = (s16)((u16)p[0] | ((u16)p[1] << 8));
+                    out[produced++] = (f32)s * (1.0f / 32768.0f);
                 }
             } else {
-                v->fill.stopped = 1;
+                for (u32 k = 0; k < run; ++k, p += 2) {
+                    const s16 s = (s16)(((u16)p[0] << 8) | p[1]);
+                    out[produced++] = (f32)s * (1.0f / 32768.0f);
+                }
+            }
+            cur += run;
+            if (cur - 1u == v->fill.end) {
+                cur = v->fill.loop;
+                if (v->fill.looping) {
+                    if (v->fill.stream)
+                        ++v->fill.loops;
+                } else {
+                    v->fill.stopped = 1;
+                    break;
+                }
             }
         }
+        v->fill.current = cur;
+        return produced;
     }
-    return produced;
+
+    if (v->fill.format == 0x19) {
+        u32 cur = v->fill.current;
+        while (produced < count) {
+            if (cur >= sl_mx_aram_size) {
+                v->fill.stopped = 1;
+                break;
+            }
+            mx_aram_burst_load(cur, chunk, &chunk_base);
+            u32 limit = chunk_base + 256u;
+            if (limit > sl_mx_aram_size)
+                limit = sl_mx_aram_size;
+            if (cur <= v->fill.end && v->fill.end + 1u < limit)
+                limit = v->fill.end + 1u;
+            u32 run = limit - cur;
+            if (run > count - produced)
+                run = count - produced;
+            const u8* p = chunk + (cur - chunk_base);
+            for (u32 k = 0; k < run; ++k)
+                out[produced++] = (f32)(s8)p[k] * (1.0f / 128.0f);
+            cur += run;
+            if (cur - 1u == v->fill.end) {
+                cur = v->fill.loop;
+                if (v->fill.looping) {
+                    if (v->fill.stream)
+                        ++v->fill.loops;
+                } else {
+                    v->fill.stopped = 1;
+                    break;
+                }
+            }
+        }
+        v->fill.current = cur;
+        return produced;
+    }
+
+    v->fill.stopped = 1;
+    return 0;
 }
 
 /* A new voice's source, from its block. Returns 1, or 0 when core refused it. */

@@ -683,3 +683,196 @@ TEST_CASE("a 16-bit PCM stream plays the game's values in the host's order, or t
     unknown.flags = 0x2u;
     CHECK_EQ(sl_musyx_init(&unknown), SL_ERROR_INVALID_ARGUMENT);
 }
+
+namespace {
+
+struct CallbackAram {
+    std::vector<uint8_t> mem;
+    uint64_t reads = 0;
+    uint64_t writes = 0;
+    uint64_t zeros = 0;
+
+    static void read(void* user, uint32_t addr, void* dst, uint32_t size) {
+        auto* self = static_cast<CallbackAram*>(user);
+        ++self->reads;
+        if (addr + size <= self->mem.size())
+            std::memcpy(dst, self->mem.data() + addr, size);
+        else
+            std::memset(dst, 0, size);
+    }
+    static void write(void* user, uint32_t addr, const void* src, uint32_t size) {
+        auto* self = static_cast<CallbackAram*>(user);
+        ++self->writes;
+        if (addr + size <= self->mem.size())
+            std::memcpy(self->mem.data() + addr, src, size);
+    }
+    static void zero(void* user, uint32_t addr, uint32_t size) {
+        auto* self = static_cast<CallbackAram*>(user);
+        ++self->zeros;
+        if (addr + size <= self->mem.size())
+            std::memset(self->mem.data() + addr, 0, size);
+    }
+};
+
+// Runs a deterministic multi-voice scenario (looping multi-burst DSP-ADPCM, PCM16 BE, PCM8, and a host-order
+// PCM16 stream) using either flat ARAM or callback-backed ARAM, returning the captured stereo mix.
+Captured run_callback_aram_scenario(bool use_callbacks, CallbackAram* cb_out) {
+    g_captured = Captured{};
+    std::vector<uint8_t> flat_mem(1u << 20, 0);
+    CallbackAram cb{};
+    cb.mem.assign(1u << 20, 0);
+
+    sl_musyx_desc desc{};
+    desc.aram_size = 1u << 20;
+    if (use_callbacks) {
+        desc.aram_read = CallbackAram::read;
+        desc.aram_write = CallbackAram::write;
+        desc.aram_zero = CallbackAram::zero;
+        desc.aram_user = &cb;
+    } else {
+        desc.aram = flat_mem.data();
+    }
+    REQUIRE_EQ(sl_musyx_init(&desc), SL_OK);
+
+    sl_audio_desc audio{};
+    audio.sink = SL_AUDIO_SINK_NULL;
+    audio.pacing = SL_AUDIO_PACE_MANUAL;
+    audio.console_rate = kConsoleRate;
+    audio.frame_samples = kFrame;
+    audio.frame_fn = [](void*, uint64_t) { sl_musyx_frame(); };
+    audio.capture_fn = on_capture;
+    REQUIRE_EQ(sl_audio_init(&audio), SL_OK);
+
+    uint32_t frq = 0;
+    REQUIRE_EQ(hwInit(&frq, 16, 2, 0), 0);
+    hwInitSampleMem(0, 1u << 20);
+
+    // Voice 0: 64 DSP-ADPCM frames (512 bytes > 256-byte burst buffer, 896 samples) looping from sample 140.
+    constexpr uint32_t kAdpcmFrames = 64;
+    constexpr uint32_t kAdpcmSamples = kAdpcmFrames * 14;
+    std::vector<uint8_t> adpcm(kAdpcmFrames * 8);
+    for (uint32_t f = 0; f < kAdpcmFrames; ++f) {
+        const uint8_t pred = static_cast<uint8_t>(f & 3u);
+        const uint8_t scale = static_cast<uint8_t>(4u + (f % 5u));
+        adpcm[f * 8] = static_cast<uint8_t>((pred << 4) | scale);
+        for (uint32_t b = 1; b < 8; ++b)
+            adpcm[f * 8 + b] = static_cast<uint8_t>(((f * 19u + b * 53u) ^ 0x5Au) & 0xFFu);
+    }
+    sl_musyx_adpcm_info adpcm_info{};
+    adpcm_info.num_coef = 8;
+    adpcm_info.initial_ps = adpcm[0];
+    adpcm_info.loop_ps = adpcm[10 * 8];
+    adpcm_info.loop_y0 = -120;
+    adpcm_info.loop_y1 = 340;
+    const int16_t coefs[8][2] = {{0, 0},        {2048, 0},     {0, 2048},     {1024, 1024},
+                                 {4096, -2048}, {3584, -1536}, {3072, -1024}, {4608, -2560}};
+    std::memcpy(adpcm_info.coef_tab, coefs, sizeof(coefs));
+    sl_musyx_sample_header adpcm_hdr{};
+    adpcm_hdr.length = kAdpcmSamples; // comp_type 0 in top 8 bits
+    sl_musyx_sample_header* p_hdr = &adpcm_hdr;
+    uintptr_t adpcm_addr = reinterpret_cast<uintptr_t>(adpcm.data());
+    hwSaveSample(&p_hdr, &adpcm_addr);
+
+    // Voice 1: PCM16 big-endian ramp (500 samples > 256-byte burst).
+    std::vector<uint8_t> p16(500 * 2);
+    for (uint32_t i = 0; i < 500; ++i) {
+        const int16_t v = static_cast<int16_t>((static_cast<int32_t>(i) - 250) * 30);
+        p16[2 * i] = static_cast<uint8_t>(static_cast<uint16_t>(v) >> 8);
+        p16[2 * i + 1] = static_cast<uint8_t>(v);
+    }
+    const uint32_t p16_addr = save_pcm16(p16);
+
+    // Voice 2: PCM8 (400 samples > 256-byte burst).
+    std::vector<uint8_t> p8(400);
+    for (uint32_t i = 0; i < 400; ++i)
+        p8[i] = static_cast<uint8_t>(static_cast<int8_t>((static_cast<int32_t>(i % 64) - 32) * 3));
+    sl_musyx_sample_header p8_hdr{};
+    p8_hdr.length = (3u << 24) | 400u;
+    p_hdr = &p8_hdr;
+    uintptr_t p8_addr = reinterpret_cast<uintptr_t>(p8.data());
+    hwSaveSample(&p_hdr, &p8_addr);
+
+    // Voice 3: Host-order PCM16 stream (600 samples).
+    std::vector<int16_t> stream_buf(600);
+    for (uint32_t i = 0; i < 600; ++i)
+        stream_buf[i] = static_cast<int16_t>((i & 1u) ? 4500 : -4500);
+    const uint8_t stream_id = hwInitStream(600 * 2);
+    hwFlushStream(reinterpret_cast<uint8_t*>(stream_buf.data()), 0, 600 * 2, stream_id, nullptr, 0);
+
+    sndActive = 1;
+
+    sl_musyx_sample_info s0{};
+    s0.addr = static_cast<uint32_t>(adpcm_addr);
+    s0.extra_data = &adpcm_info;
+    s0.length = kAdpcmSamples;
+    s0.loop = 140;
+    s0.loop_length = kAdpcmSamples - 140;
+    s0.comp_type = 0;
+    hwInitSamplePlayback(0, 7, &s0, 1, 100, 0, 1, 1);
+    hwStart(0, 0);
+    hwSetVolume(0, 0, 0.7f, 0x200000, 0, 0.0f, 0.0f);
+    hwSetPitch(0, 0x1234);
+
+    start_pcm16(1, p16_addr, 500, true, 0, 0.5f, 0.0f);
+    hwSetPitch(1, 0x0E00);
+
+    sl_musyx_sample_info s2{};
+    s2.addr = static_cast<uint32_t>(p8_addr);
+    s2.length = 400;
+    s2.loop = 64;
+    s2.loop_length = 336;
+    s2.comp_type = 3;
+    hwInitSamplePlayback(2, 7, &s2, 1, 100, 0, 1, 1);
+    hwStart(2, 0);
+    hwSetVolume(2, 0, 0.4f, 0x600000, 0, 0.0f, 0.0f);
+    hwSetPitch(2, 0x1000);
+
+    sl_musyx_sample_info s3{};
+    s3.addr = hwGetStreamPlayBuffer(stream_id);
+    s3.length = 600;
+    s3.loop = 0;
+    s3.loop_length = 600;
+    s3.comp_type = 2;
+    hwInitSamplePlayback(3, 0xFFFF, &s3, 1, -1, 0, 1, 1);
+    hwStart(3, 0);
+    hwSetVolume(3, 0, 0.3f, 0x400000, 0, 0.0f, 0.0f);
+    hwSetPitch(3, 0x1000);
+
+    REQUIRE_EQ(sl_audio_step(16), SL_OK);
+    CHECK_EQ(stats().voice_errors, 0u);
+    CHECK_EQ(stats().transfer_errors, 0u);
+
+    Captured out = g_captured;
+    if (cb_out)
+        *cb_out = std::move(cb);
+    sl_musyx_shutdown();
+    sl_audio_shutdown();
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("callback-backed ARAM matches flat ARAM bit-for-bit across ADPCM, PCM16, PCM8, and streams") {
+    Library library;
+    REQUIRE(library.started);
+
+    const Captured flat = run_callback_aram_scenario(false, nullptr);
+    CallbackAram cb{};
+    const Captured tiered = run_callback_aram_scenario(true, &cb);
+
+    REQUIRE_EQ(flat.left.size(), 16u * kFrame);
+    REQUIRE_EQ(tiered.left.size(), flat.left.size());
+    REQUIRE_EQ(tiered.right.size(), flat.right.size());
+    CHECK(cb.reads > 0u);
+    CHECK(cb.writes > 0u);
+    CHECK(cb.zeros > 0u);
+
+    // Ensure non-silent audio actually played and matches bit-for-bit.
+    float peak_val = 0.0f;
+    for (size_t i = 0; i < flat.left.size(); ++i) {
+        peak_val = std::fmax(peak_val, std::fabs(flat.left[i]));
+        CHECK_EQ(tiered.left[i], flat.left[i]);
+        CHECK_EQ(tiered.right[i], flat.right[i]);
+    }
+    CHECK(peak_val > 0.01f);
+}

@@ -24,6 +24,7 @@
 #if defined(SL_PLATFORM_DREAMCAST)
 #include <dc/sound/sound.h>
 #include <dc/spu.h>
+#include <kos/mutex.h>
 #endif
 
 #define AR_USER_BASE 0x4000u
@@ -104,6 +105,7 @@ static dc_aram_file_window file_windows[DC_ARAM_MAX_WINDOWS];
 static uint32_t file_window_high;
 static dc_aram_cache_slot vfs_cache[DC_ARAM_CACHE_SLOTS];
 static uint32_t vfs_cache_clock;
+static mutex_t aram_mutex = MUTEX_INITIALIZER;
 
 static void spu_read_bytes(uint32_t off, void* dst, uint32_t len) {
     uint8_t* out = (uint8_t*)dst;
@@ -274,7 +276,68 @@ static void vfs_cache_read(sl_file file, uint64_t offset, void* dst, uint32_t le
     }
 }
 
-static void vfs_cache_invalidate_file(sl_file file) { (void)file; }
+static void unmap_range_locked(uint32_t ar_addr, uint32_t size) {
+    if (size == 0)
+        return;
+    const uint32_t end = ar_addr > aram_size - size ? aram_size : ar_addr + size;
+    const uint32_t scan = file_window_high;
+    for (uint32_t i = 0; i < scan; ++i) {
+        if (!file_windows[i].active)
+            continue;
+        const uint32_t w_start = file_windows[i].ar_addr;
+        const uint32_t w_end = w_start + file_windows[i].size;
+        if (w_start >= end || w_end <= ar_addr)
+            continue;
+        if (ar_addr <= w_start && end >= w_end) {
+            /* Fully covered: drop the window. */
+            release_open_file(file_windows[i].file_idx);
+            file_windows[i].active = 0;
+        } else if (ar_addr > w_start && end >= w_end) {
+            /* Right tail unmapped: keep [w_start, ar_addr). */
+            file_windows[i].size = ar_addr - w_start;
+        } else if (ar_addr <= w_start && end < w_end) {
+            /* Left head unmapped: keep [end, w_end). */
+            const uint32_t cut = end - w_start;
+            file_windows[i].ar_addr = end;
+            file_windows[i].file_offset += cut;
+            file_windows[i].size = w_end - end;
+        } else {
+            /* Middle punch-out: keep [w_start, ar_addr) here and split [end, w_end) into a new slot. */
+            const uint32_t right_size = w_end - end;
+            const uint32_t right_off = file_windows[i].file_offset + (end - w_start);
+            const uint8_t fidx = file_windows[i].file_idx;
+            file_windows[i].size = ar_addr - w_start;
+            for (uint32_t s = 0; s < DC_ARAM_MAX_WINDOWS; ++s) {
+                if (!file_windows[s].active) {
+                    open_files[fidx].refs++;
+                    file_windows[s].ar_addr = end;
+                    file_windows[s].size = right_size;
+                    file_windows[s].file_offset = right_off;
+                    file_windows[s].file_idx = fidx;
+                    file_windows[s].active = 1;
+                    if (s + 1u > file_window_high)
+                        file_window_high = s + 1u;
+                    break;
+                }
+            }
+        }
+    }
+    uint32_t new_high = 0;
+    for (uint32_t i = 0; i < file_window_high; ++i) {
+        if (file_windows[i].active)
+            new_high = i + 1u;
+    }
+    file_window_high = new_high;
+    /* Free any fully covered demand-paged Main-RAM pages so unloaded banks return Main RAM immediately. */
+    const uint32_t first_page = (ar_addr + DC_ARAM_PAGE_SIZE - 1u) >> DC_ARAM_PAGE_SHIFT;
+    const uint32_t last_page = end >> DC_ARAM_PAGE_SHIFT;
+    for (uint32_t p = first_page; p < last_page && p < DC_ARAM_MAX_PAGES; ++p) {
+        if (lazy_pages[p] != NULL) {
+            free(lazy_pages[p]);
+            lazy_pages[p] = NULL;
+        }
+    }
+}
 
 #endif /* SL_PLATFORM_DREAMCAST */
 
@@ -286,6 +349,11 @@ static void make_aram(const char* caller) {
     if (aram_size == 0)
         aram_size = AR_MAX_SIZE;
 #if defined(SL_PLATFORM_DREAMCAST)
+    mutex_lock(&aram_mutex);
+    if (aram_ready) {
+        mutex_unlock(&aram_mutex);
+        return;
+    }
     aram = NULL;
     /* Reserve up to 1,536 KiB of dedicated AICA Sound RAM (leaving ~450 KiB free for KOS AICA + streaming) for low
        ARAM (hot MusyX SFX samples) — zero Main RAM and zero PowerVR2 VRAM. */
@@ -306,6 +374,7 @@ static void make_aram(const char* caller) {
     SL_INFO(log_module, "Dreamcast tiered ARAM: %u KiB virtual (%u KiB AICA SPU RAM, VFS windows + 16 KiB lazy pages)",
             (unsigned)(aram_size >> 10), (unsigned)(spu_aram_size >> 10));
     aram_ready = 1;
+    mutex_unlock(&aram_mutex);
     (void)caller;
 #else
     aram = (uint8_t*)calloc(aram_size, 1);
@@ -343,6 +412,7 @@ void sl_dolphin_sdk_aram_read(uint32_t ar_addr, void* dst, uint32_t size) {
         return;
     }
 #if defined(SL_PLATFORM_DREAMCAST)
+    mutex_lock(&aram_mutex);
     uint8_t* out = (uint8_t*)dst;
     uint32_t cur = ar_addr;
     uint32_t rem = size;
@@ -379,6 +449,7 @@ void sl_dolphin_sdk_aram_read(uint32_t ar_addr, void* dst, uint32_t size) {
         cur += take;
         rem -= take;
     }
+    mutex_unlock(&aram_mutex);
 #else
     if (aram != NULL)
         memcpy(dst, aram + ar_addr, size);
@@ -394,6 +465,7 @@ void sl_dolphin_sdk_aram_write(uint32_t ar_addr, const void* src, uint32_t size)
     if (ar_addr > aram_size || size > aram_size - ar_addr)
         return;
 #if defined(SL_PLATFORM_DREAMCAST)
+    mutex_lock(&aram_mutex);
     const uint8_t* in = (const uint8_t*)src;
     uint32_t cur = ar_addr;
     uint32_t rem = size;
@@ -437,6 +509,7 @@ void sl_dolphin_sdk_aram_write(uint32_t ar_addr, const void* src, uint32_t size)
         cur += take;
         rem -= take;
     }
+    mutex_unlock(&aram_mutex);
 #else
     if (aram != NULL)
         memcpy(aram + ar_addr, src, size);
@@ -450,6 +523,7 @@ void sl_dolphin_sdk_aram_zero(uint32_t ar_addr, uint32_t size) {
     if (ar_addr > aram_size || size > aram_size - ar_addr)
         return;
 #if defined(SL_PLATFORM_DREAMCAST)
+    mutex_lock(&aram_mutex);
     uint32_t cur = ar_addr;
     uint32_t rem = size;
     while (rem > 0) {
@@ -479,6 +553,7 @@ void sl_dolphin_sdk_aram_zero(uint32_t ar_addr, uint32_t size) {
         cur += take;
         rem -= take;
     }
+    mutex_unlock(&aram_mutex);
 #else
     if (aram != NULL)
         memset(aram + ar_addr, 0, size);
@@ -492,10 +567,13 @@ sl_result sl_dolphin_sdk_aram_map_file(uint32_t ar_addr, uint32_t size, const ch
     if (ar_addr > aram_size || size > aram_size - ar_addr)
         return SL_ERROR_INVALID_ARGUMENT;
 #if defined(SL_PLATFORM_DREAMCAST)
-    sl_dolphin_sdk_aram_unmap_range(ar_addr, size);
+    mutex_lock(&aram_mutex);
+    unmap_range_locked(ar_addr, size);
     const int fidx = acquire_open_file(vfs_path);
-    if (fidx < 0)
+    if (fidx < 0) {
+        mutex_unlock(&aram_mutex);
         return SL_ERROR_OUT_OF_MEMORY;
+    }
     /* Merge with an immediately preceding contiguous window on the same file (keeps MusyX banks to 1 entry). */
     for (uint32_t i = 0; i < file_window_high; ++i) {
         if (!file_windows[i].active || file_windows[i].file_idx != (uint8_t)fidx)
@@ -504,6 +582,7 @@ sl_result sl_dolphin_sdk_aram_map_file(uint32_t ar_addr, uint32_t size, const ch
             (uint64_t)file_windows[i].file_offset + file_windows[i].size == file_offset) {
             file_windows[i].size += size;
             release_open_file((uint8_t)fidx);
+            mutex_unlock(&aram_mutex);
             return SL_OK;
         }
     }
@@ -516,6 +595,7 @@ sl_result sl_dolphin_sdk_aram_map_file(uint32_t ar_addr, uint32_t size, const ch
     }
     if (slot < 0) {
         release_open_file((uint8_t)fidx);
+        mutex_unlock(&aram_mutex);
         return SL_ERROR_OUT_OF_MEMORY;
     }
     file_windows[slot].ar_addr = ar_addr;
@@ -525,6 +605,7 @@ sl_result sl_dolphin_sdk_aram_map_file(uint32_t ar_addr, uint32_t size, const ch
     file_windows[slot].active = 1;
     if ((uint32_t)(slot + 1) > file_window_high)
         file_window_high = (uint32_t)(slot + 1);
+    mutex_unlock(&aram_mutex);
     return SL_OK;
 #else
     if (aram == NULL)
@@ -548,30 +629,9 @@ void sl_dolphin_sdk_aram_unmap_range(uint32_t ar_addr, uint32_t size) {
     if (size == 0)
         return;
 #if defined(SL_PLATFORM_DREAMCAST)
-    const uint32_t end = ar_addr > aram_size - size ? aram_size : ar_addr + size;
-    uint32_t new_high = 0;
-    for (uint32_t i = 0; i < file_window_high; ++i) {
-        if (!file_windows[i].active)
-            continue;
-        const uint32_t w_end = file_windows[i].ar_addr + file_windows[i].size;
-        if (file_windows[i].ar_addr < end && w_end > ar_addr) {
-            release_open_file(file_windows[i].file_idx);
-            file_windows[i].active = 0;
-        } else {
-            new_high = i + 1;
-        }
-    }
-    file_window_high = new_high;
-    /* Free any fully covered demand-paged Main-RAM pages so unloaded banks return Main RAM immediately. */
-    const uint32_t first_page = (ar_addr + DC_ARAM_PAGE_SIZE - 1u) >> DC_ARAM_PAGE_SHIFT;
-    const uint32_t last_page = end >> DC_ARAM_PAGE_SHIFT;
-    for (uint32_t p = first_page; p < last_page && p < DC_ARAM_MAX_PAGES; ++p) {
-        if (lazy_pages[p] != NULL) {
-            free(lazy_pages[p]);
-            lazy_pages[p] = NULL;
-        }
-    }
-    (void)vfs_cache_invalidate_file;
+    mutex_lock(&aram_mutex);
+    unmap_range_locked(ar_addr, size);
+    mutex_unlock(&aram_mutex);
 #else
     (void)ar_addr;
     (void)size;
@@ -751,6 +811,7 @@ void sl_dsdk_ar_shutdown(void) {
     queue_head[0] = queue_head[1] = NULL;
     queue_tail[0] = queue_tail[1] = NULL;
 #if defined(SL_PLATFORM_DREAMCAST)
+    mutex_lock(&aram_mutex);
     for (uint32_t i = 0; i < file_window_high; ++i) {
         if (file_windows[i].active) {
             release_open_file(file_windows[i].file_idx);
@@ -782,6 +843,7 @@ void sl_dsdk_ar_shutdown(void) {
         spu_aram_base = 0;
     }
     spu_aram_size = 0;
+    mutex_unlock(&aram_mutex);
 #endif
     free(aram);
     aram = NULL;

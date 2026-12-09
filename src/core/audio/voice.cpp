@@ -304,6 +304,33 @@ void read_samples(VoiceMix& voice, const MixSetup& setup, Reads& reads, float* d
         voice.current = at;
         return;
     }
+    if (fmt == SL_VOICE_FORMAT_FILL) {
+        uint32_t done = 0;
+        while (done < want) {
+            if (reads.left == 0) {
+                const auto ask = static_cast<uint32_t>(std::clamp<uint64_t>(reads.want, 1, setup.fill_capacity));
+                const uint32_t got = std::min(source.fill(source.fill_user, setup.fill, ask), ask);
+                if (got == 0) {
+                    voice.running = false;
+                    reads.stopped = true;
+                    std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
+                    return;
+                }
+                reads.filled = setup.fill;
+                reads.left = got;
+                reads.want -= std::min<uint64_t>(reads.want, got);
+            }
+            const uint32_t take = std::min<uint32_t>(reads.left, want - done);
+            const float* src = reads.filled;
+            for (uint32_t k = 0; k < take; ++k)
+                dst[done + k] = clamp_sample(src[k]);
+            reads.filled += take;
+            reads.left -= take;
+            voice.current += take;
+            done += take;
+        }
+        return;
+    }
     for (uint32_t i = 0; i < want; ++i)
         dst[i] = read_sample(voice, setup, reads);
 }
@@ -624,11 +651,23 @@ void mix_voice(VoiceMix& voice, const MixSetup& setup, uint32_t count, uint32_t 
         // The ramp held apart from the samples, which the compiler cannot otherwise tell from it.
         float value = params.volume.value;
         const float delta = params.volume.delta;
-        for (uint32_t i = 0; i < count; ++i) {
-            scratch[i] = clamp_sample(scratch[i] * value);
-            value += delta;
+        if (delta == 0.0f) {
+            if (value == 0.0f) {
+                std::memset(scratch, 0, size_t{count} * sizeof(float));
+            } else if (value != 1.0f) {
+                for (uint32_t i = 0; i < count; ++i)
+                    scratch[i] = clamp_sample(scratch[i] * value);
+            } else {
+                for (uint32_t i = 0; i < count; ++i)
+                    scratch[i] = clamp_sample(scratch[i]);
+            }
+        } else {
+            for (uint32_t i = 0; i < count; ++i) {
+                scratch[i] = clamp_sample(scratch[i] * value);
+                value += delta;
+            }
+            params.volume.value = value;
         }
-        params.volume.value = value;
     }
     if (params.lowpass) {
         float y = voice.lowpass;
@@ -659,13 +698,20 @@ void mix_voice(VoiceMix& voice, const MixSetup& setup, uint32_t count, uint32_t 
             float value = ramp.value;
             const float delta = ramp.delta;
             float added = voice.last[send];
-            for (uint32_t i = 0; i < count; ++i) {
-                added = clamp_sample(scratch[i] * value);
-                bus[i] += added;
-                value += delta;
+            if (delta == 0.0f) {
+                for (uint32_t i = 0; i < count; ++i) {
+                    added = clamp_sample(scratch[i] * value);
+                    bus[i] += added;
+                }
+            } else {
+                for (uint32_t i = 0; i < count; ++i) {
+                    added = clamp_sample(scratch[i] * value);
+                    bus[i] += added;
+                    value += delta;
+                }
+                ramp.value = value;
             }
             voice.last[send] = added;
-            ramp.value = value;
         }
     }
 }

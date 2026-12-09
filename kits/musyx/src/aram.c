@@ -241,9 +241,12 @@ s32 aramStoreData(u8* src, u32 size) {
         /* Samples fitting in dedicated AICA SPU RAM stream straight into SPU RAM once (zero disc seeks during SFX
            playback); samples past SPU RAM map directly to the VFS package (zero Main RAM). */
         if (sl_mx_aram_spu_size != 0 && aramWrite + len <= sl_mx_aram_spu_size && sl_mx_aram_write_cb != NULL) {
-            sl_file f = {0};
-            if (sl_fs_open(sl_mx_samp_vfs_path, 0, &f) == SL_OK) {
-                u8 buf[1024];
+            sl_file f = sl_mx_samp_vfs_file;
+            int opened_here = 0;
+            if (f.id == 0 && sl_fs_open(sl_mx_samp_vfs_path, 0, &f) == SL_OK)
+                opened_here = 1;
+            if (f.id != 0) {
+                u8 buf[8192];
                 u32 done = 0;
                 while (done < size) {
                     const u32 want = size - done < (u32)sizeof(buf) ? size - done : (u32)sizeof(buf);
@@ -253,7 +256,8 @@ s32 aramStoreData(u8* src, u32 size) {
                     sl_mx_aram_write_cb(sl_mx_aram_user, aramWrite + done, buf, (u32)got);
                     done += (u32)got;
                 }
-                (void)sl_fs_close(f);
+                if (opened_here)
+                    (void)sl_fs_close(f);
             }
             if (len > size && sl_mx_aram_zero_cb != NULL)
                 sl_mx_aram_zero_cb(sl_mx_aram_user, aramWrite + size, len - size);
@@ -271,7 +275,10 @@ s32 aramStoreData(u8* src, u32 size) {
 /* void aramRemoveData(s32 addr, s32 size): the last sample stored, as MusyX removes them, last first. */
 void aramRemoveData(s32 addr, s32 size) {
     const u32 aligned = ((u32)size + 0x1F) & 0xFFFFFFE0u;
+    const u32 base = ARGetBaseAddress();
     (void)addr;
+    if (aramWrite < base || aligned > aramWrite - base)
+        return;
     aramWrite -= aligned;
     if (sl_mx_aram_unmap_cb != NULL && aligned != 0)
         sl_mx_aram_unmap_cb(sl_mx_aram_user, aramWrite, aligned);

@@ -484,7 +484,10 @@ extern sl_result (*sl_mx_aram_map_cb)(void* user, uint32_t ar_addr, uint32_t siz
 extern void (*sl_mx_aram_unmap_cb)(void* user, uint32_t ar_addr, uint32_t size);
 extern u32 sl_mx_aram_spu_size;
 extern void* sl_mx_aram_user;
+#include <sonar/fs.h>
+
 extern const char* sl_mx_samp_vfs_path;
+extern sl_file sl_mx_samp_vfs_file;
 extern uint64_t sl_mx_samp_vfs_offset;
 extern u32 sl_mx_samp_vfs_size;
 /* sl_musyx_desc.flags. */

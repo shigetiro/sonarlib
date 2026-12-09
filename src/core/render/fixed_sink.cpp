@@ -27,9 +27,6 @@ namespace {
 
 constexpr const char* log_module = "fixed";
 
-template <typename T>
-using VramArray = Vector<T>;
-
 // Draw pass buckets matching PowerVR2 TA hardware lists and maximizing early-Z on legacy GPUs.
 constexpr uint8_t bucket_opaque = 0;
 constexpr uint8_t bucket_punch_through = 1;
@@ -539,25 +536,11 @@ class FixedSink final : public RenderSink, public PresentTarget {
         e.has_morph_normals = mesh.morph_normals;
 
         const auto* vbytes = static_cast<const uint8_t*>(vertices);
-#if defined(SL_PLATFORM_DREAMCAST)
-        {
-            Vector<gpu::FixedVertex> tmp_verts;
-            Vector<float> tmp_nrms;
-            if (!pack_vertices(vbytes, mesh.vertex_count, mesh.vertex_stride, mesh.attributes, mesh.attribute_count,
-                               tmp_verts, tmp_nrms, e.has_normals, e.has_tex0, e.has_tex1, e.all_white_colors) ||
-                !e.packed.assign(tmp_verts.data(), tmp_verts.size()) ||
-                (e.has_normals && !e.normals.assign(tmp_nrms.data(), tmp_nrms.size()))) {
-                e.alive = false;
-                return;
-            }
-        }
-#else
         if (!pack_vertices(vbytes, mesh.vertex_count, mesh.vertex_stride, mesh.attributes, mesh.attribute_count,
                            e.packed, e.normals, e.has_normals, e.has_tex0, e.has_tex1, e.all_white_colors)) {
             e.alive = false;
             return;
         }
-#endif
         if (mesh.index_format == SL_INDEX_U16 && indices) {
             if (!e.indices_u16.assign(static_cast<const uint16_t*>(indices), mesh.index_count)) {
                 e.alive = false;
@@ -567,20 +550,6 @@ class FixedSink final : public RenderSink, public PresentTarget {
             // Narrow 32-bit indices to 16-bit once at creation whenever vertex_count fits, halving index memory and
             // avoiding per-draw conversion on 16-bit console GPUs (PowerVR2, PSP GU, etc.).
             if (mesh.vertex_count <= 65536u) {
-#if defined(SL_PLATFORM_DREAMCAST)
-                Vector<uint16_t> tmp_idx;
-                if (!tmp_idx.resize(mesh.index_count)) {
-                    e.alive = false;
-                    return;
-                }
-                const auto* src32 = static_cast<const uint32_t*>(indices);
-                for (uint32_t i = 0; i < mesh.index_count; ++i)
-                    tmp_idx[i] = static_cast<uint16_t>(src32[i]);
-                if (!e.indices_u16.assign(tmp_idx.data(), tmp_idx.size())) {
-                    e.alive = false;
-                    return;
-                }
-#else
                 if (!e.indices_u16.resize(mesh.index_count)) {
                     e.alive = false;
                     return;
@@ -589,7 +558,6 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 uint16_t* dst16 = e.indices_u16.data();
                 for (uint32_t i = 0; i < mesh.index_count; ++i)
                     dst16[i] = static_cast<uint16_t>(src32[i]);
-#endif
                 e.index_format = SL_INDEX_U16;
             } else if (!e.indices_u32.assign(static_cast<const uint32_t*>(indices), mesh.index_count)) {
                 e.alive = false;
@@ -1005,16 +973,16 @@ class FixedSink final : public RenderSink, public PresentTarget {
         uint32_t morph_target_count = 0;
         uint32_t morph_flags = 0;
         bool has_morph_normals = false;
-        VramArray<gpu::FixedVertex> packed;
-        VramArray<float> normals;
-        VramArray<uint16_t> indices_u16;
+        Vector<gpu::FixedVertex> packed;
+        Vector<float> normals;
+        Vector<uint16_t> indices_u16;
         Vector<uint32_t> indices_u32;
         Vector<uint8_t> joints;
         Vector<float> weights;
         Vector<uint32_t> term_starts;
-        VramArray<sl_mesh_term> terms;
-        VramArray<float> morph_positions;
-        VramArray<float> morph_normals;
+        Vector<sl_mesh_term> terms;
+        Vector<float> morph_positions;
+        Vector<float> morph_normals;
     };
 
     struct TextureSlot {

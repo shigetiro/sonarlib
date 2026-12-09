@@ -255,6 +255,52 @@ TEST_CASE("gx texture: CI formats decode to indices, or through a palette") {
     CHECK_EQ(index16[3], 0x3F);
 }
 
+TEST_CASE("gx texture: CI4 and CI8 fast RGBA8 paths match INDEX8 + TLUT across all formats and edge sizes") {
+    const sl_gx_tlut_format tlut_fmts[] = {SL_GX_TL_IA8, SL_GX_TL_RGB565, SL_GX_TL_RGB5A3};
+    const std::pair<uint32_t, uint32_t> dims[] = {{8, 8}, {16, 8}, {5, 7}, {11, 5}};
+
+    // 200-entry palette (< 256) so CI8 exercises out-of-range indices >= tlut_count too; CI4 uses 12 entries.
+    std::vector<uint8_t> pal_bytes(200 * 2);
+    for (uint32_t i = 0; i < 200; ++i) {
+        const uint16_t v = static_cast<uint16_t>((i * 0x1357u + 0x0246u) ^ (i & 1u ? 0x8000u : 0x0000u));
+        pal_bytes[2 * i] = static_cast<uint8_t>(v >> 8);
+        pal_bytes[2 * i + 1] = static_cast<uint8_t>(v);
+    }
+
+    for (sl_gx_tlut_format tfmt : tlut_fmts) {
+        std::vector<uint8_t> pal_rgba(200 * 4);
+        REQUIRE_EQ(sl_gx_tlut_decode(tfmt, pal_bytes.data(), 200, pal_rgba.data(), pal_rgba.size()), pal_rgba.size());
+
+        for (auto [w, h] : dims) {
+            for (sl_gx_texture_format fmt : {SL_GX_TF_CI4, SL_GX_TF_CI8}) {
+                const size_t sz = sl_gx_texture_size(fmt, w, h);
+                std::vector<uint8_t> src(sz);
+                for (size_t i = 0; i < sz; ++i)
+                    src[i] = static_cast<uint8_t>((i * 37u + w * 13u + h * 7u) & 0xFFu);
+
+                sl_gx_texture t = texture(fmt, w, h, src);
+                t.tlut = pal_bytes.data();
+                t.tlut_format = tfmt;
+                t.tlut_count = (fmt == SL_GX_TF_CI4) ? 12u : 200u;
+
+                const auto indices = decode(t, SL_GX_TARGET_INDEX8);
+                const auto rgba = decode(t, SL_GX_TARGET_RGBA8);
+                REQUIRE_EQ(indices.size(), size_t{w} * h);
+                REQUIRE_EQ(rgba.size(), size_t{w} * h * 4);
+
+                for (size_t p = 0; p < indices.size(); ++p) {
+                    const uint32_t idx = indices[p];
+                    const Rgba got{rgba[p * 4], rgba[p * 4 + 1], rgba[p * 4 + 2], rgba[p * 4 + 3]};
+                    const Rgba want = idx < t.tlut_count ? Rgba{pal_rgba[idx * 4], pal_rgba[idx * 4 + 1],
+                                                                pal_rgba[idx * 4 + 2], pal_rgba[idx * 4 + 3]}
+                                                         : Rgba{0, 0, 0, 0};
+                    CHECK(got == want);
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("gx texture: palettes decode to RGBA8") {
     const auto entries = be16s({0x80FF, 0x07E0, 0x3ABC});
     std::array<uint8_t, 12> out{};
@@ -318,6 +364,15 @@ TEST_CASE("gx texture: CMPR decodes as the GameCube blends its colors") {
     CHECK(at(rgba, 8, 0, 4) == (Rgba{0, 0, 0, 255}));
     CHECK(at(rgba, 8, 1, 4) == (Rgba{0, 255, 0, 255}));
     CHECK(at(rgba, 8, 7, 7) == (Rgba{255, 255, 255, 255}));
+
+    // Partial-edge CMPR (5x5 and 7x6) matches the top-left crop of the full 8x8 tile.
+    for (auto [w, h] : std::array<std::pair<uint32_t, uint32_t>, 2>{{{5, 5}, {7, 6}}}) {
+        const auto crop = decode(texture(SL_GX_TF_CMPR, w, h, data), SL_GX_TARGET_RGBA8);
+        REQUIRE_EQ(crop.size(), size_t{w} * h * 4);
+        for (uint32_t y = 0; y < h; ++y)
+            for (uint32_t x = 0; x < w; ++x)
+                CHECK(at(crop, w, x, y) == at(rgba, 8, x, y));
+    }
 }
 
 TEST_CASE("gx texture: CMPR transcodes to BC1 block by block") {

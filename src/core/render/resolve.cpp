@@ -1274,6 +1274,8 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     // The older frame, replaced once before any present showed it: this is the last present that can run its copies
     // before a later frame binds their targets. Drawn into the target the present fitted, as its own present would have
     // drawn it, and before the match, which leaves the presenter's state as it was.
+    if (prev && copies_pending(*prev))
+        draw_unpresented(prev_slot);
     if constexpr (slot_count <= 2) {
         for (uint32_t i = 0; i < cur.xform_count; ++i)
             out_xforms_[i] = cur.xforms[i].world;
@@ -1322,8 +1324,6 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
             *out = r;
         return SL_OK;
     }
-    if (prev && copies_pending(*prev))
-        draw_unpresented(prev_slot);
     if (matched_[0] != (prev ? prev->serial : 0) || matched_[1] != cur.serial) {
         smooth_motion_ = smooth;
         smooth_shown_.store(smooth, std::memory_order_relaxed);

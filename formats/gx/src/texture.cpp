@@ -209,13 +209,95 @@ void cmpr_block(const sl_gx_texture& t, sl_gx_target target, const uint8_t* bloc
         }
         return;
     }
-    uint8_t colors[4][4];
-    cmpr_palette(sl_load_be16(block), sl_load_be16(block + 2), colors);
+    uint8_t raw_colors[4][4];
+    cmpr_palette(sl_load_be16(block), sl_load_be16(block + 2), raw_colors);
+    uint32_t colors[4];
+    std::memcpy(colors, raw_colors, sizeof colors);
+    if (x0 + 4 <= t.width && y0 + 4 <= t.height) {
+        uint8_t* dst = out + (size_t{y0} * t.width + x0) * 4;
+        const size_t stride = size_t{t.width} * 4;
+        for (uint32_t y = 0; y < 4; ++y, dst += stride) {
+            const uint32_t row = block[4 + y];
+            std::memcpy(dst + 0, &colors[(row >> 6) & 3], 4);
+            std::memcpy(dst + 4, &colors[(row >> 4) & 3], 4);
+            std::memcpy(dst + 8, &colors[(row >> 2) & 3], 4);
+            std::memcpy(dst + 12, &colors[row & 3], 4);
+        }
+        return;
+    }
     for (uint32_t y = 0; y < 4 && y0 + y < t.height; ++y) {
         const uint32_t row = block[4 + y];
         for (uint32_t x = 0; x < 4 && x0 + x < t.width; ++x) {
             const uint32_t index = (row >> (6 - 2 * x)) & 3;
-            std::memcpy(out + (size_t{y0 + y} * t.width + x0 + x) * 4, colors[index], 4);
+            std::memcpy(out + (size_t{y0 + y} * t.width + x0 + x) * 4, &colors[index], 4);
+        }
+    }
+}
+
+// Pre-decodes up to N entries of a GX palette into packed RGBA8 words (zero for indices >= tlut_count).
+template <uint32_t N>
+void build_tlut_rgba8(const sl_gx_texture& t, uint32_t (&lut)[N]) {
+    std::memset(lut, 0, sizeof lut);
+    const uint32_t count = t.tlut_count < N ? t.tlut_count : N;
+    const auto* tlut = static_cast<const uint8_t*>(t.tlut);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint8_t rgba[4];
+        put_tlut(rgba, t.tlut_format, sl_load_be16(tlut + 2 * i));
+        std::memcpy(&lut[i], rgba, 4);
+    }
+}
+
+void decode_ci4_rgba8(const sl_gx_texture& t, uint8_t* dst) {
+    uint32_t lut[16];
+    build_tlut_rgba8(t, lut);
+    const auto* src = static_cast<const uint8_t*>(t.data);
+    const size_t row_stride = size_t{t.width} * 4;
+    for (uint32_t ty = 0; ty < t.height; ty += 8) {
+        const uint32_t rows = t.height - ty < 8 ? t.height - ty : 8;
+        for (uint32_t tx = 0; tx < t.width; tx += 8, src += 32) {
+            const uint32_t columns = t.width - tx < 8 ? t.width - tx : 8;
+            uint8_t* row = dst + (size_t{ty} * t.width + tx) * 4;
+            if (columns == 8) {
+                for (uint32_t y = 0; y < rows; ++y, row += row_stride) {
+                    const uint8_t* srow = src + y * 4;
+                    const uint8_t b0 = srow[0], b1 = srow[1], b2 = srow[2], b3 = srow[3];
+                    std::memcpy(row + 0, &lut[b0 >> 4], 4);
+                    std::memcpy(row + 4, &lut[b0 & 0xFu], 4);
+                    std::memcpy(row + 8, &lut[b1 >> 4], 4);
+                    std::memcpy(row + 12, &lut[b1 & 0xFu], 4);
+                    std::memcpy(row + 16, &lut[b2 >> 4], 4);
+                    std::memcpy(row + 20, &lut[b2 & 0xFu], 4);
+                    std::memcpy(row + 24, &lut[b3 >> 4], 4);
+                    std::memcpy(row + 28, &lut[b3 & 0xFu], 4);
+                }
+            } else {
+                for (uint32_t y = 0; y < rows; ++y, row += row_stride) {
+                    const uint8_t* srow = src + y * 4;
+                    for (uint32_t x = 0; x < columns; ++x) {
+                        const uint32_t idx = (x & 1u) ? (srow[x >> 1] & 0xFu) : (uint32_t{srow[x >> 1]} >> 4);
+                        std::memcpy(row + x * 4, &lut[idx], 4);
+                    }
+                }
+            }
+        }
+    }
+}
+
+void decode_ci8_rgba8(const sl_gx_texture& t, uint8_t* dst) {
+    uint32_t lut[256];
+    build_tlut_rgba8(t, lut);
+    const auto* src = static_cast<const uint8_t*>(t.data);
+    const size_t row_stride = size_t{t.width} * 4;
+    for (uint32_t ty = 0; ty < t.height; ty += 4) {
+        const uint32_t rows = t.height - ty < 4 ? t.height - ty : 4;
+        for (uint32_t tx = 0; tx < t.width; tx += 8, src += 32) {
+            const uint32_t columns = t.width - tx < 8 ? t.width - tx : 8;
+            uint8_t* row = dst + (size_t{ty} * t.width + tx) * 4;
+            for (uint32_t y = 0; y < rows; ++y, row += row_stride) {
+                const uint8_t* srow = src + y * 8;
+                for (uint32_t x = 0; x < columns; ++x)
+                    std::memcpy(row + x * 4, &lut[srow[x]], 4);
+            }
         }
     }
 }
@@ -264,8 +346,10 @@ Decoder decoder(sl_gx_texture_format format, sl_gx_target target) {
     case SL_GX_TF_RGB565: return decoder_of<SL_GX_TF_RGB565, SL_GX_TARGET_RGB565>(target);
     case SL_GX_TF_RGB5A3: return decode_tiles<SL_GX_TF_RGB5A3, SL_GX_TARGET_RGBA8>;
     case SL_GX_TF_RGBA8: return decode_tiles<SL_GX_TF_RGBA8, SL_GX_TARGET_RGBA8>;
-    case SL_GX_TF_CI4: return decoder_of<SL_GX_TF_CI4, SL_GX_TARGET_INDEX8>(target);
-    case SL_GX_TF_CI8: return decoder_of<SL_GX_TF_CI8, SL_GX_TARGET_INDEX8>(target);
+    case SL_GX_TF_CI4:
+        return target == SL_GX_TARGET_RGBA8 ? decode_ci4_rgba8 : decode_tiles<SL_GX_TF_CI4, SL_GX_TARGET_INDEX8>;
+    case SL_GX_TF_CI8:
+        return target == SL_GX_TARGET_RGBA8 ? decode_ci8_rgba8 : decode_tiles<SL_GX_TF_CI8, SL_GX_TARGET_INDEX8>;
     case SL_GX_TF_CI14X2: return decoder_of<SL_GX_TF_CI14X2, SL_GX_TARGET_INDEX16>(target);
     case SL_GX_TF_CMPR: return decoder_of<SL_GX_TF_CMPR, SL_GX_TARGET_BC1>(target);
     }

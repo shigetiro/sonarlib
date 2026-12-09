@@ -895,6 +895,30 @@ sl_result sl_ninja_model_read(const void* data, size_t size, sl_ninja_model** ou
         sonar::mem_delete(model);
         return SL_ERROR_OUT_OF_MEMORY;
     }
+#if defined(SL_PLATFORM_CONSOLE)
+    // On low-RAM consoles, compiled models loaded from storage are never re-serialized, and make_ginja_meshes() /
+    // make_chunk_mesh() have already uploaded their geometry into core meshes (FixedSink VRAM). Release the duplicate
+    // CPU geometry arrays immediately.
+    if (model->ginja) {
+        for (uint32_t l = 0; l < ginja_layouts; ++l) {
+            model->ginja->layout_vertices[l] = sonar::Vector<uint8_t>();
+            model->ginja->layout_indices[l] = sonar::Vector<uint32_t>();
+        }
+    } else {
+        model->parts = sonar::Vector<Part>();
+        bool has_cpu = false;
+        for (const Section& s : model->sections) {
+            if ((s.bits & strip_cpu) != 0) {
+                has_cpu = true;
+                break;
+            }
+        }
+        if (!has_cpu) {
+            model->vertices = sonar::Vector<Vertex>();
+            model->indices = sonar::Vector<uint32_t>();
+        }
+    }
+#endif
     *out = model;
     return SL_OK;
 }

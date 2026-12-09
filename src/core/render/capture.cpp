@@ -206,7 +206,8 @@ Mat34 xform_world(const Frame& f, uint32_t id) {
 
 // Its normal matrix: sl_xform_set_normal's, or the world matrix where it has none.
 Mat34 xform_normal(const Frame& f, uint32_t id) {
-    return id && id <= f.xform_count && f.has_normal[id - 1] ? Mat34(f.normals[id - 1]) : xform_world(f, id);
+    return id && id <= f.xform_count && f.normal_count && f.has_normal[id - 1] ? Mat34(f.normals[id - 1])
+                                                                               : xform_world(f, id);
 }
 
 // How much of light i's color reaches a vertex at view-space position p with unit normal n through a channel with
@@ -670,7 +671,7 @@ void describe(const Frame& f, const Resources& resources, uint32_t i, const Draw
     const Material& m = *resources.material(d.material.id, f.serial);
     out.draw = i;
     out.view = f.draws[i].view.id - 1;
-    out.label = f.labels[i];
+    out.label = i < f.labels.size() ? f.labels[i] : 0;
     out.primitive = static_cast<sl_primitive>(primitive);
     out.normals = e.normal.present ? 1u : 0u;
     out.material.blend = m.blend;

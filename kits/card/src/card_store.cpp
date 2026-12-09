@@ -2,6 +2,7 @@
 // The save store code the kit and the store API share (card_store.hpp).
 #include "card_store.hpp"
 
+#include <sonar/base/config.h>
 #include <sonar/endian.h>
 #include <sonar/kit/card/card.h>
 #include <sonar/fmt/gx/texture.h>
@@ -44,6 +45,7 @@ int collect_file_save(void* user, const char* name) {
     return list->failed;
 }
 
+#if !defined(SL_PLATFORM_CONSOLE)
 constexpr uint32_t banner_width = 96, banner_height = 32;
 
 // A file's banner as RGBA8: 96x32, C8 with its RGB5A3 palette or RGB5A3, where sl_card_graphics_layout puts it in the
@@ -76,6 +78,7 @@ bool decode_banner(const sl_card_dir_entry& entry, const void* gci, size_t size,
     }
     return sl_gx_texture_decode(&texture, SL_GX_TARGET_RGBA8, out, sizeof out) == sizeof out;
 }
+#endif
 
 } // namespace
 
@@ -161,13 +164,16 @@ bool write_file(sl_save_store store, const char* card, uint32_t file_no, const s
     file_save_name(card, file_no, name);
     sl_save_metadata metadata{};
     metadata.saved_at_unix_ms = (int64_t{946684800} + entry.time) * 1000; // the card counts from 2000
-    // The banner, the save's picture: the overlay's Saves page shows it on the file's card.
+#if !defined(SL_PLATFORM_CONSOLE)
+    // The banner, the save's picture: the overlay's Saves page shows it on the file's card. Console targets have no
+    // desktop overlay and limited stack/storage (e.g. 200-block Dreamcast VMU), while the GCI data retains the banner.
     uint8_t banner[banner_width * banner_height * 4];
     if (decode_banner(entry, gci, size, banner)) {
         metadata.image_rgba8 = banner;
         metadata.image_width = banner_width;
         metadata.image_height = banner_height;
     }
+#endif
     const sl_save_section section{gci_section, section_version, gci, size};
     sl_save_write_desc desc{};
     desc.name = name;

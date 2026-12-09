@@ -66,7 +66,7 @@ void* host_entry(void* param) {
 
 size_t host_thread_default_stack() {
 #if defined(SL_PLATFORM_DREAMCAST)
-    return size_t{64} << 10;
+    return size_t{32} << 10;
 #else
     return SL_OS_SANITIZED ? size_t{4} << 20 : size_t{1} << 20;
 #endif

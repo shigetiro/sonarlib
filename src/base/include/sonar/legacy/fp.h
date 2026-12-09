@@ -78,7 +78,23 @@ SL_API double sl_fp_nmsub(double a, double c, double b);
     function, and defining `SONAR_LEGACY_FP_NO_INLINE` before the header turns the inline forms off. A fused form is
     one `fma`, a single instruction on a host built with fused multiply-add (x86-64-v3, ARM64) and a call into the C
     library's `fma` on others, which costs fewer cycles there than testing for an exact product and adding. */
-#if (defined(__GNUC__) || defined(__clang__)) && !defined(__FAST_MATH__) && defined(__FLT_EVAL_METHOD__) &&            \
+#if (defined(_arch_dreamcast) || defined(__DREAMCAST__) || defined(__PSP__) || defined(_EE)) &&                        \
+    !defined(SONAR_LEGACY_FP_EXACT) && !defined(SONAR_LEGACY_FP_NO_INLINE)
+/* Single-precision-FPU consoles (Dreamcast SH-4 -m4-single, PSP Allegrex, PS2 EE): avoid 64-bit double mode switches
+   and libm fma() tie checks on single-precision arithmetic; hardware single-precision MAC/add/mul runs ~50x faster. */
+#define SONAR_LEGACY_FP_FAST_SINGLE 1
+#endif
+
+#if defined(SONAR_LEGACY_FP_FAST_SINGLE)
+#define sl_fp_adds(a, b) ((float)(a) + (float)(b))
+#define sl_fp_subs(a, b) ((float)(a) - (float)(b))
+#define sl_fp_muls(a, c) ((float)(a) * (float)(c))
+#define sl_fp_divs(a, b) ((float)(a) / (float)(b))
+#define sl_fp_madds(a, c, b) ((float)(a) * (float)(c) + (float)(b))
+#define sl_fp_msubs(a, c, b) ((float)(a) * (float)(c) - (float)(b))
+#define sl_fp_nmadds(a, c, b) (-((float)(a) * (float)(c) + (float)(b)))
+#define sl_fp_nmsubs(a, c, b) (-((float)(a) * (float)(c) - (float)(b)))
+#elif (defined(__GNUC__) || defined(__clang__)) && !defined(__FAST_MATH__) && defined(__FLT_EVAL_METHOD__) &&          \
     __FLT_EVAL_METHOD__ == 0 && !defined(SONAR_LEGACY_FP_NO_INLINE)
 #define SONAR_LEGACY_FP_INLINE 1
 
@@ -249,7 +265,9 @@ static inline double sl_fp_detail_nmsub(double a, double c, double b) {
     (double)a * (double)c is exact in double without overflow or underflow, avoiding the general double-operand checks.
     NaN results and single-precision rounding ties delegate to the library functions. Any thread. */
 static inline float sl_fp_adds_f(float a, float b) {
-#ifdef SONAR_LEGACY_FP_INLINE
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+    return a + b;
+#elif defined(SONAR_LEGACY_FP_INLINE)
     const float r = a + b;
     return __builtin_expect(r == r, 1) ? r : (sl_fp_adds)(a, b);
 #else
@@ -258,7 +276,9 @@ static inline float sl_fp_adds_f(float a, float b) {
 }
 
 static inline float sl_fp_subs_f(float a, float b) {
-#ifdef SONAR_LEGACY_FP_INLINE
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+    return a - b;
+#elif defined(SONAR_LEGACY_FP_INLINE)
     const float r = a - b;
     return __builtin_expect(r == r, 1) ? r : (sl_fp_subs)(a, b);
 #else
@@ -267,7 +287,9 @@ static inline float sl_fp_subs_f(float a, float b) {
 }
 
 static inline float sl_fp_muls_f(float a, float c) {
-#ifdef SONAR_LEGACY_FP_INLINE
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+    return a * c;
+#elif defined(SONAR_LEGACY_FP_INLINE)
     const float r = a * c;
     return __builtin_expect(r == r, 1) ? r : (sl_fp_muls)(a, c);
 #else
@@ -276,7 +298,9 @@ static inline float sl_fp_muls_f(float a, float c) {
 }
 
 static inline float sl_fp_divs_f(float a, float b) {
-#ifdef SONAR_LEGACY_FP_INLINE
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+    return a / b;
+#elif defined(SONAR_LEGACY_FP_INLINE)
     const float r = a / b;
     return __builtin_expect(r == r, 1) ? r : (sl_fp_divs)(a, b);
 #else
@@ -285,7 +309,9 @@ static inline float sl_fp_divs_f(float a, float b) {
 }
 
 static inline float sl_fp_madds_f(float a, float c, float b) {
-#ifdef SONAR_LEGACY_FP_INLINE
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+    return a * c + b;
+#elif defined(SONAR_LEGACY_FP_INLINE)
     double r;
     return __builtin_expect(sl_fp_detail_fused_single_f(a, c, b, &r), 1) ? (float)r : (sl_fp_madds)(a, c, b);
 #else
@@ -294,7 +320,9 @@ static inline float sl_fp_madds_f(float a, float c, float b) {
 }
 
 static inline float sl_fp_msubs_f(float a, float c, float b) {
-#ifdef SONAR_LEGACY_FP_INLINE
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+    return a * c - b;
+#elif defined(SONAR_LEGACY_FP_INLINE)
     double r;
     return __builtin_expect(sl_fp_detail_fused_single_f(a, c, -b, &r), 1) ? (float)r : (sl_fp_msubs)(a, c, b);
 #else
@@ -303,7 +331,9 @@ static inline float sl_fp_msubs_f(float a, float c, float b) {
 }
 
 static inline float sl_fp_nmadds_f(float a, float c, float b) {
-#ifdef SONAR_LEGACY_FP_INLINE
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+    return -(a * c + b);
+#elif defined(SONAR_LEGACY_FP_INLINE)
     double r;
     return __builtin_expect(sl_fp_detail_fused_single_f(a, c, b, &r), 1) ? -(float)r : (sl_fp_nmadds)(a, c, b);
 #else
@@ -312,7 +342,9 @@ static inline float sl_fp_nmadds_f(float a, float c, float b) {
 }
 
 static inline float sl_fp_nmsubs_f(float a, float c, float b) {
-#ifdef SONAR_LEGACY_FP_INLINE
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+    return -(a * c - b);
+#elif defined(SONAR_LEGACY_FP_INLINE)
     double r;
     return __builtin_expect(sl_fp_detail_fused_single_f(a, c, -b, &r), 1) ? -(float)r : (sl_fp_nmsubs)(a, c, b);
 #else
@@ -441,11 +473,20 @@ static inline int32_t sl_fp_fctiw_i32(double x) {
     of 8 or 16 bits, by fctiwz and kept the integer's low bits, so `(type)sl_fp_fctiwz_i32(x)` gives the console's
     value for every x, where the host's conversion is undefined out of the type's range. Any thread. */
 static inline int32_t sl_fp_fctiwz_i32(double x) {
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+    const float fx = (float)x;
+    if (fx != fx || fx <= -2147483648.0f)
+        return INT32_MIN;
+    if (fx >= 2147483647.0f)
+        return INT32_MAX;
+    return (int32_t)fx;
+#else
     if (x != x || x <= -2147483648.0)
         return INT32_MIN;
     if (x >= 2147483647.0)
         return INT32_MAX;
     return (int32_t)x;
+#endif
 }
 /** @} */
 

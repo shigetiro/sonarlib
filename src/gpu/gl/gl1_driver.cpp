@@ -22,6 +22,7 @@
 
 #if defined(SL_PLATFORM_DREAMCAST)
 #define SL_GL1_DIRECT 1
+#include <dc/pvr.h>
 #include <kos.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
@@ -48,6 +49,13 @@ namespace sonar::gpu {
 namespace {
 
 constexpr const char* log_module = "gl1";
+
+#if defined(SL_PLATFORM_DREAMCAST)
+pvr_ptr_t g_dc_vram_aux_base = nullptr;
+uint32_t g_dc_vram_aux_size = 0;
+pvr_ptr_t g_dc_vram_mesh_base = nullptr;
+uint32_t g_dc_vram_mesh_size = 0;
+#endif
 
 #if defined(SL_GL1_DIRECT) || defined(SL_GL1_SDL3)
 
@@ -206,6 +214,7 @@ struct Gl1Procs {
     using PfnNormalPointer = void(APIENTRY*)(GLenum, GLsizei, const void*);
     using PfnTexCoordPointer = void(APIENTRY*)(GLint, GLenum, GLsizei, const void*);
     using PfnColorPointer = void(APIENTRY*)(GLint, GLenum, GLsizei, const void*);
+    using PfnColor4ub = void(APIENTRY*)(GLubyte, GLubyte, GLubyte, GLubyte);
     using PfnDrawArrays = void(APIENTRY*)(GLenum, GLint, GLsizei);
     using PfnDrawElements = void(APIENTRY*)(GLenum, GLsizei, GLenum, const void*);
     using PfnFlush = void(APIENTRY*)();
@@ -255,6 +264,7 @@ struct Gl1Procs {
     PfnNormalPointer normal_pointer = nullptr;
     PfnTexCoordPointer tex_coord_pointer = nullptr;
     PfnColorPointer color_pointer = nullptr;
+    PfnColor4ub color4ub = nullptr;
     PfnDrawArrays draw_arrays = nullptr;
     PfnDrawElements draw_elements = nullptr;
     PfnFlush flush = nullptr;
@@ -308,6 +318,7 @@ struct Gl1Procs {
         ok = load(normal_pointer, "glNormalPointer") && ok;
         ok = load(tex_coord_pointer, "glTexCoordPointer") && ok;
         ok = load(color_pointer, "glColorPointer") && ok;
+        ok = load(color4ub, "glColor4ub") && ok;
         ok = load(draw_arrays, "glDrawArrays") && ok;
         ok = load(draw_elements, "glDrawElements") && ok;
         ok = load(flush, "glFlush") && ok;
@@ -348,14 +359,61 @@ class Gl1Driver final : public FixedDriver {
         caps_.has_pvr_vq = true;
         caps_.has_vsync = true;
         samples_ = samples_ >= 2 ? 2 : 1;
+        // Initialize PowerVR2 before glKosInitEx so we can reserve spare VRAM (beyond a 2.5 MiB texture pool for
+        // GLdc) as hardware auxiliary RAM for console ARAM/audio data. GLdc's internal pvr_init() safely sees PVR is
+        // already initialized and allocates its texture heap from the remaining VRAM.
+        if (!g_dc_vram_aux_base) {
+            pvr_init_params_t pvr_params{};
+            pvr_params.opb_sizes[PVR_LIST_OP_POLY] = PVR_BINSIZE_16;
+            pvr_params.opb_sizes[PVR_LIST_OP_MOD] = PVR_BINSIZE_0;
+            pvr_params.opb_sizes[PVR_LIST_TR_POLY] = PVR_BINSIZE_16;
+            pvr_params.opb_sizes[PVR_LIST_TR_MOD] = PVR_BINSIZE_0;
+            pvr_params.opb_sizes[PVR_LIST_PT_POLY] = PVR_BINSIZE_8;
+            pvr_params.vertex_buf_size = 512u * 1024u;
+            pvr_params.dma_enabled = 0;
+            pvr_params.fsaa_enabled = samples_ >= 2 ? 1 : 0;
+            pvr_params.autosort_disabled = 1;
+            pvr_params.opb_overflow_count = 1;
+            pvr_params.vbuf_doublebuf_disabled = 1;
+            if (pvr_init(&pvr_params) == 0) {
+                const uint32_t avail = pvr_mem_available();
+                // Partition PowerVR2's free VRAM across three hardware pools:
+                //   1) 832 KiB dedicated 3D mesh vertex/normal/index/weight/morph pool for FixedSink (keeps full
+                //      Pioneer 2 Town and Episode 1 stage geometry in VRAM without spilling into 16 MB Main RAM)
+                //   2) 4032 KiB direct MusyX audio ARAM pool (fits all PSO boot + menu + stage sound banks with
+                //      >170 KiB margin, paired with ~1.7 MiB AICA SPU paged ARAM = ~5.7 MiB hardware ARAM)
+                //   3) ~902 KiB remaining in KOS pvr_mem_malloc for GLdc 16-bit textures
+                if (avail > (4864u * 1024u)) {
+                    const uint32_t mesh_want = 832u * 1024u;
+                    g_dc_vram_mesh_base = pvr_mem_malloc(mesh_want);
+                    if (g_dc_vram_mesh_base)
+                        g_dc_vram_mesh_size = mesh_want;
+                }
+                const uint32_t avail_after_mesh = pvr_mem_available();
+                const uint32_t keep_for_textures =
+                    avail_after_mesh > (4864u * 1024u)
+                        ? (avail_after_mesh - (4032u * 1024u))
+                        : (avail_after_mesh > (3840u * 1024u) ? (896u * 1024u) : (768u * 1024u));
+                if (avail_after_mesh > keep_for_textures + (256u * 1024u)) {
+                    const uint32_t reserve_aux = (avail_after_mesh - keep_for_textures) & ~0x7FFFu;
+                    g_dc_vram_aux_base = pvr_mem_malloc(reserve_aux);
+                    if (g_dc_vram_aux_base)
+                        g_dc_vram_aux_size = reserve_aux;
+                }
+                SL_INFO(log_module,
+                        "PowerVR2 VRAM partitioned: %u KiB aux pool, %u KiB mesh pool, %u KiB for GLdc textures",
+                        (unsigned)(g_dc_vram_aux_size >> 10), (unsigned)(g_dc_vram_mesh_size >> 10),
+                        (unsigned)(pvr_mem_available() >> 10));
+            }
+        }
 #if defined(GL_NEARZ_CLIPPING_KOS)
         GLdcConfig config;
         glKosInitConfig(&config);
         config.autosort_enabled = GL_FALSE;
         config.fsaa_enabled = samples_ >= 2 ? GL_TRUE : GL_FALSE;
-        config.initial_op_capacity = 1024;
+        config.initial_op_capacity = 2048;
         config.initial_pt_capacity = 256;
-        config.initial_tr_capacity = 512;
+        config.initial_tr_capacity = 1024;
         config.initial_immediate_capacity = 256;
         glKosInitEx(&config);
 #else
@@ -509,6 +567,12 @@ class Gl1Driver final : public FixedDriver {
             return false;
 #endif
         cache_.invalidate();
+        client_arrays_valid_ = false;
+        use_const_color_ = false;
+        const_color_ = 0xFFFFFFFFu;
+        const_color_applied_ = false;
+        fog_params_valid_ = false;
+        lighting_params_valid_ = false;
         return true;
     }
 
@@ -565,6 +629,12 @@ class Gl1Driver final : public FixedDriver {
             caps_.height = height;
         }
         cache_.invalidate();
+        client_arrays_valid_ = false;
+        use_const_color_ = false;
+        const_color_ = 0xFFFFFFFFu;
+        const_color_applied_ = false;
+        fog_params_valid_ = false;
+        lighting_params_valid_ = false;
         return true;
 #else
         (void)native_window;
@@ -748,6 +818,12 @@ class Gl1Driver final : public FixedDriver {
         }
         if (!fog.enabled)
             return;
+        if (fog_params_valid_ && std::memcmp(&last_fog_, &fog, sizeof fog) == 0) {
+            cache_.avoided += 4;
+            return;
+        }
+        last_fog_ = fog;
+        fog_params_valid_ = true;
         const GLint mode = fog.exp2 ? GL_EXP2 : (fog.exp ? GL_EXP : GL_LINEAR);
         call_fogi(GL_FOG_MODE, mode);
         if (mode == GL_LINEAR) {
@@ -768,6 +844,12 @@ class Gl1Driver final : public FixedDriver {
         }
         if (!lighting.enabled)
             return;
+        if (lighting_params_valid_ && std::memcmp(&last_lighting_, &lighting, sizeof lighting) == 0) {
+            cache_.avoided += 8;
+            return;
+        }
+        last_lighting_ = lighting;
+        lighting_params_valid_ = true;
         call_light_modelfv(GL_LIGHT_MODEL_AMBIENT, lighting.ambient);
         const uint32_t count = std::min<uint32_t>(lighting.light_count, 8u);
         for (uint32_t i = 0; i < 8; ++i) {
@@ -788,6 +870,13 @@ class Gl1Driver final : public FixedDriver {
         }
     }
 
+    bool supports_constant_color() const override { return true; }
+
+    void set_constant_color(bool enabled, uint32_t rgba8) override {
+        use_const_color_ = enabled;
+        const_color_ = rgba8;
+    }
+
     uint32_t create_texture(uint32_t width, uint32_t height, FixedTexFormat format, uint32_t mip_count,
                             const void* data, size_t data_bytes, const FixedSamplerState& sampler) override {
         if (!width || !height)
@@ -800,7 +889,9 @@ class Gl1Driver final : public FixedDriver {
         if (cache_.should_bind_texture(0, GL_TEXTURE_2D, id))
             call_bind_texture(GL_TEXTURE_2D, id);
         call_pixel_storei(GL_UNPACK_ALIGNMENT, 1);
-        apply_sampler_params(sampler);
+        if (id < 1024u)
+            tex_sampler_bits_[id] = 0;
+        apply_sampler_params(id, sampler);
 
         if (format == FixedTexFormat::pvr_rgb565_vq || format == FixedTexFormat::pvr_argb4444_vq ||
             format == FixedTexFormat::pvr_argb1555_vq) {
@@ -865,21 +956,24 @@ class Gl1Driver final : public FixedDriver {
             size_t offset = 0;
 #if defined(SL_PLATFORM_DREAMCAST)
             // GLdc does not implement a converter for GL_UNSIGNED_SHORT_5_5_5_1 (RGBA5551).
-            // Convert RGBA5551 -> PowerVR2 native ARGB1555 (GL_BGRA + GL_UNSIGNED_SHORT_1_5_5_5_REV -> GL_ARGB1555_TWID_KOS)
-            // and expand R8/RG8 to RGBA8 so every FixedTexFormat uploads cleanly without GL_INVALID_VALUE.
-            // Also resample non-power-of-two or <8 textures to valid PowerVR2 dimensions (8..512 POT) so UV [0..1]
-            // mapping remains intact without GLdc rejection, and adapt the texel cap to live PowerVR2 VRAM so GLdc
-            // never hits its fatal defragmenter assert (GL/texture.c:114).
-            GLint free_total_vram = 0;
-            GLint free_contig_vram = 0;
+            // Convert RGBA5551 -> PowerVR2 native ARGB1555 (GL_BGRA + GL_UNSIGNED_SHORT_1_5_5_5_REV ->
+            // GL_ARGB1555_TWID_KOS) and expand R8/RG8 to RGBA8 so every FixedTexFormat uploads cleanly without
+            // GL_INVALID_VALUE. Also resample non-power-of-two or <8 textures to valid PowerVR2 dimensions (8..512 POT)
+            // so UV [0..1] mapping remains intact without GLdc rejection, and adapt the texel cap to live PowerVR2 VRAM
+            // so GLdc never hits its fatal defragmenter assert (GL/texture.c:114).
+            GLint free_total_vram = -1;
+            GLint free_contig_vram = -1;
             glGetIntegerv(GL_FREE_TEXTURE_MEMORY_KOS, &free_total_vram);
             glGetIntegerv(GL_FREE_CONTIGUOUS_TEXTURE_MEMORY_KOS, &free_contig_vram);
             const bool is_font_or_dynamic = (format == FixedTexFormat::r8 || format == FixedTexFormat::rg8 || !data);
-            uint32_t max_texels = 65536u; // 128 KiB (256x256 or 512x128)
-            if (!is_font_or_dynamic && free_total_vram > 0 && free_total_vram < 1572864)
-                max_texels = 16384u; // 32 KiB (128x128) when VRAM gets busy
-            if (!is_font_or_dynamic && free_total_vram > 0 && free_total_vram < 524288)
+            // Keep Dreamcast 16-bit texture uploads <= 32 KiB (128x128) for scene textures and <= 64 KiB (256x128) for
+            // font atlases so GLdc's internal twiddle scratch never triggers 128-256 KiB C-heap spikes or VRAM
+            // pressure.
+            uint32_t max_texels = is_font_or_dynamic ? 32768u : 16384u;
+            if (!is_font_or_dynamic && free_total_vram >= 0 && free_total_vram < 786432)
                 max_texels = 4096u; // 8 KiB (64x64) under heavy VRAM pressure
+            if (!is_font_or_dynamic && free_total_vram >= 0 && free_total_vram < 262144)
+                max_texels = 1024u; // 2 KiB (32x32) when VRAM is nearly full
 
             auto next_pvr_dim = [](uint32_t d) -> uint32_t {
                 uint32_t p = 8;
@@ -897,15 +991,20 @@ class Gl1Driver final : public FixedDriver {
                 else
                     break;
             }
-            // Ensure the texture fits in contiguous VRAM with margin before calling glTexImage2D.
-            while (free_contig_vram > 0 && (size_t{pvr_w} * pvr_h * 2u + 65536u) > static_cast<size_t>(free_contig_vram) &&
+            // Ensure the texture fits in contiguous VRAM with margin before calling glTexImage2D so GLdc never
+            // triggers its fatal defragmenter assert (GL/texture.c:114). Note: free_contig_vram == 0 means full!
+            while (free_contig_vram >= 0 &&
+                   (size_t{pvr_w} * pvr_h * 2u + 98304u) > static_cast<size_t>(free_contig_vram) &&
                    (pvr_w > 8u || pvr_h > 8u)) {
                 if (pvr_w >= pvr_h && pvr_w > 8u)
                     pvr_w >>= 1;
                 else if (pvr_h > 8u)
                     pvr_h >>= 1;
             }
-            if (free_contig_vram > 0 && (size_t{pvr_w} * pvr_h * 2u + 16384u) > static_cast<size_t>(free_contig_vram)) {
+            if ((free_contig_vram >= 0 &&
+                 (size_t{pvr_w} * pvr_h * 2u + 49152u) > static_cast<size_t>(free_contig_vram)) ||
+                (free_total_vram >= 0 &&
+                 (size_t{pvr_w} * pvr_h * 2u + 65536u) > static_cast<size_t>(free_total_vram))) {
                 call_delete_textures(1, &id);
                 cache_.forget_texture(id);
                 return 0;
@@ -914,35 +1013,40 @@ class Gl1Driver final : public FixedDriver {
 
             if (format == FixedTexFormat::rgb565) {
                 internal = GL_RGB565_TWID_KOS;
-            } else if (format == FixedTexFormat::rgba4444 || format == FixedTexFormat::rgba8) {
+            } else if (format == FixedTexFormat::rgba4444) {
                 internal = GL_ARGB4444_TWID_KOS;
             } else if (format == FixedTexFormat::rgb5a1) {
                 internal = GL_ARGB1555_TWID_KOS;
                 fmt = GL_BGRA;
                 type = GL_UNSIGNED_SHORT_1_5_5_5_REV;
-            } else if (format == FixedTexFormat::r8 || format == FixedTexFormat::rg8) {
+            } else if (format == FixedTexFormat::rgba8 || format == FixedTexFormat::r8 ||
+                       format == FixedTexFormat::rg8) {
                 internal = GL_ARGB4444_TWID_KOS;
                 fmt = GL_RGBA;
                 type = GL_UNSIGNED_SHORT_4_4_4_4;
             }
             const size_t level_bytes = size_t{width} * height * bpp;
             const void* level_ptr = src && level_bytes <= data_bytes ? src : nullptr;
+            const uint32_t step_x = need_resize ? ((width << 16) / pvr_w) : (1u << 16);
+            const uint32_t step_y = need_resize ? ((height << 16) / pvr_h) : (1u << 16);
             if (level_ptr && (format == FixedTexFormat::rgb5a1 || format == FixedTexFormat::rgb565 ||
                               format == FixedTexFormat::rgba4444)) {
                 const auto* s16 = static_cast<const uint16_t*>(level_ptr);
                 if (need_resize || format == FixedTexFormat::rgb5a1) {
                     const size_t dst_count = size_t{pvr_w} * pvr_h;
                     if (dc_tex16_scratch_.resize(dst_count)) {
-                        for (uint32_t y = 0; y < pvr_h; ++y) {
-                            const uint32_t sy = need_resize ? (y * height) / pvr_h : y;
+                        for (uint32_t y = 0, sy_fp = 0; y < pvr_h; ++y, sy_fp += step_y) {
+                            const uint32_t sy = need_resize ? (sy_fp >> 16) : y;
                             const uint16_t* srow = s16 + size_t{sy} * width;
                             uint16_t* drow = dc_tex16_scratch_.data() + size_t{y} * pvr_w;
-                            for (uint32_t x = 0; x < pvr_w; ++x) {
-                                const uint32_t sx = need_resize ? (x * width) / pvr_w : x;
-                                uint16_t px = srow[sx];
-                                if (format == FixedTexFormat::rgb5a1)
-                                    px = static_cast<uint16_t>((px >> 1) | ((px & 1u) << 15));
-                                drow[x] = px;
+                            if (format == FixedTexFormat::rgb5a1) {
+                                for (uint32_t x = 0, sx_fp = 0; x < pvr_w; ++x, sx_fp += step_x) {
+                                    const uint16_t px = srow[need_resize ? (sx_fp >> 16) : x];
+                                    drow[x] = static_cast<uint16_t>((px >> 1) | ((px & 1u) << 15));
+                                }
+                            } else {
+                                for (uint32_t x = 0, sx_fp = 0; x < pvr_w; ++x, sx_fp += step_x)
+                                    drow[x] = srow[sx_fp >> 16];
                             }
                         }
                         level_ptr = dc_tex16_scratch_.data();
@@ -952,11 +1056,11 @@ class Gl1Driver final : public FixedDriver {
                 const size_t dst_count = size_t{pvr_w} * pvr_h;
                 if (dc_tex16_scratch_.resize(dst_count)) {
                     const auto* s8 = static_cast<const uint8_t*>(level_ptr);
-                    for (uint32_t y = 0; y < pvr_h; ++y) {
-                        const uint32_t sy = need_resize ? (y * height) / pvr_h : y;
+                    for (uint32_t y = 0, sy_fp = 0; y < pvr_h; ++y, sy_fp += step_y) {
+                        const uint32_t sy = need_resize ? (sy_fp >> 16) : y;
                         uint16_t* drow = dc_tex16_scratch_.data() + size_t{y} * pvr_w;
-                        for (uint32_t x = 0; x < pvr_w; ++x) {
-                            const uint32_t sx = need_resize ? (x * width) / pvr_w : x;
+                        for (uint32_t x = 0, sx_fp = 0; x < pvr_w; ++x, sx_fp += step_x) {
+                            const uint32_t sx = need_resize ? (sx_fp >> 16) : x;
                             const size_t si = size_t{sy} * width + sx;
                             const uint8_t l = (format == FixedTexFormat::r8 ? s8[si] : s8[si * 2u]) >> 4;
                             const uint8_t a = (format == FixedTexFormat::r8 ? 255u : s8[si * 2u + 1u]) >> 4;
@@ -965,31 +1069,27 @@ class Gl1Driver final : public FixedDriver {
                     }
                     level_ptr = dc_tex16_scratch_.data();
                 }
-            } else if (level_ptr && format == FixedTexFormat::rgba8 && need_resize) {
+            } else if (level_ptr && format == FixedTexFormat::rgba8) {
                 const size_t dst_count = size_t{pvr_w} * pvr_h;
-                if (dc_tex32_scratch_.resize(dst_count * 4u)) {
+                if (dc_tex16_scratch_.resize(dst_count)) {
                     const auto* s8 = static_cast<const uint8_t*>(level_ptr);
-                    for (uint32_t y = 0; y < pvr_h; ++y) {
-                        const uint32_t sy = (y * height) / pvr_h;
-                        for (uint32_t x = 0; x < pvr_w; ++x) {
-                            const uint32_t sx = (x * width) / pvr_w;
-                            const size_t si = (size_t{sy} * width + sx) * 4u;
-                            const size_t di = (size_t{y} * pvr_w + x) * 4u;
-                            dc_tex32_scratch_[di + 0] = s8[si + 0];
-                            dc_tex32_scratch_[di + 1] = s8[si + 1];
-                            dc_tex32_scratch_[di + 2] = s8[si + 2];
-                            dc_tex32_scratch_[di + 3] = s8[si + 3];
+                    for (uint32_t y = 0, sy_fp = 0; y < pvr_h; ++y, sy_fp += step_y) {
+                        const uint32_t sy = need_resize ? (sy_fp >> 16) : y;
+                        const uint8_t* srow = s8 + size_t{sy} * width * 4u;
+                        uint16_t* drow = dc_tex16_scratch_.data() + size_t{y} * pvr_w;
+                        for (uint32_t x = 0, sx_fp = 0; x < pvr_w; ++x, sx_fp += step_x) {
+                            const size_t si = size_t{need_resize ? (sx_fp >> 16) : x} * 4u;
+                            drow[x] = static_cast<uint16_t>(((srow[si] & 0xF0u) << 8) | ((srow[si + 1u] & 0xF0u) << 4) |
+                                                            (srow[si + 2u] & 0xF0u) | (srow[si + 3u] >> 4));
                         }
                     }
-                    level_ptr = dc_tex32_scratch_.data();
+                    level_ptr = dc_tex16_scratch_.data();
                 }
             }
-            call_tex_image_2d(GL_TEXTURE_2D, 0, internal, static_cast<GLsizei>(pvr_w),
-                              static_cast<GLsizei>(pvr_h), 0, fmt, type, level_ptr);
-            if (dc_tex16_scratch_.capacity() > 65536u)
+            call_tex_image_2d(GL_TEXTURE_2D, 0, internal, static_cast<GLsizei>(pvr_w), static_cast<GLsizei>(pvr_h), 0,
+                              fmt, type, level_ptr);
+            if (dc_tex16_scratch_.capacity() > 16384u)
                 Vector<uint16_t>{}.swap(dc_tex16_scratch_);
-            if (dc_tex32_scratch_.capacity() > 65536u)
-                Vector<uint8_t>{}.swap(dc_tex32_scratch_);
             (void)levels;
             (void)offset;
 #else
@@ -1043,7 +1143,8 @@ class Gl1Driver final : public FixedDriver {
         const void* upload_data = data;
 #if defined(SL_PLATFORM_DREAMCAST)
         // On GLdc, full-texture dynamic updates (e.g. PSO menu font pages) must re-upload via glTexImage2D so the
-        // PowerVR2 twiddling and POT dimensions stay exact (glTexSubImage2D on twiddled textures corrupts glyph layout).
+        // PowerVR2 twiddling and POT dimensions stay exact (glTexSubImage2D on twiddled textures corrupts glyph
+        // layout).
         auto next_pvr_dim = [](uint32_t d) -> uint32_t {
             uint32_t p = 8;
             while (p < d && p < 512)
@@ -1052,6 +1153,16 @@ class Gl1Driver final : public FixedDriver {
         };
         uint32_t pvr_w = next_pvr_dim(width);
         uint32_t pvr_h = next_pvr_dim(height);
+        // Match create_texture()'s dynamic/font cap (<= 32768 texels = 64 KiB) so glTexImage2D never grows a dynamic
+        // texture past its initial VRAM allocation or triggers 128-256 KiB C-heap / GLdc VRAM spikes.
+        while (pvr_w * pvr_h > 32768u) {
+            if (pvr_w >= pvr_h && pvr_w > 8u)
+                pvr_w >>= 1;
+            else if (pvr_h > 8u)
+                pvr_h >>= 1;
+            else
+                break;
+        }
         const bool need_resize = (pvr_w != width || pvr_h != height);
         GLint internal = GL_ARGB4444_TWID_KOS;
         if (format == FixedTexFormat::rgb565) {
@@ -1060,25 +1171,30 @@ class Gl1Driver final : public FixedDriver {
             internal = GL_ARGB1555_TWID_KOS;
             fmt = GL_BGRA;
             type = GL_UNSIGNED_SHORT_1_5_5_5_REV;
-        } else if (format == FixedTexFormat::r8 || format == FixedTexFormat::rg8) {
+        } else if (format == FixedTexFormat::rgba8 || format == FixedTexFormat::r8 || format == FixedTexFormat::rg8) {
             internal = GL_ARGB4444_TWID_KOS;
             fmt = GL_RGBA;
             type = GL_UNSIGNED_SHORT_4_4_4_4;
         }
-        if (format == FixedTexFormat::rgb5a1 || (need_resize && (format == FixedTexFormat::rgb565 ||
-                                                                 format == FixedTexFormat::rgba4444))) {
+        const uint32_t step_x = need_resize ? ((width << 16) / pvr_w) : (1u << 16);
+        const uint32_t step_y = need_resize ? ((height << 16) / pvr_h) : (1u << 16);
+        if (format == FixedTexFormat::rgb5a1 ||
+            (need_resize && (format == FixedTexFormat::rgb565 || format == FixedTexFormat::rgba4444))) {
             const size_t count = size_t{pvr_w} * pvr_h;
             if (dc_tex16_scratch_.resize(count)) {
                 const auto* s16 = static_cast<const uint16_t*>(data);
-                for (uint32_t py = 0; py < pvr_h; ++py) {
-                    const uint32_t sy = need_resize ? (py * height) / pvr_h : py;
+                for (uint32_t py = 0, sy_fp = 0; py < pvr_h; ++py, sy_fp += step_y) {
+                    const uint32_t sy = need_resize ? (sy_fp >> 16) : py;
                     const uint16_t* srow = s16 + size_t{sy} * width;
                     uint16_t* drow = dc_tex16_scratch_.data() + size_t{py} * pvr_w;
-                    for (uint32_t px_i = 0; px_i < pvr_w; ++px_i) {
-                        uint16_t px = srow[need_resize ? (px_i * width) / pvr_w : px_i];
-                        if (format == FixedTexFormat::rgb5a1)
-                            px = static_cast<uint16_t>((px >> 1) | ((px & 1u) << 15));
-                        drow[px_i] = px;
+                    if (format == FixedTexFormat::rgb5a1) {
+                        for (uint32_t px_i = 0, sx_fp = 0; px_i < pvr_w; ++px_i, sx_fp += step_x) {
+                            const uint16_t px = srow[need_resize ? (sx_fp >> 16) : px_i];
+                            drow[px_i] = static_cast<uint16_t>((px >> 1) | ((px & 1u) << 15));
+                        }
+                    } else {
+                        for (uint32_t px_i = 0, sx_fp = 0; px_i < pvr_w; ++px_i, sx_fp += step_x)
+                            drow[px_i] = srow[sx_fp >> 16];
                     }
                 }
                 upload_data = dc_tex16_scratch_.data();
@@ -1087,11 +1203,11 @@ class Gl1Driver final : public FixedDriver {
             const size_t count = size_t{pvr_w} * pvr_h;
             if (dc_tex16_scratch_.resize(count)) {
                 const auto* s8 = static_cast<const uint8_t*>(data);
-                for (uint32_t py = 0; py < pvr_h; ++py) {
-                    const uint32_t sy = need_resize ? (py * height) / pvr_h : py;
+                for (uint32_t py = 0, sy_fp = 0; py < pvr_h; ++py, sy_fp += step_y) {
+                    const uint32_t sy = need_resize ? (sy_fp >> 16) : py;
                     uint16_t* drow = dc_tex16_scratch_.data() + size_t{py} * pvr_w;
-                    for (uint32_t px_i = 0; px_i < pvr_w; ++px_i) {
-                        const size_t si = size_t{sy} * width + (need_resize ? (px_i * width) / pvr_w : px_i);
+                    for (uint32_t px_i = 0, sx_fp = 0; px_i < pvr_w; ++px_i, sx_fp += step_x) {
+                        const size_t si = size_t{sy} * width + (need_resize ? (sx_fp >> 16) : px_i);
                         const uint8_t l = (format == FixedTexFormat::r8 ? s8[si] : s8[si * 2u]) >> 4;
                         const uint8_t a = (format == FixedTexFormat::r8 ? 255u : s8[si * 2u + 1u]) >> 4;
                         drow[px_i] = static_cast<uint16_t>((l << 12) | (l << 8) | (l << 4) | a);
@@ -1099,15 +1215,33 @@ class Gl1Driver final : public FixedDriver {
                 }
                 upload_data = dc_tex16_scratch_.data();
             }
+        } else if (format == FixedTexFormat::rgba8) {
+            const size_t count = size_t{pvr_w} * pvr_h;
+            if (dc_tex16_scratch_.resize(count)) {
+                const auto* s8 = static_cast<const uint8_t*>(data);
+                for (uint32_t py = 0, sy_fp = 0; py < pvr_h; ++py, sy_fp += step_y) {
+                    const uint32_t sy = need_resize ? (sy_fp >> 16) : py;
+                    const uint8_t* srow = s8 + size_t{sy} * width * 4u;
+                    uint16_t* drow = dc_tex16_scratch_.data() + size_t{py} * pvr_w;
+                    for (uint32_t px_i = 0, sx_fp = 0; px_i < pvr_w; ++px_i, sx_fp += step_x) {
+                        const size_t si = size_t{need_resize ? (sx_fp >> 16) : px_i} * 4u;
+                        drow[px_i] = static_cast<uint16_t>(((srow[si] & 0xF0u) << 8) | ((srow[si + 1u] & 0xF0u) << 4) |
+                                                           (srow[si + 2u] & 0xF0u) | (srow[si + 3u] >> 4));
+                    }
+                }
+                upload_data = dc_tex16_scratch_.data();
+            }
         }
         if (x == 0 && y == 0) {
+            if (need_resize && upload_data == data)
+                return;
             call_tex_image_2d(GL_TEXTURE_2D, 0, internal, static_cast<GLsizei>(pvr_w), static_cast<GLsizei>(pvr_h), 0,
                               fmt, type, upload_data);
         } else {
             call_tex_sub_image_2d(GL_TEXTURE_2D, 0, static_cast<GLint>(x), static_cast<GLint>(y),
                                   static_cast<GLsizei>(width), static_cast<GLsizei>(height), fmt, type, upload_data);
         }
-        if (dc_tex16_scratch_.capacity() > 65536u)
+        if (dc_tex16_scratch_.capacity() > 16384u)
             Vector<uint16_t>{}.swap(dc_tex16_scratch_);
 #else
         call_tex_sub_image_2d(GL_TEXTURE_2D, 0, static_cast<GLint>(x), static_cast<GLint>(y),
@@ -1121,6 +1255,8 @@ class Gl1Driver final : public FixedDriver {
         const GLuint id = handle;
         call_delete_textures(1, &id);
         cache_.forget_texture(handle);
+        if (handle < 1024u)
+            tex_sampler_bits_[handle] = 0;
     }
 
     void bind_texture(uint32_t unit, uint32_t handle, const FixedSamplerState* sampler, FixedTexEnv env) override {
@@ -1139,7 +1275,7 @@ class Gl1Driver final : public FixedDriver {
         if (cache_.should_bind_texture(unit, GL_TEXTURE_2D, handle))
             call_bind_texture(GL_TEXTURE_2D, handle);
         if (sampler)
-            apply_sampler_params(*sampler);
+            apply_sampler_params(handle, *sampler);
         const GLenum mode = gl_tex_env(env);
         if (cache_.should_set_tex_env(unit, mode))
             call_tex_envi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, static_cast<GLint>(mode));
@@ -1224,7 +1360,22 @@ class Gl1Driver final : public FixedDriver {
 #endif
     }
 
-    void apply_sampler_params(const FixedSamplerState& s) {
+    static uint8_t pack_sampler_bits(const FixedSamplerState& s) {
+        return static_cast<uint8_t>(0x80u | ((static_cast<uint8_t>(s.wrap_u) & 3u) << 5) |
+                                    ((static_cast<uint8_t>(s.wrap_v) & 3u) << 3) |
+                                    ((s.min_filter == Filter::nearest ? 0u : 1u) << 2) |
+                                    ((s.mag_filter == Filter::nearest ? 0u : 1u) << 1) | (s.mipmaps ? 1u : 0u));
+    }
+
+    void apply_sampler_params(uint32_t handle, const FixedSamplerState& s) {
+        const uint8_t bits = pack_sampler_bits(s);
+        if (handle < 1024u && tex_sampler_bits_[handle] == bits) {
+            cache_.avoided += 4;
+            return;
+        }
+        if (handle < 1024u)
+            tex_sampler_bits_[handle] = bits;
+        cache_.issued += 4;
         call_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, static_cast<GLint>(gl_wrap(s.wrap_u)));
         call_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, static_cast<GLint>(gl_wrap(s.wrap_v)));
 #if defined(SL_PLATFORM_DREAMCAST)
@@ -1240,37 +1391,77 @@ class Gl1Driver final : public FixedDriver {
     }
 
     void bind_vertex_arrays(const FixedVertex* vertices, const float* normals) {
-        call_enable_client_state(GL_VERTEX_ARRAY);
+        if (!client_arrays_valid_) {
+            call_enable_client_state(GL_VERTEX_ARRAY);
+            client_ca_enabled_ = use_const_color_;            // force initial sync below
+            client_ta_enabled_[0] = !cache_.tex2d_enabled[0]; // force initial sync below
+            client_ta_enabled_[1] = true;                     // force initial disable unless needed
+            client_na_enabled_ = !(normals && cache_.lighting_enabled);
+            client_tex_unit_ = UINT32_MAX;
+            client_arrays_valid_ = true;
+        }
         call_vertex_pointer(3, GL_FLOAT, sizeof(FixedVertex), &vertices[0].x);
-        call_enable_client_state(GL_COLOR_ARRAY);
-        call_color_pointer(4, GL_UNSIGNED_BYTE, sizeof(FixedVertex), &vertices[0].color);
-        if (cache_.tex2d_enabled[0]) {
+        const bool want_ca = !use_const_color_;
+        if (want_ca != client_ca_enabled_) {
+            if (want_ca)
+                call_enable_client_state(GL_COLOR_ARRAY);
+            else
+                call_disable_client_state(GL_COLOR_ARRAY);
+            client_ca_enabled_ = want_ca;
+        }
+        if (want_ca) {
+            call_color_pointer(4, GL_UNSIGNED_BYTE, sizeof(FixedVertex), &vertices[0].color);
+        } else if (!const_color_applied_ || last_const_color_ != const_color_) {
+            call_color4ub(static_cast<GLubyte>(const_color_ & 0xFFu), static_cast<GLubyte>((const_color_ >> 8) & 0xFFu),
+                          static_cast<GLubyte>((const_color_ >> 16) & 0xFFu),
+                          static_cast<GLubyte>((const_color_ >> 24) & 0xFFu));
+            last_const_color_ = const_color_;
+            const_color_applied_ = true;
+        }
+        const bool want_t0 = cache_.tex2d_enabled[0];
+        if (want_t0 != client_ta_enabled_[0]) {
             select_client_tex_unit(0);
-            call_enable_client_state(GL_TEXTURE_COORD_ARRAY);
+            if (want_t0)
+                call_enable_client_state(GL_TEXTURE_COORD_ARRAY);
+            else
+                call_disable_client_state(GL_TEXTURE_COORD_ARRAY);
+            client_ta_enabled_[0] = want_t0;
+        }
+        if (want_t0) {
+            select_client_tex_unit(0);
             call_tex_coord_pointer(2, GL_FLOAT, sizeof(FixedVertex), &vertices[0].u);
-        } else {
-            select_client_tex_unit(0);
-            call_disable_client_state(GL_TEXTURE_COORD_ARRAY);
         }
         if (caps_.max_texture_units > 1) {
-            select_client_tex_unit(1);
-            if (cache_.tex2d_enabled[1]) {
-                call_enable_client_state(GL_TEXTURE_COORD_ARRAY);
-                call_tex_coord_pointer(2, GL_FLOAT, sizeof(FixedVertex), &vertices[0].u1);
-            } else {
-                call_disable_client_state(GL_TEXTURE_COORD_ARRAY);
+            const bool want_t1 = cache_.tex2d_enabled[1];
+            if (want_t1 != client_ta_enabled_[1]) {
+                select_client_tex_unit(1);
+                if (want_t1)
+                    call_enable_client_state(GL_TEXTURE_COORD_ARRAY);
+                else
+                    call_disable_client_state(GL_TEXTURE_COORD_ARRAY);
+                client_ta_enabled_[1] = want_t1;
             }
-            select_client_tex_unit(0);
+            if (want_t1) {
+                select_client_tex_unit(1);
+                call_tex_coord_pointer(2, GL_FLOAT, sizeof(FixedVertex), &vertices[0].u1);
+            }
         }
-        if (normals && cache_.lighting_enabled) {
-            call_enable_client_state(GL_NORMAL_ARRAY);
+        const bool want_n = normals != nullptr && cache_.lighting_enabled;
+        if (want_n != client_na_enabled_) {
+            if (want_n)
+                call_enable_client_state(GL_NORMAL_ARRAY);
+            else
+                call_disable_client_state(GL_NORMAL_ARRAY);
+            client_na_enabled_ = want_n;
+        }
+        if (want_n)
             call_normal_pointer(GL_FLOAT, 12, normals);
-        } else {
-            call_disable_client_state(GL_NORMAL_ARRAY);
-        }
     }
 
     void select_client_tex_unit(uint32_t unit) {
+        if (client_tex_unit_ == unit)
+            return;
+        client_tex_unit_ = unit;
 #if defined(SL_GL1_SDL3)
         if (gl_.client_active_texture)
             gl_.client_active_texture(static_cast<GLenum>(GL_TEXTURE0 + unit));
@@ -1336,6 +1527,7 @@ class Gl1Driver final : public FixedDriver {
     void call_normal_pointer(GLenum t, GLsizei s, const void* p) { gl_.normal_pointer(t, s, p); }
     void call_tex_coord_pointer(GLint sz, GLenum t, GLsizei s, const void* p) { gl_.tex_coord_pointer(sz, t, s, p); }
     void call_color_pointer(GLint sz, GLenum t, GLsizei s, const void* p) { gl_.color_pointer(sz, t, s, p); }
+    void call_color4ub(GLubyte r, GLubyte g, GLubyte b, GLubyte a) { gl_.color4ub(r, g, b, a); }
     void call_draw_arrays(GLenum m, GLint f, GLsizei c) { gl_.draw_arrays(m, f, c); }
     void call_draw_elements(GLenum m, GLsizei c, GLenum t, const void* i) { gl_.draw_elements(m, c, t, i); }
 #else
@@ -1387,6 +1579,7 @@ class Gl1Driver final : public FixedDriver {
     void call_normal_pointer(GLenum t, GLsizei s, const void* p) { glNormalPointer(t, s, p); }
     void call_tex_coord_pointer(GLint sz, GLenum t, GLsizei s, const void* p) { glTexCoordPointer(sz, t, s, p); }
     void call_color_pointer(GLint sz, GLenum t, GLsizei s, const void* p) { glColorPointer(sz, t, s, p); }
+    void call_color4ub(GLubyte r, GLubyte g, GLubyte b, GLubyte a) { glColor4ub(r, g, b, a); }
     void call_draw_arrays(GLenum m, GLint f, GLsizei c) { glDrawArrays(m, f, c); }
     void call_draw_elements(GLenum m, GLsizei c, GLenum t, const void* i) { glDrawElements(m, c, t, i); }
 #endif
@@ -1395,9 +1588,22 @@ class Gl1Driver final : public FixedDriver {
     GlStateCache cache_{};
     uint32_t samples_ = 1;
     bool initialized_ = false;
+    bool client_arrays_valid_ = false;
+    bool client_ca_enabled_ = false;
+    bool use_const_color_ = false;
+    bool const_color_applied_ = false;
+    uint32_t const_color_ = 0xFFFFFFFFu;
+    uint32_t last_const_color_ = 0xFFFFFFFFu;
+    bool fog_params_valid_ = false;
+    FixedFogState last_fog_{};
+    bool lighting_params_valid_ = false;
+    FixedLightingState last_lighting_{};
+    bool client_ta_enabled_[2] = {false, false};
+    bool client_na_enabled_ = false;
+    uint32_t client_tex_unit_ = UINT32_MAX;
+    uint8_t tex_sampler_bits_[1024] = {};
 #if defined(SL_PLATFORM_DREAMCAST) || defined(SL_PLATFORM_PSP)
     Vector<uint16_t> dc_tex16_scratch_;
-    Vector<uint8_t> dc_tex32_scratch_;
     Vector<uint16_t> dc_idx16_scratch_;
 #endif
 #if defined(SL_GL1_SDL3)
@@ -1444,3 +1650,19 @@ sl_result create_gl1_driver(const FixedDriverDesc& desc, FixedDriver** out) {
 }
 
 } // namespace sonar::gpu
+
+#if defined(SL_PLATFORM_DREAMCAST)
+extern "C" void sl_dc_vram_aux_pool(void** base, uint32_t* size) {
+    if (base)
+        *base = sonar::gpu::g_dc_vram_aux_base;
+    if (size)
+        *size = sonar::gpu::g_dc_vram_aux_size;
+}
+
+extern "C" void sl_dc_vram_mesh_pool(void** base, uint32_t* size) {
+    if (base)
+        *base = sonar::gpu::g_dc_vram_mesh_base;
+    if (size)
+        *size = sonar::gpu::g_dc_vram_mesh_size;
+}
+#endif

@@ -40,6 +40,12 @@ class SaveStorage {
     virtual sl_result remove(const char* name) = 0;
     // Calls fn for each file, in no particular order.
     virtual sl_result list(bool (*fn)(void* user, const char* name), void* user) = 0;
+    // Optional low-RAM streaming hooks for console block storage: read only a save's header prefix or stream a save
+    // from two contiguous pieces without allocating a full duplicate buffer on the heap.
+    virtual sl_result read_prefix(const char*, void*, size_t, size_t*) { return SL_ERROR_UNSUPPORTED; }
+    virtual sl_result write_two_parts(const char*, const void*, size_t, const void*, size_t) {
+        return SL_ERROR_UNSUPPORTED;
+    }
     // Makes renames and removals durable.
     virtual sl_result sync() = 0;
     virtual void destroy() = 0;

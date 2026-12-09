@@ -53,6 +53,7 @@
 
 #include "fs/host_io.hpp"
 
+#include <sonar/base/config.h>
 #include <sonar/base/vector.hpp>
 
 namespace sonar::fs::package {
@@ -128,12 +129,20 @@ struct Index {
     ByteBuffer tables;
     struct File {
         const char* path; // into tables
+#if defined(SL_PLATFORM_CONSOLE)
+        uint32_t data_offset;
+        uint32_t data_size;
+        uint32_t stored_size; // on-disk byte count (equals data_size when flags == 0)
+        uint16_t path_size;
+        uint16_t flags;
+#else
         size_t path_size;
         uint64_t data_offset;
         uint64_t data_size;
         uint64_t data_hash;
         uint32_t flags;
         uint64_t stored_size; // on-disk byte count (equals data_size when flags == 0)
+#endif
     };
     Vector<File> files;
     // Indices into files, in the folded order of their paths.

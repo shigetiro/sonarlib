@@ -101,7 +101,11 @@ class Engine {
     };
 
     static constexpr uint32_t no_change = ~0u;
+#if defined(SL_PLATFORM_CONSOLE)
+    static constexpr uint32_t changes_per_voice = 2;
+#else
     static constexpr uint32_t changes_per_voice = 8;
+#endif
 
     // A change at a sample of the next frame, on its slot's list or, unused, on the free list.
     struct Change {
@@ -173,11 +177,12 @@ class Engine {
     uint32_t next_slot_ = 0; // where the next create starts looking, so freed slots come back last
     uint64_t orders_ = 0;    // priorities given so far
     MixSetup setup_;
-    Vector<float> polyphase_; // the polyphase weights, polyphase_size
-    Vector<float> sinc_;      // the Liberty kernel
-    uint32_t max_count_ = 0;  // the most samples a frame mixes
-    Vector<float> buses_;     // SL_VOICE_SEND_COUNT buses of max_count_
-    Vector<Change> changes_;  // changes_per_voice for each slot
+    Vector<float> polyphase_;     // the polyphase weights, polyphase_size
+    Vector<float> sinc_;          // the Liberty kernel (allocated only in SL_AUDIO_TIER_LIBERTY)
+    Vector<float> liberty_rings_; // per-voice sinc_history rings (allocated only in SL_AUDIO_TIER_LIBERTY)
+    uint32_t max_count_ = 0;      // the most samples a frame mixes
+    Vector<float> buses_;         // SL_VOICE_SEND_COUNT buses of max_count_
+    Vector<Change> changes_;      // changes_per_voice for each slot
     uint32_t free_change_ = no_change;
     // The buses' starts for the next mix, and which are set; need voices_.
     sl_voice_ramp bus_start_[SL_VOICE_SEND_COUNT] = {};
@@ -219,6 +224,9 @@ class Engine {
     // The null sink's clock: the output frames given it since start_ns_, when it last ran dry. Audio thread.
     uint64_t null_start_ns_ = 0;
     uint64_t null_written_ = 0;
+#if defined(SL_PLATFORM_CONSOLE)
+    uint32_t aux_tail_frames_ = 0; // frames left to keep aux effects running after voices go silent
+#endif
 };
 
 } // namespace sonar::audio

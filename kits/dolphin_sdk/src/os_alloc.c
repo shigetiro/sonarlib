@@ -19,10 +19,14 @@
    source without them. */
 #include "internal.h"
 
+#include <sonar/base/config.h>
 #include <sonar/log.h>
 
 #include <stddef.h>
 #include <stdint.h>
+#if defined(SL_PLATFORM_CONSOLE)
+#include <stdlib.h>
+#endif
 
 #if defined(__SANITIZE_ADDRESS__)
 #define OS_ALLOC_ASAN
@@ -89,6 +93,32 @@ static heap_desc* heap_array;
 static int num_heaps;
 static uintptr_t arena_lo;
 static uintptr_t arena_hi;
+#if defined(SL_PLATFORM_CONSOLE)
+#define UNIFIED_MAGIC0 ((uintptr_t)0x534C4F53u)
+#define UNIFIED_MAGIC1 ((uintptr_t)0x414C4C4Fu)
+typedef struct unified_header {
+    uintptr_t magic0;
+    uintptr_t magic1;
+    void* raw;
+    uint32_t size;
+} unified_header;
+_Static_assert(sizeof(unified_header) <= HEADER_SIZE, "unified header fits in 32-byte cell header");
+static int unified_heap;
+
+static int unified_ptr_valid(const void* ptr) {
+    const uintptr_t addr = (uintptr_t)ptr;
+    if (ptr == NULL || (addr & (ALIGNMENT - 1u)) != 0)
+        return 0;
+#if defined(SL_PLATFORM_DREAMCAST)
+    if (addr < (uintptr_t)0x8C000000u + HEADER_SIZE || addr >= (uintptr_t)0x8E000000u)
+        return 0;
+#endif
+    const unified_header* h = (const unified_header*)(addr - HEADER_SIZE);
+    const uintptr_t raw = (uintptr_t)h->raw;
+    return h->magic0 == UNIFIED_MAGIC0 && h->magic1 == UNIFIED_MAGIC1 && h->size >= MIN_CELL_SIZE &&
+           raw <= addr - HEADER_SIZE && (addr - HEADER_SIZE) - raw < ALIGNMENT;
+}
+#endif
 
 enum {
     LOGGED_NOT_INITIALIZED = 1 << 0,
@@ -253,6 +283,12 @@ void* OSInitAlloc(void* arena_start, void* arena_end, int max_heaps) {
     __OSCurrHeap = -1;
     arena_lo = lo;
     arena_hi = hi;
+#if defined(SL_PLATFORM_CONSOLE)
+    /* When a memory-constrained console port provides a compact descriptor-only arena (<= 128 KiB), back
+       OSAllocFromHeap directly on the unified C heap (32-byte aligned with the same 32-byte cell header) so zero RAM
+       is ever stranded between a fixed game heap and the runtime/GPU C heap. */
+    unified_heap = (hi - lo <= (128u << 10)) ? 1 : 0;
+#endif
     return (void*)lo;
 }
 
@@ -316,6 +352,24 @@ CELLS void* OSAllocFromHeap(int heap, uint32_t size) {
         return NULL;
     }
     int32_t need = (int32_t)((size + HEADER_SIZE + (ALIGNMENT - 1u)) & ~(ALIGNMENT - 1u));
+#if defined(SL_PLATFORM_CONSOLE)
+    if (unified_heap) {
+        /* Plain malloc + manual 32-byte alignment avoids dlmalloc memalign() front/back fragment splitting. */
+        void* raw = malloc((size_t)(uint32_t)need + (ALIGNMENT - 1u));
+        if (raw == NULL) {
+            if (first_time(LOGGED_OUT_OF_MEMORY))
+                SL_WARN(CHANNEL, "OSAllocFromHeap: unified heap out of memory for %d bytes", (int)need);
+            return NULL;
+        }
+        const uintptr_t aligned = ((uintptr_t)raw + HEADER_SIZE + (ALIGNMENT - 1u)) & ~(uintptr_t)(ALIGNMENT - 1u);
+        unified_header* h = (unified_header*)(aligned - HEADER_SIZE);
+        h->magic0 = UNIFIED_MAGIC0;
+        h->magic1 = UNIFIED_MAGIC1;
+        h->raw = raw;
+        h->size = (uint32_t)need;
+        return (void*)aligned;
+    }
+#endif
     cell* free_list = list_get(hd->free);
     cell* c = free_list;
     while (c && c->size < need)
@@ -351,6 +405,23 @@ void OSFreeToHeap(int heap, void* ptr) {
     heap_desc* hd = valid_heap(heap, "OSFreeToHeap");
     if (hd == NULL)
         return;
+#if defined(SL_PLATFORM_CONSOLE)
+    if (unified_heap) {
+        if (!unified_ptr_valid(ptr)) {
+            if (first_time(LOGGED_BAD_POINTER))
+                SL_ERROR(CHANNEL, "OSFreeToHeap: invalid unified pointer %p", ptr);
+            return;
+        }
+        unified_header* h = (unified_header*)((uintptr_t)ptr - HEADER_SIZE);
+        void* raw = h->raw;
+        h->magic0 = 0;
+        h->magic1 = 0;
+        h->raw = NULL;
+        h->size = 0;
+        free(raw);
+        return;
+    }
+#endif
     uintptr_t address = (uintptr_t)ptr;
     if (address < arena_lo + HEADER_SIZE || address >= arena_hi || (address & (ALIGNMENT - 1u)) != 0) {
         if (first_time(LOGGED_BAD_POINTER))
@@ -367,6 +438,16 @@ void OSFreeToHeap(int heap, void* ptr) {
    outside the arena or not on a cell's boundary logs once and gives 0, where the SDK asserted; a pointer that is not
    a block's, as one freed already, gives what its cell's header holds, as the SDK's did without its checks. */
 CELLS uint32_t OSReferentSize(void* ptr) {
+#if defined(SL_PLATFORM_CONSOLE)
+    if (unified_heap) {
+        if (!unified_ptr_valid(ptr)) {
+            if (first_time(LOGGED_BAD_POINTER))
+                SL_ERROR(CHANNEL, "OSReferentSize: invalid unified pointer %p", ptr);
+            return 0;
+        }
+        return ((const unified_header*)((uintptr_t)ptr - HEADER_SIZE))->size - HEADER_SIZE;
+    }
+#endif
     uintptr_t address = (uintptr_t)ptr;
     if (heap_array == NULL || address < arena_lo + HEADER_SIZE || address >= arena_hi ||
         (address & (ALIGNMENT - 1u)) != 0) {
@@ -377,6 +458,16 @@ CELLS uint32_t OSReferentSize(void* ptr) {
     return cell_size((const cell*)(address - HEADER_SIZE)) - HEADER_SIZE;
 }
 
+int sl_dolphin_sdk_owns_alloc(const void* ptr) {
+#if defined(SL_PLATFORM_CONSOLE)
+    if (unified_heap)
+        return unified_ptr_valid(ptr);
+#endif
+    const uintptr_t address = (uintptr_t)ptr;
+    return heap_array != NULL && address >= arena_lo + HEADER_SIZE && address < arena_hi &&
+           (address & (ALIGNMENT - 1u)) == 0;
+}
+
 void sl_dsdk_os_alloc_shutdown(void) {
     mark_arena_forgotten();
     heap_array = NULL;
@@ -385,4 +476,7 @@ void sl_dsdk_os_alloc_shutdown(void) {
     arena_hi = 0;
     __OSCurrHeap = -1;
     logged = 0;
+#if defined(SL_PLATFORM_CONSOLE)
+    unified_heap = 0;
+#endif
 }

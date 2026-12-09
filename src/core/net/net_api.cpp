@@ -33,7 +33,11 @@ constexpr uint32_t default_sockets = 256, most_sockets = 4096;
 constexpr uint32_t default_lookups = 32, most_lookups = 1024;
 constexpr uint32_t default_backlog = 16;
 constexpr size_t max_name = 253;
+#if defined(SL_PLATFORM_CONSOLE)
+constexpr size_t datagram_max = 4096; // compact peek scratch on low-RAM consoles
+#else
 constexpr size_t datagram_max = 65536; // the scratch a datagram's size is peeked into
+#endif
 
 enum class Role : uint8_t { connection, listener, datagram };
 
@@ -90,6 +94,7 @@ struct State {
     uint32_t watch_serial = 0;
     uint8_t* scratch = nullptr;
     Waker waker;
+    std::condition_variable poller_wake;
     std::condition_variable resolver_wake;
     os::HostThread poller;
     os::HostThread resolver;
@@ -105,6 +110,11 @@ State& state() {
 }
 
 thread_local bool in_call_back = false;
+
+void wake_poller(State& st) {
+    waker_signal(st.waker);
+    st.poller_wake.notify_one();
+}
 
 bool deterministic() { return sl_os_is_deterministic() != 0 && !state().live.load(std::memory_order_relaxed); }
 
@@ -235,7 +245,7 @@ void resolver_main(void*) {
         std::memcpy(lookup->addrs, answer.addrs, sizeof answer.addrs);
         lookup->done = true;
         if (lookup->fn && st.finished.push_back(id))
-            waker_signal(st.waker);
+            wake_poller(st);
     }
 }
 
@@ -243,33 +253,51 @@ void poller_main(void*) {
     os::host_thread_set_name("sl-net");
     State& st = state();
     for (;;) {
+        bool has_watches = false;
         {
-            std::lock_guard guard(st.lock);
-            if (st.stopping)
-                return;
-            st.fds.clear();
-            st.watched.clear();
-            HostPollFd waker{};
-            waker.fd = st.waker.read_end;
-            waker.events = poll_want(SL_NET_READABLE);
-            (void)st.fds.push_back(waker);
-            (void)st.watched.push_back(Watched{0, 0});
-            st.sockets->for_each([&](uint32_t id, Socket& s) {
-                if (!s.watch_events)
+            std::unique_lock guard(st.lock);
+            for (;;) {
+                if (st.stopping)
                     return;
-                HostPollFd fd{};
-                fd.fd = s.fd;
-                fd.events = poll_want(s.watch_events);
-                (void)st.fds.push_back(fd);
-                (void)st.watched.push_back(Watched{id, s.watch_serial});
-            });
+                st.fds.clear();
+                st.watched.clear();
+                HostPollFd waker{};
+                waker.fd = st.waker.read_end;
+                waker.events = poll_want(SL_NET_READABLE);
+                (void)st.fds.push_back(waker);
+                (void)st.watched.push_back(Watched{0, 0});
+                st.sockets->for_each([&](uint32_t id, Socket& s) {
+                    if (!s.watch_events)
+                        return;
+                    HostPollFd fd{};
+                    fd.fd = s.fd;
+                    fd.events = poll_want(s.watch_events);
+                    (void)st.fds.push_back(fd);
+                    (void)st.watched.push_back(Watched{id, s.watch_serial});
+                });
+                has_watches = st.fds.size() > 1;
+                if (has_watches || !st.finished.empty())
+                    break;
+                // Sleep at 0% CPU when no sockets are watched and no lookup callbacks are pending (also avoids
+                // busy-spinning on embedded kernels like KallistiOS where poll() returns POLLNVAL on pipe fds).
+                st.poller_wake.wait(guard);
+            }
         }
-        if (!host_poll(st.fds.data(), st.fds.size(), -1)) {
-            SL_ERROR("net", "the host's poll failed; net's thread stops watching");
-            return;
+        if (has_watches) {
+#if defined(SL_PLATFORM_DREAMCAST)
+            if (!host_poll(st.fds.data() + 1, st.fds.size() - 1, 16)) {
+                SL_ERROR("net", "the host's poll failed; net's thread stops watching");
+                return;
+            }
+#else
+            if (!host_poll(st.fds.data(), st.fds.size(), -1)) {
+                SL_ERROR("net", "the host's poll failed; net's thread stops watching");
+                return;
+            }
+            if (st.fds[0].revents)
+                waker_drain(st.waker);
+#endif
         }
-        if (st.fds[0].revents)
-            waker_drain(st.waker);
         {
             std::lock_guard guard(st.lock);
             if (st.stopping)
@@ -367,8 +395,9 @@ void net_shutdown() {
             return;
         st.running = false;
         st.stopping = true;
-        waker_signal(st.waker);
+        wake_poller(st);
     }
+    st.poller_wake.notify_all();
     st.resolver_wake.notify_all();
     os::host_thread_join(st.poller);
     os::host_thread_join(st.resolver);
@@ -426,14 +455,19 @@ sl_result sl_net_init(const sl_net_desc* desc) {
     }
     st.stopping = false;
     st.running = true;
-    const bool poller = os::host_thread_start(st.poller, poller_main, nullptr, 0);
-    const bool resolver = poller && os::host_thread_start(st.resolver, resolver_main, nullptr, 0);
+#if defined(SL_PLATFORM_DREAMCAST)
+    constexpr size_t net_stack = 16 * 1024;
+#else
+    constexpr size_t net_stack = 0;
+#endif
+    const bool poller = os::host_thread_start(st.poller, poller_main, nullptr, net_stack);
+    const bool resolver = poller && os::host_thread_start(st.resolver, resolver_main, nullptr, net_stack);
     if (!resolver) {
         {
             std::lock_guard guard(st.lock);
             st.running = false;
             st.stopping = true;
-            waker_signal(st.waker);
+            wake_poller(st);
         }
         if (poller)
             os::host_thread_join(st.poller);
@@ -627,7 +661,7 @@ void sl_net_close(sl_net_socket socket, uint32_t flags) {
     host_close(s->fd, (flags & SL_NET_CLOSE_ABORT) && s->role == Role::connection);
     (void)st.sockets->destroy(socket);
     if (watched)
-        waker_signal(st.waker); // so net's thread stops watching it
+        wake_poller(st); // so net's thread stops watching it
 }
 
 sl_result sl_net_tcp_finish(sl_net_socket socket) {
@@ -774,7 +808,7 @@ sl_result sl_net_watch(sl_net_socket socket, uint32_t events, sl_net_ready_fn fn
     s->watch_fn = fn;
     s->watch_user = user;
     s->watch_serial = ++st.watch_serial;
-    waker_signal(st.waker);
+    wake_poller(st);
     return SL_OK;
 }
 

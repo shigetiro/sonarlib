@@ -48,18 +48,35 @@ char g_clipboard[256] = {};
 #if defined(_arch_dreamcast) || defined(__DREAMCAST__)
 
 // Stereo int16 ring buffer feeding KOS snd_stream callback.
+// Use a 16 KiB stereo AICA hardware buffer (4096 frames = 128 ms total, 64 ms per half-buffer) serviced by a
+// dedicated lightweight KOS thread so AICA never loops stale PCM during disc I/O or heavy frames.
 constexpr uint32_t audio_ring_frames = 8192;
-constexpr uint32_t audio_chunk_frames = 1024;
+constexpr uint32_t audio_stream_frames = 4096;
+constexpr uint32_t audio_chunk_frames = 2048;
 int16_t g_audio_ring[audio_ring_frames * 2] = {};
 int16_t g_audio_out[audio_chunk_frames * 2] = {};
 std::atomic<uint32_t> g_audio_read{0};
 std::atomic<uint32_t> g_audio_write{0};
 std::atomic<float> g_audio_gain{1.0f};
+std::atomic<bool> g_audio_stop{false};
 std::mutex g_audio_poll_mutex;
+kthread_t* g_audio_thread = nullptr;
 bool g_audio_nonzero_logged = false;
 snd_stream_hnd_t g_stream = SND_STREAM_INVALID;
 uint32_t g_audio_rate = 44100;
 uint32_t g_audio_channels = 2;
+
+void* dc_audio_pump(void*) {
+    while (!g_audio_stop.load(std::memory_order_acquire)) {
+        {
+            std::lock_guard lock(g_audio_poll_mutex);
+            if (g_stream != SND_STREAM_INVALID)
+                snd_stream_poll(g_stream);
+        }
+        thd_sleep(16);
+    }
+    return nullptr;
+}
 
 void* dc_audio_callback(snd_stream_hnd_t, int req, int* actual) {
     const uint32_t want_frames =
@@ -194,11 +211,6 @@ uint32_t poll(Event* out, uint32_t cap) {
     uint32_t n = 0;
 #if defined(_arch_dreamcast) || defined(__DREAMCAST__)
     const uint64_t now = sl_time_now_ns();
-    if (g_stream != SND_STREAM_INVALID) {
-        std::unique_lock lock(g_audio_poll_mutex, std::try_to_lock);
-        if (lock.owns_lock())
-            snd_stream_poll(g_stream);
-    }
 
     for (uint32_t i = 0; i < dc_max_pads && n < cap; ++i) {
         maple_device_t* dev = maple_enum_type(static_cast<int>(i), MAPLE_FUNC_CONTROLLER);
@@ -375,12 +387,19 @@ sl_result audio_open(const char*, const char*, uint32_t channels, uint32_t rate,
     g_audio_read.store(0, std::memory_order_relaxed);
     g_audio_write.store(0, std::memory_order_relaxed);
     g_audio_gain.store(1.0f, std::memory_order_relaxed);
+    g_audio_stop.store(false, std::memory_order_relaxed);
     g_audio_nonzero_logged = false;
-    g_stream = snd_stream_alloc(dc_audio_callback, static_cast<int>(audio_chunk_frames * 2 * g_audio_channels));
+    g_stream = snd_stream_alloc(dc_audio_callback, static_cast<int>(audio_stream_frames * 2u * g_audio_channels));
     if (g_stream == SND_STREAM_INVALID)
         return SL_ERROR_IO;
     snd_stream_start(g_stream, static_cast<int>(g_audio_rate), g_audio_channels == 2 ? 1 : 0);
     snd_stream_volume(g_stream, 255);
+    kthread_attr_t attr = {};
+    attr.create_detached = 0;
+    attr.stack_size = 8192;
+    attr.prio = PRIO_DEFAULT - 1;
+    attr.label = "sl-dc-audio";
+    g_audio_thread = thd_create_ex(&attr, dc_audio_pump, nullptr);
     out->rate = g_audio_rate;
     out->buffer_frames = audio_chunk_frames;
     return SL_OK;
@@ -405,6 +424,11 @@ sl_result audio_device_name(uint32_t index, char* buffer, size_t capacity, size_
 
 void audio_close() {
 #if defined(_arch_dreamcast) || defined(__DREAMCAST__)
+    if (g_audio_thread) {
+        g_audio_stop.store(true, std::memory_order_release);
+        thd_join(g_audio_thread, nullptr);
+        g_audio_thread = nullptr;
+    }
     std::lock_guard lock(g_audio_poll_mutex);
     if (g_stream != SND_STREAM_INVALID) {
         snd_stream_stop(g_stream);
@@ -441,7 +465,7 @@ bool audio_put(const float* samples, uint32_t frames) {
                 static_cast<unsigned>(g_audio_rate), static_cast<unsigned>(g_audio_channels));
     }
     g_audio_write.store(w, std::memory_order_release);
-    {
+    if (!g_audio_thread) {
         std::lock_guard lock(g_audio_poll_mutex);
         if (g_stream != SND_STREAM_INVALID)
             snd_stream_poll(g_stream);

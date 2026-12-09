@@ -12,7 +12,7 @@
 #include <cstring>
 #include <version>
 
-#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L && !defined(SL_PLATFORM_CONSOLE)
 #include <charconv>
 #define SL_HAVE_FLOAT_CHARCONV 1
 #endif

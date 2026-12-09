@@ -72,6 +72,9 @@ bool reserved_section_id(const char* id);
 // Builds the container for a write. SL_ERROR_INVALID_ARGUMENT for bad sections or metadata (reserved or
 // duplicate ids, too many sections, a missing data pointer).
 sl_result encode(const sl_save_write_desc& desc, uint64_t sequence, ByteBuffer& out);
+// Builds only the container prefix (header + section table + aligned metadata) for a single-section write without an
+// image, hashing desc.sections[0].data in place so low-RAM console storage can stream prefix + section bytes directly.
+sl_result encode_single_prefix(const sl_save_write_desc& desc, uint64_t sequence, ByteBuffer& prefix);
 
 struct DecodedSection {
     const char* id; // into the decoded bytes

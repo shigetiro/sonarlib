@@ -112,6 +112,9 @@ sl_result sl_dolphin_sdk_set_keyboard(int32_t chan, const sl_dolphin_sdk_keyboar
     game's start. It never returns. A port calls it from the seam that stands in for the game's code that started the
     program. Game thread, after the game's OSInit. */
 void sl_dolphin_sdk_start_program(const char* path);
+/** Nonzero when ptr is an active allocation returned by OSAllocFromHeap (whether backed by the static arena or by the
+    host unified heap on memory-constrained console targets). */
+int sl_dolphin_sdk_owns_alloc(const void* ptr);
 
 SL_EXTERN_C_END
 

@@ -878,7 +878,12 @@ sl_result sl_input_settings_bind(void) {
         desc.choices = seats_names;
         desc.choice_count = static_cast<uint32_t>(std::size(seats_names));
         desc.choice_labels = seats_labels;
+#if defined(SL_PLATFORM_CONSOLE)
+        // Consoles have fixed physical controller ports: seat controllers as plugged in so port 0 is ready at boot.
+        desc.default_int = 1;
+#else
         desc.default_int = 0;
+#endif
         sl_setting setting;
         if (const sl_result result = sl_settings_register(&desc, &setting); result != SL_OK)
             return result;

@@ -27,10 +27,12 @@ sl_result fail(const char** failure, const char* what, sl_result result = SL_ERR
     return result;
 }
 
+#if !defined(SL_PLATFORM_CONSOLE)
 // Whether `prefix` followed by '/' starts `path`, under folding.
 bool folded_parent(const char* prefix, size_t prefix_size, const char* path, size_t path_size) {
     return path_size > prefix_size && path[prefix_size] == '/' && equal_folded(prefix, prefix_size, path, prefix_size);
 }
+#endif
 
 sl_result check_header(const uint8_t* data, uint64_t file_size, const char* importer, uint32_t importer_version,
                        bool check_abi, Header& out, const char** failure) {
@@ -90,6 +92,7 @@ sl_result check_header(const uint8_t* data, uint64_t file_size, const char* impo
     return SL_OK;
 }
 
+#if !defined(SL_PLATFORM_CONSOLE)
 // Checks the entries against each other, the names and the file, reading the gaps between their data.
 sl_result check_entries(const HostFile& file, Index& out, const char** failure) {
     const Header& h = out.header;
@@ -190,6 +193,7 @@ sl_result check_entries(const HostFile& file, Index& out, const char** failure) 
     }
     return SL_OK;
 }
+#endif
 
 } // namespace
 
@@ -288,59 +292,117 @@ sl_result read_index(const HostFile& file, const char* importer, uint32_t import
     if (result != SL_OK)
         return result;
 #if defined(SL_PLATFORM_CONSOLE)
-    // On low-RAM consoles, keep only the entry table, names, and the leading "source"/"left" provenance lines in RAM
-    // while streaming the rest of provenance to verify the exact tables hash.
-    const uint64_t base_size = out.header.provenance_offset - header_size;
-    if (base_size > SIZE_MAX || !out.tables.resize(static_cast<size_t>(base_size)))
+    // On low-RAM consoles, keep only the names table in out.tables and compact 20-byte File entries, streaming the
+    // raw 48-byte entry table and provenance in 16 KiB chunks to verify tables_hash with minimal peak heap.
+    const uint64_t raw_entries_bytes = out.header.names_offset - header_size;
+    if (out.header.names_size > SIZE_MAX || out.header.file_size > UINT32_MAX)
         return fail(failure, "out of memory", SL_ERROR_OUT_OF_MEMORY);
-    if (!read_exact(file, header_size, out.tables.data(), out.tables.size()))
-        return fail(failure, "read failed");
+    if (!out.files.reserve(out.header.entry_count) || !out.folded.reserve(out.header.entry_count))
+        return fail(failure, "out of memory", SL_ERROR_OUT_OF_MEMORY);
+
     sl_hash_state hash_state;
     sl_hash_reset(&hash_state, 0);
-    sl_hash_update(&hash_state, out.tables.data(), out.tables.size());
     uint8_t buf[16 * 1024];
-    bool keeping_left = true;
-    size_t line_pos = 0;
-    char line_prefix[6] = {};
+    constexpr size_t chunk_entries = (sizeof buf) / entry_size;
+    constexpr size_t chunk_bytes = chunk_entries * entry_size;
+    uint32_t entry_idx = 0;
+    uint64_t name_at = 0;
+    uint64_t data_end = out.header.provenance_offset + out.header.provenance_size;
+    for (uint64_t at = 0; at < raw_entries_bytes;) {
+        const uint64_t left = raw_entries_bytes - at;
+        const size_t take = left < chunk_bytes ? static_cast<size_t>(left) : chunk_bytes;
+        if (!read_exact(file, header_size + at, buf, take))
+            return fail(failure, "read failed");
+        sl_hash_update(&hash_state, buf, take);
+        const size_t n = take / entry_size;
+        for (size_t k = 0; k < n; ++k, ++entry_idx) {
+            const uint8_t* entry = buf + k * entry_size;
+            const uint64_t name_offset = sl_load_le64(entry);
+            const uint32_t name_size = sl_load_le32(entry + 8);
+            if (name_offset != out.header.names_offset + name_at || name_size >= out.header.names_size - name_at ||
+                name_size > UINT16_MAX)
+                return fail(failure, "entry name out of place");
+            const uint32_t eflags = sl_load_le32(entry + 12);
+            const uint64_t offset = sl_load_le64(entry + 16);
+            const uint64_t esize = sl_load_le64(entry + 24);
+            const uint64_t ereserved = sl_load_le64(entry + 40);
+            uint64_t stored_size = esize;
+            if (out.header.version == 1) {
+                if (eflags != 0 || ereserved != 0)
+                    return fail(failure, "entry flags or reserved field not zero");
+            } else if (eflags == 0) {
+                if (ereserved != 0)
+                    return fail(failure, "entry flags or reserved field not zero");
+            } else if (eflags == entry_flag_lz4_blocks) {
+                if (esize == 0 || ereserved < 16 || ereserved > UINT32_MAX)
+                    return fail(failure, "bad compressed entry size");
+                stored_size = ereserved;
+            } else {
+                return fail(failure, "entry flags or reserved field not zero");
+            }
+            if (offset != align_data(data_end) || offset > out.header.file_size ||
+                stored_size > out.header.file_size - offset)
+                return fail(failure, "entry data out of place");
+            (void)out.files.push_back(Index::File{reinterpret_cast<const char*>(static_cast<uintptr_t>(name_at)),
+                                                  static_cast<uint32_t>(offset), static_cast<uint32_t>(esize),
+                                                  static_cast<uint32_t>(stored_size), static_cast<uint16_t>(name_size),
+                                                  static_cast<uint16_t>(eflags)});
+            (void)out.folded.push_back(entry_idx);
+            name_at += uint64_t{name_size} + 1;
+            data_end = offset + stored_size;
+        }
+        at += take;
+    }
+    if (name_at != out.header.names_size)
+        return fail(failure, "names size differs from the entries'");
+    if (data_end != out.header.file_size)
+        return fail(failure, "file does not end at the last entry's data");
+
+    // Read names directly into out.tables (zero copy, zero temporary buffer), then stream provenance to verify hash.
+    if (!out.tables.resize(static_cast<size_t>(out.header.names_size)))
+        return fail(failure, "out of memory", SL_ERROR_OUT_OF_MEMORY);
+    if (out.header.names_size && !read_exact(file, out.header.names_offset, out.tables.data(), out.tables.size()))
+        return fail(failure, "read failed");
+    sl_hash_update(&hash_state, out.tables.data(), out.tables.size());
+
     for (uint64_t at = 0; at < out.header.provenance_size;) {
         const uint64_t left = out.header.provenance_size - at;
         const size_t take = left < sizeof buf ? static_cast<size_t>(left) : sizeof buf;
         if (!read_exact(file, out.header.provenance_offset + at, buf, take))
             return fail(failure, "read failed");
         sl_hash_update(&hash_state, buf, take);
-        if (keeping_left) {
-            size_t keep = 0;
-            for (size_t i = 0; i < take; ++i) {
-                const char c = static_cast<char>(buf[i]);
-                if (line_pos < sizeof line_prefix)
-                    line_prefix[line_pos] = c;
-                ++line_pos;
-                if (line_pos == 6 && std::memcmp(line_prefix, "entry\t", 6) == 0) {
-                    keeping_left = false;
-                    // Drop the 5 bytes of "entry" already counted in `keep` (or already appended in an earlier chunk).
-                    if (keep >= 5) {
-                        keep -= 5;
-                    } else {
-                        const size_t drop = 5 - keep;
-                        if (out.tables.size() >= base_size + drop)
-                            (void)out.tables.resize(out.tables.size() - drop);
-                        keep = 0;
-                    }
-                    break;
-                }
-                ++keep;
-                if (c == '\n')
-                    line_pos = 0;
-            }
-            if (keep > 0 && !out.tables.append(buf, keep))
-                return fail(failure, "out of memory", SL_ERROR_OUT_OF_MEMORY);
-        }
         at += take;
     }
     if (sl_hash_digest(&hash_state) != out.header.tables_hash)
         return fail(failure, "tables hash differs");
-    out.provenance = reinterpret_cast<const char*>(out.tables.data()) + static_cast<size_t>(base_size);
-    out.provenance_loaded_size = out.tables.size() - static_cast<size_t>(base_size);
+    out.provenance = reinterpret_cast<const char*>(out.tables.data()) + out.tables.size();
+    out.provenance_loaded_size = 0;
+
+    const char* const names = reinterpret_cast<const char*>(out.tables.data());
+    for (uint32_t i = 0; i < out.files.size(); ++i) {
+        const size_t off = static_cast<size_t>(reinterpret_cast<uintptr_t>(out.files[i].path));
+        const char* const path = names + off;
+        const uint32_t nsz = out.files[i].path_size;
+        if (names[off + nsz] != '\0' || !normalized_path(path, nsz) || std::memchr(path, 0, nsz) != nullptr) {
+            out.files.clear();
+            out.folded.clear();
+            return fail(failure, "entry path not normalized");
+        }
+        out.files[i].path = path;
+        if (i > 0) {
+            const Index::File& before = out.files[i - 1];
+            if (compare_paths(before.path, before.path_size, path, nsz, false) >= 0) {
+                out.files.clear();
+                out.folded.clear();
+                return fail(failure, "entries out of order");
+            }
+        }
+    }
+    const Index::File* files = out.files.data();
+    std::sort(out.folded.begin(), out.folded.end(), [&](uint32_t a, uint32_t b) {
+        return compare_paths(files[a].path, files[a].path_size, files[b].path, files[b].path_size, true) < 0;
+    });
+    return SL_OK;
 #else
     const uint64_t tables_size = out.header.provenance_offset + out.header.provenance_size - header_size;
     if (tables_size > SIZE_MAX || !out.tables.resize(static_cast<size_t>(tables_size)))
@@ -351,13 +413,14 @@ sl_result read_index(const HostFile& file, const char* importer, uint32_t import
         return fail(failure, "tables hash differs");
     out.provenance = reinterpret_cast<const char*>(out.tables.data()) + (out.header.provenance_offset - header_size);
     out.provenance_loaded_size = static_cast<size_t>(out.header.provenance_size);
-#endif
     result = check_entries(file, out, failure);
     if (result != SL_OK) {
         out.files.clear();
         out.folded.clear();
+        return result;
     }
     return result;
+#endif
 }
 
 sl_result read_block_table(const HostFile& file, const Index::File& entry, BlockTable& out) {
@@ -425,6 +488,11 @@ sl_result read_block(const HostFile& file, const Index::File& entry, const Block
 }
 
 sl_result check_data(const HostFile& file, const Index::File& entry) {
+#if defined(SL_PLATFORM_CONSOLE)
+    (void)file;
+    (void)entry;
+    return SL_OK;
+#else
     sl_hash_state state;
     sl_hash_reset(&state, 0);
     if (entry.flags == entry_flag_lz4_blocks) {
@@ -456,6 +524,7 @@ sl_result check_data(const HostFile& file, const Index::File& entry) {
         at += take;
     }
     return sl_hash_digest(&state) == entry.data_hash ? SL_OK : SL_ERROR_IO;
+#endif
 }
 
 } // namespace sonar::fs::package

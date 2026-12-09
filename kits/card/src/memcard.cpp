@@ -8,6 +8,7 @@
 #include "card_store.hpp"
 
 #include <sonar/alloc.h>
+#include <sonar/base/config.h>
 #include <sonar/log.h>
 #include <sonar/base/sized.h>
 #include <sonar/base/string.hpp>
@@ -276,6 +277,33 @@ bool load_header(Slot& s, uint16_t size_mbits, uint64_t now) {
     return true;
 }
 
+#if defined(SL_PLATFORM_CONSOLE)
+// On low-RAM consoles (e.g. 16 MB Dreamcast), a card's files are backed by the save store, so keeping every
+// idle file's 24-100 KiB GCI bytes resident in RAM wastes hundreds of KiB and fragments C-heap. Reload a
+// file's GCI bytes from the save store on demand and evict them once the operation completes.
+bool ensure_gci(const Slot& s, uint32_t file_no, File& f) {
+    if (!f.gci.empty() || !has_store())
+        return true;
+    char name[SL_SAVE_NAME_MAX_LEN + 1];
+    sonar::card::file_save_name(s.name, file_no, name);
+    sl_save save;
+    sl_save_section section;
+    sl_card_dir_entry entry;
+    if (!sonar::card::read_file_save(kit().desc.store, name, &save, &section, &entry))
+        return false;
+    const bool ok = f.gci.resize(section.size);
+    if (ok)
+        std::memcpy(f.gci.data(), section.data, section.size);
+    sl_save_release(save);
+    return ok;
+}
+
+void evict_gci(File& f) {
+    if (has_store())
+        f.gci = sonar::Vector<uint8_t>();
+}
+#endif
+
 // Reads the slot's card from the store: its header, and the file saves under its name, which a new card shows too,
 // each covered by its view.
 bool load_card(Slot& s, uint16_t size_mbits, uint64_t now) {
@@ -287,9 +315,14 @@ bool load_card(Slot& s, uint16_t size_mbits, uint64_t now) {
     sonar::Vector<uint32_t> file_slots;
     if (!sonar::card::list_file_saves(store, s.name, file_slots))
         return false;
-    for (uint32_t file_no : file_slots)
-        if (sonar::card::load_file(store, s.name, file_no, data_blocks(s), s.files, s.used_blocks))
+    for (uint32_t file_no : file_slots) {
+        if (sonar::card::load_file(store, s.name, file_no, data_blocks(s), s.files, s.used_blocks)) {
             s.files[file_no].view = view_of(s.files[file_no].entry);
+#if defined(SL_PLATFORM_CONSOLE)
+            evict_gci(s.files[file_no]);
+#endif
+        }
+    }
     return true;
 }
 
@@ -319,6 +352,14 @@ bool make_host(File& f) {
 // host copy and the changed entry: one change, which leaves the entry and the bytes as they were when refused.
 sl_memcard_result commit_converted(const Slot& s, uint32_t file_no, File& f, const sl_card_dir_entry& changed,
                                    bool keep_backups) {
+#if defined(SL_PLATFORM_CONSOLE)
+    // On low-RAM consoles (e.g. Dreamcast 16 MB), convert in-place into f.gci and drop f.host before calling
+    // commit_entry() so SaveStore::write() never competes with three simultaneous 100 KiB copies of the file.
+    const sl_memcard_view& v = kit().views[f.view];
+    v.to_console(v.user, &changed, f.host.data(), f.gci.data() + SL_CARD_GCI_HEADER_SIZE, file_bytes(f));
+    f.host.reset();
+    return commit_entry(s, file_no, f, changed, keep_backups);
+#else
     sonar::Vector<uint8_t> gci;
     if (!gci.assign(f.gci.data(), f.gci.size()))
         return SL_MEMCARD_IO_ERROR;
@@ -329,6 +370,7 @@ sl_memcard_result commit_converted(const Slot& s, uint32_t file_no, File& f, con
     if (result != SL_MEMCARD_READY)
         gci.swap(f.gci); // the old bytes, their entry still encoded
     return result;
+#endif
 }
 
 // Commits a change to the game's file's entry. A covered file the change keeps in its view is converted again with
@@ -336,6 +378,10 @@ sl_memcard_result commit_converted(const Slot& s, uint32_t file_no, File& f, con
 // view or to none drops its host copy. A refusal leaves the entry, the bytes and the host copy as they were. The
 // change writes no block of the game's, so it keeps the store's backups as they are: they hold its saves.
 sl_memcard_result change_entry(const Slot& s, uint32_t file_no, File& f, const sl_card_dir_entry& changed) {
+#if defined(SL_PLATFORM_CONSOLE)
+    if (!ensure_gci(s, file_no, f))
+        return SL_MEMCARD_IO_ERROR;
+#endif
     const uint32_t view = view_of(changed);
     if (view == no_view || view != f.view) {
         const sl_memcard_result result = commit_entry(s, file_no, f, changed, true);
@@ -343,14 +389,27 @@ sl_memcard_result change_entry(const Slot& s, uint32_t file_no, File& f, const s
             f.view = view;
             f.host.reset();
         }
+#if defined(SL_PLATFORM_CONSOLE)
+        evict_gci(f);
+#endif
         return result;
     }
     const bool made = f.host.empty();
-    if (!make_host(f))
+    if (!make_host(f)) {
+#if defined(SL_PLATFORM_CONSOLE)
+        evict_gci(f);
+#endif
         return SL_MEMCARD_IO_ERROR;
+    }
     const sl_memcard_result result = commit_converted(s, file_no, f, changed, true);
+#if defined(SL_PLATFORM_CONSOLE)
+    (void)made;
+    f.host.reset();
+    evict_gci(f);
+#else
     if (result != SL_MEMCARD_READY && made)
         f.host.reset();
+#endif
     return result;
 }
 
@@ -359,6 +418,36 @@ sl_memcard_result change_entry(const Slot& s, uint32_t file_no, File& f, const s
 // the console bytes as they were.
 sl_memcard_result write_covered(const Slot& s, uint32_t file_no, File& f, const void* buffer, uint32_t length,
                                 uint32_t offset, uint32_t time, bool keep_backups) {
+#if defined(SL_PLATFORM_CONSOLE)
+    const uint32_t total = file_bytes(f);
+    if (offset == 0 && length == total && f.host.empty() &&
+        (reinterpret_cast<uintptr_t>(buffer) % SL_MEMCARD_HOST_ALIGN) == 0) {
+        // Full-file write on a low-RAM console: convert directly from the caller's aligned buffer into f.gci without
+        // loading the old file from storage or allocating a redundant f.host copy.
+        if (!f.gci.resize(SL_CARD_GCI_HEADER_SIZE + size_t{total}))
+            return SL_MEMCARD_IO_ERROR;
+        sl_card_dir_entry changed = f.entry;
+        changed.time = time;
+        const sl_memcard_view& v = kit().views[f.view];
+        v.to_console(v.user, &changed, buffer, f.gci.data() + SL_CARD_GCI_HEADER_SIZE, total);
+        const sl_memcard_result result = commit_entry(s, file_no, f, changed, keep_backups);
+        evict_gci(f);
+        return result;
+    }
+    if (!ensure_gci(s, file_no, f))
+        return SL_MEMCARD_IO_ERROR;
+    if (!make_host(f)) {
+        evict_gci(f);
+        return SL_MEMCARD_IO_ERROR;
+    }
+    std::memcpy(f.host.data() + offset, buffer, length);
+    sl_card_dir_entry changed = f.entry;
+    changed.time = time;
+    const sl_memcard_result result = commit_converted(s, file_no, f, changed, keep_backups);
+    f.host.reset();
+    evict_gci(f);
+    return result;
+#else
     const bool made = f.host.empty();
     sonar::Vector<uint8_t> old;
     if (!make_host(f) || !old.assign(f.host.data() + offset, length)) {
@@ -377,6 +466,7 @@ sl_memcard_result write_covered(const Slot& s, uint32_t file_no, File& f, const 
             std::memcpy(f.host.data() + offset, old.data(), length);
     }
     return result;
+#endif
 }
 
 // ---- Operations ----
@@ -1024,6 +1114,9 @@ sl_memcard_result sl_memcard_create(uint32_t slot, const char* name, uint32_t si
             f.gci = sonar::Vector<uint8_t>();
             return SL_MEMCARD_IO_ERROR;
         }
+#if defined(SL_PLATFORM_CONSOLE)
+        evict_gci(f);
+#endif
         saved(f, time, false); // the game's writes of the new file's blocks continue the save it begins
         f.used = true;
         s.used_blocks += blocks;
@@ -1138,13 +1231,57 @@ sl_memcard_result sl_memcard_read(const sl_memcard_file* file, void* buffer, uin
         }
         if (length == 0)
             return SL_MEMCARD_READY;
-        if (f->view != no_view) {
-            if (!make_host(*f))
+#if defined(SL_PLATFORM_CONSOLE)
+        if (f->gci.empty() && has_store()) {
+            // Read directly from the loaded save section without duplicating a 90+ KiB f.gci buffer in RAM.
+            char save_name[SL_SAVE_NAME_MAX_LEN + 1];
+            sonar::card::file_save_name(s.name, file->file_no, save_name);
+            sl_save save;
+            sl_save_section section;
+            sl_card_dir_entry entry;
+            if (!sonar::card::read_file_save(kit().desc.store, save_name, &save, &section, &entry))
                 return SL_MEMCARD_IO_ERROR;
+            const auto* gci_blocks = static_cast<const uint8_t*>(section.data) + SL_CARD_GCI_HEADER_SIZE;
+            if (f->view != no_view) {
+                const sl_memcard_view& v = kit().views[f->view];
+                const uint32_t total = file_bytes(*f);
+                if (offset == 0 && length == total &&
+                    (reinterpret_cast<uintptr_t>(buffer) % SL_MEMCARD_HOST_ALIGN) == 0) {
+                    std::memset(buffer, 0, total);
+                    v.to_host(v.user, &f->entry, gci_blocks, buffer, total);
+                } else {
+                    if (!f->host.make(total)) {
+                        sl_save_release(save);
+                        return SL_MEMCARD_IO_ERROR;
+                    }
+                    v.to_host(v.user, &f->entry, gci_blocks, f->host.data(), total);
+                    std::memcpy(buffer, f->host.data() + offset, length);
+                    f->host.reset();
+                }
+            } else {
+                std::memcpy(buffer, gci_blocks + offset, length);
+            }
+            sl_save_release(save);
+            return SL_MEMCARD_READY;
+        }
+#endif
+        if (f->view != no_view) {
+            if (!make_host(*f)) {
+#if defined(SL_PLATFORM_CONSOLE)
+                evict_gci(*f);
+#endif
+                return SL_MEMCARD_IO_ERROR;
+            }
             std::memcpy(buffer, f->host.data() + offset, length);
+#if defined(SL_PLATFORM_CONSOLE)
+            f->host.reset();
+#endif
         } else {
             std::memcpy(buffer, f->gci.data() + SL_CARD_GCI_HEADER_SIZE + offset, length);
         }
+#if defined(SL_PLATFORM_CONSOLE)
+        evict_gci(*f);
+#endif
         return SL_MEMCARD_READY;
     });
 }
@@ -1171,6 +1308,24 @@ sl_memcard_result sl_memcard_write(const sl_memcard_file* file, const void* buff
                 saved(*f, time, continued);
             return result;
         }
+#if defined(SL_PLATFORM_CONSOLE)
+        if (offset == 0 && length == file_bytes(*f) && f->gci.empty() && has_store()) {
+            if (!f->gci.resize(SL_CARD_GCI_HEADER_SIZE + size_t{length}))
+                return SL_MEMCARD_IO_ERROR;
+            sl_card_dir_entry_encode(&f->entry, f->gci.data());
+        } else if (!ensure_gci(s, file->file_no, *f)) {
+            return SL_MEMCARD_IO_ERROR;
+        }
+        uint8_t* at = f->gci.data() + SL_CARD_GCI_HEADER_SIZE + offset;
+        std::memcpy(at, buffer, length);
+        sl_card_dir_entry changed = f->entry;
+        changed.time = time;
+        const sl_memcard_result result = commit_entry(s, file->file_no, *f, changed, continued);
+        evict_gci(*f);
+        if (result == SL_MEMCARD_READY)
+            saved(*f, time, continued);
+        return result;
+#else
         // Keep the bytes the write replaces, to put them back if the store refuses it.
         sonar::Vector<uint8_t> old;
         if (!old.resize(length)) {
@@ -1188,6 +1343,7 @@ sl_memcard_result sl_memcard_write(const sl_memcard_file* file, const void* buff
         else
             saved(*f, time, continued);
         return result;
+#endif
     });
 }
 
@@ -1229,6 +1385,14 @@ sl_memcard_result sl_memcard_set_graphics(uint32_t slot, uint32_t file_no, const
         changed.icon_speeds = graphics->icon_speeds;
         changed.comment_address = graphics->comment_address;
         changed.time = time;
+#if defined(SL_PLATFORM_CONSOLE)
+        if (has_store() && f.view == no_view && changed.banner_format == f.entry.banner_format &&
+            changed.icon_address == f.entry.icon_address && changed.icon_formats == f.entry.icon_formats &&
+            changed.icon_speeds == f.entry.icon_speeds && changed.comment_address == f.entry.comment_address) {
+            f.entry.time = time;
+            return SL_MEMCARD_READY;
+        }
+#endif
         return change_entry(s, file_no, f, changed);
     });
 }

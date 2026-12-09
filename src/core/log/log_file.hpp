@@ -4,6 +4,7 @@
 // crash handler reads them without it.
 #pragma once
 
+#include <sonar/base/config.h>
 #include <sonar/log.h>
 
 #include <atomic>
@@ -44,6 +45,11 @@ size_t format_record(const sl_log_record& record, char* out, size_t capacity);
 // being replaced.
 class LogTail {
   public:
+#if defined(SL_PLATFORM_CONSOLE)
+    static constexpr size_t record_count = 32;
+#else
+    static constexpr size_t record_count = SL_LOG_TAIL_RECORDS;
+#endif
     void push(const char* line, size_t size);
     // Records pushed so far, the ones the tail has dropped included.
     uint64_t count() const { return count_.load(std::memory_order_acquire); }
@@ -51,11 +57,11 @@ class LogTail {
     template <class Fn>
     void for_each(uint64_t from, Fn&& fn) const {
         const uint64_t end = count();
-        uint64_t first = end > SL_LOG_TAIL_RECORDS ? end - SL_LOG_TAIL_RECORDS : 0;
+        uint64_t first = end > record_count ? end - record_count : 0;
         if (first < from)
             first = from;
         for (uint64_t i = first; i < end; ++i) {
-            const Line& line = lines_[i % SL_LOG_TAIL_RECORDS];
+            const Line& line = lines_[i % record_count];
             fn(line.text, static_cast<size_t>(line.size));
         }
     }
@@ -66,7 +72,7 @@ class LogTail {
         char text[SL_LOG_TAIL_LINE];
         uint16_t size;
     };
-    Line lines_[SL_LOG_TAIL_RECORDS];
+    Line lines_[record_count];
     std::atomic<uint64_t> count_{0};
 };
 
@@ -75,7 +81,11 @@ class LogTail {
 // the first record since opening). A failed write drops what the buffer held; the next write tries again.
 class LogFile {
   public:
+#if defined(SL_PLATFORM_CONSOLE)
+    static constexpr size_t buffer_size = 2 << 10;
+#else
     static constexpr size_t buffer_size = 32 << 10;
+#endif
     static constexpr uint64_t interval_ns = 1'000'000'000;
 
     LogFile() = default;

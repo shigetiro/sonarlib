@@ -116,6 +116,7 @@ struct FixedCaps {
     bool has_native_strips = true;
     bool has_pvr_vq = false;
     bool has_vsync = true;
+    bool tiled_lists = false; // submits opaque -> punch-through -> translucent hardware lists across views
 };
 
 struct FixedDriverDesc {
@@ -134,9 +135,11 @@ class FixedDriver {
 
     virtual const FixedCaps& caps() const = 0;
 
-    // Frame lifecycle. begin_frame binds the backbuffer context; end_frame finishes scene submission before overlay;
-    // swap_buffers flips the display (e.g. glKosSwapBuffers / SDL_GL_SwapWindow).
+    // Frame lifecycle. begin_frame binds the backbuffer context; begin_pass selects the hardware list pass on tiled
+    // drivers (0=opaque, 1=punch-through, 2=translucent); end_frame finishes scene submission before overlay;
+    // swap_buffers flips the display (e.g. pvr_scene_finish / glKosSwapBuffers / SDL_GL_SwapWindow).
     virtual bool begin_frame() = 0;
+    virtual void begin_pass(uint32_t bucket) { (void)bucket; }
     virtual void end_frame() = 0;
     virtual bool swap_buffers() = 0;
     virtual bool set_vsync(bool enabled) {
@@ -172,6 +175,13 @@ class FixedDriver {
     virtual void set_raster_state(const FixedRasterState& state) = 0;
     virtual void set_fog(const FixedFogState& fog) = 0;
     virtual void set_lighting(const FixedLightingState& lighting) = 0;
+    virtual bool supports_constant_color() const { return false; }
+    virtual void set_constant_color(bool enabled, uint32_t rgba8) {
+        (void)enabled;
+        (void)rgba8;
+    }
+    virtual bool supports_vertex_tint() const { return false; }
+    virtual void set_vertex_tint(uint32_t rgba8) { (void)rgba8; }
 
     // Textures (handle 0 means untextured).
     virtual uint32_t create_texture(uint32_t width, uint32_t height, FixedTexFormat format, uint32_t mip_count,

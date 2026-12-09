@@ -43,7 +43,11 @@ State& state() {
 // settings_snapshot()'s text, outside State so that reading it never runs a static initializer. A refresh writes
 // the buffer not published, under the settings lock, then publishes it.
 struct Snapshot {
+#if defined(SL_PLATFORM_CONSOLE)
+    static constexpr size_t capacity = 4 << 10;
+#else
     static constexpr size_t capacity = 16 << 10;
+#endif
     char text[2][capacity];
     size_t size[2];
     std::atomic<uint32_t> published;

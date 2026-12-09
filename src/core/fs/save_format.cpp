@@ -212,6 +212,72 @@ sl_result encode(const sl_save_write_desc& desc, uint64_t sequence, ByteBuffer& 
     return SL_OK;
 }
 
+sl_result encode_single_prefix(const sl_save_write_desc& desc, uint64_t sequence, ByteBuffer& prefix) {
+    const sl_save_metadata none{};
+    const sl_save_metadata& m = desc.metadata ? *desc.metadata : none;
+    if (desc.section_count != 1 || !desc.sections || (m.mod_count && !m.mods) ||
+        (m.image_rgba8 && m.image_width && m.image_height))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const sl_save_section& s = desc.sections[0];
+    if (!valid_section_id(s.id) || reserved_section_id(s.id) || (!s.data && s.size))
+        return SL_ERROR_INVALID_ARGUMENT;
+
+    ByteBuffer meta;
+    if (!meta.resize(meta_fixed_size))
+        return SL_ERROR_OUT_OF_MEMORY;
+    sl_store_le64(meta.data(), m.play_time_ms);
+    sl_store_le64(meta.data() + 8, static_cast<uint64_t>(m.saved_at_unix_ms));
+    sl_store_le32(meta.data() + 16, 0);
+    sl_store_le32(meta.data() + 20, 0);
+    sl_store_le32(meta.data() + 24, m.mod_count);
+    if (!append_string(meta, m.port_id) || !append_string(meta, m.build))
+        return SL_ERROR_OUT_OF_MEMORY;
+    for (uint32_t i = 0; i < m.mod_count; ++i) {
+        if (!m.mods[i])
+            return SL_ERROR_INVALID_ARGUMENT;
+        if (!append_string(meta, m.mods[i]))
+            return SL_ERROR_OUT_OF_MEMORY;
+    }
+
+    const uint64_t table_end = header_size + uint64_t{entry_size} * 2;
+    const uint64_t meta_at = align16(table_end);
+    const uint64_t data_at = align16(meta_at + meta.size());
+    if (s.size > SIZE_MAX - data_at)
+        return SL_ERROR_INVALID_ARGUMENT;
+    const uint64_t total_end = data_at + s.size;
+    prefix.clear();
+    if (!prefix.resize(static_cast<size_t>(data_at)))
+        return SL_ERROR_OUT_OF_MEMORY;
+    uint8_t* file = prefix.data();
+
+    uint8_t* e0 = file + header_size;
+    std::memcpy(e0, meta_id, sizeof meta_id - 1);
+    sl_store_le32(e0 + 64, 1);
+    sl_store_le64(e0 + 72, meta_at);
+    sl_store_le64(e0 + 80, meta.size());
+    sl_store_le64(e0 + 88, sl_hash_xxh3(meta.data(), meta.size(), 0));
+    if (!meta.empty())
+        std::memcpy(file + meta_at, meta.data(), meta.size());
+
+    uint8_t* e1 = file + header_size + entry_size;
+    std::memcpy(e1, s.id, std::strlen(s.id));
+    sl_store_le32(e1 + 64, s.version);
+    sl_store_le64(e1 + 72, data_at);
+    sl_store_le64(e1 + 80, s.size);
+    sl_store_le64(e1 + 88, sl_hash_xxh3(s.data, s.size, 0));
+
+    std::memcpy(file, magic, sizeof magic);
+    sl_store_le16(file + 8, format_version);
+    sl_store_le16(file + 10, static_cast<uint16_t>(header_size));
+    sl_store_le32(file + 12, 2);
+    sl_store_le32(file + 16, static_cast<uint32_t>(entry_size));
+    sl_store_le64(file + 24, total_end);
+    sl_store_le64(file + 32, sequence);
+    sl_store_le64(file + 40, sl_hash_xxh3(file + header_size, static_cast<size_t>(table_end) - header_size, 0));
+    sl_store_le64(file + 56, sl_hash_xxh3(file, 56, 0));
+    return SL_OK;
+}
+
 sl_result decode(const uint8_t* data, size_t size, Decoded& out) {
     out.sections.clear();
     out.mods.clear();

@@ -9,6 +9,7 @@
 #include <sonar/alloc.h>
 #include <sonar/base/config.h>
 #include <sonar/base/sized.h>
+#include <sonar/base/vector.hpp>
 #include <sonar/dev/input_script.h>
 #include <sonar/input.h>
 #include <sonar/log.h>
@@ -39,7 +40,7 @@ bool boot_loaded = false;
 bool boot_present = false;
 uint32_t boot_code = 0;
 size_t boot_size = 0;
-unsigned char boot_region[SL_OS_RESET_REGION_MAX];
+sonar::Vector<unsigned char> boot_region;
 
 uint32_t read_u32(const unsigned char* p) {
     uint32_t v;
@@ -60,8 +61,13 @@ bool parse_locked(const void* state, size_t state_size) {
     boot_present = true;
     boot_code = read_u32(bytes + 8);
     boot_size = size;
-    if (size)
-        std::memcpy(boot_region, bytes + header_size, size);
+    if (size) {
+        if (!boot_region.resize(size))
+            return false;
+        std::memcpy(boot_region.data(), bytes + header_size, size);
+    } else {
+        boot_region.clear();
+    }
     boot_loaded = true;
     return true;
 }
@@ -226,8 +232,8 @@ int sl_os_boot_reset(uint32_t* code, void* region, size_t capacity, size_t* regi
         *code = boot_present ? boot_code : 0;
     if (region_size)
         *region_size = boot_present ? boot_size : 0;
-    if (boot_present && region && capacity)
-        std::memcpy(region, boot_region, capacity < boot_size ? capacity : boot_size);
+    if (boot_present && region && capacity && boot_size && !boot_region.empty())
+        std::memcpy(region, boot_region.data(), capacity < boot_size ? capacity : boot_size);
     return boot_present ? 1 : 0;
 }
 

@@ -13,7 +13,11 @@ namespace sonar::input {
 namespace {
 
 constexpr uint32_t default_port_count = 4;
+#if defined(SL_PLATFORM_CONSOLE)
+constexpr uint32_t default_event_capacity = 512;
+#else
 constexpr uint32_t default_event_capacity = 4096;
+#endif
 constexpr uint32_t max_event_capacity = 1u << 20;
 constexpr uint8_t port_none = SL_INPUT_PORT_NONE;
 

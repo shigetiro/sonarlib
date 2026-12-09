@@ -20,8 +20,10 @@
    aramStoreData never checks the room left. */
 #include "internal.h"
 
+#include <sonar/base/config.h>
 #include <sonar/os.h>
 
+#include <stdint.h>
 #include <string.h>
 
 static const char* const log_module = "musyx";
@@ -62,6 +64,78 @@ static int full_logged;
 static u32 ARGetBaseAddress(void) { return sl_mx_aram_base; }
 static u32 ARGetSize(void) { return sl_mx_aram_size; }
 
+#if defined(SL_PLATFORM_DREAMCAST) && (defined(_arch_dreamcast) || defined(__DREAMCAST__))
+static int is_dc_vram(const void* p) {
+    const uintptr_t a = (uintptr_t)p;
+    return a >= 0xA4000000u && a < 0xA6000000u;
+}
+
+static void vram_write_bytes(uintptr_t dst, const u8* src, u32 len) {
+    while (len > 0 && ((dst & 3u) != 0 || len < 4u)) {
+        const uintptr_t aligned = dst & ~(uintptr_t)3u;
+        const u32 off = (u32)(dst & 3u);
+        const u32 take = (4u - off) < len ? (4u - off) : len;
+        u32 word = *(volatile u32*)aligned;
+        memcpy(((u8*)&word) + off, src, take);
+        *(volatile u32*)aligned = word;
+        dst += take;
+        src += take;
+        len -= take;
+    }
+    const u32 words = len >> 2;
+    if (words > 0) {
+        volatile u32* d32 = (volatile u32*)dst;
+        u32 i;
+        if (((uintptr_t)src & 3u) == 0) {
+            const u32* src32 = (const u32*)src;
+            for (i = 0; i < words; ++i)
+                d32[i] = src32[i];
+        } else {
+            for (i = 0; i < words; ++i) {
+                u32 w;
+                memcpy(&w, src + i * 4u, 4);
+                d32[i] = w;
+            }
+        }
+        dst += words * 4u;
+        src += words * 4u;
+        len -= words * 4u;
+    }
+    if (len > 0) {
+        u32 word = *(volatile u32*)dst;
+        memcpy(&word, src, len);
+        *(volatile u32*)dst = word;
+    }
+}
+
+static void vram_zero_bytes(uintptr_t dst, u32 len) {
+    while (len > 0 && ((dst & 3u) != 0 || len < 4u)) {
+        const uintptr_t aligned = dst & ~(uintptr_t)3u;
+        const u32 off = (u32)(dst & 3u);
+        const u32 take = (4u - off) < len ? (4u - off) : len;
+        u32 word = *(volatile u32*)aligned;
+        memset(((u8*)&word) + off, 0, take);
+        *(volatile u32*)aligned = word;
+        dst += take;
+        len -= take;
+    }
+    const u32 words = len >> 2;
+    if (words > 0) {
+        volatile u32* d32 = (volatile u32*)dst;
+        u32 i;
+        for (i = 0; i < words; ++i)
+            d32[i] = 0u;
+        dst += words * 4u;
+        len -= words * 4u;
+    }
+    if (len > 0) {
+        u32 word = *(volatile u32*)dst;
+        memset(&word, 0, len);
+        *(volatile u32*)dst = word;
+    }
+}
+#endif
+
 /* Copies `len` bytes of `src` to ARAM at `dst`, and `pad` zeroed bytes after them. */
 static void transfer(const u8* src, u32 dst, u32 len, u32 pad) {
     if (sl_mx_aram == NULL || dst > sl_mx_aram_size || len > sl_mx_aram_size - dst ||
@@ -74,6 +148,15 @@ static void transfer(const u8* src, u32 dst, u32 len, u32 pad) {
         }
         return;
     }
+#if defined(SL_PLATFORM_DREAMCAST) && (defined(_arch_dreamcast) || defined(__DREAMCAST__))
+    if (is_dc_vram(sl_mx_aram)) {
+        if (len != 0)
+            vram_write_bytes((uintptr_t)(sl_mx_aram + dst), src, len);
+        if (pad != 0)
+            vram_zero_bytes((uintptr_t)(sl_mx_aram + dst + len), pad);
+        return;
+    }
+#endif
     if (len != 0)
         memcpy(sl_mx_aram + dst, src, len);
     if (pad != 0)

@@ -10,6 +10,7 @@
 
 #include "render/frame.hpp"
 
+#include <sonar/base/config.h>
 #include <sonar/base/handle_pool.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/dev/render.h>
@@ -310,11 +311,19 @@ struct Material {
     uint64_t last_serial = 0;
 };
 
+// Block size for resource handle pools: tighter on low-RAM consoles so crossing 256 materials/meshes does not allocate
+// another 256-slot block at once.
+#if defined(SL_PLATFORM_CONSOLE)
+constexpr uint32_t resource_pool_block = 64;
+#else
+constexpr uint32_t resource_pool_block = 256;
+#endif
+
 // The game thread's resource tables.
 struct Resources {
-    HandlePool<Mesh, 256> meshes;
-    HandlePool<Material, 256> materials;
-    HandlePool<Texture, 256> textures;
+    HandlePool<Mesh, resource_pool_block> meshes;
+    HandlePool<Material, resource_pool_block> materials;
+    HandlePool<Texture, resource_pool_block> textures;
 
     // The resource a frame of `serial` may use: alive, and not released before that frame began. nullptr for a
     // zero, stale or released handle.

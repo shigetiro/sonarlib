@@ -90,9 +90,19 @@ struct State {
     // os was started when the runtime started. Written only by start and stop, while no wait runs.
     std::atomic<bool> os{false};
     bool deterministic = false;
-    // With os: the retrace interrupt, and the condition game threads wait on for it. Retraces whose interrupt has
-    // run, and whether waits may block, change only with the CPU token or the CPU held.
+    // With os: the retrace interrupt, the file-system interrupt runner (real-time mode), and the condition game
+    // threads wait on for retraces.
     sl_os_irq retrace_irq{};
+    sl_os_irq fs_irq{};
+    struct FsWork {
+        void (*fn)(void*);
+        void* arg;
+    };
+    static constexpr uint32_t fs_queue_cap = 64;
+    std::mutex fs_mutex;
+    FsWork fs_queue[fs_queue_cap] = {};
+    uint32_t fs_head = 0;
+    uint32_t fs_tail = 0;
     sl_os_mutex wait_mutex{};
     sl_os_cond wait_cond{};
     std::atomic<uint64_t> delivered{0};
@@ -227,9 +237,49 @@ void idle_driver(void* user) {
     }
 }
 
+// The file-system interrupt runner (real-time mode): queues a finished async read and raises fs_irq so its
+// callback runs in interrupt context on the game CPU without blocking the I/O worker.
+void post_fs_interrupt(void* user, void (*fn)(void*), void* arg) {
+    State& s = *static_cast<State*>(user);
+    bool queued = false;
+    {
+        std::lock_guard lock(s.fs_mutex);
+        const uint32_t next = (s.fs_tail + 1u) % State::fs_queue_cap;
+        if (next != s.fs_head) {
+            s.fs_queue[s.fs_tail] = {fn, arg};
+            s.fs_tail = next;
+            queued = true;
+        }
+    }
+    if (queued)
+        (void)sl_os_irq_raise(s.fs_irq);
+    else
+        fn(arg);
+}
+
+void fs_interrupt(void* user) {
+    State& s = *static_cast<State*>(user);
+    for (;;) {
+        State::FsWork work{};
+        {
+            std::lock_guard lock(s.fs_mutex);
+            if (s.fs_head == s.fs_tail)
+                return;
+            work = s.fs_queue[s.fs_head];
+            s.fs_head = (s.fs_head + 1u) % State::fs_queue_cap;
+        }
+        work.fn(work.arg);
+    }
+}
+
 bool start_driver(State& s) {
     s.driver_stop.store(false, std::memory_order_release);
-    s.driver_running = os::host_thread_start(s.driver, idle_driver, &s, os::host_thread_default_stack());
+#if defined(SL_PLATFORM_DREAMCAST)
+    constexpr size_t driver_stack = 16 * 1024;
+#else
+    const size_t driver_stack = os::host_thread_default_stack();
+#endif
+    s.driver_running = os::host_thread_start(s.driver, idle_driver, &s, driver_stack);
     return s.driver_running;
 }
 
@@ -269,24 +319,42 @@ bool open_os_objects(State& s) {
     sl_os_cond_desc cond{};
     cond.name = "retrace-wait";
     s.retrace_irq = sl_os_irq_create(&irq);
+    if (!s.deterministic) {
+        sl_os_irq_desc fs_desc{};
+        fs_desc.fn = fs_interrupt;
+        fs_desc.user = &s;
+        fs_desc.name = "fs";
+        s.fs_irq = sl_os_irq_create(&fs_desc);
+        if (s.fs_irq.id)
+            fs::global_file_system().set_interrupt_runner({post_fs_interrupt, &s});
+    }
     s.wait_mutex = sl_os_mutex_create(&mutex);
     s.wait_cond = sl_os_cond_create(&cond);
     s.delivered.store(0, std::memory_order_release);
     s.waits_open = true;
-    return s.retrace_irq.id && s.wait_mutex.id && s.wait_cond.id;
+    return s.retrace_irq.id && s.wait_mutex.id && s.wait_cond.id && (s.deterministic || s.fs_irq.id);
 }
 
 // Wakes the game threads waiting for a retrace, then destroys what they waited on. The CPU is held meanwhile, so
 // no game thread is between checking waits_open and blocking.
 void close_os_objects(State& s) {
+    if (s.fs_irq.id)
+        fs::global_file_system().set_interrupt_runner({});
     sl_os_hold_begin();
     s.waits_open = false;
     sl_os_cond_broadcast(s.wait_cond);
     sl_os_irq_destroy(s.retrace_irq);
+    if (s.fs_irq.id)
+        sl_os_irq_destroy(s.fs_irq);
     sl_os_cond_destroy(s.wait_cond);
     sl_os_mutex_destroy(s.wait_mutex);
     sl_os_hold_end();
+    {
+        std::lock_guard lock(s.fs_mutex);
+        s.fs_head = s.fs_tail = 0;
+    }
     s.retrace_irq = {};
+    s.fs_irq = {};
     s.wait_cond = {};
     s.wait_mutex = {};
 }

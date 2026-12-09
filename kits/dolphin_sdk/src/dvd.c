@@ -29,6 +29,7 @@
 #include <sonar/log.h>
 #include <sonar/fs.h>
 #include <sonar/os.h>
+#include <sonar/time.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,20 +82,24 @@ sl_dolphin_sdk_dvd_disk_id* DVDGetCurrentDiskID(void);
 #define OPEN_FILES 8
 
 typedef struct entry {
-    char* path; /* from the root, '/' between names, "" for the root */
+    uint32_t path_offset; /* offset into path_arena: from the root, '/' between names, "" for the root */
     int32_t parent;
-    int is_directory;
     uint32_t position; /* files: the disc position */
     uint32_t length;   /* files: the size */
+    uint8_t is_directory;
 } entry;
 
 typedef struct open_file {
     int32_t entry; /* -1: none */
+    int in_flight; /* nonzero while an async read uses this handle */
     sl_file file;
 } open_file;
 
 static int initialized;
 static entry* entries;
+static char* path_arena;
+static size_t path_arena_used;
+static size_t path_arena_cap;
 static int32_t entry_count;
 static int32_t entry_capacity;
 static int32_t* folded; /* entry numbers by path folded to lower case, then by path */
@@ -108,6 +113,10 @@ static int32_t next_open;
 static sl_os_irq irq;
 static sl_dolphin_sdk_dvd_command_block* queue_head;
 static sl_dolphin_sdk_dvd_command_block* queue_tail;
+static sl_dolphin_sdk_dvd_command_block* active_block;
+static int active_open_slot = -1;
+static int active_canceled;
+static uint32_t busy_polls;
 static int warned_range;
 static int warned_read;
 static int warned_busy;
@@ -115,6 +124,10 @@ static int warned_busy;
 #define MISSING_NAMES 256
 static uint32_t missing_names[MISSING_NAMES];
 static int32_t missing_count;
+
+static const char* entry_path(int32_t idx) { return path_arena + entries[idx].path_offset; }
+
+static int use_async_io(void) { return sl_os_is_started() && !sl_os_is_deterministic(); }
 
 static int fold(int c) { return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c; }
 
@@ -128,14 +141,14 @@ static int compare_folded(const char* a, const char* b) {
 }
 
 static int compare_paths(const void* a, const void* b) {
-    return strcmp(((const entry*)a)->path, ((const entry*)b)->path);
+    return strcmp(path_arena + ((const entry*)a)->path_offset, path_arena + ((const entry*)b)->path_offset);
 }
 
 static int compare_folded_entries(const void* a, const void* b) {
-    const entry* x = &entries[*(const int32_t*)a];
-    const entry* y = &entries[*(const int32_t*)b];
-    const int order = compare_folded(x->path, y->path);
-    return order != 0 ? order : strcmp(x->path, y->path);
+    const char* x = entry_path(*(const int32_t*)a);
+    const char* y = entry_path(*(const int32_t*)b);
+    const int order = compare_folded(x, y);
+    return order != 0 ? order : strcmp(x, y);
 }
 
 /* The sl_fs path of a path from the root; 0 when it does not fit. A directory's path for sl_fs_list has no '/'
@@ -153,11 +166,13 @@ static int fs_path(char* out, const char* path) {
     return 1;
 }
 
-static int append(const char* directory, const char* name, int is_directory) {
+static int append(int32_t dir_index, const char* name, int is_directory) {
+    const char* directory = dir_index >= 0 ? entry_path(dir_index) : "";
     const size_t directory_length = strlen(directory);
     const size_t name_length = strlen(name);
     const size_t separator = directory_length != 0;
-    char* path;
+    const size_t needed = directory_length + separator + name_length + 1;
+    uint32_t path_off;
     if (entry_count == entry_capacity) {
         const int32_t capacity = entry_capacity == 0 ? 256 : entry_capacity * 2;
         entry* const grown = (entry*)realloc(entries, (size_t)capacity * sizeof *entries);
@@ -166,16 +181,27 @@ static int append(const char* directory, const char* name, int is_directory) {
         entries = grown;
         entry_capacity = capacity;
     }
-    path = (char*)malloc(directory_length + separator + name_length + 1);
-    if (path == NULL)
-        return 0;
-    memcpy(path, directory, directory_length);
+    if (path_arena_used + needed > path_arena_cap) {
+        size_t cap = path_arena_cap == 0 ? 4096 : path_arena_cap * 2;
+        while (cap < path_arena_used + needed)
+            cap *= 2;
+        char* const grown = (char*)realloc(path_arena, cap);
+        if (grown == NULL)
+            return 0;
+        path_arena = grown;
+        path_arena_cap = cap;
+        if (dir_index >= 0)
+            directory = entry_path(dir_index);
+    }
+    path_off = (uint32_t)path_arena_used;
+    memcpy(path_arena + path_off, directory, directory_length);
     if (separator)
-        path[directory_length] = '/';
-    memcpy(path + directory_length + separator, name, name_length + 1);
-    entries[entry_count].path = path;
+        path_arena[path_off + directory_length] = '/';
+    memcpy(path_arena + path_off + directory_length + separator, name, name_length + 1);
+    path_arena_used += needed;
+    entries[entry_count].path_offset = path_off;
     entries[entry_count].parent = 0;
-    entries[entry_count].is_directory = is_directory != 0;
+    entries[entry_count].is_directory = (uint8_t)(is_directory != 0);
     entries[entry_count].position = 0;
     entries[entry_count].length = 0;
     entry_count++;
@@ -183,14 +209,14 @@ static int append(const char* directory, const char* name, int is_directory) {
 }
 
 typedef struct listing {
-    const char* directory;
+    int32_t dir_index;
     int failed;
 } listing;
 
 /* sl_fs_list's callback, which may not call into the file system: it only collects the names. */
 static int collect(void* user, const char* name, int is_directory) {
     listing* const l = (listing*)user;
-    if (!append(l->directory, name, is_directory)) {
+    if (!append(l->dir_index, name, is_directory)) {
         l->failed = 1;
         return 1;
     }
@@ -244,7 +270,7 @@ static int32_t find_exact(const char* path) {
     int32_t high = entry_count;
     while (low < high) {
         const int32_t middle = low + (high - low) / 2;
-        const int order = strcmp(entries[middle].path, path);
+        const int order = strcmp(entry_path(middle), path);
         if (order == 0)
             return middle;
         if (order < 0)
@@ -256,12 +282,12 @@ static int32_t find_exact(const char* path) {
 }
 
 static void forget_table(void) {
-    int32_t i;
-    for (i = 0; i < entry_count; i++)
-        free(entries[i].path);
+    free(path_arena);
     free(entries);
     free(folded);
     free(files);
+    path_arena = NULL;
+    path_arena_used = path_arena_cap = 0;
     entries = NULL;
     folded = NULL;
     files = NULL;
@@ -273,7 +299,7 @@ static void build_table(void) {
     uint64_t position = 0;
     int overflowed = 0;
     int32_t i;
-    if (!append("", "", 1))
+    if (!append(-1, "", 1))
         goto out_of_memory;
     /* Each directory's entries go after the table's end: the table is its own work list, and no listing runs
        inside another's callback. */
@@ -282,11 +308,11 @@ static void build_table(void) {
         sl_result result;
         if (!entries[i].is_directory)
             continue;
-        if (!fs_path(path, entries[i].path)) {
-            SL_ERROR("dvd", "DVDInit: a path under %s is too long", entries[i].path);
+        if (!fs_path(path, entry_path(i))) {
+            SL_ERROR("dvd", "DVDInit: a path under %s is too long", entry_path(i));
             continue;
         }
-        l.directory = entries[i].path;
+        l.dir_index = i;
         l.failed = 0;
         result = sl_fs_list(path, collect, &l);
         if (l.failed)
@@ -294,16 +320,30 @@ static void build_table(void) {
         if (result != SL_OK)
             SL_ERROR("dvd", "DVDInit: cannot list %s: %s", path, sl_result_string(result));
     }
+    if (entry_count > 0 && entry_capacity > entry_count) {
+        entry* const shrunk = (entry*)realloc(entries, (size_t)entry_count * sizeof *entries);
+        if (shrunk != NULL) {
+            entries = shrunk;
+            entry_capacity = entry_count;
+        }
+    }
+    if (path_arena_used > 0 && path_arena_cap > path_arena_used) {
+        char* const shrunk = (char*)realloc(path_arena, path_arena_used);
+        if (shrunk != NULL) {
+            path_arena = shrunk;
+            path_arena_cap = path_arena_used;
+        }
+    }
     for (i = 0; i < entry_count; i++) {
         sl_file_info info = {SL_SIZE(sl_file_info)};
         if (entries[i].is_directory)
             continue;
-        if (!fs_path(path, entries[i].path) || sl_fs_stat(path, &info) != SL_OK) {
-            SL_ERROR("dvd", "DVDInit: cannot read the size of %s", entries[i].path);
+        if (!fs_path(path, entry_path(i)) || sl_fs_stat(path, &info) != SL_OK) {
+            SL_ERROR("dvd", "DVDInit: cannot read the size of %s", entry_path(i));
             continue;
         }
         if (info.size > UINT32_MAX - MIN_TRANSFER) {
-            SL_ERROR("dvd", "DVDInit: %s is larger than a disc", entries[i].path);
+            SL_ERROR("dvd", "DVDInit: %s is larger than a disc", entry_path(i));
             continue;
         }
         entries[i].length = (uint32_t)info.size;
@@ -314,16 +354,16 @@ static void build_table(void) {
     if (folded == NULL || files == NULL)
         goto out_of_memory;
     for (i = 0; i < entry_count; i++) {
-        const char* slash = strrchr(entries[i].path, '/');
+        char* const p = path_arena + entries[i].path_offset;
+        char* const slash = strrchr(p, '/');
         folded[i] = i;
         if (i != 0) {
             if (slash == NULL) {
                 entries[i].parent = 0;
             } else {
-                char* const parent_path = entries[i].path;
-                *(char*)slash = '\0';
-                entries[i].parent = find_exact(parent_path);
-                *(char*)slash = '/';
+                *slash = '\0';
+                entries[i].parent = find_exact(p);
+                *slash = '/';
             }
         }
         if (!entries[i].is_directory) {
@@ -351,8 +391,10 @@ void DVDInit(void) {
         return;
     initialized = 1;
     current_directory = 0;
-    for (int i = 0; i < OPEN_FILES; i++)
+    for (int i = 0; i < OPEN_FILES; i++) {
         open_files[i].entry = -1;
+        open_files[i].in_flight = 0;
+    }
     find_root();
     build_table();
 }
@@ -361,7 +403,7 @@ void DVDInit(void) {
    exact name, or else the first in byte order that matches it without case. */
 static int32_t find_child(int32_t directory, const char* name, size_t length, int want_directory) {
     char path[SL_FS_PATH_SIZE];
-    const char* parent = entries[directory].path;
+    const char* parent = entry_path(directory);
     const size_t parent_length = strlen(parent);
     const size_t separator = parent_length != 0;
     int32_t low = 0;
@@ -380,12 +422,12 @@ static int32_t find_child(int32_t directory, const char* name, size_t length, in
         return found;
     while (low < high) {
         const int32_t middle = low + (high - low) / 2;
-        if (compare_folded(entries[folded[middle]].path, path) < 0)
+        if (compare_folded(entry_path(folded[middle]), path) < 0)
             low = middle + 1;
         else
             high = middle;
     }
-    for (i = low; i < entry_count && compare_folded(entries[folded[i]].path, path) == 0; i++) {
+    for (i = low; i < entry_count && compare_folded(entry_path(folded[i]), path) == 0; i++) {
         if (entries[folded[i]].is_directory || !want_directory)
             return folded[i];
     }
@@ -441,10 +483,10 @@ static int32_t convert_path(char* path) {
 /* The path from the root that a path names by convert_path's walk, whether anything is there or not; 0 when it
    does not fit SL_FS_PATH_SIZE bytes. */
 static int resolve_path(char* out, const char* path) {
-    size_t length = strlen(entries[current_directory].path);
+    size_t length = strlen(entry_path(current_directory));
     if (length + 1 > SL_FS_PATH_SIZE)
         return 0;
-    memcpy(out, entries[current_directory].path, length + 1);
+    memcpy(out, entry_path(current_directory), length + 1);
     for (;;) {
         const char* end;
         size_t size;
@@ -592,7 +634,7 @@ static int32_t file_at(uint32_t position) {
 }
 
 /* A file of the table opened for reading; files stay open until the glue's shutdown. */
-static int open_entry(int32_t found, sl_file* out) {
+static int open_entry_slot(int32_t found, sl_file* out, int* slot_out) {
     char path[SL_FS_PATH_SIZE];
     const int disabled = sl_os_irq_disable();
     int ok = 0;
@@ -600,29 +642,48 @@ static int open_entry(int32_t found, sl_file* out) {
     for (i = 0; i < OPEN_FILES; i++) {
         if (open_files[i].entry == found) {
             *out = open_files[i].file;
+            if (slot_out != NULL)
+                *slot_out = i;
             sl_os_irq_restore(disabled);
             return 1;
         }
     }
-    if (fs_path(path, entries[found].path) && sl_fs_open(path, 0, out) == SL_OK) {
-        open_file* const slot = &open_files[next_open];
-        next_open = (next_open + 1) % OPEN_FILES;
-        if (slot->entry >= 0)
-            sl_fs_close(slot->file);
-        slot->entry = found;
-        slot->file = *out;
+    if (fs_path(path, entry_path(found)) && sl_fs_open(path, 0, out) == SL_OK) {
+        int pick = -1;
+        for (i = 0; i < OPEN_FILES; i++) {
+            const int candidate = (next_open + i) % OPEN_FILES;
+            if (!open_files[candidate].in_flight) {
+                pick = candidate;
+                break;
+            }
+        }
+        if (pick < 0) {
+            sl_fs_close(*out);
+            sl_os_irq_restore(disabled);
+            return 0;
+        }
+        next_open = (pick + 1) % OPEN_FILES;
+        if (open_files[pick].entry >= 0)
+            sl_fs_close(open_files[pick].file);
+        open_files[pick].entry = found;
+        open_files[pick].file = *out;
+        if (slot_out != NULL)
+            *slot_out = pick;
         ok = 1;
     }
     sl_os_irq_restore(disabled);
     return ok;
 }
 
+static int open_entry(int32_t found, sl_file* out) { return open_entry_slot(found, out, NULL); }
+
 /* Copies a read's bytes into addr; 0 when the area is outside the file or the file cannot be read. */
 static int copy(const sl_dolphin_sdk_dvd_file_info* file_info, void* addr, int32_t length, int32_t offset,
-                const char* function) {
+                const char* function, int release_token) {
     int32_t found;
     sl_file file;
     size_t bytes = 0;
+    sl_result result;
     if (addr == NULL || offset < 0 || (uint32_t)offset >= file_info->length || length < 0 ||
         (uint64_t)offset + (uint64_t)length >= (uint64_t)file_info->length + MIN_TRANSFER) {
         if (!warned_range) {
@@ -633,8 +694,20 @@ static int copy(const sl_dolphin_sdk_dvd_file_info* file_info, void* addr, int32
         return 0;
     }
     found = file_at(file_info->start_addr);
-    if (found < 0 || entries[found].position != file_info->start_addr || !open_entry(found, &file) ||
-        sl_fs_read(file, (uint64_t)offset, addr, (size_t)length, &bytes) != SL_OK) {
+    if (found < 0 || entries[found].position != file_info->start_addr || !open_entry(found, &file)) {
+        if (!warned_read) {
+            SL_ERROR("dvd", "%s(): cannot read the file at disc position %u", function,
+                     (unsigned)file_info->start_addr);
+            warned_read = 1;
+        }
+        return 0;
+    }
+    if (release_token)
+        sl_os_token_release();
+    result = sl_fs_read(file, (uint64_t)offset, addr, (size_t)length, &bytes);
+    if (release_token)
+        sl_os_token_acquire();
+    if (result != SL_OK) {
         if (!warned_read) {
             SL_ERROR("dvd", "%s(): cannot read the file at disc position %u", function,
                      (unsigned)file_info->start_addr);
@@ -695,6 +768,112 @@ static void disc_interrupt(void* user) {
     complete_first();
 }
 
+static void start_next_async(void);
+
+static void on_async_read_done(void* user, const sl_read_result* res) {
+    sl_dolphin_sdk_dvd_command_block* const block = (sl_dolphin_sdk_dvd_command_block*)user;
+    const int canceled = active_canceled;
+    if (active_open_slot >= 0 && active_open_slot < OPEN_FILES)
+        open_files[active_open_slot].in_flight = 0;
+    active_open_slot = -1;
+    active_block = NULL;
+    active_canceled = 0;
+    busy_polls = 0;
+    if (canceled) {
+        start_next_async();
+        return;
+    }
+    if (queued(block))
+        unlink_block(block);
+    if (res != NULL && res->result == SL_OK) {
+        if (res->bytes_read < (size_t)block->length)
+            memset((uint8_t*)block->addr + res->bytes_read, 0, (size_t)block->length - res->bytes_read);
+        block->transferred_size = block->length;
+        block->curr_transfer_size = 0;
+        block->state = STATE_END;
+        if (block->callback != NULL)
+            block->callback((int32_t)block->transferred_size, block);
+    } else {
+        if (!warned_read) {
+            SL_ERROR("dvd", "DVDReadAsync(): cannot read the file at disc position %u",
+                     (unsigned)((const sl_dolphin_sdk_dvd_file_info*)block)->start_addr);
+            warned_read = 1;
+        }
+        block->curr_transfer_size = 0;
+        block->state = STATE_FATAL_ERROR;
+        if (block->callback != NULL)
+            block->callback(RESULT_FATAL, block);
+    }
+    start_next_async();
+}
+
+/* Starts the head of the async queue on sl_fs's I/O worker (real-time mode). Interrupts are disabled or in IRQ. */
+static void start_next_async(void) {
+    while (active_block == NULL && queue_head != NULL) {
+        sl_dolphin_sdk_dvd_command_block* const block = queue_head;
+        const sl_dolphin_sdk_dvd_file_info* const file_info = (const sl_dolphin_sdk_dvd_file_info*)block;
+        const int32_t offset = (int32_t)(block->offset - file_info->start_addr);
+        const int32_t length = (int32_t)block->length;
+        int32_t found;
+        sl_file file;
+        int slot = -1;
+        sl_read_desc desc = {SL_SIZE(sl_read_desc)};
+        sl_read_request req;
+        if (block->addr == NULL || offset < 0 || (uint32_t)offset >= file_info->length || length < 0 ||
+            (uint64_t)offset + (uint64_t)length >= (uint64_t)file_info->length + MIN_TRANSFER) {
+            if (!warned_range) {
+                SL_ERROR("dvd",
+                         "DVDReadAsync(): specified area is out of the file (offset %d, length %d, file %u bytes)",
+                         (int)offset, (int)length, (unsigned)file_info->length);
+                warned_range = 1;
+            }
+            unlink_block(block);
+            block->curr_transfer_size = 0;
+            block->state = STATE_FATAL_ERROR;
+            if (block->callback != NULL)
+                block->callback(RESULT_FATAL, block);
+            continue;
+        }
+        found = file_at(file_info->start_addr);
+        if (found < 0 || entries[found].position != file_info->start_addr || !open_entry_slot(found, &file, &slot)) {
+            if (!warned_read) {
+                SL_ERROR("dvd", "DVDReadAsync(): cannot read the file at disc position %u",
+                         (unsigned)file_info->start_addr);
+                warned_read = 1;
+            }
+            unlink_block(block);
+            block->curr_transfer_size = 0;
+            block->state = STATE_FATAL_ERROR;
+            if (block->callback != NULL)
+                block->callback(RESULT_FATAL, block);
+            continue;
+        }
+        open_files[slot].in_flight = 1;
+        active_block = block;
+        active_open_slot = slot;
+        active_canceled = 0;
+        desc.file = file;
+        desc.offset = (uint64_t)offset;
+        desc.buffer = block->addr;
+        desc.size = (size_t)length;
+        desc.callback = on_async_read_done;
+        desc.user = block;
+        desc.context = SL_READ_COMPLETE_INTERRUPT;
+        if (sl_fs_read_async(&desc, &req) != SL_OK) {
+            open_files[slot].in_flight = 0;
+            active_open_slot = -1;
+            active_block = NULL;
+            unlink_block(block);
+            block->curr_transfer_size = 0;
+            block->state = STATE_FATAL_ERROR;
+            if (block->callback != NULL)
+                block->callback(RESULT_FATAL, block);
+            continue;
+        }
+        return;
+    }
+}
+
 /* In deterministic mode, a point where the disc's interrupt runs, on a game thread that may take it. */
 static void dispatch_point(void) {
     if (!sl_os_is_deterministic() || sl_os_is_irq_active() || sl_os_thread_current().id == 0)
@@ -704,6 +883,8 @@ static void dispatch_point(void) {
 
 int32_t DVDReadPrio(sl_dolphin_sdk_dvd_file_info* file_info, void* addr, int32_t length, int32_t offset, int32_t prio) {
     sl_dolphin_sdk_dvd_command_block* block;
+    int release_token;
+    int ok;
     (void)prio;
     DVDInit();
     if (file_info == NULL)
@@ -723,7 +904,9 @@ int32_t DVDReadPrio(sl_dolphin_sdk_dvd_file_info* file_info, void* addr, int32_t
     block->offset = file_info->start_addr + (uint32_t)offset;
     block->curr_transfer_size = 0;
     block->transferred_size = 0;
-    if (!copy(file_info, addr, length, offset, "DVDRead")) {
+    release_token = use_async_io() && !sl_os_is_irq_active() && sl_os_thread_current().id != 0;
+    ok = copy(file_info, addr, length, offset, "DVDRead", release_token);
+    if (!ok) {
         block->state = STATE_FATAL_ERROR;
         return RESULT_FATAL;
     }
@@ -759,7 +942,20 @@ int DVDReadAsyncPrio(sl_dolphin_sdk_dvd_file_info* file_info, void* addr, int32_
     block->transferred_size = 0;
     block->curr_transfer_size = (uint32_t)length;
     block->callback = read_done;
-    if (!copy(file_info, addr, length, offset, "DVDReadAsync")) {
+    busy_polls = 0;
+    if (use_async_io()) {
+        block->state = queue_head == NULL ? STATE_BUSY : STATE_WAITING;
+        block->prev = queue_tail;
+        if (queue_tail != NULL)
+            queue_tail->next = block;
+        else
+            queue_head = block;
+        queue_tail = block;
+        start_next_async();
+        sl_os_irq_restore(disabled);
+        return 1;
+    }
+    if (!copy(file_info, addr, length, offset, "DVDReadAsync", 0)) {
         block->curr_transfer_size = 0;
         block->state = STATE_FATAL_ERROR;
         read_done(RESULT_FATAL, block);
@@ -795,7 +991,23 @@ int32_t DVDCancel(volatile sl_dolphin_sdk_dvd_command_block* volatile_block) {
     if (block == NULL)
         return -1;
     disabled = sl_os_irq_disable();
-    if (queued(block)) {
+    if (block == active_block) {
+        active_canceled = 1;
+        if (queued(block))
+            unlink_block(block);
+        if (!sl_os_is_irq_active() && sl_os_thread_current().id != 0) {
+            sl_os_irq_restore(disabled);
+            while (active_block == block) {
+                sl_time_sleep_ns(1000000u);
+                (void)sl_os_irq_dispatch();
+            }
+            disabled = sl_os_irq_disable();
+        }
+        block->curr_transfer_size = 0;
+        block->state = STATE_CANCELED;
+        if (block->callback != NULL)
+            block->callback(RESULT_CANCELED, block);
+    } else if (queued(block)) {
         unlink_block(block);
         block->curr_transfer_size = 0;
         block->state = STATE_CANCELED;
@@ -841,8 +1053,9 @@ int32_t DVDGetTransferredSize(sl_dolphin_sdk_dvd_file_info* file_info) {
     switch (block->state) {
     case STATE_WAITING: bytes = 0; break;
     case STATE_BUSY:
-        /* The bytes were copied when the read was issued. */
-        bytes = (int32_t)(block->transferred_size + block->curr_transfer_size);
+        /* Deterministic mode copies when issued; real-time async mode copies on the I/O thread. */
+        bytes = use_async_io() ? (int32_t)block->transferred_size
+                               : (int32_t)(block->transferred_size + block->curr_transfer_size);
         break;
     default: bytes = (int32_t)block->transferred_size; break;
     }
@@ -862,10 +1075,15 @@ void sl_dsdk_dvd_shutdown(void) {
     if (irq.id != 0)
         sl_os_irq_destroy(irq);
     irq.id = 0;
+    active_block = NULL;
+    active_open_slot = -1;
+    active_canceled = 0;
+    busy_polls = 0;
     for (i = 0; i < OPEN_FILES; i++) {
         if (initialized && open_files[i].entry >= 0)
             sl_fs_close(open_files[i].file);
         open_files[i].entry = -1;
+        open_files[i].in_flight = 0;
     }
     next_open = 0;
     while (queue_head != NULL) {

@@ -33,7 +33,7 @@ sl_result sl_dolphin_sdk_init(const sl_dolphin_sdk_desc* desc) {
     if (d.disc == NULL)
         d.disc = default_desc.disc;
 #if defined(SL_PLATFORM_CONSOLE)
-    const uint32_t min_main_memory = 1u << 20;
+    const uint32_t min_main_memory = 64u << 10;
 #else
     const uint32_t min_main_memory = SL_DSDK_MAIN_MEMORY_DEFAULT;
 #endif

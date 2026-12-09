@@ -5,6 +5,9 @@
 #include <chrono>
 #if defined(SL_PLATFORM_CONSOLE)
 #include <thread>
+#if defined(SL_PLATFORM_DREAMCAST)
+#include <kos/thread.h>
+#endif
 #endif
 
 #if defined(SL_PLATFORM_WINDOWS)
@@ -120,6 +123,12 @@ void os_sleep_until_ns(uint64_t target_ns, uint64_t) {
     clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
 }
 
+#elif defined(SL_PLATFORM_CONSOLE)
+
+// Single-core consoles must never busy-spin waiting on a timer deadline, as spinning starves the game and audio
+// threads.
+uint64_t spin_ns() { return 0; }
+
 #else
 
 uint64_t spin_ns() { return spin_ns_posix; }
@@ -128,7 +137,13 @@ uint64_t spin_ns() { return spin_ns_posix; }
 
 // Sleeps about ns, possibly less (a signal) or more.
 void os_sleep_ns(uint64_t ns) {
-#if defined(SL_PLATFORM_CONSOLE)
+#if defined(SL_PLATFORM_DREAMCAST)
+    const uint64_t ms = ns / 1'000'000u;
+    if (ms > 0)
+        thd_sleep(static_cast<int>(ms > 0x7fffffffu ? 0x7fffffffu : ms));
+    else
+        thd_pass();
+#elif defined(SL_PLATFORM_CONSOLE)
     std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
 #else
     const timespec ts = to_timespec(ns);

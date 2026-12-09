@@ -635,13 +635,16 @@ void Renderer::pair_by_place(const Frame& prev, const Frame& cur) {
         for (uint32_t from = q; k < cur_count && placed_[k].family == family; ++k) {
             const uint32_t c = placed_[k].mesh;
             const sl_mesh_desc& m = cur.mesh_descs[c];
-            uint8_t* out = previous_made_.data() + (static_cast<const uint8_t*>(m.vertices) - cur.mesh_data.data());
             for (uint32_t r = from; r < end; ++r) {
                 const sl_mesh_desc& a = prev.mesh_descs[prev_placed_[r].mesh];
                 bool pairs = false;
                 if (a.vertex_count == m.vertex_count) {
                     pairs = blends_in_place(a, m);
                 } else if (regroups < max_regroups && near_meshes(a, m)) {
+                    if (previous_made_.empty() && !previous_made_.resize(caps_.frame_mesh_bytes))
+                        break;
+                    uint8_t* out =
+                        previous_made_.data() + (static_cast<const uint8_t*>(m.vertices) - cur.mesh_data.data());
                     ++regroups;
                     pairs = regroup(a, m, out) != 0;
                 }
@@ -686,10 +689,20 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
             steps_old_ = k;
     steps_new_ = steps_old_ == 0 ? 1 : 0;
     step_serials_[steps_new_] = cur.serial;
-    for (uint32_t i = 0; cur.phase_count && i < cur.xform_count; ++i)
-        steps_[steps_new_][i].valid = 0;
-    if (!cur.phase_count)
+    if (cur.phase_count) {
+        if (steps_[0].empty())
+            (void)steps_[0].resize(caps_.xforms);
+        if (steps_[1].empty())
+            (void)steps_[1].resize(caps_.xforms);
+        if (restarts_.empty())
+            (void)restarts_.resize(caps_.xforms);
+        if (restart_list_.empty())
+            (void)restart_list_.resize(caps_.xforms);
+        for (uint32_t i = 0; i < cur.xform_count && i < steps_[steps_new_].size(); ++i)
+            steps_[steps_new_][i].valid = 0;
+    } else {
         step_serials_[steps_new_] = 0;
+    }
     if (prev) {
         // Merge-join of the two sorted id lists. An id repeated in the current frame already snaps (its cause);
         // one repeated in the previous frame matches nothing for certain, so it snaps too.
@@ -821,6 +834,8 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
         if (mesh_match_[i] == none ||
             (raw(m.primitive) != SL_PRIMITIVE_PARTICLES && previous_meshes_[i].vertex_count == m.vertex_count))
             continue;
+        if (previous_made_.empty() && !previous_made_.resize(caps_.frame_mesh_bytes))
+            continue;
         uint8_t* out = previous_made_.data() + (static_cast<const uint8_t*>(m.vertices) - cur.mesh_data.data());
         if (raw(m.primitive) == SL_PRIMITIVE_PARTICLES)
             gather_particles(*prev, mesh_match_[i], cur, i, out);
@@ -873,13 +888,31 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
         blended_draws_[blended_count_++] = c.draw;
     }
     if (blended_count_) {
-        std::copy(cur.draws.data(), cur.draws.data() + cur.draw_count, out_draws_.data());
-        std::fill(draw_blends_.data(), draw_blends_.data() + cur.draw_count, uint8_t{0});
+        if (out_draws_.empty())
+            (void)out_draws_.resize(caps_.draws);
+        uint32_t param_count = 0;
         for (uint32_t k = 0; k < blended_count_; ++k) {
             const uint32_t d = blended_draws_[k];
-            draw_blends_[d] = 1;
             if (both_params(prev->draws[draw_match_[d]].desc, cur.draws[d].desc))
-                out_draws_[d].desc.combiner_params = &out_params_[d];
+                ++param_count;
+        }
+        bool params_ok = true;
+        if (param_count > out_params_.size()) {
+            const uint32_t next_cap = std::min(caps_.draws, std::max<uint32_t>(param_count, 16u));
+            params_ok = out_params_.resize(next_cap);
+        }
+        if (out_draws_.empty() || !params_ok) {
+            blended_count_ = 0;
+        } else {
+            std::copy(cur.draws.data(), cur.draws.data() + cur.draw_count, out_draws_.data());
+            std::fill(draw_blends_.data(), draw_blends_.data() + cur.draw_count, uint8_t{0});
+            uint32_t pidx = 0;
+            for (uint32_t k = 0; k < blended_count_; ++k) {
+                const uint32_t d = blended_draws_[k];
+                draw_blends_[d] = 1;
+                if (both_params(prev->draws[draw_match_[d]].desc, cur.draws[d].desc))
+                    out_draws_[d].desc.combiner_params = &out_params_[pidx++];
+            }
         }
     }
 }
@@ -889,7 +922,9 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
 // would play the whole loop backward within one tick. A loop that closes blends forward across its wrap, as any pair.
 // Judged only where the pair before was matched too, with a phase of the same period.
 void Renderer::judge_phase(const Frame& prev, const Frame& cur, uint32_t i, uint32_t p, const Trs& a, const Trs& b) {
-    const XformPhase& was = prev.phases[p];
+    if (steps_[steps_new_].empty())
+        return;
+    const XformPhase was = (prev.phase_count && !prev.phases.empty()) ? prev.phases[p] : XformPhase{0.0f, 0.0f};
     const XformPhase& is = cur.phases[i];
     MotionStep step = motion_step(a, b);
     if (was.period == is.period)
@@ -1154,6 +1189,14 @@ bool Renderer::copies_pending(const Frame& frame) const {
 void Renderer::draw_unpresented(uint32_t slot) {
     wait_prepared(slot, present_waits_, present_wait_ns_);
     const Frame& f = frames_[slot];
+    if (alone_xforms_.empty() && !alone_xforms_.resize(caps_.xforms))
+        return;
+    if (alone_cameras_.empty() && !alone_cameras_.resize(caps_.views))
+        return;
+    if (alone_previous_meshes_.empty() && !alone_previous_meshes_.resize(caps_.frame_meshes))
+        return;
+    if (f.normal_count && alone_normals_.empty() && !alone_normals_.resize(caps_.xforms))
+        return;
     // As a present at alpha 1 with no previous frame would show it, from its own record.
     for (uint32_t i = 0; i < f.xform_count; ++i)
         alone_xforms_[i] = f.xforms[i].world;
@@ -1281,11 +1324,13 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
         }
         // A normal matrix blends element by element when its transform blends and both frames set one; otherwise it
         // is the current frame's, or the transform's own matrix when the current frame sets none for it.
-        for (uint32_t i = 0; cur.normal_count && i < cur.xform_count; ++i) {
+        if (cur.normal_count && out_normals_.empty())
+            (void)out_normals_.resize(caps_.xforms);
+        for (uint32_t i = 0; cur.normal_count && !out_normals_.empty() && i < cur.xform_count; ++i) {
             const uint32_t p = xform_match_[i];
             if (!cur.has_normal[i])
                 out_normals_[i] = out_xforms_[i];
-            else if (p == none || t >= 1.0f || !prev->has_normal[p] || xform_hold_[i])
+            else if (p == none || t >= 1.0f || !prev->normal_count || !prev->has_normal[p] || xform_hold_[i])
                 out_normals_[i] = cur.normals[i];
             else
                 out_normals_[i] = lerp_elements(prev->normals[p], cur.normals[i], t);
@@ -1293,7 +1338,9 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     } else if (filled_serial_ != cur.serial) {
         for (uint32_t i = 0; i < cur.xform_count; ++i)
             out_xforms_[i] = cur.xforms[i].world;
-        for (uint32_t i = 0; cur.normal_count && i < cur.xform_count; ++i)
+        if (cur.normal_count && out_normals_.empty())
+            (void)out_normals_.resize(caps_.xforms);
+        for (uint32_t i = 0; cur.normal_count && !out_normals_.empty() && i < cur.xform_count; ++i)
             out_normals_[i] = cur.has_normal[i] ? cur.normals[i] : out_xforms_[i];
         filled_serial_ = cur.serial;
     }
@@ -1340,13 +1387,14 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
         if (t <= 0.0f) {
             shown.color = a.color;
             if (shown.combiner_params)
-                out_params_[d] = *a.combiner_params;
+                *const_cast<sl_combiner_params*>(shown.combiner_params) = *a.combiner_params;
             continue;
         }
         shown.color = {lerp(a.color.x, b.color.x, t), lerp(a.color.y, b.color.y, t), lerp(a.color.z, b.color.z, t),
                        lerp(a.color.w, b.color.w, t)};
         if (shown.combiner_params)
-            blend_params(*a.combiner_params, *b.combiner_params, t, out_params_[d]);
+            blend_params(*a.combiner_params, *b.combiner_params, t,
+                         *const_cast<sl_combiner_params*>(shown.combiner_params));
     }
 
     const bool same_pair = track_motion(cur, cpu);
@@ -1377,7 +1425,7 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     r.view_history = view_history_.data();
     r.light_count = cur.light_count;
     r.lights = cur.lights.data();
-    r.normal_xforms = cur.normal_count ? out_normals_.data() : nullptr;
+    r.normal_xforms = cur.normal_count && !out_normals_.empty() ? out_normals_.data() : nullptr;
     if (sink_->blends()) {
         const Pairing pairing{xform_match_.data(), xform_relative_.data(), xform_cross_.data(), xform_same_.data(),
                               same_pair,           wrap_shifts_.data(),    wrap_shift_count_,   xform_hold_.data(),

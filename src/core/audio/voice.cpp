@@ -8,6 +8,8 @@
 #include "audio/voice.hpp"
 #include "audio/polyphase.hpp"
 
+#include <sonar/base/config.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -21,6 +23,25 @@ constexpr double sinc_beta = 7.0;
 // Its cutoff at a step of one, as a fraction of the lower rate's Nyquist frequency: the transition band of eight
 // crossings a side ends about at Nyquist.
 constexpr double sinc_cutoff = 0.9;
+
+// On Dreamcast, MusyX sample ARAM may reside in PowerVR2 VRAM (0xA4000000..0xA5FFFFFF), which requires 32-bit
+// aligned accesses on real hardware. Compiles to a plain byte read on every other platform.
+#if defined(SL_PLATFORM_DREAMCAST) && (defined(_arch_dreamcast) || defined(__DREAMCAST__))
+inline bool dc_is_vram(const uint8_t* p) {
+    const uintptr_t a = reinterpret_cast<uintptr_t>(p);
+    return a >= 0xA4000000u && a < 0xA6000000u;
+}
+inline uint8_t read_u8(const uint8_t* base, size_t off, bool vram) {
+    if (!vram)
+        return base[off];
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(base) + off;
+    const uint32_t word = *reinterpret_cast<const volatile uint32_t*>(addr & ~uintptr_t{3});
+    return static_cast<uint8_t>((word >> ((addr & 3u) * 8u)) & 0xFFu);
+}
+#else
+inline constexpr bool dc_is_vram(const uint8_t*) { return false; }
+inline uint8_t read_u8(const uint8_t* base, size_t off, bool) { return base[off]; }
+#endif
 
 // Units in the source's data: nibbles, samples or bytes.
 uint64_t source_units(const sl_voice_source& source) {
@@ -153,6 +174,7 @@ void read_samples(VoiceMix& voice, const MixSetup& setup, Reads& reads, float* d
     const uint32_t fmt = raw(source.format);
     if (fmt == SL_VOICE_FORMAT_DSP_ADPCM) {
         const auto* data = static_cast<const uint8_t*>(source.data);
+        const bool vram = dc_is_vram(data);
         const size_t size = source.size;
         const uint64_t nibbles = uint64_t{size} * 2;
         const int16_t* const coefs = source.coefs;
@@ -179,7 +201,7 @@ void read_samples(VoiceMix& voice, const MixSetup& setup, Reads& reads, float* d
                     std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
                     return;
                 }
-                reload_header(data[(at / 2) & ~size_t{7}]);
+                reload_header(read_u8(data, (at / 2) & ~size_t{7}, vram));
                 at = (at & ~15u) + 2;
             }
             if (at >= nibbles) {
@@ -201,8 +223,24 @@ void read_samples(VoiceMix& voice, const MixSetup& setup, Reads& reads, float* d
                 run = want - done;
             int32_t yn1 = c.yn1;
             int32_t yn2 = c.yn2;
+            // When decoding from Dreamcast PVR2 VRAM, burst-read the 8-byte ADPCM frame into stack RAM in two aligned
+            // 32-bit loads instead of doing uncached per-nibble VRAM reads.
+            uint8_t frame_local[8];
+            const size_t frame_byte_base = (at >> 1) & ~size_t{7};
+            if (vram) {
+                const uintptr_t fa = reinterpret_cast<uintptr_t>(data) + frame_byte_base;
+                if ((fa & 3u) == 0 && frame_byte_base + 8u <= size) {
+                    uint32_t w0 = *reinterpret_cast<const volatile uint32_t*>(fa);
+                    uint32_t w1 = *reinterpret_cast<const volatile uint32_t*>(fa + 4u);
+                    std::memcpy(frame_local, &w0, 4);
+                    std::memcpy(frame_local + 4, &w1, 4);
+                } else {
+                    for (size_t b = 0; b < 8u && frame_byte_base + b < size; ++b)
+                        frame_local[b] = read_u8(data, frame_byte_base + b, true);
+                }
+            }
             for (uint32_t k = 0; k < run; ++k) {
-                const uint8_t byte = data[at >> 1];
+                const uint8_t byte = vram ? frame_local[(at >> 1) - frame_byte_base] : data[at >> 1];
                 int32_t value = (at & 1u) ? (byte & 0xf) : (byte >> 4);
                 if (value >= 8)
                     value -= 16;
@@ -217,7 +255,7 @@ void read_samples(VoiceMix& voice, const MixSetup& setup, Reads& reads, float* d
             c.yn2 = static_cast<int16_t>(yn2);
             const uint32_t read = at - 1u;
             if ((at & 15u) == 0 && (at >> 1) < size) {
-                reload_header(data[at >> 1]);
+                reload_header(read_u8(data, at >> 1, vram));
                 at += 2;
             }
             if (read == source.end) {
@@ -247,6 +285,7 @@ void read_samples(VoiceMix& voice, const MixSetup& setup, Reads& reads, float* d
     }
     if (fmt == SL_VOICE_FORMAT_PCM16_BE || fmt == SL_VOICE_FORMAT_PCM16_LE || fmt == SL_VOICE_FORMAT_PCM8) {
         const auto* data = static_cast<const uint8_t*>(source.data);
+        const bool vram = dc_is_vram(data);
         const uint32_t sample_bytes = fmt == SL_VOICE_FORMAT_PCM8 ? 1u : 2u;
         const size_t max_samples = source.size / sample_bytes;
         uint32_t at = voice.current;
@@ -263,21 +302,23 @@ void read_samples(VoiceMix& voice, const MixSetup& setup, Reads& reads, float* d
                 limit = size_t{source.end} + 1u;
             uint32_t run = static_cast<uint32_t>(std::min<size_t>(limit - at, want - done));
             if (fmt == SL_VOICE_FORMAT_PCM16_BE) {
-                const uint8_t* p = data + size_t{at} * 2;
-                for (uint32_t k = 0; k < run; ++k, p += 2) {
-                    const int16_t s = static_cast<int16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+                size_t off = size_t{at} * 2;
+                for (uint32_t k = 0; k < run; ++k, off += 2) {
+                    const int16_t s = static_cast<int16_t>((static_cast<uint16_t>(read_u8(data, off, vram)) << 8) |
+                                                           read_u8(data, off + 1, vram));
                     dst[done++] = static_cast<float>(s) * (1.0f / 32768.0f);
                 }
             } else if (fmt == SL_VOICE_FORMAT_PCM16_LE) {
-                const uint8_t* p = data + size_t{at} * 2;
-                for (uint32_t k = 0; k < run; ++k, p += 2) {
-                    const int16_t s = static_cast<int16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
+                size_t off = size_t{at} * 2;
+                for (uint32_t k = 0; k < run; ++k, off += 2) {
+                    const int16_t s = static_cast<int16_t>(read_u8(data, off, vram) |
+                                                           (static_cast<uint16_t>(read_u8(data, off + 1, vram)) << 8));
                     dst[done++] = static_cast<float>(s) * (1.0f / 32768.0f);
                 }
             } else {
-                const uint8_t* p = data + at;
                 for (uint32_t k = 0; k < run; ++k)
-                    dst[done++] = static_cast<float>(static_cast<int8_t>(p[k])) * (1.0f / 128.0f);
+                    dst[done++] =
+                        static_cast<float>(static_cast<int8_t>(read_u8(data, at + k, vram))) * (1.0f / 128.0f);
             }
             at += run;
             const uint32_t read = at - 1u;
@@ -536,7 +577,8 @@ void filter(VoiceMix& voice, const sl_voice_params& params, uint32_t count, floa
 void reset_history(VoiceMix& voice) {
     std::memset(voice.history, 0, sizeof voice.history);
     voice.phase = 0;
-    std::memset(voice.ring, 0, sizeof voice.ring);
+    if (voice.ring)
+        std::memset(voice.ring, 0, sinc_history * sizeof(float));
     voice.pushed = voice.at = sinc_history / 2;
     voice.at_fraction = 0;
     voice.lowpass = voice.distortion_x = voice.distortion_y = 0.0f;

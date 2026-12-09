@@ -30,10 +30,10 @@ uint32_t raw(const E& value) {
 }
 
 // Frames a renderer holds (render.hpp, Frames).
-// Low-RAM legacy consoles (Dreamcast: 16 MB main RAM) use a 2-slot double buffer instead of the 5-slot desktop
-// lock-free interpolation ring, cutting per-frame storage by 60%.
+// Low-RAM legacy consoles (Dreamcast: 16 MB main RAM) use a 3-slot ring (previous, current, recording) instead of
+// the 5-slot desktop lock-free ring, preserving full 30->60 fps frame interpolation while cutting frame memory by 40%.
 #if defined(SONAR_TARGET_DREAMCAST) || defined(__DREAMCAST__)
-constexpr uint32_t frame_slots = 2;
+constexpr uint32_t frame_slots = 3;
 #else
 constexpr uint32_t frame_slots = 5;
 #endif
@@ -306,10 +306,11 @@ struct sl_frame {
     // Per transform: its place in a looping motion, a period of 0 for none, which recording it sets.
     sonar::Vector<sonar::render::XformPhase> phases;
     // desc.xforms points into refs, desc.texture_xforms into refs just after them, desc.textures into texture_refs,
-    // desc.lights into light_refs, desc.combiner_params into combiner_params at the draw's own index, and
+    // desc.lights into light_refs, desc.combiner_params into deduplicated entries of combiner_params, and
     // desc.morph_weights into morph_weights, an instance's draws sharing its weights.
     sonar::Vector<sl_resolved_draw> draws;
     sonar::Vector<sl_combiner_params> combiner_params;
+    uint32_t combiner_param_count = 0;
     // Per draw: the label current when it was recorded (sl_frame_label), for captures alone.
     sonar::Vector<uint64_t> labels;
     uint64_t label = 0; // the current label; 0 at begin

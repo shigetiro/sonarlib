@@ -62,10 +62,11 @@ struct VoiceMix {
     // Each send's last sample added to its bus, after the volume and the send's gain, in the last mix that ran the
     // voice: what the DSP left in the parameter block for the middleware's depop fade.
     float last[SL_VOICE_SEND_COUNT] = {};
-    // Liberty: the source samples read, by their count from the start in a ring of sinc_history, the count read
-    // so far, and the next output's position as a count and a fraction in 2^-32. Reads run sinc_history / 2 ahead
-    // of the position from the start, as silence, so the earliest taps are there.
-    float ring[sinc_history] = {};
+    // Liberty: the source samples read, by their count from the start in a ring of sinc_history (owned by Engine when
+    // Liberty is active, nullptr in Exact tier), the count read so far, and the next output's position as a count and a
+    // fraction in 2^-32. Reads run sinc_history / 2 ahead of the position from the start, as silence, so the earliest
+    // taps are there.
+    float* ring = nullptr;
     uint64_t pushed = sinc_history / 2;
     uint64_t at = sinc_history / 2;
     uint32_t at_fraction = 0;

@@ -12,9 +12,27 @@ namespace {
 
 using package::Index;
 
+#if defined(SL_PLATFORM_CONSOLE)
+// Shared single-block decompression cache on low-RAM consoles so opening many LZ4-compressed files concurrently
+// never allocates 128 KiB of per-file buffers (block_buf_ + comp_buf_) per open handle.
+struct SharedBlockCache {
+    std::mutex mutex;
+    ByteBuffer block_buf;
+    ByteBuffer comp_buf;
+    const Index::File* cached_entry = nullptr;
+    uint32_t cached_block = 0;
+    size_t cached_size = 0;
+};
+#endif
+
 class PackageBackendFile final : public BackendFile {
   public:
+#if defined(SL_PLATFORM_CONSOLE)
+    PackageBackendFile(const HostFile& file, const Index::File& entry, SharedBlockCache& cache)
+        : file_(file), entry_(entry), cache_(cache) {}
+#else
     PackageBackendFile(const HostFile& file, const Index::File& entry) : file_(file), entry_(entry) {}
+#endif
     sl_result init_compressed() {
         if (entry_.flags != package::entry_flag_lz4_blocks)
             return SL_OK;
@@ -31,6 +49,35 @@ class PackageBackendFile final : public BackendFile {
         if (entry_.flags != package::entry_flag_lz4_blocks)
             return file_.read_at(entry_.data_offset + offset, buffer, take, bytes_read);
 
+#if defined(SL_PLATFORM_CONSOLE)
+        std::lock_guard lock(cache_.mutex);
+        if (cache_.block_buf.size() < blocks_.block_size && !cache_.block_buf.resize(blocks_.block_size))
+            return SL_ERROR_OUT_OF_MEMORY;
+        size_t done = 0;
+        while (done < take) {
+            const uint64_t pos = offset + done;
+            const uint32_t blk = static_cast<uint32_t>(pos / blocks_.block_size);
+            const size_t in_blk = static_cast<size_t>(pos % blocks_.block_size);
+            if (cache_.cached_entry != &entry_ || cache_.cached_block != blk) {
+                sl_result result = package::read_block(file_, entry_, blocks_, blk, cache_.comp_buf,
+                                                       cache_.block_buf.data(), &cache_.cached_size);
+                if (result != SL_OK) {
+                    cache_.cached_entry = nullptr;
+                    if (bytes_read)
+                        *bytes_read = done;
+                    return result;
+                }
+                cache_.cached_entry = &entry_;
+                cache_.cached_block = blk;
+            }
+            if (in_blk >= cache_.cached_size)
+                break;
+            const size_t avail = cache_.cached_size - in_blk;
+            const size_t copy = std::min(take - done, avail);
+            std::memcpy(static_cast<uint8_t*>(buffer) + done, cache_.block_buf.data() + in_blk, copy);
+            done += copy;
+        }
+#else
         std::lock_guard lock(block_mutex_);
         if (block_buf_.size() < blocks_.block_size && !block_buf_.resize(blocks_.block_size))
             return SL_ERROR_OUT_OF_MEMORY;
@@ -58,6 +105,7 @@ class PackageBackendFile final : public BackendFile {
             std::memcpy(static_cast<uint8_t*>(buffer) + done, block_buf_.data() + in_blk, copy);
             done += copy;
         }
+#endif
         if (bytes_read)
             *bytes_read = done;
         return SL_OK;
@@ -73,12 +121,16 @@ class PackageBackendFile final : public BackendFile {
     const HostFile& file_; // the backend's, which outlives its open files
     const Index::File& entry_;
     package::BlockTable blocks_;
+#if defined(SL_PLATFORM_CONSOLE)
+    SharedBlockCache& cache_;
+#else
     std::mutex block_mutex_;
     ByteBuffer block_buf_;
     ByteBuffer comp_buf_;
     uint32_t cached_block_ = 0;
     size_t cached_size_ = 0;
     bool has_cached_ = false;
+#endif
 };
 
 class PackageBackend final : public MountBackend {
@@ -95,10 +147,16 @@ class PackageBackend final : public MountBackend {
         result = package::read_index(file_, importer, importer_version, index_);
         if (result != SL_OK)
             return result;
-        if (!checked_.resize(index_.files.size(), Check::unknown) || !table_order_.resize(index_.files.size()))
+#if !defined(SL_PLATFORM_CONSOLE)
+        if (!checked_.resize(index_.files.size(), Check::unknown))
             return SL_ERROR_OUT_OF_MEMORY;
-        for (size_t i = 0; i < table_order_.size(); ++i)
-            table_order_[i] = static_cast<uint32_t>(i);
+#endif
+        if (!case_insensitive_) {
+            if (!table_order_.resize(index_.files.size()))
+                return SL_ERROR_OUT_OF_MEMORY;
+            for (size_t i = 0; i < table_order_.size(); ++i)
+                table_order_[i] = static_cast<uint32_t>(i);
+        }
         return SL_OK;
     }
 
@@ -121,7 +179,11 @@ class PackageBackend final : public MountBackend {
                 return SL_ERROR_IO;
         }
 #endif
+#if defined(SL_PLATFORM_CONSOLE)
+        PackageBackendFile* file = mem_new<PackageBackendFile>(file_, entry, block_cache_);
+#else
         PackageBackendFile* file = mem_new<PackageBackendFile>(file_, entry);
+#endif
         if (!file)
             return SL_ERROR_OUT_OF_MEMORY;
         const sl_result init_result = file->init_compressed();
@@ -297,6 +359,9 @@ class PackageBackend final : public MountBackend {
   private:
     HostFile file_;
     Index index_;
+#if defined(SL_PLATFORM_CONSOLE)
+    SharedBlockCache block_cache_;
+#endif
     Vector<uint32_t> table_order_;
     const bool case_insensitive_;
     std::mutex check_mutex_;

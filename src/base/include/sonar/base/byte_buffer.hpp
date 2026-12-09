@@ -43,7 +43,9 @@ class ByteBuffer {
     // Grows or shrinks, keeping the first bytes; new bytes are zero.
     [[nodiscard]] bool resize(size_t size) {
         if (size > capacity_) {
-            size_t capacity = capacity_ < 64 ? 64 : capacity_;
+            // One-shot allocation of a fresh large buffer uses the exact requested size to avoid up to 2x power-of-two
+            // over-allocation; subsequent growth still doubles geometrically.
+            size_t capacity = (capacity_ == 0 && size >= 4096) ? size : (capacity_ < 64 ? 64 : capacity_);
             while (capacity < size)
                 capacity = capacity > SIZE_MAX / 2 ? size : capacity * 2;
             auto* block = static_cast<uint8_t*>(sl_mem_alloc(capacity, alignment));

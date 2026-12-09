@@ -33,7 +33,13 @@ using sonar::ninja::Gx;
 
 // GXBegin's count is 16 bits; a run holds three a triangle of a strip that long.
 constexpr uint32_t max_vertices = 65535;
+#if defined(SL_PLATFORM_CONSOLE)
+// Bound a single 2D run's scratch vector to ~24 KiB on low-RAM consoles so large text walls split across runs instead
+// of triggering large contiguous C-heap realloc spikes.
+constexpr uint32_t max_run = 1020;
+#else
 constexpr uint32_t max_run = 3 * 65536;
+#endif
 
 // The views' ids (screen.h): the owner, "njscreen", and the kinds a frame gives ids.
 constexpr uint64_t view_owner = 0x6e6a73637265656eull;

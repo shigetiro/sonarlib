@@ -523,7 +523,7 @@ class Renderer {
     mutable std::shared_mutex sink_mutex_;
     RenderSink* sink_ = nullptr;
     Resources resources_;
-    HandlePool<Model, 256> models_; // game thread
+    HandlePool<Model, resource_pool_block> models_; // game thread
     Frame frames_[slot_count];
 
     // Game thread.
@@ -688,6 +688,7 @@ class Renderer {
     };
     Preparation preparations_[slot_count];
     PrepareMemo memo_;
+    bool memo_enabled_ = false;
     JobSystem jobs_; // one worker, which prepares frames; after preparations_, so it stops before they go
     // reach()'s, for any thread: the sink's (RenderSink::reach) as the frame recording now began.
     std::atomic<bool> reach_lights_{false};

@@ -22,9 +22,9 @@ namespace {
 
 constexpr uint64_t texture_seed = 0x736c677874637831; // "slgxtcx1"
 #if defined(SL_PLATFORM_DREAMCAST)
-constexpr uint64_t frames_kept = 8;                   // evict unused textures promptly to preserve 8 MiB VRAM
+constexpr uint64_t frames_kept = 8; // evict unused textures promptly to preserve 8 MiB VRAM
 #else
-constexpr uint64_t frames_kept = 30;                  // frames a texture nothing binds stays cached for
+constexpr uint64_t frames_kept = 30; // frames a texture nothing binds stays cached for
 #endif
 
 // A native texture made from GX levels, found again by their hash.
@@ -224,6 +224,112 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
 
     const uint64_t pack = packs != 0 ? pack_entry() : 0;
 
+    sl_texture handle{};
+#if defined(SL_PLATFORM_DREAMCAST)
+    // On Dreamcast (16 MB RAM / 16-bit PowerVR2 textures <= 128x128), decode large RGBA8/CI8 textures in 16-row GX
+    // tile bands (<= 32 KiB scratch) and box-filter straight into 16-bit RGBA4444 (<= 32 KiB), and pack smaller RGBA8
+    // textures to RGBA4444 in-place so neither cache->decoded nor sl_texture_create ever spikes 128-256 KiB of C-heap.
+    if (target == SL_GX_TARGET_RGBA8 && uint64_t{first.width} * first.height >= 8192u && first.width >= 16u &&
+        first.height >= 16u && (first.width & 15u) == 0 && (first.height & 15u) == 0) {
+        uint32_t out_w = first.width;
+        uint32_t out_h = first.height;
+        while (uint64_t{out_w} * out_h > 16384u && (out_w > 16u || out_h > 16u)) {
+            if (out_w >= out_h && out_w > 16u)
+                out_w >>= 1;
+            else if (out_h > 16u)
+                out_h >>= 1;
+            else
+                break;
+        }
+        const uint32_t sx = first.width / out_w;
+        const uint32_t sy = first.height / out_h;
+        const uint32_t samples = sx * sy;
+        const uint32_t band_h = 16u;
+        const size_t band_src_bytes = sl_gx_texture_size(first.format, first.width, band_h);
+        const size_t band_rgba_bytes = size_t{first.width} * band_h * 4u;
+        sonar::Vector<uint16_t> out16;
+        if (band_src_bytes > 0 && out16.resize(size_t{out_w} * out_h) && cache->decoded.resize(band_rgba_bytes)) {
+            const auto* src_bytes = static_cast<const uint8_t*>(first.data);
+            bool ok = true;
+            for (uint32_t y = 0; y < first.height; y += band_h) {
+                const uint32_t rows = (y + band_h <= first.height) ? band_h : (first.height - y);
+                const size_t cur_src = sl_gx_texture_size(first.format, first.width, rows);
+                const size_t cur_dst = size_t{first.width} * rows * 4u;
+                sl_gx_texture band = first;
+                band.height = rows;
+                band.data = src_bytes + size_t{y / band_h} * band_src_bytes;
+                band.size = cur_src;
+                if (sl_gx_texture_decode(&band, SL_GX_TARGET_RGBA8, cache->decoded.data(), cur_dst) != cur_dst) {
+                    ok = false;
+                    break;
+                }
+                for (uint32_t by = 0; by < rows; by += sy) {
+                    uint16_t* dst_row = out16.data() + size_t{(y + by) / sy} * out_w;
+                    for (uint32_t ox = 0; ox < out_w; ++ox) {
+                        uint32_t r = 0, g = 0, b = 0, a = 0;
+                        for (uint32_t dy = 0; dy < sy; ++dy) {
+                            const uint8_t* rowp =
+                                cache->decoded.data() + size_t{by + dy} * first.width * 4u + size_t{ox} * sx * 4u;
+                            for (uint32_t dx = 0; dx < sx; ++dx) {
+                                r += rowp[dx * 4u];
+                                g += rowp[dx * 4u + 1u];
+                                b += rowp[dx * 4u + 2u];
+                                a += rowp[dx * 4u + 3u];
+                            }
+                        }
+                        r = (r / samples) >> 4;
+                        g = (g / samples) >> 4;
+                        b = (b / samples) >> 4;
+                        a = (a / samples) >> 4;
+                        dst_row[ox] = static_cast<uint16_t>((r << 12) | (g << 8) | (b << 4) | a);
+                    }
+                }
+            }
+            if (ok) {
+                sl_texture_desc d{};
+                d.width = out_w;
+                d.height = out_h;
+                d.format = SL_TEXTURE_RGBA4444;
+                d.mip_count = 1;
+                d.data = out16.data();
+                d.debug_name = "gx texture";
+                d.pack = pack;
+                handle = sl_texture_create(&d);
+            }
+        }
+        if (cache->decoded.capacity() > 16384u)
+            sonar::Vector<uint8_t>{}.swap(cache->decoded);
+    } else {
+        if (!cache->decoded.resize(total))
+            return {};
+        size_t offset = 0;
+        for (uint32_t i = 0; i < n; ++i)
+            offset += sl_gx_texture_decode(&levels[i], target, cache->decoded.data() + offset, total - offset);
+        sl_texture_desc d{};
+        d.width = first.width;
+        d.height = first.height;
+        d.mip_count = n;
+        d.debug_name = "gx texture";
+        d.pack = pack;
+        if (target == SL_GX_TARGET_RGBA8 && n == 1) {
+            auto* dst16 = reinterpret_cast<uint16_t*>(cache->decoded.data());
+            const size_t px_count = size_t{first.width} * first.height;
+            for (size_t i = 0; i < px_count; ++i) {
+                const uint8_t* p = cache->decoded.data() + i * 4u;
+                dst16[i] =
+                    static_cast<uint16_t>(((p[0] & 0xF0u) << 8) | ((p[1] & 0xF0u) << 4) | (p[2] & 0xF0u) | (p[3] >> 4));
+            }
+            d.format = SL_TEXTURE_RGBA4444;
+            d.data = dst16;
+        } else {
+            d.format = static_cast<sl_texture_format>(target);
+            d.data = cache->decoded.data();
+        }
+        handle = sl_texture_create(&d);
+        if (cache->decoded.capacity() > 16384u)
+            sonar::Vector<uint8_t>{}.swap(cache->decoded);
+    }
+#else
     if (!cache->decoded.resize(total))
         return {};
     size_t offset = 0;
@@ -237,11 +343,7 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
     d.data = cache->decoded.data();
     d.debug_name = "gx texture";
     d.pack = pack;
-    const sl_texture handle = sl_texture_create(&d);
-#if defined(SL_PLATFORM_DREAMCAST)
-    // Release transient decode buffers immediately instead of pinning peak RGBA8 size in Dreamcast main RAM.
-    if (cache->decoded.capacity() > 16384u)
-        sonar::Vector<uint8_t>{}.swap(cache->decoded);
+    handle = sl_texture_create(&d);
 #endif
     if (!handle.id)
         return {};

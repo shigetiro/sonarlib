@@ -194,7 +194,7 @@ size_t format_record(const sl_log_record& record, char* out, size_t capacity) {
 
 void LogTail::push(const char* line, size_t size) {
     const uint64_t index = count_.load(std::memory_order_relaxed);
-    Line& slot = lines_[index % SL_LOG_TAIL_RECORDS];
+    Line& slot = lines_[index % record_count];
     if (size >= SL_LOG_TAIL_LINE) {
         size = SL_LOG_TAIL_LINE - 1;
         std::memcpy(slot.text, line, size - 1);

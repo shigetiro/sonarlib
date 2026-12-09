@@ -134,11 +134,18 @@ sl_result Engine::init(const sl_audio_desc& desc) {
             ? static_cast<uint32_t>((uint64_t{desc_.frame_samples} * desc_.output_rate + desc_.console_rate - 1) /
                                     desc_.console_rate)
             : desc_.frame_samples;
-    if (!polyphase_.resize(polyphase_size) || !sinc_.resize(sinc_reach * sinc_resolution + 2) ||
-        !slots_.resize(desc.max_voices) || !buses_.resize(size_t{max_count_} * SL_VOICE_SEND_COUNT) ||
-        !scratch_.resize(max_count_) || !output_.resize(size_t{max_count_} * 2) || !fill_.resize(fill_capacity) ||
+    if (!polyphase_.resize(polyphase_size) || !slots_.resize(desc.max_voices) ||
+        !buses_.resize(size_t{max_count_} * SL_VOICE_SEND_COUNT) || !scratch_.resize(max_count_) ||
+        !output_.resize(size_t{max_count_} * 2) || !fill_.resize(fill_capacity) ||
         !changes_.resize(size_t{desc.max_voices} * changes_per_voice))
         return SL_ERROR_OUT_OF_MEMORY;
+    if (setup_.liberty) {
+        if (!sinc_.resize(sinc_reach * sinc_resolution + 2) ||
+            !liberty_rings_.resize(size_t{desc.max_voices} * sinc_history, 0.0f))
+            return SL_ERROR_OUT_OF_MEMORY;
+        for (uint32_t i = 0; i < desc.max_voices; ++i)
+            slots_[i].mix.ring = liberty_rings_.data() + size_t{i} * sinc_history;
+    }
     for (uint32_t n = static_cast<uint32_t>(changes_.size()); n-- > 0;) {
         changes_[n].next = free_change_;
         free_change_ = n;
@@ -166,16 +173,20 @@ sl_result Engine::init(const sl_audio_desc& desc) {
         polyphase_default(coefs);
     for (uint32_t i = 0; i < polyphase_size; ++i)
         polyphase_[i] = static_cast<float>(coefs[i]) / 32768.0f;
-    sinc_table(sinc_.data());
+    if (setup_.liberty) {
+        sinc_table(sinc_.data());
+        setup_.sinc = sinc_.data();
+    } else {
+        setup_.sinc = nullptr;
+    }
     setup_.polyphase = polyphase_.data();
-    setup_.sinc = sinc_.data();
     setup_.fill = fill_.data();
     setup_.fill_capacity = fill_capacity;
     if (!setup_.liberty) {
         if (const sl_result result = resampler_.init(desc_.console_rate, desc_.output_rate, 2, desc_.frame_samples);
             result != SL_OK)
             return result;
-        if (!resampled_.resize(size_t{resampler_.max_output()} * 2))
+        if (desc_.console_rate != desc_.output_rate && !resampled_.resize(size_t{resampler_.max_output()} * 2))
             return SL_ERROR_OUT_OF_MEMORY;
     }
     target_ = std::max<uint64_t>(
@@ -358,8 +369,12 @@ uint32_t Engine::free_slot() const {
 
 sl_voice Engine::claim(uint32_t index) {
     Slot& slot = slots_[index];
+    float* const ring = slot.mix.ring;
     slot.alive = true;
     slot.mix = VoiceMix{};
+    slot.mix.ring = ring;
+    if (ring)
+        std::memset(ring, 0, sinc_history * sizeof(float));
     slot.state = sl_voice_state{};
     slot.priority = 0;
     slot.stolen = nullptr;
@@ -369,9 +384,11 @@ sl_voice Engine::claim(uint32_t index) {
 }
 
 void Engine::release(Slot& slot) {
+    float* const ring = slot.mix.ring;
     slot.alive = false;
     slot.generation = handle_next_generation(slot.generation);
     slot.mix = VoiceMix{};
+    slot.mix.ring = ring;
     slot.priority = 0;
     drop_changes(slot);
 }
@@ -627,7 +644,12 @@ void Engine::run_aux(uint64_t frame, bool call) {
         float* data[aux_channels];
         for (uint32_t c = 0; c < aux_channels; ++c)
             data[c] = bus.sends.data() + (size_t{parity} * aux_channels + c) * max_count_;
-        if (call && bus.fn) {
+#if defined(SL_PLATFORM_CONSOLE)
+        const bool run = call && bus.fn && aux_tail_frames_ > 0;
+#else
+        const bool run = call && bus.fn;
+#endif
+        if (run) {
             CallbackScope scope;
             AuxScope aux;
             bus.fn(bus.user, data, channels, count, rate);
@@ -778,18 +800,20 @@ void Engine::mix_slot(Slot& slot, uint32_t count, float* const* buses) {
 
 void Engine::mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with_aux) {
 #if defined(SL_PLATFORM_CONSOLE)
-    if (bus_starts_ == 0 && !with_aux[0] && !with_aux[1] && mode == mixed_mode_) {
-        bool any_active = false;
-        for (const Slot& slot : slots_) {
-            if (slot.alive && (slot.mix.running || slot.changes != no_change)) {
-                any_active = true;
-                break;
-            }
+    bool any_active = false;
+    for (const Slot& slot : slots_) {
+        if (slot.alive && (slot.mix.running || slot.changes != no_change)) {
+            any_active = true;
+            break;
         }
-        if (!any_active) {
-            std::memset(output_.data(), 0, size_t{count} * 2 * sizeof(float));
-            return;
-        }
+    }
+    if (any_active || bus_starts_ != 0)
+        aux_tail_frames_ = 600; // 3 seconds of reverb/chorus tail at 5 ms/frame
+    else if (aux_tail_frames_ > 0)
+        --aux_tail_frames_;
+    if (!any_active && bus_starts_ == 0 && aux_tail_frames_ == 0 && mode == mixed_mode_) {
+        std::memset(output_.data(), 0, size_t{count} * 2 * sizeof(float));
+        return;
     }
 #endif
     std::memset(buses_.data(), 0, buses_.size() * sizeof(float));
@@ -812,6 +836,8 @@ void Engine::mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with
 
     for (Slot& slot : slots_) {
         if (!slot.alive)
+            continue;
+        if (!slot.mix.running && slot.changes == no_change)
             continue;
         mix_slot(slot, count, buses);
         const VoiceMix& voice = slot.mix;
@@ -858,7 +884,7 @@ bool Engine::run_frame() {
     }
     const float* samples = output_.data();
     uint32_t out = count;
-    if (!setup_.liberty) {
+    if (!setup_.liberty && desc_.console_rate != desc_.output_rate) {
         out = resampler_.process(output_.data(), count, resampled_.data());
         samples = resampled_.data();
     }

@@ -1274,6 +1274,54 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
     // The older frame, replaced once before any present showed it: this is the last present that can run its copies
     // before a later frame binds their targets. Drawn into the target the present fitted, as its own present would have
     // drawn it, and before the match, which leaves the presenter's state as it was.
+    if constexpr (slot_count <= 2) {
+        for (uint32_t i = 0; i < cur.xform_count; ++i)
+            out_xforms_[i] = cur.xforms[i].world;
+        if (cur.normal_count && out_normals_.empty())
+            (void)out_normals_.resize(caps_.xforms);
+        for (uint32_t i = 0; cur.normal_count && !out_normals_.empty() && i < cur.xform_count; ++i)
+            out_normals_[i] = cur.has_normal[i] ? cur.normals[i] : out_xforms_[i];
+        for (uint32_t v = 0; v < cur.view_count; ++v)
+            out_views_[v] = cur.views[v];
+        window_frame_resolved(cur.serial);
+        sl_resolved_frame r{};
+        r.serial = cur.serial;
+        r.previous_serial = 0;
+        r.alpha = 1.0f;
+        r.view_count = cur.view_count;
+        r.views = out_views_.data();
+        r.draw_count = cur.draw_count;
+        r.draws = cur.draws.data();
+        r.draw_blends = nullptr;
+        r.copy_count = cur.copy_count;
+        r.copies = cur.copies.data();
+        r.frame_mesh_count = cur.mesh_count;
+        r.frame_meshes = cur.mesh_descs.data();
+        r.previous_frame_meshes = nullptr;
+        r.frame_mesh_snaps = alone_zeros_.data();
+        r.xform_count = cur.xform_count;
+        r.xforms = out_xforms_.data();
+        r.snaps = alone_zeros_.data();
+        r.previous_xforms = out_xforms_.data();
+        r.xform_history = alone_zeros_.data();
+        r.previous_cameras = nullptr;
+        r.view_history = alone_zeros_.data();
+        r.light_count = cur.light_count;
+        r.lights = cur.lights.data();
+        r.normal_xforms = cur.normal_count && !out_normals_.empty() ? out_normals_.data() : nullptr;
+        sink_->present(r, cur, nullptr, nullptr);
+        presented_.fetch_add(1, std::memory_order_relaxed);
+        last_presented_.serial = r.serial;
+        last_presented_.previous_serial = 0;
+        last_presented_.alpha = 1.0f;
+        std::fill(std::begin(last_presented_.snap_counts), std::end(last_presented_.snap_counts), 0u);
+        has_presented_ = true;
+        if (cur.serial > copied_serial_.load(std::memory_order_relaxed))
+            copied_serial_.store(cur.serial, std::memory_order_release);
+        if (out)
+            *out = r;
+        return SL_OK;
+    }
     if (prev && copies_pending(*prev))
         draw_unpresented(prev_slot);
     if (matched_[0] != (prev ? prev->serial : 0) || matched_[1] != cur.serial) {

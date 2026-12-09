@@ -98,7 +98,25 @@ typedef struct sl_musyx_desc {
         order, so by default the kit plays a 16-bit PCM stream in the host's order; ADPCM streams and every sample are
         bytes, in the console's order either way. */
     uint32_t flags;
+    /** Optional tiered ARAM callbacks (used when aram == NULL for console hardware sound RAM + VFS-backed ARAM).
+        When aram_read and aram_write are both non-NULL, the kit does not allocate host RAM for ARAM and reads
+        samples through aram_read on demand. */
+    void (*aram_read)(void* user, uint32_t ar_addr, void* dst, uint32_t size);
+    void (*aram_write)(void* user, uint32_t ar_addr, const void* src, uint32_t size);
+    void (*aram_zero)(void* user, uint32_t ar_addr, uint32_t size);
+    sl_result (*aram_map_file)(void* user, uint32_t ar_addr, uint32_t size, const char* vfs_path, uint64_t file_offset);
+    void (*aram_unmap)(void* user, uint32_t ar_addr, uint32_t size);
+    uint32_t aram_spu_size; /**< low ARAM bytes backed by fast hardware sound RAM (streamed directly from VFS) */
+    void* aram_user;        /**< passed as first argument to aram_* callbacks */
 } sl_musyx_desc;
+
+/** Sentinel base address passed as sndPushGroup's `samples` when sl_musyx_bind_samp_file() provides VFS backing
+    directly from the package without staging the `.samp` blob in main RAM. */
+#define SL_MUSYX_SAMP_VFS_SENTINEL ((uintptr_t)0xF0000000u)
+
+/** Binds a VFS file slice as the sample source for the next sndPushGroup(..., (void*)SL_MUSYX_SAMP_VFS_SENTINEL)
+    call; pass NULL for vfs_path to clear after sndPushGroup returns. */
+void sl_musyx_bind_samp_file(const char* vfs_path, uint64_t file_offset, uint32_t file_size);
 
 /** The kit's counts since sl_musyx_init, from sl_musyx_get_stats. */
 typedef struct sl_musyx_stats {

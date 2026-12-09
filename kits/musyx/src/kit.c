@@ -26,6 +26,16 @@ static const char* const log_module = "musyx";
 u8* sl_mx_aram;
 u32 sl_mx_aram_size;
 u32 sl_mx_aram_base;
+void (*sl_mx_aram_read_cb)(void* user, uint32_t ar_addr, void* dst, uint32_t size);
+void (*sl_mx_aram_write_cb)(void* user, uint32_t ar_addr, const void* src, uint32_t size);
+void (*sl_mx_aram_zero_cb)(void* user, uint32_t ar_addr, uint32_t size);
+sl_result (*sl_mx_aram_map_cb)(void* user, uint32_t ar_addr, uint32_t size, const char* vfs_path, uint64_t file_offset);
+void (*sl_mx_aram_unmap_cb)(void* user, uint32_t ar_addr, uint32_t size);
+u32 sl_mx_aram_spu_size;
+void* sl_mx_aram_user;
+const char* sl_mx_samp_vfs_path;
+uint64_t sl_mx_samp_vfs_offset;
+u32 sl_mx_samp_vfs_size;
 u32 sl_mx_flags;
 int sl_mx_ready;
 int sl_mx_running;
@@ -300,13 +310,14 @@ sl_result sl_musyx_init(const sl_musyx_desc* desc) {
     base = desc && desc->aram_base != 0 ? desc->aram_base : SL_MX_DEFAULT_BASE;
     if (desc && (desc->flags & ~SL_MUSYX_STREAMS_CONSOLE_ORDER) != 0)
         return SL_ERROR_INVALID_ARGUMENT;
-    if (size > SL_MUSYX_ARAM_MAX || (aram != NULL && size == 0))
+    const int has_cb = desc != NULL && desc->aram_read != NULL && desc->aram_write != NULL;
+    if (size > SL_MUSYX_ARAM_MAX || ((aram != NULL || has_cb) && size == 0))
         return SL_ERROR_INVALID_ARGUMENT;
-    if (aram == NULL && size == 0)
+    if (aram == NULL && !has_cb && size == 0)
         size = SL_MUSYX_ARAM_MAX;
     if (base % 32u != 0 || base > size || size - base < SL_MX_ZERO_BYTES)
         return SL_ERROR_INVALID_ARGUMENT;
-    if (aram == NULL) {
+    if (aram == NULL && !has_cb) {
         sl_mem_arena_desc arena = {SL_SIZE(sl_mem_arena_desc)};
         sl_mem_arena_info info = {SL_SIZE(sl_mem_arena_info)};
         arena.size = size;
@@ -324,10 +335,26 @@ sl_result sl_musyx_init(const sl_musyx_desc* desc) {
     sl_mx_aram = (u8*)aram;
     sl_mx_aram_size = size;
     sl_mx_aram_base = base;
+    sl_mx_aram_read_cb = has_cb ? desc->aram_read : NULL;
+    sl_mx_aram_write_cb = has_cb ? desc->aram_write : NULL;
+    sl_mx_aram_zero_cb = has_cb ? desc->aram_zero : NULL;
+    sl_mx_aram_map_cb = has_cb ? desc->aram_map_file : NULL;
+    sl_mx_aram_unmap_cb = has_cb ? desc->aram_unmap : NULL;
+    sl_mx_aram_spu_size = has_cb ? desc->aram_spu_size : 0u;
+    sl_mx_aram_user = has_cb ? desc->aram_user : NULL;
+    sl_mx_samp_vfs_path = NULL;
+    sl_mx_samp_vfs_offset = 0;
+    sl_mx_samp_vfs_size = 0;
     sl_mx_flags = desc ? desc->flags : 0u;
     memset(&sl_mx_stats, 0, sizeof sl_mx_stats);
     sl_mx_ready = 1;
     return SL_OK;
+}
+
+void sl_musyx_bind_samp_file(const char* vfs_path, uint64_t file_offset, uint32_t file_size) {
+    sl_mx_samp_vfs_path = vfs_path;
+    sl_mx_samp_vfs_offset = file_offset;
+    sl_mx_samp_vfs_size = file_size;
 }
 
 sl_result sl_mx_setup_default(void) {
@@ -362,6 +389,16 @@ void sl_musyx_shutdown(void) {
     sl_mx_aram = NULL;
     sl_mx_aram_size = 0;
     sl_mx_aram_base = 0;
+    sl_mx_aram_read_cb = NULL;
+    sl_mx_aram_write_cb = NULL;
+    sl_mx_aram_zero_cb = NULL;
+    sl_mx_aram_map_cb = NULL;
+    sl_mx_aram_unmap_cb = NULL;
+    sl_mx_aram_spu_size = 0;
+    sl_mx_aram_user = NULL;
+    sl_mx_samp_vfs_path = NULL;
+    sl_mx_samp_vfs_offset = 0;
+    sl_mx_samp_vfs_size = 0;
     sl_mx_flags = 0;
     memset(&sl_mx_stats, 0, sizeof sl_mx_stats);
     sl_mx_ready = 0;

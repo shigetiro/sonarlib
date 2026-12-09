@@ -30,21 +30,28 @@
 bool sl_frame::allocate(const sonar::render::Capacities& caps) {
     // Optional per-frame tables (combiner_params, labels, owner_spans, particle_sorted, scene_lights, normals, phases)
     // allocate lazily on first use so frames without them keep memory tight across all targets.
-    return views.resize(caps.views) && cut.resize(caps.views) && xforms.resize(caps.xforms) &&
-           draws.resize(caps.draws) && draw_instances.resize(caps.draws) && refs.resize(caps.xform_refs) &&
-           texture_refs.resize(caps.texture_refs) && snaps.resize(caps.snaps) && owner_snaps.resize(caps.snaps) &&
-           forgets.resize(caps.snaps) && owners.resize(caps.owner_depth) && trs.resize(caps.xforms) &&
-           local.resize(caps.xforms) && snap_cause.resize(caps.xforms) && places.resize(caps.xforms) &&
-           sorted.resize(caps.xforms) && xform_draw.resize(caps.xforms) && next_draw.resize(caps.draws) &&
-           instance_sorted.resize(caps.draws) && order.resize(caps.draws) && batch.resize(caps.draws) &&
-           draw_keys.resize(caps.draws) && view_first.resize(caps.views + 1) && draw_ok.resize(caps.draws) &&
-           copies.resize(caps.copies) && copy_ok.resize(caps.copies) && mesh_descs.resize(caps.frame_meshes) &&
-           mesh_attributes.resize(size_t{caps.frame_meshes} * SL_MESH_MAX_ATTRIBUTES) &&
-           mesh_ids.resize(caps.frame_meshes) && mesh_smooth.resize(caps.frame_meshes) &&
-           mesh_data.resize(caps.frame_mesh_bytes) && mesh_snap_cause.resize(caps.frame_meshes) &&
-           mesh_sorted.resize(caps.frame_meshes) && mesh_particles.resize(caps.frame_meshes) &&
-           lights.resize(caps.lights) && light_refs.resize(caps.light_refs) && unseen.resize(caps.draws) &&
-           morph_weights.resize(caps.morph_weights);
+    if (!views.resize(caps.views) || !cut.resize(caps.views) || !xforms.resize(caps.xforms) ||
+        !draws.resize(caps.draws) || !draw_instances.resize(caps.draws) || !refs.resize(caps.xform_refs) ||
+        !texture_refs.resize(caps.texture_refs) || !snaps.resize(caps.snaps) || !owner_snaps.resize(caps.snaps) ||
+        !forgets.resize(caps.snaps) || !owners.resize(caps.owner_depth) || !order.resize(caps.draws) ||
+        !batch.resize(caps.draws) || !draw_keys.resize(caps.draws) || !view_first.resize(caps.views + 1) ||
+        !draw_ok.resize(caps.draws) || !copies.resize(caps.copies) || !copy_ok.resize(caps.copies) ||
+        !mesh_descs.resize(caps.frame_meshes) ||
+        !mesh_attributes.resize(size_t{caps.frame_meshes} * SL_MESH_MAX_ATTRIBUTES) ||
+        !mesh_ids.resize(caps.frame_meshes) || !mesh_smooth.resize(caps.frame_meshes) ||
+        !mesh_data.resize(caps.frame_mesh_bytes) || !mesh_particles.resize(caps.frame_meshes) ||
+        !lights.resize(caps.lights) || !light_refs.resize(caps.light_refs) || !unseen.resize(caps.draws) ||
+        !morph_weights.resize(caps.morph_weights))
+        return false;
+    // Direct-present consoles (frame_slots <= 2) never interpolate between frames, so skip TRS/matching arrays.
+    if constexpr (sonar::render::frame_slots > 2) {
+        if (!trs.resize(caps.xforms) || !local.resize(caps.xforms) || !snap_cause.resize(caps.xforms) ||
+            !places.resize(caps.xforms) || !sorted.resize(caps.xforms) || !xform_draw.resize(caps.xforms) ||
+            !next_draw.resize(caps.draws) || !instance_sorted.resize(caps.draws) ||
+            !mesh_snap_cause.resize(caps.frame_meshes) || !mesh_sorted.resize(caps.frame_meshes))
+            return false;
+    }
+    return true;
 }
 
 void sl_frame::begin(uint64_t frame_serial) {
@@ -814,24 +821,28 @@ sl_result Renderer::init(const sl_render_desc& asked) {
             return SL_ERROR_OUT_OF_MEMORY;
     if (!forgets_.resize(caps_.snaps) ||
         !pending_.resize(size_t{max_meshes} + max_materials + max_textures + max_models) ||
-        !xform_match_.resize(caps_.xforms) || !xform_cause_.resize(caps_.xforms) ||
-        !xform_relative_.resize(caps_.xforms) || !view_match_.resize(caps_.views) ||
-        !wrap_candidates_.resize(caps_.xforms) || !xform_wrap_.resize(caps_.xforms) ||
-        !wrap_shifts_.resize(caps_.xforms) || !texgen_uses_.resize(max_materials) ||
-        !material_glows_.resize(max_materials) || !camera_pairs_.resize(caps_.views) ||
-        !view_candidates_.resize(caps_.views) || !view_jumps_.resize(caps_.views) ||
-        !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views) || !shown_xforms_.resize(caps_.xforms) ||
-        !shown_views_.resize(caps_.views) || !previous_xforms_.resize(caps_.xforms) ||
-        !xform_history_.resize(caps_.xforms) || !previous_cameras_.resize(caps_.views) ||
-        !view_history_.resize(caps_.views) || !draw_match_.resize(caps_.draws) || !blended_draws_.resize(caps_.draws) ||
-        !draw_blends_.resize(caps_.draws) || !mesh_match_.resize(caps_.frame_meshes) ||
-        !mesh_cause_.resize(caps_.frame_meshes) || !previous_meshes_.resize(caps_.frame_meshes) ||
-        !place_draws_.resize(caps_.frame_meshes) || !prev_place_draws_.resize(caps_.frame_meshes) ||
-        !placed_.resize(caps_.frame_meshes) || !prev_placed_.resize(caps_.frame_meshes) ||
-        !prev_taken_.resize(caps_.frame_meshes) || !xform_cross_.resize(caps_.xforms) ||
-        !xform_same_.resize(caps_.xforms) ||
+        !texgen_uses_.resize(max_materials) || !material_glows_.resize(max_materials) ||
+        !out_xforms_.resize(caps_.xforms) || !out_views_.resize(caps_.views) ||
         !alone_zeros_.resize(std::max({caps_.xforms, caps_.views, caps_.frame_meshes})))
         return SL_ERROR_OUT_OF_MEMORY; // alone_zeros_ stays zero
+    if constexpr (slot_count > 2) {
+        if (!xform_match_.resize(caps_.xforms) || !xform_cause_.resize(caps_.xforms) ||
+            !xform_relative_.resize(caps_.xforms) || !view_match_.resize(caps_.views) ||
+            !wrap_candidates_.resize(caps_.xforms) || !xform_wrap_.resize(caps_.xforms) ||
+            !wrap_shifts_.resize(caps_.xforms) || !camera_pairs_.resize(caps_.views) ||
+            !view_candidates_.resize(caps_.views) || !view_jumps_.resize(caps_.views) ||
+            !shown_xforms_.resize(caps_.xforms) || !shown_views_.resize(caps_.views) ||
+            !previous_xforms_.resize(caps_.xforms) || !xform_history_.resize(caps_.xforms) ||
+            !previous_cameras_.resize(caps_.views) || !view_history_.resize(caps_.views) ||
+            !draw_match_.resize(caps_.draws) || !blended_draws_.resize(caps_.draws) ||
+            !draw_blends_.resize(caps_.draws) || !mesh_match_.resize(caps_.frame_meshes) ||
+            !mesh_cause_.resize(caps_.frame_meshes) || !previous_meshes_.resize(caps_.frame_meshes) ||
+            !place_draws_.resize(caps_.frame_meshes) || !prev_place_draws_.resize(caps_.frame_meshes) ||
+            !placed_.resize(caps_.frame_meshes) || !prev_placed_.resize(caps_.frame_meshes) ||
+            !prev_taken_.resize(caps_.frame_meshes) || !xform_cross_.resize(caps_.xforms) ||
+            !xform_same_.resize(caps_.xforms) || !xform_hold_.resize(caps_.xforms))
+            return SL_ERROR_OUT_OF_MEMORY;
+    }
 #if defined(SL_PLATFORM_CONSOLE)
     // Skip PrepareMemo on low-RAM consoles: saves ~450 KiB of permanent RAM while prepare() still runs identically.
     memo_enabled_ = false;
@@ -840,17 +851,17 @@ sl_result Renderer::init(const sl_render_desc& asked) {
         return SL_ERROR_OUT_OF_MEMORY;
     memo_enabled_ = true;
 #endif
-    if (!xform_hold_.resize(caps_.xforms))
-        return SL_ERROR_OUT_OF_MEMORY;
     // sl_owner_id's pairs in a frame, and the owners retired and still in use, each as many as a frame's transforms,
     // draws and frame meshes, which the ids go to, in a table of twice as many slots. retired_ and retired_spare_
     // allocate lazily on the first owner_retire() call.
-    const uint64_t owned = std::min<uint64_t>(uint64_t{caps_.xforms} + caps_.draws + caps_.frame_meshes, 1u << 28);
-    pair_shift_ = retired_shift_ = table_shift(owned * 2);
-    pair_limit_ = retired_limit_ = static_cast<uint32_t>(owned);
-    const size_t slots = size_t{1} << (64 - pair_shift_);
-    if (!pair_counts_.resize(slots))
-        return SL_ERROR_OUT_OF_MEMORY;
+    if constexpr (slot_count > 2) {
+        const uint64_t owned = std::min<uint64_t>(uint64_t{caps_.xforms} + caps_.draws + caps_.frame_meshes, 1u << 28);
+        pair_shift_ = retired_shift_ = table_shift(owned * 2);
+        pair_limit_ = retired_limit_ = static_cast<uint32_t>(owned);
+        const size_t slots = size_t{1} << (64 - pair_shift_);
+        if (!pair_counts_.resize(slots))
+            return SL_ERROR_OUT_OF_MEMORY;
+    }
     const bool hash = (desc.flags & SL_RENDER_HASH_FRAMES) != 0;
     capture_frames_ = (desc.flags & SL_RENDER_CAPTURE_FRAMES) != 0;
     on_gpu_ = desc.sink == SL_RENDER_SINK_GPU;
@@ -2144,6 +2155,10 @@ void Renderer::owner_begin(Frame* frame, uint64_t owner, bool keyed) {
 uint64_t Renderer::owner_id(Frame* frame, uint64_t key) {
     if (!recording(frame))
         return 0;
+    if constexpr (slot_count <= 2) {
+        (void)key;
+        return 0;
+    }
     uint64_t pair = key;
     if (frame->owner_depth > 0) {
         // Past max_owner_depth the owner is not kept, so its ids are none.
@@ -2212,6 +2227,10 @@ void Renderer::compact_retired() {
 }
 
 sl_result Renderer::owner_retire(uint64_t owner) {
+    if constexpr (slot_count <= 2) {
+        (void)owner;
+        return SL_OK;
+    }
     if (retired_.empty()) {
         const size_t slots = size_t{1} << (64 - retired_shift_);
         if (!retired_.resize(slots))
@@ -2319,6 +2338,12 @@ sl_result Renderer::forget(uint64_t owner) {
 
 void Renderer::prepare(Frame& f) {
     const uint64_t start = sl_time_now_ns();
+    if constexpr (slot_count <= 2) {
+        order_draws(f, nullptr);
+        sink_->prepare(f);
+        prepare_ns_.fetch_add(sl_time_now_ns() - start, std::memory_order_relaxed);
+        return;
+    }
     // The memo, unless disabled on low-RAM consoles or held by another preparation (PrepareMemo).
     std::unique_lock<std::mutex> held;
     PrepareMemo* memo = nullptr;

@@ -20,6 +20,7 @@
    aramStoreData never checks the room left. */
 #include "internal.h"
 
+#include <sonar/fs.h>
 #include <sonar/os.h>
 
 #include <stdint.h>
@@ -65,13 +66,34 @@ static u32 ARGetSize(void) { return sl_mx_aram_size; }
 
 /* Copies `len` bytes of `src` to ARAM at `dst`, and `pad` zeroed bytes after them. */
 static void transfer(const u8* src, u32 dst, u32 len, u32 pad) {
-    if (sl_mx_aram == NULL || dst > sl_mx_aram_size || len > sl_mx_aram_size - dst ||
+    const int has_cb = sl_mx_aram == NULL && sl_mx_aram_write_cb != NULL;
+    if ((!has_cb && sl_mx_aram == NULL) || dst > sl_mx_aram_size || len > sl_mx_aram_size - dst ||
         pad > sl_mx_aram_size - dst - len) {
         ++sl_mx_stats.transfer_errors;
         if (!outside_logged) {
             outside_logged = 1;
             SL_ERROR(log_module, "an ARAM transfer of 0x%x bytes at 0x%x is outside the ARAM's 0x%x; not copied",
                      (unsigned)(len + pad), (unsigned)dst, (unsigned)sl_mx_aram_size);
+        }
+        return;
+    }
+    if (has_cb) {
+        if (len != 0)
+            sl_mx_aram_write_cb(sl_mx_aram_user, dst, src, len);
+        if (pad != 0) {
+            if (sl_mx_aram_zero_cb != NULL) {
+                sl_mx_aram_zero_cb(sl_mx_aram_user, dst + len, pad);
+            } else {
+                static const u8 z[32] = {0};
+                u32 rem = pad;
+                u32 off = dst + len;
+                while (rem > 0) {
+                    const u32 n = rem < 32u ? rem : 32u;
+                    sl_mx_aram_write_cb(sl_mx_aram_user, off, z, n);
+                    off += n;
+                    rem -= n;
+                }
+            }
         }
         return;
     }
@@ -212,6 +234,35 @@ s32 aramStoreData(u8* src, u32 size) {
     u32 len;
     len = (size + 0x1F) & ~0x1Fu;
     start = (s32)aramWrite;
+    if (sl_mx_samp_vfs_path != NULL && (uintptr_t)src >= SL_MUSYX_SAMP_VFS_SENTINEL &&
+        (uintptr_t)src - SL_MUSYX_SAMP_VFS_SENTINEL <= (uintptr_t)sl_mx_samp_vfs_size) {
+        const u32 rel = (u32)((uintptr_t)src - SL_MUSYX_SAMP_VFS_SENTINEL);
+        const uint64_t foff = sl_mx_samp_vfs_offset + rel;
+        /* Samples fitting in dedicated AICA SPU RAM stream straight into SPU RAM once (zero disc seeks during SFX
+           playback); samples past SPU RAM map directly to the VFS package (zero Main RAM). */
+        if (sl_mx_aram_spu_size != 0 && aramWrite + len <= sl_mx_aram_spu_size && sl_mx_aram_write_cb != NULL) {
+            sl_file f = {0};
+            if (sl_fs_open(sl_mx_samp_vfs_path, 0, &f) == SL_OK) {
+                u8 buf[1024];
+                u32 done = 0;
+                while (done < size) {
+                    const u32 want = size - done < (u32)sizeof(buf) ? size - done : (u32)sizeof(buf);
+                    size_t got = 0;
+                    if (sl_fs_read(f, foff + done, buf, want, &got) != SL_OK || got == 0)
+                        break;
+                    sl_mx_aram_write_cb(sl_mx_aram_user, aramWrite + done, buf, (u32)got);
+                    done += (u32)got;
+                }
+                (void)sl_fs_close(f);
+            }
+            if (len > size && sl_mx_aram_zero_cb != NULL)
+                sl_mx_aram_zero_cb(sl_mx_aram_user, aramWrite + size, len - size);
+        } else if (sl_mx_aram_map_cb != NULL) {
+            (void)sl_mx_aram_map_cb(sl_mx_aram_user, aramWrite, size, sl_mx_samp_vfs_path, foff);
+        }
+        aramWrite += len;
+        return start;
+    }
     upload(src, aramWrite, size, len - size, 0, 0, 0);
     aramWrite += len;
     return start;
@@ -219,8 +270,11 @@ s32 aramStoreData(u8* src, u32 size) {
 
 /* void aramRemoveData(s32 addr, s32 size): the last sample stored, as MusyX removes them, last first. */
 void aramRemoveData(s32 addr, s32 size) {
+    const u32 aligned = ((u32)size + 0x1F) & 0xFFFFFFE0u;
     (void)addr;
-    aramWrite -= ((u32)size + 0x1F) & 0xFFFFFFE0u;
+    aramWrite -= aligned;
+    if (sl_mx_aram_unmap_cb != NULL && aligned != 0)
+        sl_mx_aram_unmap_cb(sl_mx_aram_user, aramWrite, aligned);
 }
 
 /* u8 aramAllocateStreamBuffer(u32 len) */

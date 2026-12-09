@@ -92,6 +92,20 @@ sl_result sl_dolphin_sdk_set_dsp(const sl_dolphin_sdk_dsp* microcode);
     SL_ERROR_OUT_OF_MEMORY, with *data NULL and *size 0, when the host had no memory for it. Any thread the game calls
     the SDK from, after sl_dolphin_sdk_init, if the port calls it. */
 sl_result sl_dolphin_sdk_get_aram(void** data, uint32_t* size);
+/** Reads `size` bytes from ARAM offset `ar_addr` into `dst`. Works identically on flat host ARAM and on tiered
+    console ARAM (AICA SPU RAM, VFS-backed read-only windows, and demand-paged main RAM). */
+void sl_dolphin_sdk_aram_read(uint32_t ar_addr, void* dst, uint32_t size);
+/** Writes `size` bytes from `src` to ARAM offset `ar_addr`. */
+void sl_dolphin_sdk_aram_write(uint32_t ar_addr, const void* src, uint32_t size);
+/** Zeroes `size` bytes of ARAM starting at `ar_addr`. */
+void sl_dolphin_sdk_aram_zero(uint32_t ar_addr, uint32_t size);
+/** Maps a read-only slice `[file_offset, file_offset + size)` of VFS file `vfs_path` onto ARAM `[ar_addr, ar_addr +
+    size)` so reads stream on demand without consuming main RAM. On flat host ARAM, loads the slice directly. */
+sl_result sl_dolphin_sdk_aram_map_file(uint32_t ar_addr, uint32_t size, const char* vfs_path, uint64_t file_offset);
+/** Unmaps any VFS file window overlapping `[ar_addr, ar_addr + size)` and releases any demand-paged backing. */
+void sl_dolphin_sdk_aram_unmap_range(uint32_t ar_addr, uint32_t size);
+/** Size in bytes of the low ARAM region backed by dedicated hardware sound RAM (e.g. Dreamcast AICA SPU RAM), or 0. */
+uint32_t sl_dolphin_sdk_aram_spu_size(void);
 /** The type EXIGetType gives for device dev, 0 to 2, on channel chan, 0 to 2, for a device a kit stands in for, such
     as the broadband adapter kits/avetcp's network replaces: with a type, EXIGetType on that device succeeds and gives
     *type; with NULL, it finds no device there again, as by default. Transfers still fail, since no device answers

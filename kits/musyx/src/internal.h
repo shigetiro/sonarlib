@@ -291,6 +291,20 @@ typedef struct DSPvoice {
     u8 host_order;           /* a 16-bit PCM stream's voice: its samples are in the host's byte order */
     u32 loops_base;          /* the block's loop count when its source was given */
     sl_voice_loop loop_sent; /* the loop core plays */
+    struct {
+        u8 format;     /* 0x00 ADPCM, 0x0A PCM16, 0x19 PCM8 */
+        u8 host_order; /* 1: PCM16_LE, 0: PCM16_BE */
+        u8 looping;
+        u8 stream;
+        u8 stopped;
+        u32 current;
+        u32 loop;
+        u32 end;
+        u32 loops;
+        s16 coefs[16];
+        sl_adpcm_dsp_context adpcm;
+        sl_adpcm_dsp_context loop_adpcm;
+    } fill;
 } DSPvoice;
 
 typedef struct DSPhostDPop {
@@ -462,6 +476,17 @@ void aramSyncTransferQueue(void);
 extern u8* sl_mx_aram;
 extern u32 sl_mx_aram_size;
 extern u32 sl_mx_aram_base;
+extern void (*sl_mx_aram_read_cb)(void* user, uint32_t ar_addr, void* dst, uint32_t size);
+extern void (*sl_mx_aram_write_cb)(void* user, uint32_t ar_addr, const void* src, uint32_t size);
+extern void (*sl_mx_aram_zero_cb)(void* user, uint32_t ar_addr, uint32_t size);
+extern sl_result (*sl_mx_aram_map_cb)(void* user, uint32_t ar_addr, uint32_t size, const char* vfs_path,
+                                      uint64_t file_offset);
+extern void (*sl_mx_aram_unmap_cb)(void* user, uint32_t ar_addr, uint32_t size);
+extern u32 sl_mx_aram_spu_size;
+extern void* sl_mx_aram_user;
+extern const char* sl_mx_samp_vfs_path;
+extern uint64_t sl_mx_samp_vfs_offset;
+extern u32 sl_mx_samp_vfs_size;
 /* sl_musyx_desc.flags. */
 extern u32 sl_mx_flags;
 /* Nonzero once the kit is set up, by sl_musyx_init or hwInit. */

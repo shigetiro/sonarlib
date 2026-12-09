@@ -357,10 +357,10 @@ class Gl1Driver final : public FixedDriver {
         glKosInitConfig(&config);
         config.autosort_enabled = GL_FALSE;
         config.fsaa_enabled = samples_ >= 2 ? GL_TRUE : GL_FALSE;
-        config.initial_op_capacity = 2048;
-        config.initial_pt_capacity = 256;
-        config.initial_tr_capacity = 1024;
-        config.initial_immediate_capacity = 256;
+        config.initial_op_capacity = 1024;
+        config.initial_tr_capacity = 512;
+        config.initial_pt_capacity = 128;
+        config.initial_immediate_capacity = 64;
         glKosInitEx(&config);
 #else
         glKosInit();
@@ -917,14 +917,17 @@ class Gl1Driver final : public FixedDriver {
             glGetIntegerv(GL_FREE_TEXTURE_MEMORY_KOS, &free_total_vram);
             glGetIntegerv(GL_FREE_CONTIGUOUS_TEXTURE_MEMORY_KOS, &free_contig_vram);
             const bool is_font_or_dynamic = (format == FixedTexFormat::r8 || format == FixedTexFormat::rg8 || !data);
-            // With full PowerVR2 VRAM dedicated to textures (~5.5 MiB), keep fonts/dynamic pages at full 256x256
-            // (65536 texels) and static textures up to 512x256 (131072 texels), stepping down gently only under real
-            // VRAM pressure so GLdc never hits its fatal defragmenter assert (GL/texture.c:114).
+            // With full PowerVR2 VRAM dedicated to textures (~5 MiB), keep fonts/dynamic pages at full 256x256
+            // (65536 texels) in linear GL_ARGB4444_KOS (in-place glTexSubImage2D, zero VRAM reallocation) and static
+            // textures up to 512x256 (131072 texels), stepping down gently under VRAM pressure so GLdc never hits its
+            // fatal defragmenter assert (GL/texture.c:114).
             uint32_t max_texels = is_font_or_dynamic ? 65536u : 131072u;
-            if (!is_font_or_dynamic && free_total_vram >= 0 && free_total_vram < 1572864)
-                max_texels = 65536u; // 128 KiB (256x256) below 1.5 MiB free VRAM
-            if (!is_font_or_dynamic && free_total_vram >= 0 && free_total_vram < 524288)
-                max_texels = 16384u; // 32 KiB (128x128) below 512 KiB free VRAM
+            if (!is_font_or_dynamic && free_total_vram >= 0 && free_total_vram < 2621440)
+                max_texels = 65536u; // 128 KiB (256x256) below 2.5 MiB free VRAM
+            if (!is_font_or_dynamic && free_total_vram >= 0 && free_total_vram < 1048576)
+                max_texels = 16384u; // 32 KiB (128x128) below 1.0 MiB free VRAM
+            if (!is_font_or_dynamic && free_total_vram >= 0 && free_total_vram < 393216)
+                max_texels = 4096u; // 8 KiB (64x64) below 384 KiB free VRAM
 
             auto next_pvr_dim = [](uint32_t d) -> uint32_t {
                 uint32_t p = 8;
@@ -945,7 +948,7 @@ class Gl1Driver final : public FixedDriver {
             // Ensure the texture fits in contiguous VRAM with margin before calling glTexImage2D so GLdc never
             // triggers its fatal defragmenter assert (GL/texture.c:114). Note: free_contig_vram == 0 means full!
             while (free_contig_vram >= 0 &&
-                   (size_t{pvr_w} * pvr_h * 2u + 98304u) > static_cast<size_t>(free_contig_vram) &&
+                   (size_t{pvr_w} * pvr_h * 2u + 131072u) > static_cast<size_t>(free_contig_vram) &&
                    (pvr_w > 8u || pvr_h > 8u)) {
                 if (pvr_w >= pvr_h && pvr_w > 8u)
                     pvr_w >>= 1;
@@ -953,31 +956,46 @@ class Gl1Driver final : public FixedDriver {
                     pvr_h >>= 1;
             }
             if ((free_contig_vram >= 0 &&
-                 (size_t{pvr_w} * pvr_h * 2u + 49152u) > static_cast<size_t>(free_contig_vram)) ||
+                 (size_t{pvr_w} * pvr_h * 2u + 65536u) > static_cast<size_t>(free_contig_vram)) ||
                 (free_total_vram >= 0 &&
-                 (size_t{pvr_w} * pvr_h * 2u + 65536u) > static_cast<size_t>(free_total_vram))) {
+                 (size_t{pvr_w} * pvr_h * 2u + 98304u) > static_cast<size_t>(free_total_vram))) {
                 call_delete_textures(1, &id);
                 cache_.forget_texture(id);
                 return 0;
             }
             const bool need_resize = (pvr_w != width || pvr_h != height);
+            bool use_linear_4444 = false;
 
             if (format == FixedTexFormat::rgb565) {
                 internal = GL_RGB565_TWID_KOS;
             } else if (format == FixedTexFormat::rgba4444) {
-                internal = GL_ARGB4444_TWID_KOS;
+                internal = is_font_or_dynamic ? GL_ARGB4444_KOS : GL_ARGB4444_TWID_KOS;
+                use_linear_4444 = is_font_or_dynamic;
             } else if (format == FixedTexFormat::rgb5a1) {
                 internal = GL_ARGB1555_TWID_KOS;
                 fmt = GL_BGRA;
                 type = GL_UNSIGNED_SHORT_1_5_5_5_REV;
             } else if (format == FixedTexFormat::rgba8 || format == FixedTexFormat::r8 ||
                        format == FixedTexFormat::rg8) {
-                internal = GL_ARGB4444_TWID_KOS;
+                internal = is_font_or_dynamic ? GL_ARGB4444_KOS : GL_ARGB4444_TWID_KOS;
+                use_linear_4444 = is_font_or_dynamic;
                 fmt = GL_RGBA;
                 type = GL_UNSIGNED_SHORT_4_4_4_4;
             }
+            if (id < 1024u) {
+                dc_tex_linear_[id] = use_linear_4444 ? 1u : 0u;
+                dc_tex_w_[id] = static_cast<uint16_t>(pvr_w);
+                dc_tex_h_[id] = static_cast<uint16_t>(pvr_h);
+            }
             const size_t level_bytes = size_t{width} * height * bpp;
             const void* level_ptr = src && level_bytes <= data_bytes ? src : nullptr;
+            if (!level_ptr && use_linear_4444) {
+                const size_t dst_count = size_t{pvr_w} * pvr_h;
+                if (dc_tex16_scratch_.resize(dst_count)) {
+                    std::memset(dc_tex16_scratch_.data(), 0, dst_count * sizeof(uint16_t));
+                    level_ptr = dc_tex16_scratch_.data();
+                }
+            }
             const uint32_t step_x = need_resize ? ((width << 16) / pvr_w) : (1u << 16);
             const uint32_t step_y = need_resize ? ((height << 16) / pvr_h) : (1u << 16);
             if (level_ptr && (format == FixedTexFormat::rgb5a1 || format == FixedTexFormat::rgb565 ||
@@ -1223,12 +1241,33 @@ class Gl1Driver final : public FixedDriver {
                 upload_data = dc_tex16_scratch_.data();
             }
         }
-        if (x == 0 && y == 0) {
+        const bool is_linear = handle < 1024u && dc_tex_linear_[handle] != 0;
+        const bool same_dims = handle < 1024u && dc_tex_w_[handle] == pvr_w && dc_tex_h_[handle] == pvr_h;
+        if (is_linear && same_dims && !need_resize && x + width <= pvr_w && y + height <= pvr_h) {
+            // Linear GL_ARGB4444_KOS font/dynamic textures update in-place via glTexSubImage2D with zero VRAM
+            // reallocation, preventing GLdc fragmentation and GL/texture.c:114 asserts.
+            call_tex_sub_image_2d(GL_TEXTURE_2D, 0, static_cast<GLint>(x), static_cast<GLint>(y),
+                                  static_cast<GLsizei>(width), static_cast<GLsizei>(height), fmt, type, upload_data);
+        } else if (x == 0 && y == 0) {
             if (need_resize && upload_data == data)
                 return;
+            GLint free_contig_vram = -1;
+            GLint free_total_vram = -1;
+            glGetIntegerv(GL_FREE_CONTIGUOUS_TEXTURE_MEMORY_KOS, &free_contig_vram);
+            glGetIntegerv(GL_FREE_TEXTURE_MEMORY_KOS, &free_total_vram);
+            const size_t need_bytes = size_t{pvr_w} * pvr_h * 2u;
+            if ((free_contig_vram >= 0 && need_bytes + 65536u > static_cast<size_t>(free_contig_vram)) ||
+                (free_total_vram >= 0 && need_bytes + 98304u > static_cast<size_t>(free_total_vram)))
+                return;
+            if (is_linear)
+                internal = GL_ARGB4444_KOS;
             call_tex_image_2d(GL_TEXTURE_2D, 0, internal, static_cast<GLsizei>(pvr_w), static_cast<GLsizei>(pvr_h), 0,
                               fmt, type, upload_data);
-        } else {
+            if (handle < 1024u) {
+                dc_tex_w_[handle] = static_cast<uint16_t>(pvr_w);
+                dc_tex_h_[handle] = static_cast<uint16_t>(pvr_h);
+            }
+        } else if (same_dims && x + width <= pvr_w && y + height <= pvr_h) {
             call_tex_sub_image_2d(GL_TEXTURE_2D, 0, static_cast<GLint>(x), static_cast<GLint>(y),
                                   static_cast<GLsizei>(width), static_cast<GLsizei>(height), fmt, type, upload_data);
         }
@@ -1246,8 +1285,14 @@ class Gl1Driver final : public FixedDriver {
         const GLuint id = handle;
         call_delete_textures(1, &id);
         cache_.forget_texture(handle);
-        if (handle < 1024u)
+        if (handle < 1024u) {
             tex_sampler_bits_[handle] = 0;
+#if defined(SL_PLATFORM_DREAMCAST)
+            dc_tex_linear_[handle] = 0;
+            dc_tex_w_[handle] = 0;
+            dc_tex_h_[handle] = 0;
+#endif
+        }
     }
 
     void bind_texture(uint32_t unit, uint32_t handle, const FixedSamplerState* sampler, FixedTexEnv env) override {
@@ -1593,6 +1638,11 @@ class Gl1Driver final : public FixedDriver {
     bool client_na_enabled_ = false;
     uint32_t client_tex_unit_ = UINT32_MAX;
     uint8_t tex_sampler_bits_[1024] = {};
+#if defined(SL_PLATFORM_DREAMCAST)
+    uint8_t dc_tex_linear_[1024] = {};
+    uint16_t dc_tex_w_[1024] = {};
+    uint16_t dc_tex_h_[1024] = {};
+#endif
 #if defined(SL_PLATFORM_DREAMCAST) || defined(SL_PLATFORM_PSP)
     Vector<uint16_t> dc_tex16_scratch_;
     Vector<uint16_t> dc_idx16_scratch_;

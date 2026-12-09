@@ -30,10 +30,11 @@ uint32_t raw(const E& value) {
 }
 
 // Frames a renderer holds (render.hpp, Frames).
-// Low-RAM legacy consoles (Dreamcast: 16 MB main RAM) use a 3-slot ring (previous, current, recording) instead of
-// the 5-slot desktop lock-free ring, preserving full 30->60 fps frame interpolation while cutting frame memory by 40%.
+// Low-RAM legacy consoles (Dreamcast: 16 MB stock main RAM) use a 2-slot direct-present ring (1 recording + 1
+// presenting) with zero frame-interpolation buffers, saving ~4.8 MiB of main RAM and per-frame matrix decomposition
+// CPU.
 #if defined(SONAR_TARGET_DREAMCAST) || defined(__DREAMCAST__)
-constexpr uint32_t frame_slots = 3;
+constexpr uint32_t frame_slots = 2;
 #else
 constexpr uint32_t frame_slots = 5;
 #endif

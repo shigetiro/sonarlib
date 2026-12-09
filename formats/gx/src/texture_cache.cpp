@@ -22,7 +22,7 @@ namespace {
 
 constexpr uint64_t texture_seed = 0x736c677874637831; // "slgxtcx1"
 #if defined(SL_PLATFORM_DREAMCAST)
-constexpr uint64_t frames_kept = 20; // keep active scene textures cached across PowerVR2's full texture VRAM
+constexpr uint64_t frames_kept = 6; // release finished transition/logo textures promptly from PowerVR2 VRAM
 #else
 constexpr uint64_t frames_kept = 30; // frames a texture nothing binds stays cached for
 #endif

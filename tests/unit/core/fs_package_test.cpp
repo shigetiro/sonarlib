@@ -652,8 +652,8 @@ TEST_CASE("format v2 packed packages roundtrip, seek across LZ4 blocks, verify, 
         REQUIRE_EQ(sl_import_add(imp, &e), SL_OK);
     REQUIRE_EQ(sl_import_finish(imp, nullptr), SL_OK);
 
-    const std::string pack_cmd = std::string("\"") + SL_TEST_PACKAGE_TOOL + "\" pack \"" + raw_path + "\" \"" +
-                                 packed_path + "\" > /dev/null";
+    const std::string pack_cmd =
+        std::string("\"") + SL_TEST_PACKAGE_TOOL + "\" pack \"" + raw_path + "\" \"" + packed_path + "\" > /dev/null";
     REQUIRE_EQ(std::system(pack_cmd.c_str()), 0);
     CHECK_EQ(verify(packed_path), 0);
 
@@ -688,8 +688,8 @@ TEST_CASE("format v2 packed packages roundtrip, seek across LZ4 blocks, verify, 
 
     // sl-package extract restores exact original bytes for compressed and uncompressed entries alike.
     const std::string extracted = tmp / "extracted";
-    const std::string ext_cmd = std::string("\"") + SL_TEST_PACKAGE_TOOL + "\" extract \"" + packed_path + "\" \"" +
-                                extracted + "\"";
+    const std::string ext_cmd =
+        std::string("\"") + SL_TEST_PACKAGE_TOOL + "\" extract \"" + packed_path + "\" \"" + extracted + "\"";
     REQUIRE_EQ(std::system(ext_cmd.c_str()), 0);
     CHECK(read_host_file(extracted + "/big.bin") == compressible);
     CHECK(read_host_file(extracted + "/tiny.bin") == tiny);

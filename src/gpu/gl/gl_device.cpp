@@ -1341,7 +1341,8 @@ bool create_native_surface(NativeEgl& egl, SDL_Window* w, NativeWindowSurface& o
         out.wl_child = egl.wl_proxy_marshal_flags(out.wl_comp, 0, egl.wl_surface_iface, 4, 0, nullptr);
         // Empty input region so pointer/touch events pass straight through to the parent SDL_Window.
         // wl_compositor::create_region = opcode 1; wl_surface::set_input_region = opcode 5; wl_region::destroy = 0
-        if (NativeEgl::WlProxy* empty = egl.wl_proxy_marshal_flags(out.wl_comp, 1, egl.wl_region_iface, 1, 0, nullptr)) {
+        if (NativeEgl::WlProxy* empty =
+                egl.wl_proxy_marshal_flags(out.wl_comp, 1, egl.wl_region_iface, 1, 0, nullptr)) {
             (void)egl.wl_proxy_marshal_flags(out.wl_child, 5, nullptr, 4, 0, empty);
             (void)egl.wl_proxy_marshal_flags(empty, 0, nullptr, 1, 1);
         }
@@ -1356,9 +1357,8 @@ bool create_native_surface(NativeEgl& egl, SDL_Window* w, NativeWindowSurface& o
 
         if (out.wl_viewporter) {
             // wp_viewporter::get_viewport = opcode 1; wp_viewport::set_destination = opcode 2
-            out.wl_viewport =
-                egl.wl_proxy_marshal_flags(out.wl_viewporter, 1, NativeEgl::wp_viewport_iface(), 1, 0, nullptr,
-                                           out.wl_child);
+            out.wl_viewport = egl.wl_proxy_marshal_flags(out.wl_viewporter, 1, NativeEgl::wp_viewport_iface(), 1, 0,
+                                                         nullptr, out.wl_child);
             if (out.wl_viewport)
                 (void)egl.wl_proxy_marshal_flags(out.wl_viewport, 2, nullptr, 1, 0, lw, lh);
         } else {
@@ -1389,8 +1389,8 @@ bool create_native_surface(NativeEgl& egl, SDL_Window* w, NativeWindowSurface& o
         if (!egl.init_x11())
             return false;
         out.x_dpy = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
-        const auto parent_xwin = static_cast<unsigned long>(
-            SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
+        const auto parent_xwin =
+            static_cast<unsigned long>(SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
         if (!out.x_dpy || !parent_xwin)
             return false;
         NativeEgl::EglInt vis_id = 0;
@@ -1411,14 +1411,13 @@ bool create_native_surface(NativeEgl& egl, SDL_Window* w, NativeWindowSurface& o
         swa.event_mask = 0; // Propagate all keyboard/mouse input to the parent SDL_Window.
         swa.colormap = out.x_colormap;
         constexpr unsigned long mask = (1UL << 3) | (1UL << 11) | (1UL << 13); // CWBorderPixel|CWEventMask|CWColormap
-        out.x_child = egl.XCreateWindow(out.x_dpy, parent_xwin, 0, 0, static_cast<unsigned int>(pw),
-                                        static_cast<unsigned int>(ph), 0, vi->depth, 1 /*InputOutput*/, vi->visual,
-                                        mask, &swa);
+        out.x_child =
+            egl.XCreateWindow(out.x_dpy, parent_xwin, 0, 0, static_cast<unsigned int>(pw),
+                              static_cast<unsigned int>(ph), 0, vi->depth, 1 /*InputOutput*/, vi->visual, mask, &swa);
         egl.XFree(vi);
         if (!out.x_child)
             return false;
-        out.egl_surface =
-            egl.eglCreateWindowSurface(egl.dpy, egl.cfg, static_cast<uintptr_t>(out.x_child), nullptr);
+        out.egl_surface = egl.eglCreateWindowSurface(egl.dpy, egl.cfg, static_cast<uintptr_t>(out.x_child), nullptr);
         if (!out.egl_surface)
             return false;
         out.kind = NativeWindowSurface::Kind::x11;
@@ -1484,8 +1483,8 @@ void swap_native_surface(NativeEgl& egl, SDL_Window* w, NativeWindowSurface& s) 
                         egl.wl_proxy_marshal_flags(s.wl_shm, 0, egl.wl_shm_pool_iface, 1, 0, nullptr, fd, 4);
                     if (pool) {
                         // wl_shm_pool::create_buffer = opcode 0 (WL_SHM_FORMAT_XRGB8888 = 1)
-                        s.wl_parent_shm_buf = egl.wl_proxy_marshal_flags(pool, 0, egl.wl_buffer_iface, 1, 0, nullptr,
-                                                                         0, 1, 1, 4, 1u);
+                        s.wl_parent_shm_buf =
+                            egl.wl_proxy_marshal_flags(pool, 0, egl.wl_buffer_iface, 1, 0, nullptr, 0, 1, 1, 4, 1u);
                         // wl_shm_pool::destroy = opcode 1
                         (void)egl.wl_proxy_marshal_flags(pool, 1, nullptr, 1, 1);
                     }
@@ -3007,8 +3006,7 @@ class GlDevice final : public Device {
                 return false;
         for (uint32_t i = 0; i < a.attribute_count; ++i)
             if (a.attributes[i].location != b.attributes[i].location ||
-                a.attributes[i].buffer != b.attributes[i].buffer ||
-                a.attributes[i].format != b.attributes[i].format ||
+                a.attributes[i].buffer != b.attributes[i].buffer || a.attributes[i].format != b.attributes[i].format ||
                 a.attributes[i].offset != b.attributes[i].offset)
                 return false;
         return true;
@@ -3153,8 +3151,7 @@ class GlDevice final : public Device {
             for (GlCmd& c : cb->cmds) {
                 if (c.kind == CmdKind::upload_buffer && !c.buf_xfer.inlined) {
                     const auto* xfer = reinterpret_cast<const GlTransfer*>(c.buf_xfer.transfer);
-                    std::memcpy(cb->inline_bytes.data() + off, xfer->data + c.buf_xfer.offset,
-                                c.buf_xfer.region.size);
+                    std::memcpy(cb->inline_bytes.data() + off, xfer->data + c.buf_xfer.offset, c.buf_xfer.region.size);
                     c.buf_xfer.inlined = true;
                     c.buf_xfer.inline_offset = static_cast<uint32_t>(off);
                     c.buf_xfer.transfer = nullptr;
@@ -3176,9 +3173,9 @@ class GlDevice final : public Device {
                 auto* buf = reinterpret_cast<GlBuffer*>(c.buf_xfer.region.buffer);
                 const GLuint id = ensure_buffer(buf);
                 const uint8_t* src_ptr =
-                    c.buf_xfer.inlined ? (cb.inline_bytes.data() + c.buf_xfer.inline_offset)
-                                       : (reinterpret_cast<const GlTransfer*>(c.buf_xfer.transfer)->data +
-                                          c.buf_xfer.offset);
+                    c.buf_xfer.inlined
+                        ? (cb.inline_bytes.data() + c.buf_xfer.inline_offset)
+                        : (reinterpret_cast<const GlTransfer*>(c.buf_xfer.transfer)->data + c.buf_xfer.offset);
                 if (!buf->shadow.empty() && c.buf_xfer.region.offset + c.buf_xfer.region.size <= buf->shadow.size())
                     std::memcpy(buf->shadow.data() + c.buf_xfer.region.offset, src_ptr, c.buf_xfer.region.size);
                 gl_.bindBuffer(GL_COPY_WRITE_BUFFER, id);
@@ -3471,10 +3468,9 @@ class GlDevice final : public Device {
                 const BufferBinding& vb = vbufs[i];
                 const GLuint vbo = vb.buffer ? ensure_buffer(reinterpret_cast<GlBuffer*>(vb.buffer)) : 0;
                 const uint32_t stride = layout.buffers[i].stride;
-                const uintptr_t inst_off =
-                    layout.buffers[i].per_instance
-                        ? static_cast<uintptr_t>(base_instance) * static_cast<uintptr_t>(stride)
-                        : 0u;
+                const uintptr_t inst_off = layout.buffers[i].per_instance
+                                               ? static_cast<uintptr_t>(base_instance) * static_cast<uintptr_t>(stride)
+                                               : 0u;
                 const uintptr_t off = static_cast<uintptr_t>(vb.offset) + inst_off;
                 if (st.bound_vbuf_id[i] != vbo || st.bound_vbuf_off[i] != off || st.bound_vbuf_stride[i] != stride) {
                     gl_.bindVertexBuffer(i, vbo, static_cast<GLintptr>(off), static_cast<GLsizei>(stride));
@@ -3601,9 +3597,8 @@ class GlDevice final : public Device {
                 gl_.disable(GL_POLYGON_OFFSET_FILL);
             st.poly_offset_enabled = r.depth_bias;
         }
-        if (r.depth_bias &&
-            (init || !st.poly_offset_valid || st.poly_slope != r.depth_bias_slope ||
-             st.poly_const != r.depth_bias_constant)) {
+        if (r.depth_bias && (init || !st.poly_offset_valid || st.poly_slope != r.depth_bias_slope ||
+                             st.poly_const != r.depth_bias_constant)) {
             gl_.polygonOffset(r.depth_bias_slope, r.depth_bias_constant);
             st.poly_slope = r.depth_bias_slope;
             st.poly_const = r.depth_bias_constant;
@@ -3837,9 +3832,9 @@ class GlDevice final : public Device {
         const auto* stex = reinterpret_cast<const GlTexture*>(desc.source.texture);
         const auto* dtex = reinterpret_cast<const GlTexture*>(desc.destination.texture);
         set_scissor_enabled(st, false);
-        (void)bind_cached_single_color_fbo(
-            st, GL_READ_FRAMEBUFFER, stex, desc.source.mip_level,
-            stex->desc.type == TextureType::tex3d ? desc.source.z : desc.source.layer, is_share);
+        (void)bind_cached_single_color_fbo(st, GL_READ_FRAMEBUFFER, stex, desc.source.mip_level,
+                                           stex->desc.type == TextureType::tex3d ? desc.source.z : desc.source.layer,
+                                           is_share);
 
         const bool to_default = dtex->swapchain;
         if (to_default) {
@@ -4149,7 +4144,8 @@ class GlDevice final : public Device {
                     const GLuint tid = tex ? tex->id : 0;
                     const GLenum ttarget = tex ? tex->target : GL_TEXTURE_2D;
                     const GLuint sid = smp ? smp->id : 0;
-                    if (unit >= 32 || st.bound_tex_id[unit] != tid || (tid != 0 && st.bound_tex_target[unit] != ttarget)) {
+                    if (unit >= 32 || st.bound_tex_id[unit] != tid ||
+                        (tid != 0 && st.bound_tex_target[unit] != ttarget)) {
                         if (gl_.bindTextureUnit && tid != 0) {
                             gl_.bindTextureUnit(unit, tid);
                         } else {

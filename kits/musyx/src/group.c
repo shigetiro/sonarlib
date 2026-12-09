@@ -351,7 +351,7 @@ static sl_result entry_read(const pool_ctx* p, unsigned kind, size_t data, size_
     *view = VIEW_NONE;
     switch (kind) {
     case POOL_CURVE:
-        *view = p->views[id];
+        *view = p->views != NULL ? p->views[id] : VIEW_NONE;
         switch (*view) {
         case VIEW_LINEAR: *n = 8; break;  /* SynthADSRInfo.data.linear */
         case VIEW_DLS: *n = 20; break;    /* SynthADSRInfo.data.dls */
@@ -562,7 +562,8 @@ sl_result sl_musyx_group_to_host(const void* project, size_t project_size, uint1
     uint32_t pool_off[POOL_KINDS] = {0, 0, 0, 0};
     int names[POOL_KINDS] = {0, 0, 0, 0};
     size_t claims_size;
-    size_t temp_size = 65536;
+    size_t views_size = 0;
+    size_t temp_size = 0;
     size_t bytes = 0;
     uint8_t* temp;
     group_block* block = NULL;
@@ -583,8 +584,16 @@ sl_result sl_musyx_group_to_host(const void* project, size_t project_size, uint1
     if (!add_size(&sdir_copy, n * (sizeof(sl_musyx_sdir_entry) - CONSOLE_SDIR_BYTES)))
         return SL_ERROR_OUT_OF_MEMORY;
 
+    if (pool) {
+        for (k = 0; k < POOL_KINDS; ++k)
+            pool_off[k] = sl_load_be32(pl + 4 * k);
+        if (pool_off[POOL_MACRO] != 0)
+            views_size = 65536;
+    }
+
     claims_size = project_size > sdir_size ? project_size : sdir_size;
-    if (!add_size(&temp_size, claims_size))
+    temp_size = claims_size;
+    if (!add_size(&temp_size, views_size))
         return SL_ERROR_OUT_OF_MEMORY;
     temp = (uint8_t*)sl_mem_alloc(temp_size, 1);
     if (!temp)
@@ -592,12 +601,10 @@ sl_result sl_musyx_group_to_host(const void* project, size_t project_size, uint1
     memset(temp, 0, temp_size);
     pc.src = pl;
     pc.size = pool_size;
-    pc.views = temp + claims_size;
+    pc.views = views_size != 0 ? temp + claims_size : NULL;
 
     if (pool) {
         pool_copy = POOL_HEADER_BYTES;
-        for (k = 0; k < POOL_KINDS; ++k)
-            pool_off[k] = sl_load_be32(pl + 4 * k);
         if (pool_off[POOL_MACRO] != 0 &&
             (r = scan_macros(pl, pool_size, pool_off[POOL_MACRO], temp + claims_size)) != SL_OK)
             goto fail;

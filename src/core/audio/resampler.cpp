@@ -236,6 +236,7 @@ sl_result Resampler::init(uint32_t in_rate, uint32_t out_rate, uint32_t channels
     position_ = taps_per_side - 1;
     row_ = 0;
     rest_ = 0;
+    silent_frames_ = width;
 #if defined(SL_RESAMPLER_LANES)
     avx_ = has_avx() && !four_lanes.load(std::memory_order_relaxed);
 #endif
@@ -306,6 +307,27 @@ uint32_t Resampler::process(const float* in, uint32_t frames, float* out) {
         std::memcpy(out, in, size_t{frames} * channels_ * sizeof(float));
         return frames;
     }
+    const size_t total_samples = size_t{frames} * channels_;
+    bool all_zero = true;
+    for (size_t i = 0; i < total_samples; ++i) {
+        if (in[i] != 0.0f) {
+            all_zero = false;
+            break;
+        }
+    }
+    if (all_zero && silent_frames_ >= width) {
+        buffered_ += frames;
+        uint32_t written = 0;
+        for (; position_ + taps_per_side < buffered_; ++written, advance()) {}
+        if (written)
+            std::memset(out, 0, size_t{written} * channels_ * sizeof(float));
+        const auto drop = static_cast<uint32_t>(position_ - (taps_per_side - 1));
+        if (drop) {
+            buffered_ -= drop;
+            position_ -= drop;
+        }
+        return written;
+    }
     for (uint32_t c = 0; c < channels_; ++c) {
         float* to = history_.data() + size_t{c} * stride_ + buffered_;
         for (uint32_t i = 0; i < frames; ++i)
@@ -332,6 +354,13 @@ uint32_t Resampler::process(const float* in, uint32_t frames, float* out) {
         }
         buffered_ -= drop;
         position_ -= drop;
+    }
+    if (all_zero) {
+        silent_frames_ = std::min<uint32_t>(width, silent_frames_ + frames);
+        if (silent_frames_ >= width)
+            std::memset(history_.data(), 0, history_.size() * sizeof(float));
+    } else {
+        silent_frames_ = 0;
     }
     return written;
 }

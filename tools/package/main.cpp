@@ -177,8 +177,8 @@ sl_result read_entry_uncompressed(const fs::HostFile& file, const package::Index
         const uint32_t block_count = static_cast<uint32_t>(table.offsets.size() - 1);
         for (uint32_t b = 0; b < block_count; ++b) {
             size_t raw_len = 0;
-            result = package::read_block(file, f, table, b, scratch, out.data() + size_t{b} * table.block_size,
-                                         &raw_len);
+            result =
+                package::read_block(file, f, table, b, scratch, out.data() + size_t{b} * table.block_size, &raw_len);
             if (result != SL_OK)
                 return result;
         }
@@ -591,7 +591,8 @@ int pack(const char* in_path, const char* out_path, bool check_abi, uint32_t blo
                     " bytes, %.1f%%, %zu/%zu entries compressed, %zu excluded)\n",
                     in_path, out_path, ih.file_size, cursor, pct, compressed_count, count, excluded_count);
     } else {
-        std::printf("sl-package: packed %s -> %s (%" PRIu64 " -> %" PRIu64 " bytes, %.1f%%, %zu/%zu entries compressed)\n",
+        std::printf("sl-package: packed %s -> %s (%" PRIu64 " -> %" PRIu64
+                    " bytes, %.1f%%, %zu/%zu entries compressed)\n",
                     in_path, out_path, ih.file_size, cursor, pct, compressed_count, count);
     }
     return 0;

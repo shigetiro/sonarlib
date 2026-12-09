@@ -379,6 +379,8 @@ sl_voice Engine::claim(uint32_t index) {
     slot.priority = 0;
     slot.stolen = nullptr;
     slot.stolen_user = nullptr;
+    if (index + 1 > high_slot_)
+        high_slot_ = index + 1;
     next_slot_ = (index + 1) % static_cast<uint32_t>(slots_.size());
     return to_handle<sl_voice>(handle_make_id(index, slot.generation));
 }
@@ -391,6 +393,8 @@ void Engine::release(Slot& slot) {
     slot.mix.ring = ring;
     slot.priority = 0;
     drop_changes(slot);
+    while (high_slot_ > 0 && !slots_[high_slot_ - 1].alive)
+        --high_slot_;
 }
 
 sl_result Engine::queue(Slot& slot, const Change& change) {
@@ -644,19 +648,28 @@ void Engine::run_aux(uint64_t frame, bool call) {
         float* data[aux_channels];
         for (uint32_t c = 0; c < aux_channels; ++c)
             data[c] = bus.sends.data() + (size_t{parity} * aux_channels + c) * max_count_;
-#if defined(SL_PLATFORM_CONSOLE)
-        const bool run = call && bus.fn && aux_tail_frames_ > 0;
-#else
         const bool run = call && bus.fn;
-#endif
+        bool nonzero = false;
         if (run) {
             CallbackScope scope;
             AuxScope aux;
             bus.fn(bus.user, data, channels, count, rate);
+            for (uint32_t c = 0; c < channels && !nonzero; ++c) {
+                for (uint32_t i = 0; i < count; ++i) {
+                    if (data[c][i] != 0.0f) {
+                        nonzero = true;
+                        break;
+                    }
+                }
+            }
         } else {
             for (uint32_t c = 0; c < channels; ++c)
                 std::memset(data[c], 0, size_t{count} * sizeof(float));
         }
+        if (nonzero)
+            bus.return_active = 4; // covers 2-frame aux return delay + 1-frame surround/rear fold with margin
+        else if (bus.return_active > 0)
+            --bus.return_active;
         for (uint32_t c = 0; c < channels; ++c)
             bus.returns[c].put(data[c], count);
     }
@@ -692,6 +705,7 @@ void Engine::mix_buses(uint64_t frame, uint32_t count, uint32_t mode, const bool
         const bool on = with_aux[b] && !(rears && b == SL_AUDIO_AUX_B);
         if (!on || !bus.live) {
             bus.sent[0] = bus.sent[1] = false;
+            bus.return_active = 0;
             for (Delay& delay : bus.returns)
                 delay.reset();
         }
@@ -799,23 +813,46 @@ void Engine::mix_slot(Slot& slot, uint32_t count, float* const* buses) {
 }
 
 void Engine::mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with_aux) {
-#if defined(SL_PLATFORM_CONSOLE)
     bool any_active = false;
-    for (const Slot& slot : slots_) {
+    for (uint32_t idx = 0; idx < high_slot_; ++idx) {
+        const Slot& slot = slots_[idx];
         if (slot.alive && (slot.mix.running || slot.changes != no_change)) {
             any_active = true;
             break;
         }
     }
-    if (any_active || bus_starts_ != 0)
-        aux_tail_frames_ = 600; // 3 seconds of reverb/chorus tail at 5 ms/frame
-    else if (aux_tail_frames_ > 0)
-        --aux_tail_frames_;
-    if (!any_active && bus_starts_ == 0 && aux_tail_frames_ == 0 && mode == mixed_mode_) {
+    const bool aux_returns_active =
+        (with_aux[0] && aux_[0].return_active > 0) || (with_aux[1] && aux_[1].return_active > 0);
+    if (!any_active && bus_starts_ == 0 && !aux_returns_active && fold_active_frames_ == 0 && mode == mixed_mode_) {
+        const bool dpl2 = mode == SL_AUDIO_MODE_DPL2;
+        const bool rears = dpl2 || mode == SL_AUDIO_MODE_SURROUND_REARS;
+        const auto parity = static_cast<uint32_t>(frame % 2);
+        for (uint32_t b = 0; b < 2; ++b) {
+            AuxBus& bus = aux_[b];
+            const bool on = with_aux[b] && !(rears && b == SL_AUDIO_AUX_B);
+            if (!on || !bus.live) {
+                bus.sent[0] = bus.sent[1] = false;
+                bus.return_active = 0;
+                for (Delay& delay : bus.returns)
+                    delay.reset();
+            }
+            bus.live = on;
+            if (!on)
+                continue;
+            const uint32_t channels = dpl2 ? 4u : 3u;
+            for (uint32_t c = 0; c < channels; ++c)
+                std::memset(bus.sends.data() + (size_t{parity} * aux_channels + c) * max_count_, 0,
+                            size_t{count} * sizeof(float));
+            bus.count[parity] = count;
+            bus.channels[parity] = channels;
+            bus.sent[parity] = true;
+            for (uint32_t c = 0; c < channels; ++c)
+                bus.returns[c].take_add(scratch_.data(), count, 0.0f);
+        }
         std::memset(output_.data(), 0, size_t{count} * 2 * sizeof(float));
         return;
     }
-#endif
+
     std::memset(buses_.data(), 0, buses_.size() * sizeof(float));
     float* buses[SL_VOICE_SEND_COUNT];
     for (uint32_t send = 0; send < SL_VOICE_SEND_COUNT; ++send)
@@ -834,7 +871,8 @@ void Engine::mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with
     }
     bus_starts_ = 0;
 
-    for (Slot& slot : slots_) {
+    for (uint32_t idx = 0; idx < high_slot_; ++idx) {
+        Slot& slot = slots_[idx];
         if (!slot.alive)
             continue;
         if (!slot.mix.running && slot.changes == no_change)
@@ -851,6 +889,10 @@ void Engine::mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with
         std::memcpy(state.last, voice.last, sizeof state.last);
     }
     mix_buses(frame, count, mode, with_aux, buses);
+    if (any_active || aux_returns_active)
+        fold_active_frames_ = 2;
+    else if (fold_active_frames_ > 0)
+        --fold_active_frames_;
 
     const float* left = buses[SL_VOICE_SEND_MAIN_L];
     const float* right = buses[SL_VOICE_SEND_MAIN_R];

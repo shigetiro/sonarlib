@@ -1454,9 +1454,8 @@ sl_window WindowSystem::create(const sl_window_desc& desc) {
     }
     // A new window has no surface to release before its swapchain claims it.
     if (default_gpu_) {
-        sl_result attached = is_virtual
-                                 ? w->swapchain.attach_offscreen(*default_gpu_, width, height)
-                                 : w->swapchain.attach(*default_gpu_, platform::native_window(platform_id));
+        sl_result attached = is_virtual ? w->swapchain.attach_offscreen(*default_gpu_, width, height)
+                                        : w->swapchain.attach(*default_gpu_, platform::native_window(platform_id));
         if (attached != SL_OK && !is_virtual && default_gpu_->caps().backend == gpu::Backend::gl && !w->opengl) {
             if (recreate_platform_window(*w, true)) {
                 platform_id = w->id;

@@ -61,7 +61,8 @@ class Resampler {
     uint32_t rest_ = 0;
     uint32_t step_row_ = 0; // in_rate_ / out_rate_ input samples in rows, and the rest
     uint32_t step_rest_ = 0;
-    bool avx_ = false; // the host runs AVX
+    uint32_t silent_frames_ = 0; // consecutive silent input frames, capped at 2 * taps_per_side
+    bool avx_ = false;           // the host runs AVX
 };
 
 // The tests' hook into the vector lanes, which no build of a port sets: on, a resampler initialized after it sums one

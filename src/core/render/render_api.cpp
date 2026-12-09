@@ -218,8 +218,8 @@ void mark_enhanced_preset(uint32_t features) {
     const bool has_enhanced = (features & enhanced_mask) != 0;
     for (uint32_t i = 0; i < info.choice_count; ++i)
         if (const char* name = sl_settings_get_choice_name(setting, i); name && std::strcmp(name, "enhanced") == 0)
-            (void)sl_settings_set_choice_available(setting, i, has_enhanced,
-                                                   "This graphics backend does not support enhanced rendering features");
+            (void)sl_settings_set_choice_available(
+                setting, i, has_enhanced, "This graphics backend does not support enhanced rendering features");
 }
 
 } // namespace

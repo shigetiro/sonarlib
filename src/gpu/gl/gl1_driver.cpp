@@ -50,13 +50,6 @@ namespace {
 
 constexpr const char* log_module = "gl1";
 
-#if defined(SL_PLATFORM_DREAMCAST)
-pvr_ptr_t g_dc_vram_aux_base = nullptr;
-uint32_t g_dc_vram_aux_size = 0;
-pvr_ptr_t g_dc_vram_mesh_base = nullptr;
-uint32_t g_dc_vram_mesh_size = 0;
-#endif
-
 #if defined(SL_GL1_DIRECT) || defined(SL_GL1_SDL3)
 
 #ifndef GL_ADD
@@ -359,53 +352,6 @@ class Gl1Driver final : public FixedDriver {
         caps_.has_pvr_vq = true;
         caps_.has_vsync = true;
         samples_ = samples_ >= 2 ? 2 : 1;
-        // Initialize PowerVR2 before glKosInitEx so we can reserve spare VRAM (beyond a 2.5 MiB texture pool for
-        // GLdc) as hardware auxiliary RAM for console ARAM/audio data. GLdc's internal pvr_init() safely sees PVR is
-        // already initialized and allocates its texture heap from the remaining VRAM.
-        if (!g_dc_vram_aux_base) {
-            pvr_init_params_t pvr_params{};
-            pvr_params.opb_sizes[PVR_LIST_OP_POLY] = PVR_BINSIZE_16;
-            pvr_params.opb_sizes[PVR_LIST_OP_MOD] = PVR_BINSIZE_0;
-            pvr_params.opb_sizes[PVR_LIST_TR_POLY] = PVR_BINSIZE_16;
-            pvr_params.opb_sizes[PVR_LIST_TR_MOD] = PVR_BINSIZE_0;
-            pvr_params.opb_sizes[PVR_LIST_PT_POLY] = PVR_BINSIZE_8;
-            pvr_params.vertex_buf_size = 512u * 1024u;
-            pvr_params.dma_enabled = 0;
-            pvr_params.fsaa_enabled = samples_ >= 2 ? 1 : 0;
-            pvr_params.autosort_disabled = 1;
-            pvr_params.opb_overflow_count = 1;
-            pvr_params.vbuf_doublebuf_disabled = 1;
-            if (pvr_init(&pvr_params) == 0) {
-                const uint32_t avail = pvr_mem_available();
-                // Partition PowerVR2's free VRAM across three hardware pools:
-                //   1) 832 KiB dedicated 3D mesh vertex/normal/index/weight/morph pool for FixedSink (keeps full
-                //      Pioneer 2 Town and Episode 1 stage geometry in VRAM without spilling into 16 MB Main RAM)
-                //   2) 4032 KiB direct MusyX audio ARAM pool (fits all PSO boot + menu + stage sound banks with
-                //      >170 KiB margin, paired with ~1.7 MiB AICA SPU paged ARAM = ~5.7 MiB hardware ARAM)
-                //   3) ~902 KiB remaining in KOS pvr_mem_malloc for GLdc 16-bit textures
-                if (avail > (4864u * 1024u)) {
-                    const uint32_t mesh_want = 832u * 1024u;
-                    g_dc_vram_mesh_base = pvr_mem_malloc(mesh_want);
-                    if (g_dc_vram_mesh_base)
-                        g_dc_vram_mesh_size = mesh_want;
-                }
-                const uint32_t avail_after_mesh = pvr_mem_available();
-                const uint32_t keep_for_textures =
-                    avail_after_mesh > (4864u * 1024u)
-                        ? (avail_after_mesh - (4032u * 1024u))
-                        : (avail_after_mesh > (3840u * 1024u) ? (896u * 1024u) : (768u * 1024u));
-                if (avail_after_mesh > keep_for_textures + (256u * 1024u)) {
-                    const uint32_t reserve_aux = (avail_after_mesh - keep_for_textures) & ~0x7FFFu;
-                    g_dc_vram_aux_base = pvr_mem_malloc(reserve_aux);
-                    if (g_dc_vram_aux_base)
-                        g_dc_vram_aux_size = reserve_aux;
-                }
-                SL_INFO(log_module,
-                        "PowerVR2 VRAM partitioned: %u KiB aux pool, %u KiB mesh pool, %u KiB for GLdc textures",
-                        (unsigned)(g_dc_vram_aux_size >> 10), (unsigned)(g_dc_vram_mesh_size >> 10),
-                        (unsigned)(pvr_mem_available() >> 10));
-            }
-        }
 #if defined(GL_NEARZ_CLIPPING_KOS)
         GLdcConfig config;
         glKosInitConfig(&config);
@@ -419,6 +365,11 @@ class Gl1Driver final : public FixedDriver {
 #else
         glKosInit();
 #endif
+        {
+            GLint free_vram = 0;
+            glGetIntegerv(GL_FREE_TEXTURE_MEMORY_KOS, &free_vram);
+            SL_INFO(log_module, "Dreamcast GLdc initialized: %d KiB free PowerVR2 texture VRAM", free_vram >> 10);
+        }
         glShadeModel(GL_SMOOTH);
         glEnable(GL_COLOR_MATERIAL);
         glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
@@ -966,14 +917,14 @@ class Gl1Driver final : public FixedDriver {
             glGetIntegerv(GL_FREE_TEXTURE_MEMORY_KOS, &free_total_vram);
             glGetIntegerv(GL_FREE_CONTIGUOUS_TEXTURE_MEMORY_KOS, &free_contig_vram);
             const bool is_font_or_dynamic = (format == FixedTexFormat::r8 || format == FixedTexFormat::rg8 || !data);
-            // Keep Dreamcast 16-bit texture uploads <= 32 KiB (128x128) for scene textures and <= 64 KiB (256x128) for
-            // font atlases so GLdc's internal twiddle scratch never triggers 128-256 KiB C-heap spikes or VRAM
-            // pressure.
-            uint32_t max_texels = is_font_or_dynamic ? 32768u : 16384u;
-            if (!is_font_or_dynamic && free_total_vram >= 0 && free_total_vram < 786432)
-                max_texels = 4096u; // 8 KiB (64x64) under heavy VRAM pressure
-            if (!is_font_or_dynamic && free_total_vram >= 0 && free_total_vram < 262144)
-                max_texels = 1024u; // 2 KiB (32x32) when VRAM is nearly full
+            // With full PowerVR2 VRAM dedicated to textures (~5.5 MiB), keep fonts/dynamic pages at full 256x256
+            // (65536 texels) and static textures up to 512x256 (131072 texels), stepping down gently only under real
+            // VRAM pressure so GLdc never hits its fatal defragmenter assert (GL/texture.c:114).
+            uint32_t max_texels = is_font_or_dynamic ? 65536u : 131072u;
+            if (!is_font_or_dynamic && free_total_vram >= 0 && free_total_vram < 1572864)
+                max_texels = 65536u; // 128 KiB (256x256) below 1.5 MiB free VRAM
+            if (!is_font_or_dynamic && free_total_vram >= 0 && free_total_vram < 524288)
+                max_texels = 16384u; // 32 KiB (128x128) below 512 KiB free VRAM
 
             auto next_pvr_dim = [](uint32_t d) -> uint32_t {
                 uint32_t p = 8;
@@ -1073,14 +1024,54 @@ class Gl1Driver final : public FixedDriver {
                 const size_t dst_count = size_t{pvr_w} * pvr_h;
                 if (dc_tex16_scratch_.resize(dst_count)) {
                     const auto* s8 = static_cast<const uint8_t*>(level_ptr);
+                    bool has_alpha = false;
+                    bool has_partial = false;
+                    for (uint32_t y = 0, sy_fp = 0; y < pvr_h && !has_partial; ++y, sy_fp += step_y) {
+                        const uint8_t* srow = s8 + size_t{need_resize ? (sy_fp >> 16) : y} * width * 4u;
+                        for (uint32_t x = 0, sx_fp = 0; x < pvr_w; ++x, sx_fp += step_x) {
+                            const uint8_t a = srow[size_t{need_resize ? (sx_fp >> 16) : x} * 4u + 3u];
+                            if (a < 255u) {
+                                has_alpha = true;
+                                if (a > 0u) {
+                                    has_partial = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!has_alpha) {
+                        internal = GL_RGB565_TWID_KOS;
+                        fmt = GL_RGB;
+                        type = GL_UNSIGNED_SHORT_5_6_5;
+                    } else if (!has_partial) {
+                        internal = GL_ARGB1555_TWID_KOS;
+                        fmt = GL_BGRA;
+                        type = GL_UNSIGNED_SHORT_1_5_5_5_REV;
+                    }
                     for (uint32_t y = 0, sy_fp = 0; y < pvr_h; ++y, sy_fp += step_y) {
                         const uint32_t sy = need_resize ? (sy_fp >> 16) : y;
                         const uint8_t* srow = s8 + size_t{sy} * width * 4u;
                         uint16_t* drow = dc_tex16_scratch_.data() + size_t{y} * pvr_w;
-                        for (uint32_t x = 0, sx_fp = 0; x < pvr_w; ++x, sx_fp += step_x) {
-                            const size_t si = size_t{need_resize ? (sx_fp >> 16) : x} * 4u;
-                            drow[x] = static_cast<uint16_t>(((srow[si] & 0xF0u) << 8) | ((srow[si + 1u] & 0xF0u) << 4) |
-                                                            (srow[si + 2u] & 0xF0u) | (srow[si + 3u] >> 4));
+                        if (!has_alpha) {
+                            for (uint32_t x = 0, sx_fp = 0; x < pvr_w; ++x, sx_fp += step_x) {
+                                const size_t si = size_t{need_resize ? (sx_fp >> 16) : x} * 4u;
+                                drow[x] = static_cast<uint16_t>(((srow[si] >> 3) << 11) | ((srow[si + 1u] >> 2) << 5) |
+                                                                (srow[si + 2u] >> 3));
+                            }
+                        } else if (!has_partial) {
+                            for (uint32_t x = 0, sx_fp = 0; x < pvr_w; ++x, sx_fp += step_x) {
+                                const size_t si = size_t{need_resize ? (sx_fp >> 16) : x} * 4u;
+                                drow[x] = static_cast<uint16_t>((srow[si + 3u] >= 128u ? 0x8000u : 0u) |
+                                                                ((srow[si] >> 3) << 10) | ((srow[si + 1u] >> 3) << 5) |
+                                                                (srow[si + 2u] >> 3));
+                            }
+                        } else {
+                            for (uint32_t x = 0, sx_fp = 0; x < pvr_w; ++x, sx_fp += step_x) {
+                                const size_t si = size_t{need_resize ? (sx_fp >> 16) : x} * 4u;
+                                drow[x] =
+                                    static_cast<uint16_t>(((srow[si] & 0xF0u) << 8) | ((srow[si + 1u] & 0xF0u) << 4) |
+                                                          (srow[si + 2u] & 0xF0u) | (srow[si + 3u] >> 4));
+                            }
                         }
                     }
                     level_ptr = dc_tex16_scratch_.data();
@@ -1088,7 +1079,7 @@ class Gl1Driver final : public FixedDriver {
             }
             call_tex_image_2d(GL_TEXTURE_2D, 0, internal, static_cast<GLsizei>(pvr_w), static_cast<GLsizei>(pvr_h), 0,
                               fmt, type, level_ptr);
-            if (dc_tex16_scratch_.capacity() > 16384u)
+            if (dc_tex16_scratch_.capacity() > 65536u)
                 Vector<uint16_t>{}.swap(dc_tex16_scratch_);
             (void)levels;
             (void)offset;
@@ -1153,9 +1144,9 @@ class Gl1Driver final : public FixedDriver {
         };
         uint32_t pvr_w = next_pvr_dim(width);
         uint32_t pvr_h = next_pvr_dim(height);
-        // Match create_texture()'s dynamic/font cap (<= 32768 texels = 64 KiB) so glTexImage2D never grows a dynamic
-        // texture past its initial VRAM allocation or triggers 128-256 KiB C-heap / GLdc VRAM spikes.
-        while (pvr_w * pvr_h > 32768u) {
+        // Match create_texture()'s dynamic/font cap (<= 65536 texels = full 256x256) so dynamic font atlases stay
+        // crisp.
+        while (pvr_w * pvr_h > 65536u) {
             if (pvr_w >= pvr_h && pvr_w > 8u)
                 pvr_w >>= 1;
             else if (pvr_h > 8u)
@@ -1650,19 +1641,3 @@ sl_result create_gl1_driver(const FixedDriverDesc& desc, FixedDriver** out) {
 }
 
 } // namespace sonar::gpu
-
-#if defined(SL_PLATFORM_DREAMCAST)
-extern "C" void sl_dc_vram_aux_pool(void** base, uint32_t* size) {
-    if (base)
-        *base = sonar::gpu::g_dc_vram_aux_base;
-    if (size)
-        *size = sonar::gpu::g_dc_vram_aux_size;
-}
-
-extern "C" void sl_dc_vram_mesh_pool(void** base, uint32_t* size) {
-    if (base)
-        *base = sonar::gpu::g_dc_vram_mesh_base;
-    if (size)
-        *size = sonar::gpu::g_dc_vram_mesh_size;
-}
-#endif

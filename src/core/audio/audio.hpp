@@ -129,6 +129,7 @@ class Engine {
         bool sent[2] = {};           // the frame was mixed with the effect, and its step has not run
         Delay returns[aux_channels]; // what the effect returned, for mix k from mix k - 2
         bool live = false;           // the last mix sent to it
+        uint32_t return_active = 0;  // frames until returns[] is guaranteed silent (written by run_aux, read by mix)
     };
 
     // The live slot `voice` names, or null. Needs voices_.
@@ -174,6 +175,7 @@ class Engine {
     sl_audio_desc desc_{};
     std::mutex voices_;
     Vector<Slot> slots_;
+    uint32_t high_slot_ = 0; // one past the highest alive slot index, so idle mixes skip unused tail slots
     uint32_t next_slot_ = 0; // where the next create starts looking, so freed slots come back last
     uint64_t orders_ = 0;    // priorities given so far
     MixSetup setup_;
@@ -224,9 +226,7 @@ class Engine {
     // The null sink's clock: the output frames given it since start_ns_, when it last ran dry. Audio thread.
     uint64_t null_start_ns_ = 0;
     uint64_t null_written_ = 0;
-#if defined(SL_PLATFORM_CONSOLE)
-    uint32_t aux_tail_frames_ = 0; // frames left to keep aux effects running after voices go silent
-#endif
+    uint32_t fold_active_frames_ = 0; // frames left until surround_/rear_ 1-frame delays are guaranteed silent
 };
 
 } // namespace sonar::audio

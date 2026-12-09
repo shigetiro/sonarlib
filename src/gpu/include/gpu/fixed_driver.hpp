@@ -116,7 +116,6 @@ struct FixedCaps {
     bool has_native_strips = true;
     bool has_pvr_vq = false;
     bool has_vsync = true;
-    bool tiled_lists = false; // submits opaque -> punch-through -> translucent hardware lists across views
 };
 
 struct FixedDriverDesc {
@@ -135,11 +134,9 @@ class FixedDriver {
 
     virtual const FixedCaps& caps() const = 0;
 
-    // Frame lifecycle. begin_frame binds the backbuffer context; begin_pass selects the hardware list pass on tiled
-    // drivers (0=opaque, 1=punch-through, 2=translucent); end_frame finishes scene submission before overlay;
-    // swap_buffers flips the display (e.g. pvr_scene_finish / glKosSwapBuffers / SDL_GL_SwapWindow).
+    // Frame lifecycle. begin_frame binds the backbuffer context; end_frame finishes scene submission before overlay;
+    // swap_buffers flips the display (e.g. glKosSwapBuffers / SDL_GL_SwapWindow).
     virtual bool begin_frame() = 0;
-    virtual void begin_pass(uint32_t bucket) { (void)bucket; }
     virtual void end_frame() = 0;
     virtual bool swap_buffers() = 0;
     virtual bool set_vsync(bool enabled) {

@@ -22,193 +22,13 @@
 #include <cstring>
 #include <mutex>
 
-#if defined(SL_PLATFORM_DREAMCAST)
-#include <malloc.h>
-extern "C" void* sbrk(intptr_t);
-extern "C" void sl_dc_vram_mesh_pool(void** base, uint32_t* size);
-#endif
-
 namespace sonar::render {
 namespace {
 
 constexpr const char* log_module = "fixed";
 
-#if defined(SL_PLATFORM_DREAMCAST)
-// Thread-safe first-fit coalescing allocator over the dedicated 1.0 MiB PowerVR2 VRAM mesh pool carved out in
-// Gl1Driver::init(). Offloads static 3D vertex/normal/index/morph arrays out of 16 MB Main RAM into 8 MB VRAM.
-class DcVramMeshPool {
-  public:
-    static DcVramMeshPool& instance() {
-        static DcVramMeshPool pool;
-        return pool;
-    }
-
-    void* alloc(size_t bytes) {
-        if (bytes == 0)
-            return nullptr;
-        const uint32_t need = static_cast<uint32_t>((bytes + 31u) & ~size_t{31u});
-        std::lock_guard lock(mutex_);
-        if (!inited_) {
-            inited_ = true;
-            void* p = nullptr;
-            uint32_t sz = 0;
-            sl_dc_vram_mesh_pool(&p, &sz);
-            if (p && sz >= 32u) {
-                base_ = static_cast<uint8_t*>(p);
-                total_ = sz;
-                (void)blocks_.push_back(Block{0, sz, true});
-            }
-        }
-        if (!base_)
-            return nullptr;
-        for (size_t i = 0; i < blocks_.size(); ++i) {
-            if (!blocks_[i].free || blocks_[i].size < need)
-                continue;
-            const uint32_t off = blocks_[i].off;
-            const uint32_t rem = blocks_[i].size - need;
-            if (rem >= 32u && blocks_.push_back(Block{})) {
-                for (size_t j = blocks_.size() - 1; j > i + 1; --j)
-                    blocks_[j] = blocks_[j - 1];
-                blocks_[i].size = need;
-                blocks_[i + 1] = Block{off + need, rem, true};
-            }
-            blocks_[i].free = false;
-            return base_ + off;
-        }
-        return nullptr;
-    }
-
-    void free(void* ptr) {
-        if (!ptr)
-            return;
-        std::lock_guard lock(mutex_);
-        if (!base_)
-            return;
-        const auto addr = reinterpret_cast<uintptr_t>(ptr);
-        const auto base_addr = reinterpret_cast<uintptr_t>(base_);
-        if (addr < base_addr || addr >= base_addr + total_)
-            return;
-        const uint32_t off = static_cast<uint32_t>(addr - base_addr);
-        for (size_t i = 0; i < blocks_.size(); ++i) {
-            if (blocks_[i].off != off)
-                continue;
-            blocks_[i].free = true;
-            if (i + 1 < blocks_.size() && blocks_[i + 1].free) {
-                blocks_[i].size += blocks_[i + 1].size;
-                for (size_t j = i + 1; j + 1 < blocks_.size(); ++j)
-                    blocks_[j] = blocks_[j + 1];
-                blocks_.pop_back();
-            }
-            if (i > 0 && blocks_[i - 1].free) {
-                blocks_[i - 1].size += blocks_[i].size;
-                for (size_t j = i; j + 1 < blocks_.size(); ++j)
-                    blocks_[j] = blocks_[j + 1];
-                blocks_.pop_back();
-            }
-            return;
-        }
-    }
-
-  private:
-    struct Block {
-        uint32_t off = 0;
-        uint32_t size = 0;
-        bool free = false;
-    };
-
-    std::mutex mutex_;
-    uint8_t* base_ = nullptr;
-    uint32_t total_ = 0;
-    bool inited_ = false;
-    Vector<Block> blocks_;
-};
-
-// Read-only typed array that stores elements in PowerVR2 VRAM (via 32-bit word writes to satisfy Dreamcast's 64-bit
-// VRAM bus) and transparently falls back to Main RAM when the VRAM mesh pool is full.
-template <typename T>
-class VramArray {
-  public:
-    VramArray() = default;
-    ~VramArray() { clear(); }
-    VramArray(const VramArray&) = delete;
-    VramArray& operator=(const VramArray&) = delete;
-    VramArray(VramArray&& o) noexcept : vram_(o.vram_), vram_count_(o.vram_count_), ram_(std::move(o.ram_)) {
-        o.vram_ = nullptr;
-        o.vram_count_ = 0;
-    }
-    VramArray& operator=(VramArray&& o) noexcept {
-        if (this != &o) {
-            clear();
-            vram_ = o.vram_;
-            vram_count_ = o.vram_count_;
-            ram_ = std::move(o.ram_);
-            o.vram_ = nullptr;
-            o.vram_count_ = 0;
-        }
-        return *this;
-    }
-
-    void clear() {
-        if (vram_) {
-            DcVramMeshPool::instance().free(vram_);
-            vram_ = nullptr;
-            vram_count_ = 0;
-        }
-        ram_.clear();
-    }
-
-    [[nodiscard]] bool assign(const T* src, size_t count) {
-        clear();
-        if (count == 0)
-            return true;
-        const size_t bytes = count * sizeof(T);
-        // Offload larger static 3D geometry arrays (> 2 KiB) into the 832 KiB PowerVR2 VRAM mesh pool so 16 MB Main
-        // RAM retains headroom for PSO's unified heap, lazy models, and VMU saves; keep tiny arrays in cached RAM.
-        if (bytes <= 2048u) {
-            const struct mallinfo mi = mallinfo();
-            const uintptr_t brk = reinterpret_cast<uintptr_t>(sbrk(0));
-            constexpr uintptr_t top = 0x8cfef000u;
-            const uint32_t unmapped = brk < top ? static_cast<uint32_t>(top - brk) : 0u;
-            const uint32_t free_ram = static_cast<uint32_t>(mi.fordblks) + unmapped;
-            if (free_ram >= (768u << 10) && ram_.assign(src, count))
-                return true;
-        }
-        if (void* p = DcVramMeshPool::instance().alloc(bytes)) {
-            const auto* sb = reinterpret_cast<const uint8_t*>(src);
-            auto* dst = static_cast<volatile uint32_t*>(p);
-            const size_t words = bytes / 4u;
-            for (size_t i = 0; i < words; ++i) {
-                uint32_t w;
-                std::memcpy(&w, sb + i * 4u, 4);
-                dst[i] = w;
-            }
-            const size_t rem = bytes & 3u;
-            if (rem != 0) {
-                uint32_t tail = 0;
-                std::memcpy(&tail, sb + words * 4u, rem);
-                dst[words] = tail;
-            }
-            vram_ = static_cast<T*>(p);
-            vram_count_ = count;
-            return true;
-        }
-        return ram_.assign(src, count);
-    }
-
-    const T* data() const { return vram_ ? vram_ : ram_.data(); }
-    size_t size() const { return vram_ ? vram_count_ : ram_.size(); }
-    bool empty() const { return size() == 0; }
-    const T& operator[](size_t i) const { return vram_ ? vram_[i] : ram_[i]; }
-
-  private:
-    T* vram_ = nullptr;
-    size_t vram_count_ = 0;
-    Vector<T> ram_;
-};
-#else
 template <typename T>
 using VramArray = Vector<T>;
-#endif
 
 // Draw pass buckets matching PowerVR2 TA hardware lists and maximizing early-Z on legacy GPUs.
 constexpr uint8_t bucket_opaque = 0;
@@ -853,12 +673,12 @@ class FixedSink final : public RenderSink, public PresentTarget {
 #endif
         if (data) {
 #if defined(SL_PLATFORM_DREAMCAST)
-            // On low-RAM consoles, keep only level 0, clamp to <= 8,192 texels (16 KiB at 16-bit, matching GLdc's
-            // PowerVR2 VRAM budget), and pack RGBA8 directly into op.bytes without a 512 KiB intermediate vector.
+            // Keep level 0 up to 512x256 (131,072 texels = 256 KiB at 16-bit) and pack RGBA8 directly into the
+            // sharpest 16-bit PowerVR2 format (RGB565 / RGB5A1 / RGBA4444) without intermediate 32-bit staging.
             uint32_t dst_w = texture.width;
             uint32_t dst_h = texture.height;
             if ((texture.flags & SL_TEXTURE_DYNAMIC) == 0) {
-                while (uint64_t{dst_w} * dst_h > 8192u && (dst_w > 8u || dst_h > 8u)) {
+                while (uint64_t{dst_w} * dst_h > 131072u && (dst_w > 8u || dst_h > 8u)) {
                     if (dst_w >= dst_h && dst_w > 8u)
                         dst_w = (dst_w + 1u) >> 1;
                     else if (dst_h > 8u)
@@ -1068,90 +888,46 @@ class FixedSink final : public RenderSink, public PresentTarget {
             driver_->set_projection(proj);
         };
 
-        if (driver_->caps().tiled_lists) {
-            for (uint32_t v = 0; v < frame.view_count; ++v) {
-                const sl_view_desc& vd = frame.views[v];
-                if (vd.target == SL_TARGET_MAIN && (vd.flags & SL_VIEW_CLEAR_COLOR)) {
-                    const float cc[4] = {vd.clear_color.x, vd.clear_color.y, vd.clear_color.z, vd.clear_color.w};
-                    driver_->clear(true, cc, false, 1.0f);
-                    break;
-                }
+        for (uint32_t v = 0; v < frame.view_count; ++v) {
+            const sl_view_desc& vd = frame.views[v];
+            if (vd.target != SL_TARGET_MAIN && vd.target != SL_TARGET_LAYER)
+                continue;
+            const bool is_layer = vd.target == SL_TARGET_LAYER;
+
+            setup_view(vd);
+
+            // Per-view clear.
+            const bool clear_col = (vd.flags & SL_VIEW_CLEAR_COLOR) != 0;
+            const bool clear_dep = !is_layer && (vd.flags & SL_VIEW_CLEAR_DEPTH) != 0;
+            if (clear_col || clear_dep) {
+                const float cc[4] = {vd.clear_color.x, vd.clear_color.y, vd.clear_color.z, vd.clear_color.w};
+                const float cd = std::isfinite(vd.clear_depth) ? std::clamp(vd.clear_depth, 0.0f, 1.0f) : 1.0f;
+                driver_->clear(clear_col, cc, clear_dep, cd);
             }
-            for (uint32_t b = 0; b < 3; ++b) {
-                driver_->begin_pass(b);
-                for (uint32_t v = 0; v < frame.view_count; ++v) {
-                    const sl_view_desc& vd = frame.views[v];
-                    if (vd.target != SL_TARGET_MAIN && vd.target != SL_TARGET_LAYER)
-                        continue;
-                    const bool is_layer = vd.target == SL_TARGET_LAYER;
-                    if (is_layer && b != bucket_translucent)
-                        continue;
-                    buckets_[0].clear();
-                    const uint32_t start = v < current.view_first.size() ? current.view_first[v] : 0;
-                    const uint32_t end = v + 1 < current.view_first.size() ? current.view_first[v + 1] : 0;
-                    for (uint32_t oi = start; oi < end; ++oi) {
-                        const uint32_t di = current.order[oi];
-                        if (di >= frame.draw_count || !current.draw_ok[di])
-                            continue;
-                        if (di < current.unseen.size() && current.unseen[di])
-                            continue;
-                        const sl_draw_desc& dd = frame.draws[di].desc;
-                        const uint32_t midx = handle_index(dd.material.id);
-                        if (midx >= materials_.size() || !materials_[midx].alive)
-                            continue;
-                        const uint8_t db = is_layer ? bucket_translucent : materials_[midx].bucket;
-                        if (db == b)
-                            (void)buckets_[0].push_back(di);
-                    }
-                    if (buckets_[0].empty())
-                        continue;
-                    setup_view(vd);
-                    for (const uint32_t di : buckets_[0])
-                        draw_one(frame, current, vd, is_layer, frame.draws[di].desc);
-                }
-            }
-        } else {
-            for (uint32_t v = 0; v < frame.view_count; ++v) {
-                const sl_view_desc& vd = frame.views[v];
-                if (vd.target != SL_TARGET_MAIN && vd.target != SL_TARGET_LAYER)
+
+            // Bucket draws for this view into Opaque -> Punch-Through -> Translucent.
+            buckets_[0].clear();
+            buckets_[1].clear();
+            buckets_[2].clear();
+            const uint32_t start = v < current.view_first.size() ? current.view_first[v] : 0;
+            const uint32_t end = v + 1 < current.view_first.size() ? current.view_first[v + 1] : 0;
+            for (uint32_t oi = start; oi < end; ++oi) {
+                const uint32_t di = current.order[oi];
+                if (di >= frame.draw_count || !current.draw_ok[di])
                     continue;
-                const bool is_layer = vd.target == SL_TARGET_LAYER;
+                if (di < current.unseen.size() && current.unseen[di])
+                    continue;
+                const sl_draw_desc& dd = frame.draws[di].desc;
+                const uint32_t midx = handle_index(dd.material.id);
+                if (midx >= materials_.size() || !materials_[midx].alive)
+                    continue;
+                const uint8_t b = is_layer ? bucket_translucent : materials_[midx].bucket;
+                (void)buckets_[b].push_back(di);
+            }
 
-                setup_view(vd);
-
-                // Per-view clear.
-                const bool clear_col = (vd.flags & SL_VIEW_CLEAR_COLOR) != 0;
-                const bool clear_dep = !is_layer && (vd.flags & SL_VIEW_CLEAR_DEPTH) != 0;
-                if (clear_col || clear_dep) {
-                    const float cc[4] = {vd.clear_color.x, vd.clear_color.y, vd.clear_color.z, vd.clear_color.w};
-                    const float cd = std::isfinite(vd.clear_depth) ? std::clamp(vd.clear_depth, 0.0f, 1.0f) : 1.0f;
-                    driver_->clear(clear_col, cc, clear_dep, cd);
-                }
-
-                // Bucket draws for this view into Opaque -> Punch-Through -> Translucent.
-                buckets_[0].clear();
-                buckets_[1].clear();
-                buckets_[2].clear();
-                const uint32_t start = v < current.view_first.size() ? current.view_first[v] : 0;
-                const uint32_t end = v + 1 < current.view_first.size() ? current.view_first[v + 1] : 0;
-                for (uint32_t oi = start; oi < end; ++oi) {
-                    const uint32_t di = current.order[oi];
-                    if (di >= frame.draw_count || !current.draw_ok[di])
-                        continue;
-                    if (di < current.unseen.size() && current.unseen[di])
-                        continue;
-                    const sl_draw_desc& dd = frame.draws[di].desc;
-                    const uint32_t midx = handle_index(dd.material.id);
-                    if (midx >= materials_.size() || !materials_[midx].alive)
-                        continue;
-                    const uint8_t b = is_layer ? bucket_translucent : materials_[midx].bucket;
-                    (void)buckets_[b].push_back(di);
-                }
-
-                for (uint32_t b = 0; b < 3; ++b) {
-                    for (const uint32_t di : buckets_[b])
-                        draw_one(frame, current, vd, is_layer, frame.draws[di].desc);
-                }
+            for (uint32_t b = 0; b < 3; ++b) {
+                for (const uint32_t di : buckets_[b])
+                    draw_one(frame, current, vd, is_layer, frame.draws[di].desc);
             }
         }
 

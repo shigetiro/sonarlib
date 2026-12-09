@@ -31,7 +31,7 @@ constexpr std::string_view usage_text =
     "usage: sl-package list PACKAGE [--provenance] [--any-abi]\n"
     "       sl-package verify PACKAGE [--any-abi]\n"
     "       sl-package extract PACKAGE DIRECTORY [--any-abi]\n"
-    "       sl-package pack INPUT OUTPUT [--any-abi] [--block-size KIB]\n"
+    "       sl-package pack INPUT OUTPUT [--any-abi] [--block-size KIB] [--exclude-ext EXT]...\n"
     "\n"
     "list     prints the importer, its version and the ABI the package was written for, then each\n"
     "         entry's data hash, size and path. --provenance adds the disc it was imported from, the\n"
@@ -41,7 +41,8 @@ constexpr std::string_view usage_text =
     "         compare with, and every entry's data hash. Exits 1 at the first failure, naming it.\n"
     "extract  writes each entry as a file under DIRECTORY.\n"
     "pack     writes a format v2 package at OUTPUT with seekable LZ4-block compression on compressible\n"
-    "         entries, preserving the input package's ABI, importer metadata, hashes and provenance.\n";
+    "         entries, preserving the input package's ABI, importer metadata, hashes and provenance.\n"
+    "         --exclude-ext omits entries whose path ends with EXT (case-insensitive, repeatable).\n";
 
 void usage() { std::fwrite(usage_text.data(), 1, usage_text.size(), stderr); }
 
@@ -294,12 +295,85 @@ bool compress_entry_lz4(const std::vector<uint8_t>& raw, uint32_t block_size, st
     return true;
 }
 
-int pack(const char* in_path, const char* out_path, bool check_abi, uint32_t block_size) {
+bool ends_with_icase(std::string_view text, std::string_view suffix) {
+    if (suffix.size() > text.size())
+        return false;
+    const size_t off = text.size() - suffix.size();
+    for (size_t i = 0; i < suffix.size(); ++i) {
+        auto a = static_cast<unsigned char>(text[off + i]);
+        auto b = static_cast<unsigned char>(suffix[i]);
+        if (a >= 'A' && a <= 'Z')
+            a = static_cast<unsigned char>(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z')
+            b = static_cast<unsigned char>(b - 'A' + 'a');
+        if (a != b)
+            return false;
+    }
+    return true;
+}
+
+bool excluded_by_ext(std::string_view path, const std::vector<std::string>& exclude_exts) {
+    for (const std::string& ext : exclude_exts) {
+        if (ends_with_icase(path, ext))
+            return true;
+    }
+    return false;
+}
+
+int pack(const char* in_path, const char* out_path, bool check_abi, uint32_t block_size,
+         const std::vector<std::string>& exclude_exts) {
     Package pkg;
     if (const int status = pkg.open(in_path, check_abi))
         return status;
     const package::Header& ih = pkg.index.header;
-    const size_t count = pkg.index.files.size();
+
+    std::vector<size_t> kept;
+    kept.reserve(pkg.index.files.size());
+    for (size_t i = 0; i < pkg.index.files.size(); ++i) {
+        const package::Index::File& f = pkg.index.files[i];
+        if (!excluded_by_ext(std::string_view(f.path, f.path_size), exclude_exts))
+            kept.push_back(i);
+    }
+    const size_t count = kept.size();
+    const size_t excluded_count = pkg.index.files.size() - count;
+
+    std::string out_names;
+    std::string out_prov;
+    uint64_t out_names_offset = ih.names_offset;
+    uint64_t out_names_size = ih.names_size;
+    uint64_t out_prov_offset = ih.provenance_offset;
+    uint64_t out_prov_size = ih.provenance_size;
+    if (excluded_count != 0) {
+        out_names.reserve(static_cast<size_t>(ih.names_size));
+        for (const size_t src_i : kept) {
+            const package::Index::File& f = pkg.index.files[src_i];
+            out_names.append(f.path, f.path_size);
+            out_names.push_back('\0');
+        }
+        // Filter provenance entry/input blocks for excluded paths while keeping source and left lines.
+        const std::vector<std::string_view> lines = provenance_lines(pkg.index);
+        out_prov.reserve(static_cast<size_t>(ih.provenance_size));
+        bool keep_inputs = true;
+        for (const std::string_view line : lines) {
+            if (line.substr(0, 6) == "entry\t") {
+                const std::vector<std::string_view> fs = fields(line);
+                keep_inputs = fs.empty() || !excluded_by_ext(fs[0], exclude_exts);
+                if (!keep_inputs)
+                    continue;
+            } else if (line.substr(0, 6) == "input\t") {
+                if (!keep_inputs)
+                    continue;
+            } else {
+                keep_inputs = true;
+            }
+            out_prov.append(line.data(), line.size());
+            out_prov.push_back('\n');
+        }
+        out_names_offset = package::header_size + uint64_t{count} * package::entry_size;
+        out_names_size = out_names.size();
+        out_prov_offset = out_names_offset + out_names_size;
+        out_prov_size = out_prov.size();
+    }
 
     const std::string out_str(out_path);
     const std::string temp_path = out_str + ".tmp";
@@ -316,7 +390,7 @@ int pack(const char* in_path, const char* out_path, bool check_abi, uint32_t blo
         return 2;
     }
 
-    const uint64_t tables_end = ih.provenance_offset + ih.provenance_size;
+    const uint64_t tables_end = out_prov_offset + out_prov_size;
     std::vector<uint64_t> out_offsets(count, 0);
     std::vector<uint32_t> out_flags(count, 0);
     std::vector<uint64_t> out_stored(count, 0);
@@ -334,8 +408,9 @@ int pack(const char* in_path, const char* out_path, bool check_abi, uint32_t blo
         size_t batch_end = batch_start;
         uint64_t batch_bytes = 0;
         constexpr uint64_t batch_budget = 128ull << 20;
-        while (batch_end < count && (batch_end == batch_start || batch_bytes + pkg.index.files[batch_end].data_size <= batch_budget)) {
-            batch_bytes += pkg.index.files[batch_end].data_size;
+        while (batch_end < count &&
+               (batch_end == batch_start || batch_bytes + pkg.index.files[kept[batch_end]].data_size <= batch_budget)) {
+            batch_bytes += pkg.index.files[kept[batch_end]].data_size;
             ++batch_end;
         }
         const size_t n = batch_end - batch_start;
@@ -360,7 +435,7 @@ int pack(const char* in_path, const char* out_path, bool check_abi, uint32_t blo
                     const size_t local = next_idx.fetch_add(1, std::memory_order_relaxed);
                     if (local >= n)
                         break;
-                    const package::Index::File& f = pkg.index.files[batch_start + local];
+                    const package::Index::File& f = pkg.index.files[kept[batch_start + local]];
                     PackedEntry& dst = packed[local];
                     // Very large already-uncompressed streaming media (> 32 MiB): probe first 2 blocks before
                     // reading the whole file into RAM.
@@ -407,7 +482,7 @@ int pack(const char* in_path, const char* out_path, bool check_abi, uint32_t blo
         std::vector<uint8_t> stream_buf;
         for (size_t local = 0; local < n && write_err == SL_OK; ++local) {
             const size_t idx = batch_start + local;
-            const package::Index::File& f = pkg.index.files[idx];
+            const package::Index::File& f = pkg.index.files[kept[idx]];
             PackedEntry& pe = packed[local];
             if (pe.err != SL_OK) {
                 write_err = pe.err;
@@ -457,10 +532,21 @@ int pack(const char* in_path, const char* out_path, bool check_abi, uint32_t blo
     }
 
     if (write_err == SL_OK) {
-        std::vector<uint8_t> tables(pkg.index.tables.data(), pkg.index.tables.data() + pkg.index.tables.size());
-        uint64_t name_at = ih.names_offset;
+        std::vector<uint8_t> tables;
+        if (excluded_count == 0) {
+            tables.assign(pkg.index.tables.data(), pkg.index.tables.data() + pkg.index.tables.size());
+        } else {
+            tables.resize(static_cast<size_t>(tables_end - package::header_size), 0);
+            if (!out_names.empty())
+                std::memcpy(tables.data() + static_cast<size_t>(out_names_offset - package::header_size),
+                            out_names.data(), out_names.size());
+            if (!out_prov.empty())
+                std::memcpy(tables.data() + static_cast<size_t>(out_prov_offset - package::header_size),
+                            out_prov.data(), out_prov.size());
+        }
+        uint64_t name_at = out_names_offset;
         for (size_t i = 0; i < count; ++i) {
-            const package::Index::File& f = pkg.index.files[i];
+            const package::Index::File& f = pkg.index.files[kept[i]];
             package::Entry e{};
             e.name_offset = name_at;
             e.name_size = static_cast<uint32_t>(f.path_size);
@@ -475,6 +561,11 @@ int pack(const char* in_path, const char* out_path, bool check_abi, uint32_t blo
 
         package::Header oh = ih;
         oh.version = package::format_version_compressed;
+        oh.entry_count = static_cast<uint32_t>(count);
+        oh.names_offset = out_names_offset;
+        oh.names_size = out_names_size;
+        oh.provenance_offset = out_prov_offset;
+        oh.provenance_size = out_prov_size;
         oh.file_size = cursor;
         oh.tables_hash = sl_hash_xxh3(tables.data(), tables.size(), 0);
         uint8_t header_bytes[package::header_size];
@@ -495,8 +586,14 @@ int pack(const char* in_path, const char* out_path, bool check_abi, uint32_t blo
     }
     (void)fs::host_sync_directory(parent.c_str());
     const double pct = ih.file_size ? (100.0 * static_cast<double>(cursor) / static_cast<double>(ih.file_size)) : 100.0;
-    std::printf("sl-package: packed %s -> %s (%" PRIu64 " -> %" PRIu64 " bytes, %.1f%%, %zu/%zu entries compressed)\n",
-                in_path, out_path, ih.file_size, cursor, pct, compressed_count, count);
+    if (excluded_count != 0) {
+        std::printf("sl-package: packed %s -> %s (%" PRIu64 " -> %" PRIu64
+                    " bytes, %.1f%%, %zu/%zu entries compressed, %zu excluded)\n",
+                    in_path, out_path, ih.file_size, cursor, pct, compressed_count, count, excluded_count);
+    } else {
+        std::printf("sl-package: packed %s -> %s (%" PRIu64 " -> %" PRIu64 " bytes, %.1f%%, %zu/%zu entries compressed)\n",
+                    in_path, out_path, ih.file_size, cursor, pct, compressed_count, count);
+    }
     return 0;
 }
 
@@ -552,6 +649,7 @@ int main(int argc, char** argv) {
     if (std::strcmp(cmd, "pack") == 0 && argc >= 4) {
         bool check_abi = true;
         uint32_t block_size = package::default_lz4_block_size;
+        std::vector<std::string> exclude_exts;
         for (int i = 4; i < argc; ++i) {
             if (std::strcmp(argv[i], "--any-abi") == 0) {
                 check_abi = false;
@@ -564,12 +662,21 @@ int main(int argc, char** argv) {
                     return 2;
                 }
                 block_size = static_cast<uint32_t>(bytes);
+            } else if (std::strcmp(argv[i], "--exclude-ext") == 0 && i + 1 < argc) {
+                std::string ext = argv[++i];
+                if (ext.empty()) {
+                    usage();
+                    return 2;
+                }
+                if (ext[0] != '.')
+                    ext.insert(ext.begin(), '.');
+                exclude_exts.push_back(std::move(ext));
             } else {
                 usage();
                 return 2;
             }
         }
-        return pack(argv[2], argv[3], check_abi, block_size);
+        return pack(argv[2], argv[3], check_abi, block_size, exclude_exts);
     }
     usage();
     return 2;

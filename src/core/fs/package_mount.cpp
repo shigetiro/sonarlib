@@ -110,6 +110,7 @@ class PackageBackend final : public MountBackend {
         if (!found)
             return is_directory(path, size) ? SL_ERROR_INVALID_ARGUMENT : SL_ERROR_NOT_FOUND;
         const Index::File& entry = index_.files[*found];
+#if !defined(SL_PLATFORM_CONSOLE)
         {
             // The first open checks the data; later ones keep its result.
             std::lock_guard lock(check_mutex_);
@@ -119,6 +120,7 @@ class PackageBackend final : public MountBackend {
             if (check == Check::damaged)
                 return SL_ERROR_IO;
         }
+#endif
         PackageBackendFile* file = mem_new<PackageBackendFile>(file_, entry);
         if (!file)
             return SL_ERROR_OUT_OF_MEMORY;

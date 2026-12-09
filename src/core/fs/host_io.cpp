@@ -261,7 +261,11 @@ const char* host_getenv(const char* name) { return std::getenv(name); }
 
 #else // POSIX
 
-#ifndef O_CLOEXEC
+#if defined(SL_PLATFORM_CONSOLE)
+// Embedded console filesystems (such as KallistiOS fs_ramdisk) have no exec() and may reject O_CLOEXEC with EINVAL.
+#undef O_CLOEXEC
+#define O_CLOEXEC 0
+#elif !defined(O_CLOEXEC)
 #define O_CLOEXEC 0
 #endif
 #ifndef O_DIRECTORY
@@ -272,10 +276,17 @@ sl_result HostFile::open_read(const char* path) {
     close();
     int fd;
     do {
+        errno = 0;
         fd = ::open(path, O_RDONLY | O_CLOEXEC);
     } while (fd < 0 && errno == EINTR);
-    if (fd < 0)
+    if (fd < 0) {
+#if defined(SL_PLATFORM_DREAMCAST)
+        // KallistiOS fs_ramdisk returns -1 without updating errno when a file does not exist.
+        if (errno == 0)
+            return SL_ERROR_NOT_FOUND;
+#endif
         return from_errno(errno);
+    }
     struct stat st;
     if (::fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
         ::close(fd);
@@ -397,6 +408,11 @@ void HostFile::close() {
 }
 
 HostEntry host_stat(const char* path) {
+#if defined(SL_PLATFORM_DREAMCAST)
+    // KallistiOS /ram (fs_ramdisk) is a mounted writable flat root directory whose stat()/mkdir() may return EINVAL.
+    if (path && (std::strcmp(path, "/ram") == 0 || std::strcmp(path, "/ram/") == 0))
+        return {HostKind::directory, 0};
+#endif
     struct stat st;
     if (::stat(path, &st) == 0) {
         if (S_ISDIR(st.st_mode))
@@ -544,6 +560,10 @@ sl_result host_write_file_synced(const char* path, const void* data, size_t size
 }
 
 sl_result host_write_atomic(const char* path, const void* data, size_t size) {
+#if defined(SL_PLATFORM_DREAMCAST)
+    // KallistiOS /ram and /vmu filesystems do not implement POSIX rename() over existing paths (EINVAL).
+    return host_write_file_synced(path, data, size);
+#else
     static std::atomic<uint64_t> temp_seq{0};
     char suffix[32];
     std::snprintf(suffix, sizeof suffix, ".%llu.tmp",
@@ -570,6 +590,7 @@ sl_result host_write_atomic(const char* path, const void* data, size_t size) {
     else if (!dir.assign(cut == 1 ? "/" : "."))
         return SL_OK;
     return host_sync_directory(dir.c_str());
+#endif
 }
 
 } // namespace sonar::fs

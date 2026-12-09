@@ -13,6 +13,7 @@
 
 #include <sonar/base/config.h>
 #include <sonar/base/memory.hpp>
+#include <sonar/base/vector.hpp>
 #include <sonar/log.h>
 
 #include <algorithm>
@@ -352,10 +353,10 @@ class Gl1Driver final : public FixedDriver {
         glKosInitConfig(&config);
         config.autosort_enabled = GL_FALSE;
         config.fsaa_enabled = samples_ >= 2 ? GL_TRUE : GL_FALSE;
-        config.initial_op_capacity = 2048;
-        config.initial_pt_capacity = 512;
-        config.initial_tr_capacity = 1024;
-        config.initial_immediate_capacity = 512;
+        config.initial_op_capacity = 1024;
+        config.initial_pt_capacity = 256;
+        config.initial_tr_capacity = 512;
+        config.initial_immediate_capacity = 256;
         glKosInitEx(&config);
 #else
         glKosInit();
@@ -862,6 +863,136 @@ class Gl1Driver final : public FixedDriver {
             const auto* src = static_cast<const uint8_t*>(data);
             const uint32_t levels = std::max<uint32_t>(mip_count, 1u);
             size_t offset = 0;
+#if defined(SL_PLATFORM_DREAMCAST)
+            // GLdc does not implement a converter for GL_UNSIGNED_SHORT_5_5_5_1 (RGBA5551).
+            // Convert RGBA5551 -> PowerVR2 native ARGB1555 (GL_BGRA + GL_UNSIGNED_SHORT_1_5_5_5_REV -> GL_ARGB1555_TWID_KOS)
+            // and expand R8/RG8 to RGBA8 so every FixedTexFormat uploads cleanly without GL_INVALID_VALUE.
+            // Also resample non-power-of-two or <8 textures to valid PowerVR2 dimensions (8..512 POT) so UV [0..1]
+            // mapping remains intact without GLdc rejection, and adapt the texel cap to live PowerVR2 VRAM so GLdc
+            // never hits its fatal defragmenter assert (GL/texture.c:114).
+            GLint free_total_vram = 0;
+            GLint free_contig_vram = 0;
+            glGetIntegerv(GL_FREE_TEXTURE_MEMORY_KOS, &free_total_vram);
+            glGetIntegerv(GL_FREE_CONTIGUOUS_TEXTURE_MEMORY_KOS, &free_contig_vram);
+            const bool is_font_or_dynamic = (format == FixedTexFormat::r8 || format == FixedTexFormat::rg8 || !data);
+            uint32_t max_texels = 65536u; // 128 KiB (256x256 or 512x128)
+            if (!is_font_or_dynamic && free_total_vram > 0 && free_total_vram < 1572864)
+                max_texels = 16384u; // 32 KiB (128x128) when VRAM gets busy
+            if (!is_font_or_dynamic && free_total_vram > 0 && free_total_vram < 524288)
+                max_texels = 4096u; // 8 KiB (64x64) under heavy VRAM pressure
+
+            auto next_pvr_dim = [](uint32_t d) -> uint32_t {
+                uint32_t p = 8;
+                while (p < d && p < 512)
+                    p <<= 1;
+                return p > 512 ? 512u : p;
+            };
+            uint32_t pvr_w = next_pvr_dim(width);
+            uint32_t pvr_h = next_pvr_dim(height);
+            while (pvr_w * pvr_h > max_texels) {
+                if (pvr_w >= pvr_h && pvr_w > 8u)
+                    pvr_w >>= 1;
+                else if (pvr_h > 8u)
+                    pvr_h >>= 1;
+                else
+                    break;
+            }
+            // Ensure the texture fits in contiguous VRAM with margin before calling glTexImage2D.
+            while (free_contig_vram > 0 && (size_t{pvr_w} * pvr_h * 2u + 65536u) > static_cast<size_t>(free_contig_vram) &&
+                   (pvr_w > 8u || pvr_h > 8u)) {
+                if (pvr_w >= pvr_h && pvr_w > 8u)
+                    pvr_w >>= 1;
+                else if (pvr_h > 8u)
+                    pvr_h >>= 1;
+            }
+            if (free_contig_vram > 0 && (size_t{pvr_w} * pvr_h * 2u + 16384u) > static_cast<size_t>(free_contig_vram)) {
+                call_delete_textures(1, &id);
+                cache_.forget_texture(id);
+                return 0;
+            }
+            const bool need_resize = (pvr_w != width || pvr_h != height);
+
+            if (format == FixedTexFormat::rgb565) {
+                internal = GL_RGB565_TWID_KOS;
+            } else if (format == FixedTexFormat::rgba4444 || format == FixedTexFormat::rgba8) {
+                internal = GL_ARGB4444_TWID_KOS;
+            } else if (format == FixedTexFormat::rgb5a1) {
+                internal = GL_ARGB1555_TWID_KOS;
+                fmt = GL_BGRA;
+                type = GL_UNSIGNED_SHORT_1_5_5_5_REV;
+            } else if (format == FixedTexFormat::r8 || format == FixedTexFormat::rg8) {
+                internal = GL_ARGB4444_TWID_KOS;
+                fmt = GL_RGBA;
+                type = GL_UNSIGNED_SHORT_4_4_4_4;
+            }
+            const size_t level_bytes = size_t{width} * height * bpp;
+            const void* level_ptr = src && level_bytes <= data_bytes ? src : nullptr;
+            if (level_ptr && (format == FixedTexFormat::rgb5a1 || format == FixedTexFormat::rgb565 ||
+                              format == FixedTexFormat::rgba4444)) {
+                const auto* s16 = static_cast<const uint16_t*>(level_ptr);
+                if (need_resize || format == FixedTexFormat::rgb5a1) {
+                    const size_t dst_count = size_t{pvr_w} * pvr_h;
+                    if (dc_tex16_scratch_.resize(dst_count)) {
+                        for (uint32_t y = 0; y < pvr_h; ++y) {
+                            const uint32_t sy = need_resize ? (y * height) / pvr_h : y;
+                            const uint16_t* srow = s16 + size_t{sy} * width;
+                            uint16_t* drow = dc_tex16_scratch_.data() + size_t{y} * pvr_w;
+                            for (uint32_t x = 0; x < pvr_w; ++x) {
+                                const uint32_t sx = need_resize ? (x * width) / pvr_w : x;
+                                uint16_t px = srow[sx];
+                                if (format == FixedTexFormat::rgb5a1)
+                                    px = static_cast<uint16_t>((px >> 1) | ((px & 1u) << 15));
+                                drow[x] = px;
+                            }
+                        }
+                        level_ptr = dc_tex16_scratch_.data();
+                    }
+                }
+            } else if (level_ptr && (format == FixedTexFormat::r8 || format == FixedTexFormat::rg8)) {
+                const size_t dst_count = size_t{pvr_w} * pvr_h;
+                if (dc_tex16_scratch_.resize(dst_count)) {
+                    const auto* s8 = static_cast<const uint8_t*>(level_ptr);
+                    for (uint32_t y = 0; y < pvr_h; ++y) {
+                        const uint32_t sy = need_resize ? (y * height) / pvr_h : y;
+                        uint16_t* drow = dc_tex16_scratch_.data() + size_t{y} * pvr_w;
+                        for (uint32_t x = 0; x < pvr_w; ++x) {
+                            const uint32_t sx = need_resize ? (x * width) / pvr_w : x;
+                            const size_t si = size_t{sy} * width + sx;
+                            const uint8_t l = (format == FixedTexFormat::r8 ? s8[si] : s8[si * 2u]) >> 4;
+                            const uint8_t a = (format == FixedTexFormat::r8 ? 255u : s8[si * 2u + 1u]) >> 4;
+                            drow[x] = static_cast<uint16_t>((l << 12) | (l << 8) | (l << 4) | a);
+                        }
+                    }
+                    level_ptr = dc_tex16_scratch_.data();
+                }
+            } else if (level_ptr && format == FixedTexFormat::rgba8 && need_resize) {
+                const size_t dst_count = size_t{pvr_w} * pvr_h;
+                if (dc_tex32_scratch_.resize(dst_count * 4u)) {
+                    const auto* s8 = static_cast<const uint8_t*>(level_ptr);
+                    for (uint32_t y = 0; y < pvr_h; ++y) {
+                        const uint32_t sy = (y * height) / pvr_h;
+                        for (uint32_t x = 0; x < pvr_w; ++x) {
+                            const uint32_t sx = (x * width) / pvr_w;
+                            const size_t si = (size_t{sy} * width + sx) * 4u;
+                            const size_t di = (size_t{y} * pvr_w + x) * 4u;
+                            dc_tex32_scratch_[di + 0] = s8[si + 0];
+                            dc_tex32_scratch_[di + 1] = s8[si + 1];
+                            dc_tex32_scratch_[di + 2] = s8[si + 2];
+                            dc_tex32_scratch_[di + 3] = s8[si + 3];
+                        }
+                    }
+                    level_ptr = dc_tex32_scratch_.data();
+                }
+            }
+            call_tex_image_2d(GL_TEXTURE_2D, 0, internal, static_cast<GLsizei>(pvr_w),
+                              static_cast<GLsizei>(pvr_h), 0, fmt, type, level_ptr);
+            if (dc_tex16_scratch_.capacity() > 65536u)
+                Vector<uint16_t>{}.swap(dc_tex16_scratch_);
+            if (dc_tex32_scratch_.capacity() > 65536u)
+                Vector<uint8_t>{}.swap(dc_tex32_scratch_);
+            (void)levels;
+            (void)offset;
+#else
             for (uint32_t lvl = 0; lvl < levels; ++lvl) {
                 const uint32_t lw = std::max<uint32_t>(1u, width >> lvl);
                 const uint32_t lh = std::max<uint32_t>(1u, height >> lvl);
@@ -871,6 +1002,7 @@ class Gl1Driver final : public FixedDriver {
                                   static_cast<GLsizei>(lh), 0, fmt, type, level_ptr);
                 offset += level_bytes;
             }
+#endif
         }
         return id;
     }
@@ -908,8 +1040,79 @@ class Gl1Driver final : public FixedDriver {
             break;
         default: break;
         }
+        const void* upload_data = data;
+#if defined(SL_PLATFORM_DREAMCAST)
+        // On GLdc, full-texture dynamic updates (e.g. PSO menu font pages) must re-upload via glTexImage2D so the
+        // PowerVR2 twiddling and POT dimensions stay exact (glTexSubImage2D on twiddled textures corrupts glyph layout).
+        auto next_pvr_dim = [](uint32_t d) -> uint32_t {
+            uint32_t p = 8;
+            while (p < d && p < 512)
+                p <<= 1;
+            return p > 512 ? 512u : p;
+        };
+        uint32_t pvr_w = next_pvr_dim(width);
+        uint32_t pvr_h = next_pvr_dim(height);
+        const bool need_resize = (pvr_w != width || pvr_h != height);
+        GLint internal = GL_ARGB4444_TWID_KOS;
+        if (format == FixedTexFormat::rgb565) {
+            internal = GL_RGB565_TWID_KOS;
+        } else if (format == FixedTexFormat::rgb5a1) {
+            internal = GL_ARGB1555_TWID_KOS;
+            fmt = GL_BGRA;
+            type = GL_UNSIGNED_SHORT_1_5_5_5_REV;
+        } else if (format == FixedTexFormat::r8 || format == FixedTexFormat::rg8) {
+            internal = GL_ARGB4444_TWID_KOS;
+            fmt = GL_RGBA;
+            type = GL_UNSIGNED_SHORT_4_4_4_4;
+        }
+        if (format == FixedTexFormat::rgb5a1 || (need_resize && (format == FixedTexFormat::rgb565 ||
+                                                                 format == FixedTexFormat::rgba4444))) {
+            const size_t count = size_t{pvr_w} * pvr_h;
+            if (dc_tex16_scratch_.resize(count)) {
+                const auto* s16 = static_cast<const uint16_t*>(data);
+                for (uint32_t py = 0; py < pvr_h; ++py) {
+                    const uint32_t sy = need_resize ? (py * height) / pvr_h : py;
+                    const uint16_t* srow = s16 + size_t{sy} * width;
+                    uint16_t* drow = dc_tex16_scratch_.data() + size_t{py} * pvr_w;
+                    for (uint32_t px_i = 0; px_i < pvr_w; ++px_i) {
+                        uint16_t px = srow[need_resize ? (px_i * width) / pvr_w : px_i];
+                        if (format == FixedTexFormat::rgb5a1)
+                            px = static_cast<uint16_t>((px >> 1) | ((px & 1u) << 15));
+                        drow[px_i] = px;
+                    }
+                }
+                upload_data = dc_tex16_scratch_.data();
+            }
+        } else if (format == FixedTexFormat::r8 || format == FixedTexFormat::rg8) {
+            const size_t count = size_t{pvr_w} * pvr_h;
+            if (dc_tex16_scratch_.resize(count)) {
+                const auto* s8 = static_cast<const uint8_t*>(data);
+                for (uint32_t py = 0; py < pvr_h; ++py) {
+                    const uint32_t sy = need_resize ? (py * height) / pvr_h : py;
+                    uint16_t* drow = dc_tex16_scratch_.data() + size_t{py} * pvr_w;
+                    for (uint32_t px_i = 0; px_i < pvr_w; ++px_i) {
+                        const size_t si = size_t{sy} * width + (need_resize ? (px_i * width) / pvr_w : px_i);
+                        const uint8_t l = (format == FixedTexFormat::r8 ? s8[si] : s8[si * 2u]) >> 4;
+                        const uint8_t a = (format == FixedTexFormat::r8 ? 255u : s8[si * 2u + 1u]) >> 4;
+                        drow[px_i] = static_cast<uint16_t>((l << 12) | (l << 8) | (l << 4) | a);
+                    }
+                }
+                upload_data = dc_tex16_scratch_.data();
+            }
+        }
+        if (x == 0 && y == 0) {
+            call_tex_image_2d(GL_TEXTURE_2D, 0, internal, static_cast<GLsizei>(pvr_w), static_cast<GLsizei>(pvr_h), 0,
+                              fmt, type, upload_data);
+        } else {
+            call_tex_sub_image_2d(GL_TEXTURE_2D, 0, static_cast<GLint>(x), static_cast<GLint>(y),
+                                  static_cast<GLsizei>(width), static_cast<GLsizei>(height), fmt, type, upload_data);
+        }
+        if (dc_tex16_scratch_.capacity() > 65536u)
+            Vector<uint16_t>{}.swap(dc_tex16_scratch_);
+#else
         call_tex_sub_image_2d(GL_TEXTURE_2D, 0, static_cast<GLint>(x), static_cast<GLint>(y),
-                              static_cast<GLsizei>(width), static_cast<GLsizei>(height), fmt, type, data);
+                              static_cast<GLsizei>(width), static_cast<GLsizei>(height), fmt, type, upload_data);
+#endif
     }
 
     void destroy_texture(uint32_t handle) override {
@@ -966,8 +1169,15 @@ class Gl1Driver final : public FixedDriver {
             return;
         bind_vertex_arrays(vertices, normals);
 #if defined(SL_PLATFORM_DREAMCAST) || defined(SL_PLATFORM_PSP)
-        // PowerVR2 / PSP GU prefer 16-bit indices; fall back to u32 where supported.
-        call_draw_elements(gl_primitive(primitive), static_cast<GLsizei>(index_count), GL_UNSIGNED_INT, indices);
+        // PowerVR2 / GLdc prefer 16-bit indices; convert u32 -> u16 when vertex_count fits in uint16_t.
+        if (vertex_count <= 65536u && dc_idx16_scratch_.resize(index_count)) {
+            for (uint32_t i = 0; i < index_count; ++i)
+                dc_idx16_scratch_[i] = static_cast<uint16_t>(indices[i]);
+            call_draw_elements(gl_primitive(primitive), static_cast<GLsizei>(index_count), GL_UNSIGNED_SHORT,
+                               dc_idx16_scratch_.data());
+        } else {
+            call_draw_elements(gl_primitive(primitive), static_cast<GLsizei>(index_count), GL_UNSIGNED_INT, indices);
+        }
 #else
         call_draw_elements(gl_primitive(primitive), static_cast<GLsizei>(index_count), GL_UNSIGNED_INT, indices);
 #endif
@@ -1017,9 +1227,13 @@ class Gl1Driver final : public FixedDriver {
     void apply_sampler_params(const FixedSamplerState& s) {
         call_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, static_cast<GLint>(gl_wrap(s.wrap_u)));
         call_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, static_cast<GLint>(gl_wrap(s.wrap_v)));
+#if defined(SL_PLATFORM_DREAMCAST)
+        const GLint min_f = s.min_filter == Filter::nearest ? GL_NEAREST : GL_LINEAR;
+#else
         const GLint min_f =
             s.mipmaps ? (s.min_filter == Filter::nearest ? GL_NEAREST_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR)
                       : (s.min_filter == Filter::nearest ? GL_NEAREST : GL_LINEAR);
+#endif
         const GLint mag_f = s.mag_filter == Filter::nearest ? GL_NEAREST : GL_LINEAR;
         call_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_f);
         call_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag_f);
@@ -1181,6 +1395,11 @@ class Gl1Driver final : public FixedDriver {
     GlStateCache cache_{};
     uint32_t samples_ = 1;
     bool initialized_ = false;
+#if defined(SL_PLATFORM_DREAMCAST) || defined(SL_PLATFORM_PSP)
+    Vector<uint16_t> dc_tex16_scratch_;
+    Vector<uint8_t> dc_tex32_scratch_;
+    Vector<uint16_t> dc_idx16_scratch_;
+#endif
 #if defined(SL_GL1_SDL3)
     Gl1Procs gl_{};
     SDL_Window* dummy_window_ = nullptr;

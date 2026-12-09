@@ -295,7 +295,19 @@ void Engine::arm_alarm() {
     const uint64_t rate = desc_.console_rate;
     const uint64_t cycle = uint64_t{desc_.frame_samples} * hz_; // the ticks of `rate` frames
     const uint64_t ticks = frames / rate * cycle + frames % rate * cycle / rate;
-    (void)os::alarm_set_system(alarm_, alarm_start_ + ticks);
+    uint64_t due = alarm_start_ + ticks;
+    if (!sl_os_is_deterministic()) {
+        // In real-time mode (especially on single-core consoles), resync forward if an I/O stall or heavy frame
+        // put the 5 ms audio alarm far behind real time, avoiding a catch-up IRQ storm that starves the game thread.
+        // Allow up to 60 ms (12 frames) of jitter so 100 Hz (10 ms) OS timers still deliver full 32 kHz audio.
+        const uint64_t now = os::system_now();
+        const uint64_t frame_ticks = cycle / rate;
+        if (due + frame_ticks * 12 < now) {
+            due = now + frame_ticks;
+            alarm_start_ = due - ticks;
+        }
+    }
+    (void)os::alarm_set_system(alarm_, due);
 }
 
 uint64_t Engine::sink_queued() {
@@ -765,6 +777,21 @@ void Engine::mix_slot(Slot& slot, uint32_t count, float* const* buses) {
 }
 
 void Engine::mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with_aux) {
+#if defined(SL_PLATFORM_CONSOLE)
+    if (bus_starts_ == 0 && !with_aux[0] && !with_aux[1] && mode == mixed_mode_) {
+        bool any_active = false;
+        for (const Slot& slot : slots_) {
+            if (slot.alive && (slot.mix.running || slot.changes != no_change)) {
+                any_active = true;
+                break;
+            }
+        }
+        if (!any_active) {
+            std::memset(output_.data(), 0, size_t{count} * 2 * sizeof(float));
+            return;
+        }
+    }
+#endif
     std::memset(buses_.data(), 0, buses_.size() * sizeof(float));
     float* buses[SL_VOICE_SEND_COUNT];
     for (uint32_t send = 0; send < SL_VOICE_SEND_COUNT; ++send)
@@ -836,7 +863,12 @@ bool Engine::run_frame() {
         samples = resampled_.data();
     }
     sink_put(samples, out);
+#if defined(SL_PLATFORM_CONSOLE)
+    if (sl_os_is_deterministic())
+        count_output(samples, out);
+#else
     count_output(samples, out);
+#endif
     if (desc_.capture_fn && out) {
         CallbackScope scope;
         desc_.capture_fn(desc_.capture_user, samples, out, 2, desc_.output_rate);

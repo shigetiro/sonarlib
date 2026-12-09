@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
 #if defined(_arch_dreamcast) || defined(__DREAMCAST__)
 #include <dc/maple.h>
@@ -54,6 +55,8 @@ int16_t g_audio_out[audio_chunk_frames * 2] = {};
 std::atomic<uint32_t> g_audio_read{0};
 std::atomic<uint32_t> g_audio_write{0};
 std::atomic<float> g_audio_gain{1.0f};
+std::mutex g_audio_poll_mutex;
+bool g_audio_nonzero_logged = false;
 snd_stream_hnd_t g_stream = SND_STREAM_INVALID;
 uint32_t g_audio_rate = 44100;
 uint32_t g_audio_channels = 2;
@@ -63,20 +66,20 @@ void* dc_audio_callback(snd_stream_hnd_t, int req, int* actual) {
         std::min<uint32_t>(static_cast<uint32_t>(req) / (2u * g_audio_channels), audio_chunk_frames);
     uint32_t r = g_audio_read.load(std::memory_order_acquire);
     const uint32_t w = g_audio_write.load(std::memory_order_acquire);
-    const float gain = g_audio_gain.load(std::memory_order_relaxed);
+    const uint32_t avail = w - r;
+    const uint32_t copy_frames = std::min(want_frames, avail);
+    const uint32_t ch = g_audio_channels;
     uint32_t out_samples = 0;
-    for (uint32_t f = 0; f < want_frames; ++f) {
-        if (r == w) {
-            for (uint32_t c = 0; c < g_audio_channels; ++c)
-                g_audio_out[out_samples++] = 0;
-        } else {
-            const uint32_t idx = (r % audio_ring_frames) * 2u;
-            for (uint32_t c = 0; c < g_audio_channels; ++c) {
-                const float s = static_cast<float>(g_audio_ring[idx + c]) * gain;
-                g_audio_out[out_samples++] = static_cast<int16_t>(std::clamp(s, -32768.0f, 32767.0f));
-            }
-            ++r;
-        }
+    for (uint32_t f = 0; f < copy_frames; ++f) {
+        const uint32_t idx = (r % audio_ring_frames) * 2u;
+        for (uint32_t c = 0; c < ch; ++c)
+            g_audio_out[out_samples++] = g_audio_ring[idx + c];
+        ++r;
+    }
+    if (copy_frames < want_frames) {
+        const uint32_t zero_samples = (want_frames - copy_frames) * ch;
+        std::memset(g_audio_out + out_samples, 0, zero_samples * sizeof(int16_t));
+        out_samples += zero_samples;
     }
     g_audio_read.store(r, std::memory_order_release);
     *actual = static_cast<int>(out_samples * sizeof(int16_t));
@@ -191,8 +194,11 @@ uint32_t poll(Event* out, uint32_t cap) {
     uint32_t n = 0;
 #if defined(_arch_dreamcast) || defined(__DREAMCAST__)
     const uint64_t now = sl_time_now_ns();
-    if (g_stream != SND_STREAM_INVALID)
-        snd_stream_poll(g_stream);
+    if (g_stream != SND_STREAM_INVALID) {
+        std::unique_lock lock(g_audio_poll_mutex, std::try_to_lock);
+        if (lock.owns_lock())
+            snd_stream_poll(g_stream);
+    }
 
     for (uint32_t i = 0; i < dc_max_pads && n < cap; ++i) {
         maple_device_t* dev = maple_enum_type(static_cast<int>(i), MAPLE_FUNC_CONTROLLER);
@@ -369,10 +375,12 @@ sl_result audio_open(const char*, const char*, uint32_t channels, uint32_t rate,
     g_audio_read.store(0, std::memory_order_relaxed);
     g_audio_write.store(0, std::memory_order_relaxed);
     g_audio_gain.store(1.0f, std::memory_order_relaxed);
+    g_audio_nonzero_logged = false;
     g_stream = snd_stream_alloc(dc_audio_callback, static_cast<int>(audio_chunk_frames * 2 * g_audio_channels));
     if (g_stream == SND_STREAM_INVALID)
         return SL_ERROR_IO;
     snd_stream_start(g_stream, static_cast<int>(g_audio_rate), g_audio_channels == 2 ? 1 : 0);
+    snd_stream_volume(g_stream, 255);
     out->rate = g_audio_rate;
     out->buffer_frames = audio_chunk_frames;
     return SL_OK;
@@ -397,6 +405,7 @@ sl_result audio_device_name(uint32_t index, char* buffer, size_t capacity, size_
 
 void audio_close() {
 #if defined(_arch_dreamcast) || defined(__DREAMCAST__)
+    std::lock_guard lock(g_audio_poll_mutex);
     if (g_stream != SND_STREAM_INVALID) {
         snd_stream_stop(g_stream);
         snd_stream_destroy(g_stream);
@@ -413,16 +422,30 @@ bool audio_put(const float* samples, uint32_t frames) {
     const uint32_t r = g_audio_read.load(std::memory_order_acquire);
     const uint32_t free_frames = audio_ring_frames - (w - r);
     const uint32_t n = std::min(frames, free_frames);
+    const float scale = g_audio_gain.load(std::memory_order_relaxed) * 32767.0f;
+    bool nonzero = false;
     for (uint32_t f = 0; f < n; ++f) {
         const uint32_t idx = (w % audio_ring_frames) * 2u;
         for (uint32_t c = 0; c < g_audio_channels; ++c) {
-            const float s = std::clamp(samples[f * g_audio_channels + c], -1.0f, 1.0f);
-            g_audio_ring[idx + c] = static_cast<int16_t>(std::lround(s * 32767.0f));
+            const float v = std::clamp(samples[f * g_audio_channels + c] * scale, -32768.0f, 32767.0f);
+            const int16_t pcm = static_cast<int16_t>(v);
+            if (pcm != 0)
+                nonzero = true;
+            g_audio_ring[idx + c] = pcm;
         }
         ++w;
     }
+    if (nonzero && !g_audio_nonzero_logged) {
+        g_audio_nonzero_logged = true;
+        SL_INFO("dreamcast", "AICA audio active (%u Hz, %u ch, first audible PCM frame)",
+                static_cast<unsigned>(g_audio_rate), static_cast<unsigned>(g_audio_channels));
+    }
     g_audio_write.store(w, std::memory_order_release);
-    snd_stream_poll(g_stream);
+    {
+        std::lock_guard lock(g_audio_poll_mutex);
+        if (g_stream != SND_STREAM_INVALID)
+            snd_stream_poll(g_stream);
+    }
     return true;
 #else
     (void)samples;

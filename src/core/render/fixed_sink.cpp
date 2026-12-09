@@ -574,8 +574,106 @@ class FixedSink final : public RenderSink, public PresentTarget {
         op.height = texture.height;
         op.mip_count = std::max<uint32_t>(texture.mip_count, 1u);
         op.src_format = texture.format;
+#if defined(SL_PLATFORM_DREAMCAST)
+        if (!data && (texture.flags & SL_TEXTURE_DYNAMIC) != 0 && driver_ && driver_->caps().prefer_16bit_textures &&
+            texture.format == SL_TEXTURE_RGBA8) {
+            op.src_format = SL_TEXTURE_RGBA4444;
+            op.mip_count = 1;
+        }
+#endif
         if (data) {
+#if defined(SL_PLATFORM_DREAMCAST)
+            // On low-RAM consoles, keep only level 0, clamp to <= 65,536 texels (128 KiB at 16-bit, matching GLdc's
+            // PowerVR2 VRAM budget), and pack RGBA8 directly into op.bytes without a 512 KiB intermediate vector.
+            uint32_t dst_w = texture.width;
+            uint32_t dst_h = texture.height;
+            if ((texture.flags & SL_TEXTURE_DYNAMIC) == 0) {
+                while (uint64_t{dst_w} * dst_h > 65536u && (dst_w > 8u || dst_h > 8u)) {
+                    if (dst_w >= dst_h && dst_w > 8u)
+                        dst_w = (dst_w + 1u) >> 1;
+                    else if (dst_h > 8u)
+                        dst_h = (dst_h + 1u) >> 1;
+                }
+            }
+            const bool resized = (dst_w != texture.width || dst_h != texture.height);
+            op.width = dst_w;
+            op.height = dst_h;
+            op.mip_count = 1;
+            if (driver_ && driver_->caps().prefer_16bit_textures && texture.format == SL_TEXTURE_RGBA8) {
+                const auto* src = static_cast<const uint8_t*>(data);
+                const size_t n = size_t{dst_w} * dst_h;
+                if (!op.bytes.resize(n * sizeof(uint16_t)))
+                    return;
+                auto* dst16 = reinterpret_cast<uint16_t*>(op.bytes.data());
+                bool has_alpha = false;
+                bool has_partial = false;
+                for (uint32_t y = 0; y < dst_h; ++y) {
+                    const uint32_t sy = resized ? (y * texture.height) / dst_h : y;
+                    const uint8_t* srow = src + size_t{sy} * texture.width * 4u;
+                    for (uint32_t x = 0; x < dst_w; ++x) {
+                        const uint32_t sx = resized ? (x * texture.width) / dst_w : x;
+                        const uint8_t a = srow[size_t{sx} * 4u + 3u];
+                        if (a < 255u) {
+                            has_alpha = true;
+                            if (a > 0u) {
+                                has_partial = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (has_partial)
+                        break;
+                }
+                const sl_texture_format dst_fmt =
+                    !has_alpha ? SL_TEXTURE_RGB565 : (!has_partial ? SL_TEXTURE_RGB5A1 : SL_TEXTURE_RGBA4444);
+                for (uint32_t y = 0; y < dst_h; ++y) {
+                    const uint32_t sy = resized ? (y * texture.height) / dst_h : y;
+                    const uint8_t* srow = src + size_t{sy} * texture.width * 4u;
+                    uint16_t* drow = dst16 + size_t{y} * dst_w;
+                    for (uint32_t x = 0; x < dst_w; ++x) {
+                        const uint32_t sx = resized ? (x * texture.width) / dst_w : x;
+                        const uint8_t* px = srow + size_t{sx} * 4u;
+                        if (dst_fmt == SL_TEXTURE_RGB565) {
+                            drow[x] = static_cast<uint16_t>(((px[0] >> 3) << 11) | ((px[1] >> 2) << 5) | (px[2] >> 3));
+                        } else if (dst_fmt == SL_TEXTURE_RGB5A1) {
+                            drow[x] = static_cast<uint16_t>(((px[0] >> 3) << 11) | ((px[1] >> 3) << 6) |
+                                                            ((px[2] >> 3) << 1) | (px[3] >= 128u ? 1u : 0u));
+                        } else {
+                            drow[x] = static_cast<uint16_t>(((px[0] >> 4) << 12) | ((px[1] >> 4) << 8) |
+                                                            ((px[2] >> 4) << 4) | (px[3] >> 4));
+                        }
+                    }
+                }
+                op.src_format = dst_fmt;
+                std::lock_guard lock(tex_mutex_);
+                (void)pending_tex_.push_back(std::move(op));
+                return;
+            }
+            if (resized && (texture.format == SL_TEXTURE_RGB565 || texture.format == SL_TEXTURE_RGB5A1 ||
+                            texture.format == SL_TEXTURE_RGBA4444)) {
+                const auto* src16 = static_cast<const uint16_t*>(data);
+                const size_t n = size_t{dst_w} * dst_h;
+                if (!op.bytes.resize(n * sizeof(uint16_t)))
+                    return;
+                auto* dst16 = reinterpret_cast<uint16_t*>(op.bytes.data());
+                for (uint32_t y = 0; y < dst_h; ++y) {
+                    const uint32_t sy = (y * texture.height) / dst_h;
+                    const uint16_t* srow = src16 + size_t{sy} * texture.width;
+                    uint16_t* drow = dst16 + size_t{y} * dst_w;
+                    for (uint32_t x = 0; x < dst_w; ++x)
+                        drow[x] = srow[(x * texture.width) / dst_w];
+                }
+                std::lock_guard lock(tex_mutex_);
+                (void)pending_tex_.push_back(std::move(op));
+                return;
+            }
+            const size_t bytes =
+                static_cast<size_t>(texture_level_bytes(texture.format, texture.width, texture.height));
+            op.width = texture.width;
+            op.height = texture.height;
+#else
             const size_t bytes = static_cast<size_t>(texture.data_bytes());
+#endif
             if (bytes && !op.bytes.assign(static_cast<const uint8_t*>(data), bytes))
                 return;
         }
@@ -594,6 +692,26 @@ class FixedSink final : public RenderSink, public PresentTarget {
         op.height = texture.height;
         op.mip_count = 1;
         op.src_format = texture.format;
+#if defined(SL_PLATFORM_DREAMCAST)
+        // Pack dynamic RGBA8 updates (such as PSO's 256x256 menu font pages) directly to 16-bit RGBA4444 so they
+        // consume half the RAM in pending_tex_ and upload natively into GL_ARGB4444_TWID_KOS.
+        if (driver_ && driver_->caps().prefer_16bit_textures && texture.format == SL_TEXTURE_RGBA8) {
+            const size_t n = size_t{texture.width} * texture.height;
+            if (!n || !op.bytes.resize(n * sizeof(uint16_t)))
+                return;
+            const auto* src = static_cast<const uint8_t*>(data);
+            auto* dst16 = reinterpret_cast<uint16_t*>(op.bytes.data());
+            for (size_t i = 0; i < n; ++i) {
+                const uint8_t* px = src + i * 4u;
+                dst16[i] = static_cast<uint16_t>(((px[0] >> 4) << 12) | ((px[1] >> 4) << 8) | ((px[2] >> 4) << 4) |
+                                                 (px[3] >> 4));
+            }
+            op.src_format = SL_TEXTURE_RGBA4444;
+            std::lock_guard lock(tex_mutex_);
+            (void)pending_tex_.push_back(std::move(op));
+            return;
+        }
+#endif
         const size_t bytes = static_cast<size_t>(texture_level_bytes(texture.format, texture.width, texture.height));
         if (!bytes || !op.bytes.assign(static_cast<const uint8_t*>(data), bytes))
             return;
@@ -928,7 +1046,7 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 return;
             ops.swap(pending_tex_);
         }
-        for (const PendingTex& op : ops) {
+        for (PendingTex& op : ops) {
             if (op.slot >= textures_.size())
                 continue;
             TextureSlot& slot = textures_[op.slot];
@@ -962,6 +1080,8 @@ class FixedSink final : public RenderSink, public PresentTarget {
             } else if (ptr) {
                 driver_->update_texture(slot.handle, 0, 0, op.width, op.height, slot.format, ptr);
             }
+            // Free queued pixel copy immediately rather than holding the whole batch until the loop ends.
+            Vector<uint8_t>{}.swap(op.bytes);
         }
     }
 
@@ -1553,7 +1673,8 @@ sl_result create_fixed_sink(const sl_render_desc& desc, uint32_t max_meshes, uin
         return sres;
     }
     SL_INFO(log_module, "fixed-function console sink active: %s (%ux%u, %ux AA)", driver->caps().device_name,
-            driver->caps().width, driver->caps().height, driver->active_samples());
+            static_cast<unsigned>(driver->caps().width), static_cast<unsigned>(driver->caps().height),
+            static_cast<unsigned>(driver->active_samples()));
     return SL_OK;
 }
 

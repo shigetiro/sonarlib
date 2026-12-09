@@ -1089,7 +1089,15 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     collect();
     // The vertices then the indices, zero where they are NULL, as the GPU sink has them, kept while the mesh lives:
     // what a setting turned on later needs of it is made from them (Mesh::data).
+    // Embedded console builds use a single fixed-function sink with no live backend switching or RT/reflection analysis,
+    // so retaining a second full CPU copy of every mesh in Renderer wastes megabytes of scarce main RAM.
     Vector<uint8_t> data;
+    Vector<uint32_t> term_starts;
+    Vector<sl_mesh_term> terms;
+    const uint32_t targets = desc.morph_target_count;
+    const float* morph_normals = targets ? desc.morph_normals : nullptr;
+    Vector<float> morph;
+#if !defined(SL_PLATFORM_CONSOLE)
     const size_t vertex_bytes = size_t{desc.vertex_count} * desc.vertex_stride;
     const uint32_t index_format = raw(desc.index_format);
     const size_t index_bytes =
@@ -1101,8 +1109,6 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     if (desc.indices && index_bytes)
         std::memcpy(data.data() + vertex_bytes, desc.indices, index_bytes);
     // And its terms.
-    Vector<uint32_t> term_starts;
-    Vector<sl_mesh_term> terms;
     if (desc.term_starts) {
         if (!term_starts.resize(size_t{desc.vertex_count} + 1) || !terms.resize(desc.term_count))
             return {0};
@@ -1111,9 +1117,6 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
             std::memcpy(terms.data(), desc.terms, sizeof(sl_mesh_term) * desc.term_count);
     }
     // And its morph targets' deltas, a vertex's or with terms a term's: the positions', then the normals' or none.
-    const uint32_t targets = desc.morph_target_count;
-    const float* morph_normals = targets ? desc.morph_normals : nullptr;
-    Vector<float> morph;
     if (targets) {
         const size_t deltas = size_t{targets} * (desc.term_starts ? desc.term_count : desc.vertex_count) * 3;
         if (!morph.resize(morph_normals ? 2 * deltas : deltas))
@@ -1122,6 +1125,7 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
         if (morph_normals)
             std::memcpy(morph.data() + deltas, morph_normals, deltas * sizeof(float));
     }
+#endif
     const uint32_t id = resources_.meshes.create();
     if (!id)
         return {0};
@@ -1252,11 +1256,13 @@ sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
     t.mip_count = desc.mip_count ? desc.mip_count : 1;
     t.flags = desc.flags;
     copy_name(t.name, desc.debug_name);
+#if !defined(SL_PLATFORM_CONSOLE)
     if (on_gpu_ && (desc.flags & SL_TEXTURE_COPY_TARGET) == 0 && desc.data) {
         const uint64_t bytes = t.data_bytes();
         if (bytes && bytes <= SIZE_MAX && t.data.resize(static_cast<size_t>(bytes)))
             std::memcpy(t.data.data(), desc.data, static_cast<size_t>(bytes));
     }
+#endif
     const bool dynamic = (desc.flags & SL_TEXTURE_DYNAMIC) != 0;
     if (capture_frames_)
         t.hash = texture_hash(t, desc.data);
@@ -1264,10 +1270,14 @@ sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
     // And its paint's busyness, from which a flat, level floor is found polished (reflections.hpp). Both are made of
     // every static texture, each from a bounded sample of its texels, as its data is at hand only now: added lights,
     // shadows and reflections turned on later find them on the textures made before. Dynamic textures skip this work.
+#if !defined(SL_PLATFORM_CONSOLE)
     if (!dynamic) {
         t.mean_color = texture_mean(t, desc.data, &t.mean_alpha, &t.glow_color);
         t.paint_detail = paint_detail(t, desc.data);
-    } else {
+    } else
+#endif
+    {
+        (void)dynamic;
         t.paint_detail = detail_unmeasured;
     }
     // A pack's entry counts only while its packs are in use, and never for a copy target or dynamic texture.
@@ -1292,11 +1302,13 @@ sl_result Renderer::texture_update(sl_texture texture, const void* data) {
     Texture* t = resources_.textures.get(texture.id);
     if (!t || t->released || (t->flags & SL_TEXTURE_DYNAMIC) == 0)
         return SL_ERROR_INVALID_ARGUMENT;
+#if !defined(SL_PLATFORM_CONSOLE)
     if (on_gpu_) {
         const uint64_t bytes = t->data_bytes();
         if (bytes && bytes <= SIZE_MAX && t->data.resize(static_cast<size_t>(bytes)))
             std::memcpy(t->data.data(), data, static_cast<size_t>(bytes));
     }
+#endif
     if (capture_frames_)
         t->hash = texture_hash(*t, data);
     sink_->texture_updated(texture.id, *t, data);

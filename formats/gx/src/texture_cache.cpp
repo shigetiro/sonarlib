@@ -10,6 +10,7 @@
 #include "pack_name.hpp"
 
 #include <sonar/hash.h>
+#include <sonar/base/config.h>
 #include <sonar/base/hash_map.hpp>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
@@ -20,7 +21,11 @@
 namespace {
 
 constexpr uint64_t texture_seed = 0x736c677874637831; // "slgxtcx1"
+#if defined(SL_PLATFORM_DREAMCAST)
+constexpr uint64_t frames_kept = 8;                   // evict unused textures promptly to preserve 8 MiB VRAM
+#else
 constexpr uint64_t frames_kept = 30;                  // frames a texture nothing binds stays cached for
+#endif
 
 // A native texture made from GX levels, found again by their hash.
 struct CachedTexture {
@@ -121,6 +126,10 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
         return {};
     if (count > SL_GX_MAX_LEVELS)
         count = SL_GX_MAX_LEVELS;
+#if defined(SL_PLATFORM_DREAMCAST)
+    // PowerVR2 FixedSink uploads level 0 only; skip decoding mip levels to avoid 1.33x RGBA8 decode RAM spikes.
+    count = 1;
+#endif
     const sl_gx_texture& first = levels[0];
     sl_gx_target target = sl_gx_native_target(first.format);
     if (target > SL_GX_TARGET_BC1)
@@ -229,6 +238,11 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
     d.debug_name = "gx texture";
     d.pack = pack;
     const sl_texture handle = sl_texture_create(&d);
+#if defined(SL_PLATFORM_DREAMCAST)
+    // Release transient decode buffers immediately instead of pinning peak RGBA8 size in Dreamcast main RAM.
+    if (cache->decoded.capacity() > 16384u)
+        sonar::Vector<uint8_t>{}.swap(cache->decoded);
+#endif
     if (!handle.id)
         return {};
     const auto place = static_cast<uint32_t>(cache->textures.size());

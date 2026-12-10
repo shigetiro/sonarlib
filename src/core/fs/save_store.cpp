@@ -371,16 +371,37 @@ class DreamcastVmuStorage final : public SaveStorage {
                                 const uint16_t name_len =
                                     static_cast<uint16_t>(slvm_hdr[8]) |
                                     static_cast<uint16_t>(static_cast<uint16_t>(slvm_hdr[9]) << 8);
-                                if (!compressed && size_t{10} + name_len <= size_t{data_len} && reader.skip(name_len)) {
+                                if (size_t{10} + name_len <= size_t{data_len} && reader.skip(name_len)) {
                                     const size_t want = std::min(cap, static_cast<size_t>(orig_size));
-                                    if (want == 0 || reader.read(out, want)) {
-                                        *out_got = want;
+                                    if (want == 0) {
+                                        *out_got = 0;
                                         r = SL_OK;
+                                    } else if (!compressed) {
+                                        if (reader.read(out, want)) {
+                                            *out_got = want;
+                                            r = SL_OK;
+                                        } else {
+                                            r = SL_ERROR_IO;
+                                        }
                                     } else {
-                                        r = SL_ERROR_IO;
+                                        const size_t body_len = size_t{data_len} - (size_t{10} + name_len);
+                                        uint8_t comp_buf[512];
+                                        const size_t chunk = std::min(body_len, sizeof comp_buf);
+                                        if (chunk > 0 && reader.read(comp_buf, chunk)) {
+                                            const size_t got = package::lz4_decompress_prefix(
+                                                comp_buf, chunk, static_cast<uint8_t*>(out), want);
+                                            if (got == want || (got > 0 && chunk < body_len)) {
+                                                *out_got = got;
+                                                r = SL_OK;
+                                            } else {
+                                                r = SL_ERROR_IO;
+                                            }
+                                        } else {
+                                            r = SL_ERROR_IO;
+                                        }
                                     }
                                 } else {
-                                    r = SL_ERROR_UNSUPPORTED;
+                                    r = SL_ERROR_IO;
                                 }
                             }
                         }
@@ -399,8 +420,37 @@ class DreamcastVmuStorage final : public SaveStorage {
     sl_result write_two_parts(const char* name, const void* p0, size_t l0, const void* p1, size_t l1) override {
         if (!name || !name[0] || (!p0 && l0) || (!p1 && l1))
             return SL_ERROR_INVALID_ARGUMENT;
+        const size_t raw_size = l0 + l1;
+        if (raw_size > 0 && raw_size <= 0x7FFFFFFFu) {
+            // Assemble into a transient contiguous buffer so LZ4 can compress GameCube saves (e.g. 64-90 KiB PSO
+            // files) down to ~10-25 KiB before writing to the 200-block Maple VMU, then drop the uncompressed buffer
+            // immediately. Fall back to uncompressed streaming only if RAM is too tight or the data is incompressible.
+            ByteBuffer joined;
+            if (joined.resize(raw_size)) {
+                if (l0 > 0)
+                    std::memcpy(joined.data(), p0, l0);
+                if (l1 > 0)
+                    std::memcpy(joined.data() + l0, p1, l1);
+                const size_t max_comp =
+                    std::min(package::lz4_compress_bound(raw_size), raw_size > 512 ? raw_size - 512 : raw_size);
+                const size_t tries[4] = {std::min(max_comp, size_t{16384}), std::min(max_comp, size_t{32768}),
+                                         std::min(max_comp, size_t{65536}), max_comp};
+                for (int t = 0; t < 4; ++t) {
+                    if (tries[t] == 0 || (t > 0 && tries[t] == tries[t - 1]))
+                        continue;
+                    ByteBuffer comp;
+                    if (!comp.resize(tries[t]))
+                        break;
+                    const size_t csize = package::lz4_compress_block(joined.data(), raw_size, comp.data(), tries[t]);
+                    if (csize > 0 && csize < raw_size) {
+                        joined = ByteBuffer{};
+                        return write_vmu_stream(name, comp.data(), csize, raw_size, true);
+                    }
+                }
+            }
+        }
         return write_vmu_stream_parts(name, static_cast<const uint8_t*>(p0), l0, static_cast<const uint8_t*>(p1), l1,
-                                      l0 + l1, false);
+                                      raw_size, false);
     }
 
     sl_result sync() override { return SL_OK; }

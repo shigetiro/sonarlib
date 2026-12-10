@@ -351,6 +351,7 @@ sl_mem_console_size_done
 sl_mem_console_size_next
 sl_mem_console_size_overruns
 sl_memcard_check
+sl_memcard_close
 sl_memcard_create
 sl_memcard_delete
 sl_memcard_delete_slot
@@ -389,6 +390,7 @@ sl_memcard_store_new_serial
 sl_memcard_store_remove
 sl_memcard_store_remove_file
 sl_memcard_store_valid_name
+sl_memcard_trim_cache
 sl_memcard_unmount
 sl_memcard_write
 sl_mem_free

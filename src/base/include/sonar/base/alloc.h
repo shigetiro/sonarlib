@@ -12,6 +12,10 @@ SL_EXTERN_C_BEGIN
    library object exists (sl_init does). Main thread. */
 void sl_mem_set_allocator(const sl_allocator* allocator);
 
+/* Approximate free heap bytes on memory-constrained platforms (e.g. Dreamcast KOS), or 0 when unbounded or unknown.
+   Any thread. */
+size_t sl_mem_platform_free_bytes(void);
+
 SL_EXTERN_C_END
 
 #endif

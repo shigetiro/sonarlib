@@ -358,9 +358,9 @@ inline void encode_vq_tree_t(const uint16_t* twiddled, uint32_t block_count, VqW
         parent.mask = static_cast<uint8_t>(mask);
         parent.split_val = static_cast<uint8_t>(split_val);
 
-        nodes[left_node].left = -static_cast<int16_t>(best + 1u);
+        nodes[left_node].left = static_cast<int16_t>(-static_cast<int>(best + 1u));
         nodes[left_node].right = -1;
-        nodes[right_node].left = -static_cast<int16_t>(child_leaf + 1u);
+        nodes[right_node].left = static_cast<int16_t>(-static_cast<int>(child_leaf + 1u));
         nodes[right_node].right = -1;
 
         buckets[best].begin = cur.begin;
@@ -540,10 +540,11 @@ inline bool encode_pvr_vq_twiddled(const uint16_t* twiddled, uint32_t side, Pvr1
         return true;
     }
 
-    // Fast Path 2 (> 256 unique blocks): gather up to 1,024 distinct-run representative blocks (first 256 already in
-    // samples[0..255]), build a <= 256-leaf binary decision tree, and classify+average sequentially in one pass.
+    // Fast Path 2 (> 256 unique blocks): gather representative blocks evenly across the entire texture (first 256
+    // already in samples[0..255]), build a <= 256-leaf binary decision tree, and classify+average in one pass.
     uint32_t sample_count = pvr_vq_codebook_entries;
-    const uint32_t stride = block_count > 1024u ? (block_count >> 10) : 1u;
+    constexpr uint32_t extra_budget = detail::VqWorkspace::max_samples - pvr_vq_codebook_entries;
+    const uint32_t stride = block_count > extra_budget ? (block_count / extra_budget) : 1u;
     uint64_t last_s = samples[sample_count - 1u];
     for (uint32_t b = 0; b < block_count && sample_count < detail::VqWorkspace::max_samples; b += stride) {
         const uint64_t blk = detail::load_block64(twiddled + (size_t{b} << 2));

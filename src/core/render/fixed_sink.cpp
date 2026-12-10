@@ -396,6 +396,49 @@ struct CpuLightEval {
         }
     }
 
+    inline bool is_fast_dir_ortho() const {
+        return mv_ortho && !any_positional && color_mat != gpu::FixedColorMaterial::emission;
+    }
+
+    inline uint32_t eval_fast_dir_ortho(const float* nrm, uint32_t base_col) const {
+        float r = amb[0];
+        float g = amb[1];
+        float b = amb[2];
+        if (nrm) {
+            const float nx = nrm[0];
+            const float ny = nrm[1];
+            const float nz = nrm[2];
+            for (uint32_t i = 0; i < count; ++i) {
+                const Light& l = lights[i];
+                const float ndotl = nx * l.vec[0] + ny * l.vec[1] + nz * l.vec[2];
+                if (ndotl > 0.0f) {
+                    r += ndotl * l.col[0];
+                    g += ndotl * l.col[1];
+                    b += ndotl * l.col[2];
+                }
+            }
+        }
+        if (color_mat == gpu::FixedColorMaterial::ambient_and_diffuse) {
+            if (r > 1.0f)
+                r = 1.0f;
+            if (g > 1.0f)
+                g = 1.0f;
+            if (b > 1.0f)
+                b = 1.0f;
+            const uint32_t ir = r <= 0.0f ? 0u : static_cast<uint32_t>(r * static_cast<float>(base_col & 0xFFu) + 0.5f);
+            const uint32_t ig =
+                g <= 0.0f ? 0u : static_cast<uint32_t>(g * static_cast<float>((base_col >> 8) & 0xFFu) + 0.5f);
+            const uint32_t ib =
+                b <= 0.0f ? 0u : static_cast<uint32_t>(b * static_cast<float>((base_col >> 16) & 0xFFu) + 0.5f);
+            return (ir > 255u ? 255u : ir) | ((ig > 255u ? 255u : ig) << 8) | ((ib > 255u ? 255u : ib) << 16) |
+                   (base_col & 0xFF000000u);
+        }
+        const uint32_t ir = r >= 255.0f ? 255u : (r <= 0.0f ? 0u : static_cast<uint32_t>(r + 0.5f));
+        const uint32_t ig = g >= 255.0f ? 255u : (g <= 0.0f ? 0u : static_cast<uint32_t>(g + 0.5f));
+        const uint32_t ib = b >= 255.0f ? 255u : (b <= 0.0f ? 0u : static_cast<uint32_t>(b + 0.5f));
+        return ir | (ig << 8) | (ib << 16) | fixed_alpha;
+    }
+
     inline uint32_t eval(const gpu::FixedVertex& fv, const float* nrm, uint32_t base_col) const {
         float nx = 0.0f, ny = 0.0f, nz = 1.0f;
         float px = fv.x, py = fv.y, pz = fv.z;
@@ -678,8 +721,8 @@ sl_texture_format pack_rgba8_smart_16bit_impl(const uint8_t* rgba, uint32_t src_
         } else if (dst_fmt == SL_TEXTURE_RGB5A1) {
             for (size_t i = 0; i < count; ++i) {
                 const uint8_t* px = rgba + i * 4u;
-                dst16[i] = static_cast<uint16_t>(((px[0] >> 3) << 11) | ((px[1] >> 3) << 6) | ((px[2] >> 3) << 1) |
-                                                 (px[3] >= 128u ? 1u : 0u));
+                dst16[i] = static_cast<uint16_t>(((uint32_t{px[0]} >> 3) << 11) | ((uint32_t{px[1]} >> 3) << 6) |
+                                                 ((uint32_t{px[2]} >> 3) << 1) | (px[3] >= 128u ? 1u : 0u));
             }
         } else {
             for (size_t i = 0; i < count; ++i) {
@@ -702,8 +745,8 @@ sl_texture_format pack_rgba8_smart_16bit_impl(const uint8_t* rgba, uint32_t src_
         } else if (dst_fmt == SL_TEXTURE_RGB5A1) {
             for (uint32_t x = 0, sx_fp = 0; x < dst_w; ++x, sx_fp += step_x) {
                 const uint8_t* px = srow + size_t{sx_fp >> 16} * 4u;
-                drow[x] = static_cast<uint16_t>(((px[0] >> 3) << 11) | ((px[1] >> 3) << 6) | ((px[2] >> 3) << 1) |
-                                                (px[3] >= 128u ? 1u : 0u));
+                drow[x] = static_cast<uint16_t>(((uint32_t{px[0]} >> 3) << 11) | ((uint32_t{px[1]} >> 3) << 6) |
+                                                ((uint32_t{px[2]} >> 3) << 1) | (px[3] >= 128u ? 1u : 0u));
             }
         } else {
             for (uint32_t x = 0, sx_fp = 0; x < dst_w; ++x, sx_fp += step_x) {
@@ -1020,7 +1063,6 @@ LoweredMaterial lower_material(const Material& m) {
         out.raster.dst_alpha = gpu::BlendFactor::zero;
         break;
     case SL_BLEND_CUSTOM:
-        out.raster.blend = true;
         out.raster.src_color = to_gpu_blend_factor(m.blend_equation.color_src);
         out.raster.dst_color = to_gpu_blend_factor(m.blend_equation.color_dst);
         out.raster.src_alpha = to_gpu_blend_factor(m.blend_equation.alpha_src);
@@ -1029,6 +1071,11 @@ LoweredMaterial lower_material(const Material& m) {
             m.blend_equation.color_op == SL_BLEND_OP_SUBTRACT ? gpu::BlendOp::reverse_subtract : gpu::BlendOp::add;
         out.raster.alpha_op =
             m.blend_equation.alpha_op == SL_BLEND_OP_SUBTRACT ? gpu::BlendOp::reverse_subtract : gpu::BlendOp::add;
+        // GX_BM_BLEND(ONE, ZERO, ADD) overwrites the framebuffer without blending; treat it as opaque/punch-through so
+        // alpha-tested draws (e.g. speech bubble text) stay punch-through or promote cleanly to alpha blend.
+        out.raster.blend =
+            !(out.raster.src_color == gpu::BlendFactor::one && out.raster.dst_color == gpu::BlendFactor::zero &&
+              out.raster.color_op == gpu::BlendOp::add);
         break;
     }
 
@@ -1339,6 +1386,7 @@ class FixedSink final : public RenderSink, public PresentTarget {
         op.mip_count = std::max<uint32_t>(texture.mip_count, 1u);
         op.src_format = texture.format;
         op.copy_target = (texture.flags & SL_TEXTURE_COPY_TARGET) != 0;
+        op.dynamic = (texture.flags & SL_TEXTURE_DYNAMIC) != 0;
         if (!data && (texture.flags & (SL_TEXTURE_DYNAMIC | SL_TEXTURE_COPY_TARGET)) != 0 &&
             caps.prefer_16bit_textures && texture.format == SL_TEXTURE_RGBA8) {
             op.src_format = SL_TEXTURE_RGBA4444;
@@ -1348,7 +1396,7 @@ class FixedSink final : public RenderSink, public PresentTarget {
             uint32_t dst_w = texture.width;
             uint32_t dst_h = texture.height;
             const uint32_t min_dim = std::max<uint32_t>(caps.min_texture_size, 8u);
-            if (caps.max_texture_texels > 0 && (texture.flags & SL_TEXTURE_DYNAMIC) == 0) {
+            if (caps.max_texture_texels > 0 && !op.dynamic) {
                 while (uint64_t{dst_w} * dst_h > caps.max_texture_texels && (dst_w > min_dim || dst_h > min_dim)) {
                     if (dst_w >= dst_h && dst_w > min_dim)
                         dst_w = (dst_w + 1u) >> 1;
@@ -1371,14 +1419,57 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 op.width = dst_w;
                 op.height = dst_h;
                 op.mip_count = 1;
-                op.src_format =
-                    pack_rgba8_smart_16bit_impl(static_cast<const uint8_t*>(data), texture.width, texture.height, dst_w,
-                                                dst_h, reinterpret_cast<uint16_t*>(op.bytes.data()));
+                if (op.dynamic) {
+                    const auto* src = static_cast<const uint8_t*>(data);
+                    auto* dst16 = reinterpret_cast<uint16_t*>(op.bytes.data());
+                    const uint32_t step_x = (texture.width << 16) / dst_w;
+                    const uint32_t step_y = (texture.height << 16) / dst_h;
+                    for (uint32_t y = 0, sy_fp = 0; y < dst_h; ++y, sy_fp += step_y) {
+                        const uint8_t* srow = src + size_t{sy_fp >> 16} * texture.width * 4u;
+                        uint16_t* drow = dst16 + size_t{y} * dst_w;
+                        for (uint32_t x = 0, sx_fp = 0; x < dst_w; ++x, sx_fp += step_x) {
+                            const uint8_t* px = srow + size_t{sx_fp >> 16} * 4u;
+                            drow[x] = static_cast<uint16_t>(((px[0] >> 4) << 12) | ((px[1] >> 4) << 8) |
+                                                            ((px[2] >> 4) << 4) | (px[3] >> 4));
+                        }
+                    }
+                    op.src_format = SL_TEXTURE_RGBA4444;
+                } else {
+                    op.src_format =
+                        pack_rgba8_smart_16bit_impl(static_cast<const uint8_t*>(data), texture.width, texture.height,
+                                                    dst_w, dst_h, reinterpret_cast<uint16_t*>(op.bytes.data()));
+                }
                 enqueue_pending_tex(std::move(op));
                 return;
             }
             const bool is_16bit_fmt = texture.format == SL_TEXTURE_RGB565 || texture.format == SL_TEXTURE_RGB5A1 ||
                                       texture.format == SL_TEXTURE_RGBA4444 || texture.format == SL_TEXTURE_RG8;
+            if (resized && texture.format == SL_TEXTURE_R8) {
+                size_t n = size_t{dst_w} * dst_h;
+                if (!op.bytes.resize(n))
+                    return;
+                const auto* src8 = static_cast<const uint8_t*>(data);
+                uint8_t* dst8 = op.bytes.data();
+                const uint32_t step_x = (texture.width << 16) / dst_w;
+                const uint32_t step_y = (texture.height << 16) / dst_h;
+                for (uint32_t y = 0, sy_fp = 0; y < dst_h; ++y, sy_fp += step_y) {
+                    const uint32_t sy0 = sy_fp >> 16;
+                    const uint32_t sy1 = std::min(sy0 + 1u, texture.height - 1u);
+                    const uint8_t* r0 = src8 + size_t{sy0} * texture.width;
+                    const uint8_t* r1 = src8 + size_t{sy1} * texture.width;
+                    uint8_t* drow = dst8 + size_t{y} * dst_w;
+                    for (uint32_t x = 0, sx_fp = 0; x < dst_w; ++x, sx_fp += step_x) {
+                        const uint32_t sx0 = sx_fp >> 16;
+                        const uint32_t sx1 = std::min(sx0 + 1u, texture.width - 1u);
+                        drow[x] = static_cast<uint8_t>((uint32_t{r0[sx0]} + r0[sx1] + r1[sx0] + r1[sx1] + 2u) >> 2);
+                    }
+                }
+                op.width = dst_w;
+                op.height = dst_h;
+                op.mip_count = 1;
+                enqueue_pending_tex(std::move(op));
+                return;
+            }
             if (resized && is_16bit_fmt) {
                 const auto* src16 = static_cast<const uint16_t*>(data);
                 size_t n = size_t{dst_w} * dst_h;
@@ -1710,40 +1801,6 @@ class FixedSink final : public RenderSink, public PresentTarget {
                         seen_tr_frame = true;
                     (void)buckets_[b].push_back(need_promote ? (di | 0x80000000u) : di);
                 }
-                // Group contiguous depth-tested/depth-writing opaque and punch-through runs by (mesh, material) so
-                // multi-section characters reuse cached CPU skinning and minimize GL state switches.
-                if (!is_2d_view && !is_layer) {
-                    auto is_depth_sortable = [&](uint32_t entry) -> bool {
-                        const sl_draw_desc& dd = frame.draws[entry & 0x7FFFFFFFu].desc;
-                        const uint32_t midx = handle_index(dd.material.id);
-                        if (midx >= materials_.size() || !materials_[midx].alive)
-                            return false;
-                        const gpu::FixedRasterState& r = materials_[midx].raster;
-                        return r.depth_test && r.depth_write;
-                    };
-                    for (uint32_t b = 0; b < 2; ++b) {
-                        auto& vec = buckets_[b];
-                        const size_t n = vec.size();
-                        size_t i = 0;
-                        while (i < n) {
-                            while (i < n && !is_depth_sortable(vec[i]))
-                                ++i;
-                            size_t j = i;
-                            while (j < n && is_depth_sortable(vec[j]))
-                                ++j;
-                            if (j - i > 2) {
-                                std::stable_sort(vec.data() + i, vec.data() + j, [&](uint32_t a, uint32_t c) {
-                                    const sl_draw_desc& da = frame.draws[a & 0x7FFFFFFFu].desc;
-                                    const sl_draw_desc& dc = frame.draws[c & 0x7FFFFFFFu].desc;
-                                    if (da.mesh.id != dc.mesh.id)
-                                        return da.mesh.id < dc.mesh.id;
-                                    return da.material.id < dc.material.id;
-                                });
-                            }
-                            i = j;
-                        }
-                    }
-                }
                 for (uint32_t b = 0; b < 3; ++b) {
                     for (const uint32_t entry : buckets_[b]) {
                         const bool promote_tr = (entry & 0x80000000u) != 0;
@@ -1759,13 +1816,15 @@ class FixedSink final : public RenderSink, public PresentTarget {
         driver_->set_constant_color(false, 0xFFFFFFFFu);
         driver_->set_scissor(false, 0, 0, 0, 0);
         if (driver_->caps().compact_scratch && dyn_arena_verts_ == 0) {
-            if (vert_scratch_.capacity() > 512u)
+            if (vert_scratch_.capacity() > 1024u)
                 Vector<gpu::FixedVertex>{}.swap(vert_scratch_);
-            if (nrm_scratch_.capacity() > 1536u)
+            if (nrm_scratch_.capacity() > 3072u)
                 Vector<float>{}.swap(nrm_scratch_);
-            if (section_vert_scratch_.capacity() > 512u)
+            if (section_vert_scratch_.capacity() > 1024u)
                 Vector<gpu::FixedVertex>{}.swap(section_vert_scratch_);
-            if (idx_rebase_scratch_.capacity() > 2048u)
+            if (section_nrm_scratch_.capacity() > 3072u)
+                Vector<float>{}.swap(section_nrm_scratch_);
+            if (idx_rebase_scratch_.capacity() > 4096u)
                 Vector<uint16_t>{}.swap(idx_rebase_scratch_);
         }
         driver_->end_frame();
@@ -1809,6 +1868,18 @@ class FixedSink final : public RenderSink, public PresentTarget {
         if (driver_->caps().max_samples > 1)
             f |= SL_RENDER_FEATURE_MSAA;
         return f;
+    }
+
+    sl_render_texture_caps texture_caps() const override {
+        const gpu::FixedCaps& c = driver_->caps();
+        sl_render_texture_caps out{};
+        out.max_texture_texels = c.max_texture_texels;
+        out.cache_frames_kept = c.compact_scratch ? 6u : 30u;
+        out.prefer_16bit = c.prefer_16bit_textures ? 1u : 0u;
+        out.supports_bc1 = 0u;
+        out.supports_mipmaps = c.max_texture_texels > 0 ? 0u : 1u;
+        out.compact_scratch = c.compact_scratch ? 1u : 0u;
+        return out;
     }
 
     sl_result set_samples(uint32_t samples) override {
@@ -1873,6 +1944,7 @@ class FixedSink final : public RenderSink, public PresentTarget {
         bool has_mips = false;
         bool copy_target = false;
         bool copy_written = false;
+        bool dynamic = false;
     };
 
     struct PendingTex {
@@ -1884,6 +1956,7 @@ class FixedSink final : public RenderSink, public PresentTarget {
         uint32_t mip_count = 1;
         sl_texture_format src_format = SL_TEXTURE_RGBA8;
         bool copy_target = false;
+        bool dynamic = false;
         Vector<uint8_t> bytes;
     };
 
@@ -2049,10 +2122,9 @@ class FixedSink final : public RenderSink, public PresentTarget {
             }
             TextureSlot& slot = textures_[op.slot];
             if (op.kind == PendingTex::Kind::destroy) {
-                if (slot.handle) {
+                if (slot.handle)
                     driver_->destroy_texture(slot.handle);
-                    slot = TextureSlot{};
-                }
+                slot = TextureSlot{};
                 Vector<uint8_t>{}.swap(op.bytes);
                 continue;
             }
@@ -2067,8 +2139,9 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 continue;
             }
 
-            if (op.kind == PendingTex::Kind::create || !slot.handle || slot.width != op.width ||
-                slot.height != op.height || slot.format != fmt) {
+            const bool can_update_in_place = op.kind == PendingTex::Kind::update && slot.handle && slot.format == fmt &&
+                                             ((slot.width == op.width && slot.height == op.height) || slot.dynamic);
+            if (!can_update_in_place) {
                 if (slot.handle)
                     driver_->destroy_texture(slot.handle);
                 // Zero-initialize unpopulated copy targets so sampling before any copy sees transparent black.
@@ -2098,6 +2171,7 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 slot.has_mips = mips > 1;
                 slot.copy_target = op.copy_target;
                 slot.copy_written = false;
+                slot.dynamic = op.dynamic || (op.kind == PendingTex::Kind::update && slot.dynamic);
             } else if (ptr) {
                 driver_->update_texture(slot.handle, 0, 0, op.width, op.height, slot.format, ptr);
             }
@@ -3271,74 +3345,205 @@ class FixedSink final : public RenderSink, public PresentTarget {
         uint32_t draw_first = first;
         uint32_t draw_vert_count = mesh->vertex_count;
         bool use_rebased_u16 = false;
-        auto stage_section_copy = [&](const gpu::FixedVertex* base_verts, const float* base_nrms, uint32_t base_offset,
-                                      uint32_t base_count, bool apply_color) -> bool {
-            if (base_offset > 0 || base_count < mesh->vertex_count) {
-                if (!section_vert_scratch_.resize_uninitialized(base_count))
-                    return false;
-                if (mesh->index_format == SL_INDEX_U16 && !idx_rebase_scratch_.resize_uninitialized(count))
-                    return false;
-                gpu::FixedVertex* dst = section_vert_scratch_.data();
-                for (uint32_t i = 0; i < base_count; ++i) {
-                    gpu::FixedVertex fv = base_verts[i];
-                    const float* vn = base_nrms ? base_nrms + size_t{i} * 3u : nullptr;
-                    if (cpu_lit) {
-                        const uint32_t base_c = cpu_light.color_mat == gpu::FixedColorMaterial::none
-                                                    ? 0xFFFFFFFFu
-                                                    : apply_channel_override(fv.color);
-                        fv.color = cpu_light.eval(fv, vn, base_c);
-                    } else if (apply_color) {
-                        fv.color = apply_channel_override(fv.color);
-                    }
-                    if (need_cpu_uv)
-                        apply_cpu_uv(fv, vn);
-                    dst[i] = fv;
-                }
-                verts = dst;
-                normals = base_nrms;
-                draw_vert_count = base_count;
-                if (mesh->index_format == SL_INDEX_U16) {
-                    const uint16_t* idx_ptr = mesh->indices_u16.data() + first;
-                    uint16_t* ridx = idx_rebase_scratch_.data();
-                    for (uint32_t i = 0; i < count; ++i)
-                        ridx[i] = static_cast<uint16_t>(idx_ptr[i] - base_offset);
-                    use_rebased_u16 = true;
-                } else if (mesh->index_format == SL_INDEX_NONE) {
-                    draw_first = first - base_offset;
-                }
-                return true;
+        bool already_drawn = false;
+        uint32_t emitted_draw_calls = 0;
+
+        // Bounded staging limits (~32 KiB vertices + 8 KiB indices) so sparse multi-thousand-vertex shared Ninja/Ginja
+        // buffers never allocate huge scratch spans or OOM-drop characters/stage geometry on 16 MB consoles.
+        static constexpr uint32_t kMaxStageVerts = 1020u;
+        static constexpr uint32_t kMaxStageIndices = 4096u;
+        const bool fast_cpu_lit = cpu_lit && cpu_light.is_fast_dir_ortho();
+        const bool cpu_lit_no_color_mat = cpu_lit && cpu_light.color_mat == gpu::FixedColorMaterial::none;
+
+        auto shade_vertex = [&](gpu::FixedVertex& fv, const float* vn, bool apply_color) {
+            if (cpu_lit) {
+                const uint32_t base_c = cpu_lit_no_color_mat ? 0xFFFFFFFFu : apply_channel_override(fv.color);
+                fv.color = fast_cpu_lit ? cpu_light.eval_fast_dir_ortho(vn, base_c) : cpu_light.eval(fv, vn, base_c);
+            } else if (apply_color) {
+                fv.color = apply_channel_override(fv.color);
             }
-            if (mesh->index_format == SL_INDEX_NONE) {
-                if (!section_vert_scratch_.resize_uninitialized(count))
+            if (need_cpu_uv)
+                apply_cpu_uv(fv, vn);
+        };
+
+        // Emits an indexed draw in bounded <=kMaxStageVerts chunks using a 256-entry L1-resident direct-mapped remap
+        // cache, invoking `eval_vert(src_vi, out_fv, out_nrm)` ONLY for unique referenced vertices.
+        auto emit_chunked_indexed = [&](bool want_chunk_nrm, auto&& fetch_idx, auto&& eval_vert) -> bool {
+            const uint32_t max_v = std::min<uint32_t>(kMaxStageVerts, std::max<uint32_t>(count, 4u));
+            const uint32_t max_i = std::min<uint32_t>(kMaxStageIndices, count + 4u);
+            if (!section_vert_scratch_.resize_uninitialized(max_v) || !idx_rebase_scratch_.resize_uninitialized(max_i))
+                return false;
+            float* chunk_nrms = nullptr;
+            if (want_chunk_nrm) {
+                if (!section_nrm_scratch_.resize_uninitialized(size_t{max_v} * 3u))
                     return false;
-                const gpu::FixedVertex* src = base_verts + first;
-                const float* nrm_src = base_nrms ? (base_nrms + size_t{first} * 3u) : nullptr;
-                gpu::FixedVertex* dst = section_vert_scratch_.data();
-                for (uint32_t i = 0; i < count; ++i) {
-                    gpu::FixedVertex fv = src[i];
-                    const float* vn = nrm_src ? nrm_src + size_t{i} * 3u : nullptr;
-                    if (cpu_lit) {
-                        const uint32_t base_c = cpu_light.color_mat == gpu::FixedColorMaterial::none
-                                                    ? 0xFFFFFFFFu
-                                                    : apply_channel_override(fv.color);
-                        fv.color = cpu_light.eval(fv, vn, base_c);
-                    } else if (apply_color) {
-                        fv.color = apply_channel_override(fv.color);
-                    }
-                    if (need_cpu_uv)
-                        apply_cpu_uv(fv, vn);
-                    dst[i] = fv;
+                chunk_nrms = section_nrm_scratch_.data();
+            }
+            gpu::FixedVertex* const dst_v = section_vert_scratch_.data();
+            uint16_t* const ridx = idx_rebase_scratch_.data();
+
+            static constexpr uint32_t kRemapSize = 256u;
+            static constexpr uint32_t kRemapMask = kRemapSize - 1u;
+            uint32_t remap_src[kRemapSize];
+            uint16_t remap_dst[kRemapSize];
+            uint16_t remap_gen[kRemapSize] = {};
+            uint16_t cur_gen = 1u;
+            uint32_t chunk_v = 0u;
+            uint32_t chunk_i = 0u;
+
+            auto reset_chunk = [&]() {
+                chunk_v = 0u;
+                chunk_i = 0u;
+                ++cur_gen;
+                if (cur_gen == 0u) {
+                    std::memset(remap_gen, 0, sizeof remap_gen);
+                    cur_gen = 1u;
                 }
-                verts = dst;
-                normals = nrm_src;
-                draw_first = 0;
-                draw_vert_count = count;
-                return true;
+            };
+            auto flush_chunk = [&]() {
+                if (chunk_i == 0u)
+                    return;
+                driver_->draw_indexed_u16(prim, dst_v, chunk_nrms, chunk_v, ridx, chunk_i);
+                ++emitted_draw_calls;
+                reset_chunk();
+            };
+            auto emit_v = [&](uint32_t src_vi) -> uint16_t {
+                const uint32_t slot = src_vi & kRemapMask;
+                if (remap_gen[slot] == cur_gen && remap_src[slot] == src_vi)
+                    return remap_dst[slot];
+                const uint16_t dv = static_cast<uint16_t>(chunk_v++);
+                eval_vert(src_vi, dst_v[dv], chunk_nrms ? chunk_nrms + size_t{dv} * 3u : nullptr);
+                remap_gen[slot] = cur_gen;
+                remap_src[slot] = src_vi;
+                remap_dst[slot] = dv;
+                return dv;
+            };
+
+            if (prim == gpu::Primitive::triangle_list) {
+                for (uint32_t i = 0; i + 2u < count; i += 3u) {
+                    if (chunk_v + 3u > max_v || chunk_i + 3u > max_i)
+                        flush_chunk();
+                    ridx[chunk_i++] = emit_v(fetch_idx(i));
+                    ridx[chunk_i++] = emit_v(fetch_idx(i + 1u));
+                    ridx[chunk_i++] = emit_v(fetch_idx(i + 2u));
+                }
+            } else if (prim == gpu::Primitive::triangle_strip) {
+                for (uint32_t i = 0; i < count; ++i) {
+                    if (i >= 2u && (chunk_v + 1u > max_v || chunk_i + 1u > max_i)) {
+                        flush_chunk();
+                        const uint16_t a = emit_v(fetch_idx(i - 2u));
+                        const uint16_t b = emit_v(fetch_idx(i - 1u));
+                        ridx[chunk_i++] = a;
+                        if ((i & 1u) != 0u)
+                            ridx[chunk_i++] = a;
+                        ridx[chunk_i++] = b;
+                    }
+                    ridx[chunk_i++] = emit_v(fetch_idx(i));
+                }
+            } else if (prim == gpu::Primitive::line_list) {
+                for (uint32_t i = 0; i + 1u < count; i += 2u) {
+                    if (chunk_v + 2u > max_v || chunk_i + 2u > max_i)
+                        flush_chunk();
+                    ridx[chunk_i++] = emit_v(fetch_idx(i));
+                    ridx[chunk_i++] = emit_v(fetch_idx(i + 1u));
+                }
+            } else {
+                for (uint32_t i = 0; i < count; ++i) {
+                    if (chunk_v + 1u > max_v || chunk_i + 1u > max_i)
+                        flush_chunk();
+                    ridx[chunk_i++] = emit_v(fetch_idx(i));
+                }
+            }
+            flush_chunk();
+            already_drawn = true;
+            return true;
+        };
+
+        // Emits a non-indexed draw in bounded <=kMaxStageVerts chunks (preserving triangle strip winding).
+        auto emit_chunked_arrays = [&](bool want_chunk_nrm, auto&& eval_vert) -> bool {
+            const uint32_t max_v = std::min<uint32_t>(kMaxStageVerts, count);
+            if (!section_vert_scratch_.resize_uninitialized(max_v))
+                return false;
+            float* chunk_nrms = nullptr;
+            if (want_chunk_nrm) {
+                if (!section_nrm_scratch_.resize_uninitialized(size_t{max_v} * 3u))
+                    return false;
+                chunk_nrms = section_nrm_scratch_.data();
+            }
+            gpu::FixedVertex* const dst_v = section_vert_scratch_.data();
+            uint32_t pos = 0u;
+            while (pos < count) {
+                uint32_t n = std::min<uint32_t>(count - pos, max_v);
+                if (prim == gpu::Primitive::triangle_list) {
+                    if (n < 3u)
+                        break;
+                    n -= n % 3u;
+                } else if (prim == gpu::Primitive::line_list) {
+                    if (n < 2u)
+                        break;
+                    n -= n % 2u;
+                } else if (prim == gpu::Primitive::triangle_strip) {
+                    if (n < 3u)
+                        break;
+                    if (pos + n < count && (n & 1u) != 0u)
+                        --n; // keep next overlap start index even so winding stays identical
+                }
+                for (uint32_t i = 0; i < n; ++i)
+                    eval_vert(first + pos + i, dst_v[i], chunk_nrms ? chunk_nrms + size_t{i} * 3u : nullptr);
+                driver_->draw_arrays(prim, dst_v, chunk_nrms, n);
+                ++emitted_draw_calls;
+                if (prim == gpu::Primitive::triangle_strip && pos + n < count)
+                    pos += n - 2u;
+                else
+                    pos += n;
+            }
+            already_drawn = true;
+            return true;
+        };
+
+        // Stages a pre-evaluated vertex/normal buffer (either full mesh or a [base_offset .. base_offset+base_count)
+        // slice) through shading/UV gen, using a fast contiguous copy for dense small spans and bounded chunked
+        // vertex-remapping for sparse or large spans.
+        auto stage_and_draw = [&](const gpu::FixedVertex* base_verts, const float* base_nrms, uint32_t base_offset,
+                                  uint32_t base_count, bool apply_color) -> bool {
+            const bool want_chunk_nrm = gl_lit && base_nrms != nullptr;
+            auto eval_from_base = [&](uint32_t src_vi, gpu::FixedVertex& out_fv, float* out_nrm) {
+                const uint32_t li = src_vi - base_offset;
+                out_fv = base_verts[li];
+                const float* vn = base_nrms ? base_nrms + size_t{li} * 3u : nullptr;
+                shade_vertex(out_fv, vn, apply_color);
+                if (out_nrm && vn) {
+                    out_nrm[0] = vn[0];
+                    out_nrm[1] = vn[1];
+                    out_nrm[2] = vn[2];
+                }
+            };
+            if (mesh->index_format == SL_INDEX_NONE) {
+                if (first < base_offset || first + count > base_offset + base_count)
+                    return false;
+                if (count <= kMaxStageVerts) {
+                    if (!section_vert_scratch_.resize_uninitialized(count))
+                        return false;
+                    const gpu::FixedVertex* src = base_verts + (first - base_offset);
+                    const float* nrm_src = base_nrms ? (base_nrms + size_t{first - base_offset} * 3u) : nullptr;
+                    gpu::FixedVertex* dst = section_vert_scratch_.data();
+                    for (uint32_t i = 0; i < count; ++i) {
+                        gpu::FixedVertex fv = src[i];
+                        shade_vertex(fv, nrm_src ? nrm_src + size_t{i} * 3u : nullptr, apply_color);
+                        dst[i] = fv;
+                    }
+                    verts = dst;
+                    normals = nrm_src;
+                    draw_first = 0;
+                    draw_vert_count = count;
+                    return true;
+                }
+                return emit_chunked_arrays(want_chunk_nrm, eval_from_base);
             }
             if (mesh->index_format == SL_INDEX_U16) {
-                const uint16_t* idx_ptr = mesh->indices_u16.data() + first;
+                const uint16_t* const idx_ptr = mesh->indices_u16.data() + first;
                 uint32_t min_v = mesh->vertex_count;
-                uint32_t max_v = 0;
+                uint32_t max_v = 0u;
                 for (uint32_t i = 0; i < count; ++i) {
                     const uint32_t vi = idx_ptr[i];
                     if (vi < min_v)
@@ -3346,27 +3551,19 @@ class FixedSink final : public RenderSink, public PresentTarget {
                     if (vi > max_v)
                         max_v = vi;
                 }
-                const uint32_t span = (min_v <= max_v && max_v < mesh->vertex_count) ? (max_v - min_v + 1u) : 0u;
-                if (span > 0 && span <= mesh->vertex_count) {
+                if (min_v > max_v || min_v < base_offset || max_v >= base_offset + base_count)
+                    return false;
+                const uint32_t span = max_v - min_v + 1u;
+                if (span <= count && span <= kMaxStageVerts && count <= kMaxStageIndices) {
                     if (!section_vert_scratch_.resize_uninitialized(span) ||
                         !idx_rebase_scratch_.resize_uninitialized(count))
                         return false;
-                    const gpu::FixedVertex* src = base_verts + min_v;
-                    const float* nrm_src = base_nrms ? (base_nrms + size_t{min_v} * 3u) : nullptr;
+                    const gpu::FixedVertex* src = base_verts + (min_v - base_offset);
+                    const float* nrm_src = base_nrms ? (base_nrms + size_t{min_v - base_offset} * 3u) : nullptr;
                     gpu::FixedVertex* dst = section_vert_scratch_.data();
                     for (uint32_t i = 0; i < span; ++i) {
                         gpu::FixedVertex fv = src[i];
-                        const float* vn = nrm_src ? nrm_src + size_t{i} * 3u : nullptr;
-                        if (cpu_lit) {
-                            const uint32_t base_c = cpu_light.color_mat == gpu::FixedColorMaterial::none
-                                                        ? 0xFFFFFFFFu
-                                                        : apply_channel_override(fv.color);
-                            fv.color = cpu_light.eval(fv, vn, base_c);
-                        } else if (apply_color) {
-                            fv.color = apply_channel_override(fv.color);
-                        }
-                        if (need_cpu_uv)
-                            apply_cpu_uv(fv, vn);
+                        shade_vertex(fv, nrm_src ? nrm_src + size_t{i} * 3u : nullptr, apply_color);
                         dst[i] = fv;
                     }
                     uint16_t* ridx = idx_rebase_scratch_.data();
@@ -3378,30 +3575,384 @@ class FixedSink final : public RenderSink, public PresentTarget {
                     use_rebased_u16 = true;
                     return true;
                 }
+                return emit_chunked_indexed(
+                    want_chunk_nrm, [&](uint32_t i) -> uint32_t { return idx_ptr[i]; }, eval_from_base);
             }
-            if (!section_vert_scratch_.resize_uninitialized(mesh->vertex_count))
-                return false;
-            gpu::FixedVertex* dst = section_vert_scratch_.data();
-            for (uint32_t i = 0; i < mesh->vertex_count; ++i) {
-                gpu::FixedVertex fv = base_verts[i];
-                const float* vn = base_nrms ? base_nrms + size_t{i} * 3u : nullptr;
-                if (cpu_lit) {
-                    const uint32_t base_c = cpu_light.color_mat == gpu::FixedColorMaterial::none
-                                                ? 0xFFFFFFFFu
-                                                : apply_channel_override(fv.color);
-                    fv.color = cpu_light.eval(fv, vn, base_c);
-                } else if (apply_color) {
-                    fv.color = apply_channel_override(fv.color);
-                }
-                if (need_cpu_uv)
-                    apply_cpu_uv(fv, vn);
-                dst[i] = fv;
+            const uint32_t* const idx_ptr = mesh->indices_u32.data() + first;
+            for (uint32_t i = 0; i < count; ++i) {
+                if (idx_ptr[i] < base_offset || idx_ptr[i] >= base_offset + base_count)
+                    return false;
             }
-            verts = dst;
-            normals = base_nrms;
-            draw_vert_count = mesh->vertex_count;
-            return true;
+            return emit_chunked_indexed(
+                want_chunk_nrm, [&](uint32_t i) -> uint32_t { return idx_ptr[i]; }, eval_from_base);
         };
+
+        // Fused single-pass skinning/morphing + lighting + UV gen for sparse/large/compact-scratch dynamic meshes:
+        // touches ONLY unique referenced vertices with <= 32 KiB scratch and zero vert_scratch_/nrm_scratch_ copies.
+        auto draw_dynamic_fused = [&](bool apply_color) -> bool {
+            const MeshEntry& m = *mesh;
+            const uint32_t target_count =
+                (m.morph_target_count > 0 && dd.morph_weight_count > 0 && dd.morph_weights != nullptr)
+                    ? std::min(m.morph_target_count, dd.morph_weight_count)
+                    : 0u;
+            uint32_t active_morphs = 0;
+            uint32_t active_mt[16];
+            float active_mw[16];
+            bool overflow_morphs = false;
+            for (uint32_t mt = 0; mt < target_count; ++mt) {
+                const float w = dd.morph_weights[mt];
+                if (w == 0.0f)
+                    continue;
+                if (active_morphs < 16u) {
+                    active_mt[active_morphs] = mt;
+                    active_mw[active_morphs] = w;
+                } else {
+                    overflow_morphs = true;
+                }
+                ++active_morphs;
+            }
+            const bool do_morph = active_morphs > 0;
+            const bool want_nrm = need_normals && (m.has_normals || (m.has_terms && need_skin));
+            const bool want_chunk_nrm = gl_lit && want_nrm;
+
+            static constexpr uint32_t kFastJoints = 64u;
+            const sl_mat34* fast_xf[kFastJoints];
+            const sl_mat34* fast_nxf[kFastJoints];
+            bool fast_nxf_ortho[kFastJoints];
+            const uint32_t resolved_joints = need_skin ? std::min(dd.xform_count, kFastJoints) : 0u;
+            const sl_mat34* const nxf_base = frame.normal_xforms ? frame.normal_xforms : frame.xforms;
+            for (uint32_t j = 0; j < resolved_joints; ++j) {
+                const uint32_t xnum = sl_frame_number(dd.xforms[j].id);
+                if (xnum && xnum <= frame.xform_count) {
+                    fast_xf[j] = &frame.xforms[xnum - 1];
+                    fast_nxf[j] = &nxf_base[xnum - 1];
+                    fast_nxf_ortho[j] = want_nrm ? mat34_is_orthonormal(*fast_nxf[j]) : true;
+                } else {
+                    fast_xf[j] = nullptr;
+                    fast_nxf[j] = nullptr;
+                    fast_nxf_ortho[j] = false;
+                }
+            }
+            auto get_joint = [&](uint32_t joint, const sl_mat34*& out_xf, const sl_mat34*& out_nxf,
+                                 bool& out_ortho) -> bool {
+                if (joint < resolved_joints) {
+                    out_xf = fast_xf[joint];
+                    out_nxf = fast_nxf[joint];
+                    out_ortho = fast_nxf_ortho[joint];
+                    return out_xf != nullptr;
+                }
+                if (joint >= dd.xform_count)
+                    return false;
+                const uint32_t xnum = sl_frame_number(dd.xforms[joint].id);
+                if (!xnum || xnum > frame.xform_count)
+                    return false;
+                out_xf = &frame.xforms[xnum - 1];
+                out_nxf = &nxf_base[xnum - 1];
+                out_ortho = false;
+                return true;
+            };
+
+            const gpu::FixedVertex* const src_packed = m.packed.data();
+            const bool norm_morph = (m.morph_flags & SL_MESH_MORPH_NORMALIZE) != 0;
+            const size_t term_count = m.terms.size();
+            const sl_mesh_term* const terms = m.terms.data();
+            const uint32_t* const tstarts = m.term_starts.data();
+            const size_t tstarts_sz = m.term_starts.size();
+            const float* const mpos = m.morph_positions.data();
+            const size_t mpos_sz = m.morph_positions.size();
+            const float* const mnrm = m.morph_normals.data();
+            const size_t mnrm_sz = m.morph_normals.size();
+            const bool do_morph_nrm = want_nrm && m.has_morph_normals && mnrm_sz > 0;
+            const float* const src_nrms = m.has_normals ? m.normals.data() : nullptr;
+
+            auto eval_dyn_vert = [&](uint32_t vi, gpu::FixedVertex& fv, float* out_nrm) {
+                fv = src_packed[vi];
+                float nrm_local[3] = {0.0f, 0.0f, 1.0f};
+                const float* vn = want_nrm ? nrm_local : nullptr;
+
+                if (m.has_terms && need_skin) {
+                    const uint32_t ts = vi < tstarts_sz ? tstarts[vi] : 0u;
+                    const uint32_t te = vi + 1 < tstarts_sz ? tstarts[vi + 1] : ts;
+                    if (te == ts + 1u && ts < term_count) {
+                        const sl_mesh_term& term = terms[ts];
+                        const sl_mat34* xf = nullptr;
+                        const sl_mat34* nxf = nullptr;
+                        bool nxf_ortho = false;
+                        if (term.weight != 0.0f && get_joint(term.joint, xf, nxf, nxf_ortho)) {
+                            float tp[3] = {term.position[0], term.position[1], term.position[2]};
+                            float tn[3] = {term.normal[0], term.normal[1], term.normal[2]};
+                            bool n_moved = false;
+                            if (do_morph) {
+                                const uint32_t mloop = overflow_morphs ? target_count : active_morphs;
+                                for (uint32_t mi = 0; mi < mloop; ++mi) {
+                                    const uint32_t mt = overflow_morphs ? mi : active_mt[mi];
+                                    const float w = overflow_morphs ? dd.morph_weights[mt] : active_mw[mi];
+                                    if (overflow_morphs && w == 0.0f)
+                                        continue;
+                                    const size_t base = (size_t{mt} * term_count + ts) * 3u;
+                                    if (base + 2 < mpos_sz) {
+                                        tp[0] += w * mpos[base + 0];
+                                        tp[1] += w * mpos[base + 1];
+                                        tp[2] += w * mpos[base + 2];
+                                    }
+                                    if (do_morph_nrm && base + 2 < mnrm_sz) {
+                                        const float dx = mnrm[base + 0];
+                                        const float dy = mnrm[base + 1];
+                                        const float dz = mnrm[base + 2];
+                                        if (dx != 0.0f || dy != 0.0f || dz != 0.0f) {
+                                            tn[0] += w * dx;
+                                            tn[1] += w * dy;
+                                            tn[2] += w * dz;
+                                            n_moved = true;
+                                        }
+                                    }
+                                }
+                                if (n_moved && norm_morph) {
+                                    const float len2 = tn[0] * tn[0] + tn[1] * tn[1] + tn[2] * tn[2];
+                                    if (len2 > 1e-12f) {
+                                        const float inv = fast_inv_sqrt(len2);
+                                        tn[0] *= inv;
+                                        tn[1] *= inv;
+                                        tn[2] *= inv;
+                                    }
+                                }
+                            }
+                            float wp[3];
+                            transform_point(*xf, tp, wp);
+                            if (term.weight == 1.0f) {
+                                fv.x = wp[0];
+                                fv.y = wp[1];
+                                fv.z = wp[2];
+                                if (want_nrm) {
+                                    transform_vector(*nxf, tn, nrm_local);
+                                    if (!nxf_ortho || (n_moved && !norm_morph))
+                                        normalize_vec3(nrm_local);
+                                }
+                            } else {
+                                fv.x = term.weight * wp[0];
+                                fv.y = term.weight * wp[1];
+                                fv.z = term.weight * wp[2];
+                                if (want_nrm) {
+                                    float wn[3];
+                                    transform_vector(*nxf, tn, wn);
+                                    nrm_local[0] = term.weight * wn[0];
+                                    nrm_local[1] = term.weight * wn[1];
+                                    nrm_local[2] = term.weight * wn[2];
+                                    normalize_vec3(nrm_local);
+                                }
+                            }
+                        } else {
+                            fv.x = fv.y = fv.z = 0.0f;
+                            nrm_local[0] = nrm_local[1] = nrm_local[2] = 0.0f;
+                        }
+                    } else {
+                        float px = 0.0f, py = 0.0f, pz = 0.0f;
+                        float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+                        for (uint32_t ti = ts; ti < te && ti < term_count; ++ti) {
+                            const sl_mesh_term& term = terms[ti];
+                            const sl_mat34* xf = nullptr;
+                            const sl_mat34* nxf = nullptr;
+                            bool nxf_ortho = false;
+                            if (term.weight == 0.0f || !get_joint(term.joint, xf, nxf, nxf_ortho))
+                                continue;
+                            float tp[3] = {term.position[0], term.position[1], term.position[2]};
+                            float tn[3] = {term.normal[0], term.normal[1], term.normal[2]};
+                            if (do_morph) {
+                                bool n_moved = false;
+                                const uint32_t mloop = overflow_morphs ? target_count : active_morphs;
+                                for (uint32_t mi = 0; mi < mloop; ++mi) {
+                                    const uint32_t mt = overflow_morphs ? mi : active_mt[mi];
+                                    const float w = overflow_morphs ? dd.morph_weights[mt] : active_mw[mi];
+                                    if (overflow_morphs && w == 0.0f)
+                                        continue;
+                                    const size_t base = (size_t{mt} * term_count + ti) * 3u;
+                                    if (base + 2 < mpos_sz) {
+                                        tp[0] += w * mpos[base + 0];
+                                        tp[1] += w * mpos[base + 1];
+                                        tp[2] += w * mpos[base + 2];
+                                    }
+                                    if (do_morph_nrm && base + 2 < mnrm_sz) {
+                                        const float dx = mnrm[base + 0];
+                                        const float dy = mnrm[base + 1];
+                                        const float dz = mnrm[base + 2];
+                                        if (dx != 0.0f || dy != 0.0f || dz != 0.0f) {
+                                            tn[0] += w * dx;
+                                            tn[1] += w * dy;
+                                            tn[2] += w * dz;
+                                            n_moved = true;
+                                        }
+                                    }
+                                }
+                                if (n_moved && norm_morph) {
+                                    const float len2 = tn[0] * tn[0] + tn[1] * tn[1] + tn[2] * tn[2];
+                                    if (len2 > 1e-12f) {
+                                        const float inv = fast_inv_sqrt(len2);
+                                        tn[0] *= inv;
+                                        tn[1] *= inv;
+                                        tn[2] *= inv;
+                                    }
+                                }
+                            }
+                            float wp[3];
+                            transform_point(*xf, tp, wp);
+                            px += term.weight * wp[0];
+                            py += term.weight * wp[1];
+                            pz += term.weight * wp[2];
+                            if (want_nrm) {
+                                float wn[3];
+                                transform_vector(*nxf, tn, wn);
+                                nx += term.weight * wn[0];
+                                ny += term.weight * wn[1];
+                                nz += term.weight * wn[2];
+                            }
+                        }
+                        fv.x = px;
+                        fv.y = py;
+                        fv.z = pz;
+                        if (want_nrm) {
+                            nrm_local[0] = nx;
+                            nrm_local[1] = ny;
+                            nrm_local[2] = nz;
+                            normalize_vec3(nrm_local);
+                        }
+                    }
+                } else {
+                    float p[3] = {fv.x, fv.y, fv.z};
+                    if (want_nrm && src_nrms) {
+                        nrm_local[0] = src_nrms[size_t{vi} * 3u + 0];
+                        nrm_local[1] = src_nrms[size_t{vi} * 3u + 1];
+                        nrm_local[2] = src_nrms[size_t{vi} * 3u + 2];
+                    }
+                    if (do_morph) {
+                        bool n_moved = false;
+                        const uint32_t mloop = overflow_morphs ? target_count : active_morphs;
+                        for (uint32_t mi = 0; mi < mloop; ++mi) {
+                            const uint32_t mt = overflow_morphs ? mi : active_mt[mi];
+                            const float w = overflow_morphs ? dd.morph_weights[mt] : active_mw[mi];
+                            if (overflow_morphs && w == 0.0f)
+                                continue;
+                            const size_t base = (size_t{mt} * m.vertex_count + vi) * 3u;
+                            if (base + 2 < mpos_sz) {
+                                p[0] += w * mpos[base + 0];
+                                p[1] += w * mpos[base + 1];
+                                p[2] += w * mpos[base + 2];
+                            }
+                            if (do_morph_nrm && m.has_normals && base + 2 < mnrm_sz) {
+                                const float dx = mnrm[base + 0];
+                                const float dy = mnrm[base + 1];
+                                const float dz = mnrm[base + 2];
+                                if (dx != 0.0f || dy != 0.0f || dz != 0.0f) {
+                                    nrm_local[0] += w * dx;
+                                    nrm_local[1] += w * dy;
+                                    nrm_local[2] += w * dz;
+                                    n_moved = true;
+                                }
+                            }
+                        }
+                        if (n_moved && norm_morph) {
+                            const float len2 =
+                                nrm_local[0] * nrm_local[0] + nrm_local[1] * nrm_local[1] + nrm_local[2] * nrm_local[2];
+                            if (len2 > 1e-12f) {
+                                const float inv = fast_inv_sqrt(len2);
+                                nrm_local[0] *= inv;
+                                nrm_local[1] *= inv;
+                                nrm_local[2] *= inv;
+                            }
+                        }
+                    }
+                    bool nrm_already_unit = false;
+                    if (need_skin && m.has_joints) {
+                        if (m.weights.empty() && vi < m.joints.size()) {
+                            const sl_mat34* xf = nullptr;
+                            const sl_mat34* nxf = nullptr;
+                            bool nxf_ortho = false;
+                            if (get_joint(m.joints[vi], xf, nxf, nxf_ortho)) {
+                                float wp[3];
+                                transform_point(*xf, p, wp);
+                                p[0] = wp[0];
+                                p[1] = wp[1];
+                                p[2] = wp[2];
+                                if (want_nrm) {
+                                    float wn[3];
+                                    transform_vector(*nxf, nrm_local, wn);
+                                    nrm_local[0] = wn[0];
+                                    nrm_local[1] = wn[1];
+                                    nrm_local[2] = wn[2];
+                                    nrm_already_unit = nxf_ortho && !do_morph;
+                                }
+                            } else {
+                                p[0] = p[1] = p[2] = 0.0f;
+                                nrm_local[0] = nrm_local[1] = nrm_local[2] = 0.0f;
+                            }
+                        } else if (size_t{vi} * 4u + 3 < m.joints.size()) {
+                            float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+                            float snx = 0.0f, sny = 0.0f, snz = 0.0f;
+                            for (uint32_t k = 0; k < 4; ++k) {
+                                const float w = m.weights[size_t{vi} * 4u + k];
+                                if (w == 0.0f)
+                                    continue;
+                                const sl_mat34* xf = nullptr;
+                                const sl_mat34* nxf = nullptr;
+                                bool nxf_ortho = false;
+                                if (!get_joint(m.joints[size_t{vi} * 4u + k], xf, nxf, nxf_ortho))
+                                    continue;
+                                float wp[3];
+                                transform_point(*xf, p, wp);
+                                sx += w * wp[0];
+                                sy += w * wp[1];
+                                sz += w * wp[2];
+                                if (want_nrm) {
+                                    float wn[3];
+                                    transform_vector(*nxf, nrm_local, wn);
+                                    snx += w * wn[0];
+                                    sny += w * wn[1];
+                                    snz += w * wn[2];
+                                }
+                            }
+                            p[0] = sx;
+                            p[1] = sy;
+                            p[2] = sz;
+                            nrm_local[0] = snx;
+                            nrm_local[1] = sny;
+                            nrm_local[2] = snz;
+                        }
+                    }
+                    fv.x = p[0];
+                    fv.y = p[1];
+                    fv.z = p[2];
+                    if (want_nrm && !nrm_already_unit)
+                        normalize_vec3(nrm_local);
+                }
+
+                shade_vertex(fv, vn, apply_color);
+                if (out_nrm && vn) {
+                    out_nrm[0] = vn[0];
+                    out_nrm[1] = vn[1];
+                    out_nrm[2] = vn[2];
+                }
+            };
+
+            if (m.index_format == SL_INDEX_NONE) {
+                return emit_chunked_arrays(want_chunk_nrm, eval_dyn_vert);
+            }
+            if (m.index_format == SL_INDEX_U16) {
+                const uint16_t* const idx_ptr = m.indices_u16.data() + first;
+                for (uint32_t i = 0; i < count; ++i) {
+                    if (idx_ptr[i] >= m.vertex_count)
+                        return false;
+                }
+                return emit_chunked_indexed(
+                    want_chunk_nrm, [&](uint32_t i) -> uint32_t { return idx_ptr[i]; }, eval_dyn_vert);
+            }
+            const uint32_t* const idx_ptr = m.indices_u32.data() + first;
+            for (uint32_t i = 0; i < count; ++i) {
+                if (idx_ptr[i] >= m.vertex_count)
+                    return false;
+            }
+            return emit_chunked_indexed(
+                want_chunk_nrm, [&](uint32_t i) -> uint32_t { return idx_ptr[i]; }, eval_dyn_vert);
+        };
+
         if (is_frame_mesh) {
             normals = frame_mesh_tmp.has_normals ? frame_nrm_scratch_.data() : nullptr;
             if (!cpu_lit && replace_all_vtx_color && !need_cpu_uv && driver_->supports_constant_color()) {
@@ -3413,10 +3964,10 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 if (cpu_lit) {
                     for (uint32_t i = 0; i < frame_vert_scratch_.size(); ++i) {
                         gpu::FixedVertex& fv = frame_vert_scratch_[i];
-                        const uint32_t base_c = cpu_light.color_mat == gpu::FixedColorMaterial::none
-                                                    ? 0xFFFFFFFFu
-                                                    : apply_channel_override(fv.color);
-                        fv.color = cpu_light.eval(fv, normals ? normals + size_t{i} * 3u : nullptr, base_c);
+                        const float* vn = normals ? normals + size_t{i} * 3u : nullptr;
+                        const uint32_t base_c = cpu_lit_no_color_mat ? 0xFFFFFFFFu : apply_channel_override(fv.color);
+                        fv.color =
+                            fast_cpu_lit ? cpu_light.eval_fast_dir_ortho(vn, base_c) : cpu_light.eval(fv, vn, base_c);
                     }
                 } else if (replace_all_vtx_color || need_channel_mix || eff_tint != 0xFFFFFFFFu) {
                     for (gpu::FixedVertex& fv : frame_vert_scratch_)
@@ -3451,20 +4002,21 @@ class FixedSink final : public RenderSink, public PresentTarget {
                     driver_->set_constant_color(use_const_color && !need_per_vtx_color,
                                                 replace_all_vtx_color ? const_replace_color : eff_tint);
                     driver_->set_vertex_tint(use_vtx_tint && !need_per_vtx_color ? eff_tint : 0xFFFFFFFFu);
-                    if (!stage_section_copy(base_v, base_n, 0, mesh->vertex_count, need_per_vtx_color))
+                    if (!stage_and_draw(base_v, base_n, 0, mesh->vertex_count, need_per_vtx_color))
                         return;
                 }
             } else {
-                // For skinned section draws (which typically carry a per-section bone palette), skin only the
-                // [min_v..max_v] vertex span referenced by this draw's indices instead of the entire mesh. For
-                // unskinned morphs, cache the whole mesh once so all sections reuse the morphed vertices.
-                uint32_t dyn_v_start = 0;
+                // Decide whether to cache a dense vertex span in vert_scratch_ (for multi-section unskinned morphs or
+                // small dense skinned sections) or run fused single-pass sparse/chunked skinning (which touches ONLY
+                // referenced vertices in <= 32 KiB scratch and avoids double-buffering on low-RAM consoles).
+                uint32_t dyn_v_start = 0u;
                 uint32_t dyn_v_count = mesh->vertex_count;
+                bool prefer_fused = false;
                 if (need_skin) {
-                    if (mesh->index_format == SL_INDEX_U16 && count < mesh->index_count) {
+                    if (mesh->index_format == SL_INDEX_U16) {
                         const uint16_t* idx_ptr = mesh->indices_u16.data() + first;
                         uint32_t min_v = mesh->vertex_count;
-                        uint32_t max_v = 0;
+                        uint32_t max_v = 0u;
                         for (uint32_t i = 0; i < count; ++i) {
                             const uint32_t vi = idx_ptr[i];
                             if (vi < min_v)
@@ -3475,21 +4027,34 @@ class FixedSink final : public RenderSink, public PresentTarget {
                         if (min_v <= max_v && max_v < mesh->vertex_count) {
                             dyn_v_start = min_v;
                             dyn_v_count = max_v - min_v + 1u;
+                            if (dyn_v_count > kMaxStageVerts || dyn_v_count > count * 2u ||
+                                (driver_->caps().compact_scratch && (need_per_vtx_color || need_cpu_uv)))
+                                prefer_fused = true;
+                        } else {
+                            return;
                         }
-                    } else if (mesh->index_format == SL_INDEX_NONE && count < mesh->vertex_count) {
+                    } else if (mesh->index_format == SL_INDEX_U32) {
+                        prefer_fused = true;
+                    } else {
                         dyn_v_start = first;
                         dyn_v_count = count;
+                        if (dyn_v_count > kMaxStageVerts ||
+                            (driver_->caps().compact_scratch && (need_per_vtx_color || need_cpu_uv)))
+                            prefer_fused = true;
                     }
+                } else if (driver_->caps().compact_scratch && dyn_v_count > kMaxStageVerts) {
+                    prefer_fused = true;
                 }
-                // Always cache untinted, un-UV-transformed skinned/morphed vertices in vert_scratch_ so every section
-                // of a multi-part character reuses the cached skinning even when sections differ in color or UV matrix.
-                if (!build_dynamic_vertices(*mesh, frame, dd, 0xFFFFFFFFu, need_skin, need_normals, dyn_v_start,
-                                            dyn_v_count, verts, normals))
-                    return;
-                if (!need_cpu_uv && !need_per_vtx_color) {
-                    driver_->set_constant_color(use_const_color,
-                                                replace_all_vtx_color ? const_replace_color : eff_tint);
-                    driver_->set_vertex_tint(use_vtx_tint ? eff_tint : 0xFFFFFFFFu);
+
+                driver_->set_constant_color(use_const_color && !need_per_vtx_color,
+                                            replace_all_vtx_color ? const_replace_color : eff_tint);
+                driver_->set_vertex_tint(use_vtx_tint && !need_per_vtx_color ? eff_tint : 0xFFFFFFFFu);
+
+                if (prefer_fused || !build_dynamic_vertices(*mesh, frame, dd, 0xFFFFFFFFu, need_skin, need_normals,
+                                                            dyn_v_start, dyn_v_count, verts, normals)) {
+                    if (!draw_dynamic_fused(need_per_vtx_color))
+                        return;
+                } else if (!need_cpu_uv && !need_per_vtx_color) {
                     if (dyn_v_start > 0 || dyn_v_count < mesh->vertex_count) {
                         draw_vert_count = dyn_v_count;
                         if (mesh->index_format == SL_INDEX_U16) {
@@ -3505,44 +4070,44 @@ class FixedSink final : public RenderSink, public PresentTarget {
                         }
                     }
                 } else {
-                    driver_->set_constant_color(use_const_color && !need_per_vtx_color,
-                                                replace_all_vtx_color ? const_replace_color : eff_tint);
-                    driver_->set_vertex_tint(use_vtx_tint && !need_per_vtx_color ? eff_tint : 0xFFFFFFFFu);
-                    if (!stage_section_copy(verts, normals, dyn_v_start, dyn_v_count, need_per_vtx_color))
+                    if (!stage_and_draw(verts, normals, dyn_v_start, dyn_v_count, need_per_vtx_color))
                         return;
                 }
             }
         }
 
-        const float* const draw_normals = gl_lit ? normals : nullptr;
-        if (mesh->index_format == SL_INDEX_NONE) {
-            if (draw_first + count > draw_vert_count)
-                return;
-            driver_->draw_arrays(prim, verts + draw_first,
-                                 draw_normals ? draw_normals + size_t{draw_first} * 3u : nullptr, count);
-        } else if (mesh->index_format == SL_INDEX_U16) {
-            if (use_rebased_u16) {
-                driver_->draw_indexed_u16(prim, verts, draw_normals, draw_vert_count, idx_rebase_scratch_.data(),
-                                          count);
+        if (!already_drawn) {
+            const float* const draw_normals = gl_lit ? normals : nullptr;
+            if (mesh->index_format == SL_INDEX_NONE) {
+                if (draw_first + count > draw_vert_count)
+                    return;
+                driver_->draw_arrays(prim, verts + draw_first,
+                                     draw_normals ? draw_normals + size_t{draw_first} * 3u : nullptr, count);
+            } else if (mesh->index_format == SL_INDEX_U16) {
+                if (use_rebased_u16) {
+                    driver_->draw_indexed_u16(prim, verts, draw_normals, draw_vert_count, idx_rebase_scratch_.data(),
+                                              count);
+                } else {
+                    const uint16_t* idx_ptr =
+                        is_frame_mesh ? static_cast<const uint16_t*>(frame.frame_meshes[dd.mesh.id - 1].indices)
+                                      : mesh->indices_u16.data();
+                    if (!idx_ptr || first + count > mesh->index_count)
+                        return;
+                    driver_->draw_indexed_u16(prim, verts, draw_normals, mesh->vertex_count, idx_ptr + first, count);
+                }
             } else {
-                const uint16_t* idx_ptr = is_frame_mesh
-                                              ? static_cast<const uint16_t*>(frame.frame_meshes[dd.mesh.id - 1].indices)
-                                              : mesh->indices_u16.data();
+                const uint32_t* idx_ptr = is_frame_mesh
+                                              ? static_cast<const uint32_t*>(frame.frame_meshes[dd.mesh.id - 1].indices)
+                                              : mesh->indices_u32.data();
                 if (!idx_ptr || first + count > mesh->index_count)
                     return;
-                driver_->draw_indexed_u16(prim, verts, draw_normals, mesh->vertex_count, idx_ptr + first, count);
+                driver_->draw_indexed_u32(prim, verts, draw_normals, mesh->vertex_count, idx_ptr + first, count);
             }
-        } else {
-            const uint32_t* idx_ptr = is_frame_mesh
-                                          ? static_cast<const uint32_t*>(frame.frame_meshes[dd.mesh.id - 1].indices)
-                                          : mesh->indices_u32.data();
-            if (!idx_ptr || first + count > mesh->index_count)
-                return;
-            driver_->draw_indexed_u32(prim, verts, draw_normals, mesh->vertex_count, idx_ptr + first, count);
+            emitted_draw_calls = 1u;
         }
 
         stat_draws_.fetch_add(1, std::memory_order_relaxed);
-        stat_draw_calls_.fetch_add(1, std::memory_order_relaxed);
+        stat_draw_calls_.fetch_add(emitted_draw_calls, std::memory_order_relaxed);
     }
 
     void draw_particles(const sl_resolved_frame& frame, const sl_view_desc& vd, bool is_layer, const sl_draw_desc& dd,
@@ -3673,6 +4238,7 @@ class FixedSink final : public RenderSink, public PresentTarget {
     Vector<uint32_t> buckets_[3];
     Vector<gpu::FixedVertex> vert_scratch_;
     Vector<gpu::FixedVertex> section_vert_scratch_;
+    Vector<float> section_nrm_scratch_;
     Vector<float> nrm_scratch_;
     Vector<uint16_t> idx_rebase_scratch_;
     Vector<gpu::FixedVertex> frame_vert_scratch_;

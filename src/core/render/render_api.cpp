@@ -710,6 +710,17 @@ uint32_t sl_render_get_features(void) {
     return r ? r->features() : 0u;
 }
 
+void sl_render_get_texture_caps(sl_render_texture_caps* out) {
+    if (!out)
+        return;
+    Use r;
+    if (r) {
+        *out = r->texture_caps();
+        return;
+    }
+    *out = {0u, 30u, 0u, 1u, 1u, 0u};
+}
+
 float sl_render_get_widening(void) {
     Use r;
     return r ? r->widening() : 1.0f;

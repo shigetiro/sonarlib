@@ -1302,3 +1302,477 @@ TEST_CASE("fixed_sink: rigid single-joint morphed mesh keeps local morph and reu
 
     sink->destroy();
 }
+
+TEST_CASE("fixed_sink: sparse software-lit draw compacts referenced vertices and chunks large strips") {
+    RecordingFixedDriver driver(/*max_samples=*/1, /*prefer_16bit=*/true);
+    driver.caps_.compact_scratch = true;
+    driver.caps_.software_lighting = true;
+    sl_render_desc rdesc{};
+    rdesc.width = 640;
+    rdesc.height = 480;
+    rdesc.samples = 1;
+    RenderSink* sink = nullptr;
+    REQUIRE(create_fixed_sink_with_driver(rdesc, 16, 16, 16, false, &driver, &sink) == SL_OK);
+    REQUIRE(sink != nullptr);
+
+    struct V {
+        float p[3];
+        float n[3];
+        uint8_t c[4];
+    };
+    constexpr uint32_t kVerts = 4096u;
+    Vector<V> verts;
+    REQUIRE(verts.resize(kVerts));
+    for (uint32_t i = 0; i < kVerts; ++i) {
+        verts[i] = {{static_cast<float>(i), 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {255, 255, 255, 255}};
+    }
+    const uint16_t sparse_idx[3] = {5u, 2000u, 4090u};
+    Mesh sparse_mesh{};
+    sparse_mesh.vertex_count = kVerts;
+    sparse_mesh.vertex_stride = sizeof(V);
+    sparse_mesh.index_count = 3;
+    sparse_mesh.index_format = SL_INDEX_U16;
+    sparse_mesh.primitive = SL_PRIMITIVE_TRIANGLES;
+    sparse_mesh.attribute_count = 3;
+    sparse_mesh.attributes[0] = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+    sparse_mesh.attributes[1] = {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12};
+    sparse_mesh.attributes[2] = {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 24};
+    const uint32_t sparse_id = handle_make_id(0, 1);
+    sink->mesh_created(sparse_id, sparse_mesh, verts.data(), sparse_idx, nullptr, nullptr, nullptr, nullptr);
+
+    // Strip with 1200 unique vertices (> 1020 staging chunk cap) must split cleanly into 2 draw calls.
+    constexpr uint32_t kStripLen = 1200u;
+    Vector<uint16_t> strip_idx;
+    REQUIRE(strip_idx.resize(kStripLen));
+    for (uint32_t i = 0; i < kStripLen; ++i)
+        strip_idx[i] = static_cast<uint16_t>(i);
+    Mesh strip_mesh{};
+    strip_mesh.vertex_count = kVerts;
+    strip_mesh.vertex_stride = sizeof(V);
+    strip_mesh.index_count = kStripLen;
+    strip_mesh.index_format = SL_INDEX_U16;
+    strip_mesh.primitive = SL_PRIMITIVE_TRIANGLE_STRIP;
+    strip_mesh.attribute_count = 3;
+    strip_mesh.attributes[0] = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+    strip_mesh.attributes[1] = {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12};
+    strip_mesh.attributes[2] = {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 24};
+    const uint32_t strip_id = handle_make_id(1, 1);
+    sink->mesh_created(strip_id, strip_mesh, verts.data(), strip_idx.data(), nullptr, nullptr, nullptr, nullptr);
+
+    Material lit_mat{};
+    lit_mat.blend = SL_BLEND_OPAQUE;
+    lit_mat.has_combiner = true;
+    lit_mat.combiner.stage_count = 1;
+    lit_mat.combiner.stages[0].texture = SL_COMBINER_NO_TEXTURE;
+    lit_mat.combiner.channel_count = 1;
+    lit_mat.combiner.lighting[0] = {1,     SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                    0x01u, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+    lit_mat.combiner.lighting[2] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                    0, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+    const uint32_t mat_id = handle_make_id(0, 1);
+    sink->material_created(mat_id, lit_mat);
+
+    sl_view_desc vd{};
+    vd.target = SL_TARGET_MAIN;
+    vd.camera.view.m[0][0] = vd.camera.view.m[1][1] = vd.camera.view.m[2][2] = 1.0f;
+    vd.camera.projection.m[0][0] = vd.camera.projection.m[1][1] = vd.camera.projection.m[2][2] =
+        vd.camera.projection.m[3][3] = 1.0f;
+
+    sl_mat34 xforms[2]{};
+    xforms[0].m[0][0] = xforms[0].m[1][1] = xforms[0].m[2][2] = 1.0f;
+    xforms[1].m[0][0] = xforms[1].m[1][1] = xforms[1].m[2][2] = 1.0f;
+    xforms[1].m[2][3] = 100000.0f;
+    sl_xform model_xf{1};
+    sl_light_desc light{};
+    light.xform = {2};
+    light.color[0] = 204; // 0.8
+    light.color[1] = 102; // 0.4
+    light.color[2] = 51;  // 0.2
+    light.color[3] = 255;
+    sl_light draw_light{1};
+    sl_combiner_params cp{};
+    cp.material[0][0] = cp.material[0][1] = cp.material[0][2] = cp.material[0][3] = 255;
+    cp.ambient[0][0] = cp.ambient[0][1] = cp.ambient[0][2] = 51; // 0.2
+    cp.ambient[0][3] = 255;
+
+    sl_resolved_draw rdraws[2]{};
+    rdraws[0].view = {1};
+    rdraws[0].desc.mesh = {sparse_id};
+    rdraws[0].desc.range = {0, 3};
+    rdraws[0].desc.material = {mat_id};
+    rdraws[0].desc.xforms = &model_xf;
+    rdraws[0].desc.xform_count = 1;
+    rdraws[0].desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
+    rdraws[0].desc.combiner_params = &cp;
+    rdraws[0].desc.lights = &draw_light;
+    rdraws[0].desc.light_count = 1;
+
+    rdraws[1] = rdraws[0];
+    rdraws[1].desc.mesh = {strip_id};
+    rdraws[1].desc.range = {0, kStripLen};
+
+    sl_resolved_frame rf{};
+    rf.view_count = 1;
+    rf.views = &vd;
+    rf.draw_count = 2;
+    rf.draws = rdraws;
+    rf.xform_count = 2;
+    rf.xforms = xforms;
+    rf.light_count = 1;
+    rf.lights = &light;
+
+    Frame frame{};
+    REQUIRE(frame.order.resize(2));
+    REQUIRE(frame.draw_ok.resize(2));
+    REQUIRE(frame.view_first.resize(2));
+    frame.order[0] = 0;
+    frame.order[1] = 1;
+    frame.draw_ok[0] = frame.draw_ok[1] = 1;
+    frame.view_first[0] = 0;
+    frame.view_first[1] = 2;
+
+    sink->present(rf, frame, nullptr, nullptr);
+    // Draw 0: compacted to 3 unique vertices (NOT 4086-vertex span!). Draw 1: split into 2 chunks <= 1020 verts each.
+    REQUIRE(driver.draws.size() == 3);
+    CHECK(driver.draws[0].vertex_count == 3u);
+    CHECK(driver.draws[0].index_count == 3u);
+    CHECK(std::fabs(driver.draws[0].first_vertex.x - 5.0f) < 1e-4f);
+    CHECK((driver.draws[0].first_vertex.color & 0xFFu) >= 250u);
+    CHECK(((driver.draws[0].first_vertex.color >> 8) & 0xFFu) >= 145u &&
+          ((driver.draws[0].first_vertex.color >> 8) & 0xFFu) <= 160u);
+    CHECK(driver.draws[1].vertex_count <= 1020u);
+    CHECK(driver.draws[2].vertex_count <= 1020u);
+    CHECK(driver.draws[1].index_count + driver.draws[2].index_count >= kStripLen + 2u);
+
+    sink->destroy();
+}
+
+TEST_CASE("fixed_sink: sparse skinned software-lit mesh fuses skinning and lighting") {
+    RecordingFixedDriver driver(/*max_samples=*/1, /*prefer_16bit=*/true);
+    driver.caps_.compact_scratch = true;
+    driver.caps_.software_lighting = true;
+    sl_render_desc rdesc{};
+    rdesc.width = 640;
+    rdesc.height = 480;
+    rdesc.samples = 1;
+    RenderSink* sink = nullptr;
+    REQUIRE(create_fixed_sink_with_driver(rdesc, 16, 16, 16, false, &driver, &sink) == SL_OK);
+    REQUIRE(sink != nullptr);
+
+    struct V {
+        float p[3];
+        uint8_t c[4];
+    };
+    constexpr uint32_t kVerts = 3000u;
+    Vector<V> verts;
+    Vector<uint32_t> term_starts;
+    Vector<sl_mesh_term> terms;
+    REQUIRE(verts.resize(kVerts));
+    REQUIRE(term_starts.resize(kVerts + 1u));
+    REQUIRE(terms.resize(kVerts));
+    for (uint32_t i = 0; i < kVerts; ++i) {
+        verts[i] = {{0.0f, 0.0f, 0.0f}, {255, 255, 255, 255}};
+        term_starts[i] = i;
+        terms[i] = {0u, 1.0f, {1.0f, 2.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
+    }
+    term_starts[kVerts] = kVerts;
+    const uint16_t idx[3] = {10u, 1500u, 2990u};
+
+    Mesh mesh{};
+    mesh.vertex_count = kVerts;
+    mesh.vertex_stride = sizeof(V);
+    mesh.index_count = 3;
+    mesh.index_format = SL_INDEX_U16;
+    mesh.primitive = SL_PRIMITIVE_TRIANGLES;
+    mesh.terms = true;
+    mesh.term_count = kVerts;
+    mesh.attribute_count = 2;
+    mesh.attributes[0] = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+    mesh.attributes[1] = {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 12};
+    const uint32_t mesh_id = handle_make_id(0, 1);
+    sink->mesh_created(mesh_id, mesh, verts.data(), idx, term_starts.data(), terms.data(), nullptr, nullptr);
+
+    Material mat{};
+    mat.blend = SL_BLEND_OPAQUE;
+    mat.has_combiner = true;
+    mat.combiner.stage_count = 1;
+    mat.combiner.stages[0].texture = SL_COMBINER_NO_TEXTURE;
+    mat.combiner.channel_count = 1;
+    mat.combiner.lighting[0] = {1,     SL_CHANNEL_FROM_VERTEX, SL_CHANNEL_FROM_REGISTER,
+                                0x01u, SL_DIFFUSE_CLAMP,       SL_ATTENUATION_NONE};
+    mat.combiner.lighting[2] = {0, SL_CHANNEL_FROM_VERTEX, SL_CHANNEL_FROM_REGISTER,
+                                0, SL_DIFFUSE_CLAMP,       SL_ATTENUATION_NONE};
+    const uint32_t mat_id = handle_make_id(0, 1);
+    sink->material_created(mat_id, mat);
+
+    sl_view_desc vd{};
+    vd.target = SL_TARGET_MAIN;
+    vd.camera.view.m[0][0] = vd.camera.view.m[1][1] = vd.camera.view.m[2][2] = 1.0f;
+    vd.camera.projection.m[0][0] = vd.camera.projection.m[1][1] = vd.camera.projection.m[2][2] =
+        vd.camera.projection.m[3][3] = 1.0f;
+
+    sl_mat34 xforms[2]{};
+    xforms[0].m[0][0] = xforms[0].m[1][1] = xforms[0].m[2][2] = 1.0f;
+    xforms[0].m[0][3] = 7.0f;
+    xforms[0].m[1][3] = 3.0f;
+    xforms[1].m[0][0] = xforms[1].m[1][1] = xforms[1].m[2][2] = 1.0f;
+    xforms[1].m[2][3] = 100000.0f;
+    sl_xform model_xf{1};
+    sl_light_desc light{};
+    light.xform = {2};
+    light.color[0] = light.color[1] = light.color[2] = 128; // 0.5
+    light.color[3] = 255;
+    sl_light draw_light{1};
+    sl_combiner_params cp{};
+    cp.material[0][0] = cp.material[0][1] = cp.material[0][2] = cp.material[0][3] = 255;
+    cp.ambient[0][0] = cp.ambient[0][1] = cp.ambient[0][2] = 64; // 0.25
+    cp.ambient[0][3] = 255;
+
+    sl_resolved_draw rdraw{};
+    rdraw.view = {1};
+    rdraw.desc.mesh = {mesh_id};
+    rdraw.desc.range = {0, 3};
+    rdraw.desc.material = {mat_id};
+    rdraw.desc.xforms = &model_xf;
+    rdraw.desc.xform_count = 1;
+    rdraw.desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
+    rdraw.desc.combiner_params = &cp;
+    rdraw.desc.lights = &draw_light;
+    rdraw.desc.light_count = 1;
+
+    sl_resolved_frame rf{};
+    rf.view_count = 1;
+    rf.views = &vd;
+    rf.draw_count = 1;
+    rf.draws = &rdraw;
+    rf.xform_count = 2;
+    rf.xforms = xforms;
+    rf.light_count = 1;
+    rf.lights = &light;
+
+    Frame frame{};
+    REQUIRE(frame.order.resize(1));
+    REQUIRE(frame.draw_ok.resize(1));
+    REQUIRE(frame.view_first.resize(2));
+    frame.order[0] = 0;
+    frame.draw_ok[0] = 1;
+    frame.view_first[0] = 0;
+    frame.view_first[1] = 1;
+
+    sink->present(rf, frame, nullptr, nullptr);
+    REQUIRE(driver.draws.size() == 1);
+    CHECK(driver.draws[0].vertex_count == 3u);
+    CHECK(std::fabs(driver.draws[0].first_vertex.x - 8.0f) < 1e-4f);
+    CHECK(std::fabs(driver.draws[0].first_vertex.y - 5.0f) < 1e-4f);
+    // ambient 0.25 + directional 0.50 = 0.75 -> ~191.
+    const uint32_t r = driver.draws[0].first_vertex.color & 0xFFu;
+    CHECK(r >= 186u && r <= 196u);
+
+    sink->destroy();
+}
+
+TEST_CASE("fixed_sink: custom ONE/ZERO blend with alpha test and coplanar LEQUAL submission order") {
+    RecordingFixedDriver driver(/*max_samples=*/1, /*prefer_16bit=*/true);
+    sl_render_desc rdesc{};
+    rdesc.width = 640;
+    rdesc.height = 480;
+    rdesc.samples = 1;
+    RenderSink* sink = nullptr;
+    REQUIRE(create_fixed_sink_with_driver(rdesc, 16, 16, 16, false, &driver, &sink) == SL_OK);
+    REQUIRE(sink != nullptr);
+
+    struct V {
+        float p[3];
+    };
+    const V verts_a[3] = {{{1.0f, 0.0f, 0.0f}}, {{2.0f, 0.0f, 0.0f}}, {{1.0f, 1.0f, 0.0f}}};
+    const V verts_b[3] = {{{9.0f, 0.0f, 0.0f}}, {{10.0f, 0.0f, 0.0f}}, {{9.0f, 1.0f, 0.0f}}};
+    Mesh mesh{};
+    mesh.vertex_count = 3;
+    mesh.vertex_stride = sizeof(V);
+    mesh.primitive = SL_PRIMITIVE_TRIANGLES;
+    mesh.attribute_count = 1;
+    mesh.attributes[0] = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+    const uint32_t mesh_a = handle_make_id(0, 1);
+    const uint32_t mesh_b = handle_make_id(1, 1);
+    sink->mesh_created(mesh_a, mesh, verts_a, nullptr, nullptr, nullptr, nullptr, nullptr);
+    sink->mesh_created(mesh_b, mesh, verts_b, nullptr, nullptr, nullptr, nullptr, nullptr);
+
+    // Speech-bubble text material: GX_BM_BLEND(ONE, ZERO) + alpha test.
+    Material m_text{};
+    m_text.blend = SL_BLEND_CUSTOM;
+    m_text.blend_equation = {SL_BLEND_FACTOR_ONE, SL_BLEND_FACTOR_ZERO, SL_BLEND_OP_ADD,
+                             SL_BLEND_FACTOR_ONE, SL_BLEND_FACTOR_ZERO, SL_BLEND_OP_ADD};
+    m_text.alpha_cutoff = 0.5f;
+    m_text.flags = SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE;
+    const uint32_t mat_text = handle_make_id(0, 1);
+    sink->material_created(mat_text, m_text);
+
+    // Translucent speech bubble background drawn before text.
+    Material m_bubble{};
+    m_bubble.blend = SL_BLEND_ALPHA;
+    m_bubble.flags = SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE;
+    const uint32_t mat_bubble = handle_make_id(1, 1);
+    sink->material_created(mat_bubble, m_bubble);
+
+    // 3D depth-writing LEQUAL opaque material (e.g. head + coplanar face mesh).
+    Material m_3d{};
+    m_3d.blend = SL_BLEND_OPAQUE;
+    m_3d.depth_compare = SL_DEPTH_LEQUAL;
+    const uint32_t mat_3d = handle_make_id(2, 1);
+    sink->material_created(mat_3d, m_3d);
+
+    sl_view_desc views[2]{};
+    // View 0: 3D perspective projection (m[3][3] == 0).
+    views[0].target = SL_TARGET_MAIN;
+    views[0].camera.view.m[0][0] = views[0].camera.view.m[1][1] = views[0].camera.view.m[2][2] = 1.0f;
+    views[0].camera.projection.m[0][0] = views[0].camera.projection.m[1][1] = 1.0f;
+    views[0].camera.projection.m[2][2] = -1.0f;
+    views[0].camera.projection.m[3][2] = -1.0f;
+    // View 1: 2D orthographic UI view.
+    views[1].target = SL_TARGET_MAIN;
+    views[1].camera.view.m[0][0] = views[1].camera.view.m[1][1] = views[1].camera.view.m[2][2] = 1.0f;
+    views[1].camera.projection.m[0][0] = views[1].camera.projection.m[1][1] = views[1].camera.projection.m[2][2] =
+        views[1].camera.projection.m[3][3] = 1.0f;
+
+    sl_mat34 xf{};
+    xf.m[0][0] = xf.m[1][1] = xf.m[2][2] = 1.0f;
+    sl_xform model_xf{1};
+
+    sl_resolved_draw rdraws[6]{};
+    // View 0: submit mesh_b, mesh_a, mesh_b (must NOT be reordered by mesh_id!).
+    for (int i = 0; i < 3; ++i) {
+        rdraws[i].view = {1};
+        rdraws[i].desc.mesh = {i == 1 ? mesh_a : mesh_b};
+        rdraws[i].desc.range = {0, 3};
+        rdraws[i].desc.material = {mat_3d};
+        rdraws[i].desc.xforms = &model_xf;
+        rdraws[i].desc.xform_count = 1;
+        rdraws[i].desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
+    }
+    // View 1: text before bubble stays punch-through (blend=false, alpha_test=true); text after bubble promotes to
+    // smooth alpha blend (src_alpha, one_minus_src_alpha) rather than opaque ONE/ZERO!
+    rdraws[3] = rdraws[0];
+    rdraws[3].view = {2};
+    rdraws[3].desc.mesh = {mesh_a};
+    rdraws[3].desc.material = {mat_text};
+    rdraws[4] = rdraws[3];
+    rdraws[4].desc.material = {mat_bubble};
+    rdraws[5] = rdraws[3];
+    rdraws[5].desc.material = {mat_text};
+
+    sl_resolved_frame rf{};
+    rf.view_count = 2;
+    rf.views = views;
+    rf.draw_count = 6;
+    rf.draws = rdraws;
+    rf.xform_count = 1;
+    rf.xforms = &xf;
+
+    Frame frame{};
+    REQUIRE(frame.order.resize(6));
+    REQUIRE(frame.draw_ok.resize(6));
+    REQUIRE(frame.view_first.resize(3));
+    for (uint32_t i = 0; i < 6; ++i) {
+        frame.order[i] = i;
+        frame.draw_ok[i] = 1;
+    }
+    frame.view_first[0] = 0;
+    frame.view_first[1] = 3;
+    frame.view_first[2] = 6;
+
+    sink->present(rf, frame, nullptr, nullptr);
+    REQUIRE(driver.draws.size() == 6);
+    // 3D submission order preserved: mesh_b (x=9), mesh_a (x=1), mesh_b (x=9).
+    CHECK(std::fabs(driver.draws[0].first_vertex.x - 9.0f) < 1e-4f);
+    CHECK(std::fabs(driver.draws[1].first_vertex.x - 1.0f) < 1e-4f);
+    CHECK(std::fabs(driver.draws[2].first_vertex.x - 9.0f) < 1e-4f);
+    // Speech-bubble text before bubble: punch-through (blend=false, alpha_test=true).
+    CHECK(!driver.draws[3].raster.blend);
+    CHECK(driver.draws[3].raster.alpha_test);
+    // Speech-bubble text after translucent bubble: promoted to SRC_ALPHA / ONE_MINUS_SRC_ALPHA (never black boxes!).
+    CHECK(driver.draws[5].raster.blend);
+    CHECK(driver.draws[5].raster.src_color == BlendFactor::src_alpha);
+    CHECK(driver.draws[5].raster.dst_color == BlendFactor::one_minus_src_alpha);
+
+    sink->destroy();
+}
+
+TEST_CASE("pvr_vq: samples full texture across all quadrants when unique blocks exceed 256") {
+    constexpr uint32_t kSide = 64u;
+    constexpr uint32_t kBlocks = (kSide / 2u) * (kSide / 2u); // 1024 blocks (> 256)
+    Vector<uint16_t> twid;
+    REQUIRE(twid.resize(size_t{kSide} * kSide));
+    // Fill each of the 4 Morton quadrants with a distinct base hue plus per-block variation (> 256 unique blocks).
+    for (uint32_t b = 0; b < kBlocks; ++b) {
+        const uint32_t q = b / (kBlocks / 4u);
+        const uint32_t v = b & 31u;
+        uint16_t px = 0u;
+        if (q == 0u)
+            px = static_cast<uint16_t>((31u << 11) | (v << 5)); // red + green gradient
+        else if (q == 1u)
+            px = static_cast<uint16_t>((v << 11) | (63u << 5)); // green + red gradient
+        else if (q == 2u)
+            px = static_cast<uint16_t>((v << 5) | 31u); // blue + green gradient
+        else
+            px = static_cast<uint16_t>((31u << 11) | (63u << 5) | v); // yellow + blue gradient
+        for (uint32_t p = 0; p < 4u; ++p)
+            twid[size_t{b} * 4u + p] = px;
+    }
+
+    Vector<uint8_t> vq;
+    Vector<uint16_t> decoded;
+    REQUIRE(vq.resize(pvr_vq_bytes(kSide)));
+    REQUIRE(decoded.resize(size_t{kSide} * kSide));
+    REQUIRE(encode_pvr_vq_twiddled(twid.data(), kSide, Pvr16Format::rgb565, nullptr, vq.data()));
+    REQUIRE(decode_pvr_vq_twiddled(vq.data(), kSide, decoded.data()));
+
+    // Verify the final quadrant (q == 3, yellow) retained bright R and G rather than collapsing to q == 0 colors.
+    const uint16_t q3_px = decoded[size_t{kBlocks - 1u} * 4u];
+    const uint32_t r = (q3_px >> 11) & 31u;
+    const uint32_t g = (q3_px >> 5) & 63u;
+    CHECK(r >= 24u);
+    CHECK(g >= 48u);
+}
+
+TEST_CASE("fixed_sink: texture_caps mirrors driver hardware constraints") {
+    sl_render_desc rdesc{};
+    rdesc.width = 640;
+    rdesc.height = 480;
+    rdesc.samples = 1;
+
+    // Constrained console driver (16-bit textures, compact scratch, texel budget).
+    {
+        RecordingFixedDriver driver(/*max_samples=*/2, /*prefer_16bit=*/true);
+        driver.caps_.compact_scratch = true;
+        driver.caps_.max_texture_texels = 65536u;
+        RenderSink* sink = nullptr;
+        REQUIRE(create_fixed_sink_with_driver(rdesc, 8, 8, 8, false, &driver, &sink) == SL_OK);
+        REQUIRE(sink != nullptr);
+        const sl_render_texture_caps caps = sink->texture_caps();
+        CHECK_EQ(caps.max_texture_texels, 65536u);
+        CHECK_EQ(caps.cache_frames_kept, 6u);
+        CHECK_EQ(caps.prefer_16bit, 1u);
+        CHECK_EQ(caps.supports_bc1, 0u);
+        CHECK_EQ(caps.supports_mipmaps, 0u);
+        CHECK_EQ(caps.compact_scratch, 1u);
+        sink->destroy();
+    }
+
+    // Unrestricted fixed-function driver (e.g. desktop GL1 or high-RAM console).
+    {
+        RecordingFixedDriver driver(/*max_samples=*/4, /*prefer_16bit=*/false);
+        driver.caps_.compact_scratch = false;
+        driver.caps_.max_texture_texels = 0u;
+        RenderSink* sink = nullptr;
+        REQUIRE(create_fixed_sink_with_driver(rdesc, 8, 8, 8, false, &driver, &sink) == SL_OK);
+        REQUIRE(sink != nullptr);
+        const sl_render_texture_caps caps = sink->texture_caps();
+        CHECK_EQ(caps.max_texture_texels, 0u);
+        CHECK_EQ(caps.cache_frames_kept, 30u);
+        CHECK_EQ(caps.prefer_16bit, 0u);
+        CHECK_EQ(caps.supports_bc1, 0u);
+        CHECK_EQ(caps.supports_mipmaps, 1u);
+        CHECK_EQ(caps.compact_scratch, 0u);
+        sink->destroy();
+    }
+}

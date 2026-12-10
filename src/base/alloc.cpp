@@ -11,6 +11,10 @@
 #if defined(_WIN32) || defined(SL_PLATFORM_CONSOLE)
 #include <malloc.h>
 #endif
+#if defined(SL_PLATFORM_DREAMCAST)
+extern "C" void* sbrk(int);
+extern "C" uint32_t _arch_mem_top;
+#endif
 
 namespace sonar {
 namespace {
@@ -110,5 +114,16 @@ void sl_mem_host_scope_end(void) {
 }
 
 int sl_mem_is_in_host_scope(void) { return host_scopes != 0; }
+
+size_t sl_mem_platform_free_bytes(void) {
+#if defined(SL_PLATFORM_DREAMCAST)
+    const uintptr_t cur_brk = reinterpret_cast<uintptr_t>(sbrk(0));
+    const uintptr_t mem_top = static_cast<uintptr_t>(_arch_mem_top);
+    const struct mallinfo mi = mallinfo();
+    return (mem_top > cur_brk ? (mem_top - cur_brk) : 0u) + static_cast<size_t>(mi.fordblks);
+#else
+    return 0;
+#endif
+}
 
 } // extern "C"

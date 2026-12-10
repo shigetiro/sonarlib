@@ -3,6 +3,7 @@
 // the paths the importer left out, every damage and mismatch, refused writes, and sl-package verify on each.
 #include "fs/file_system.hpp"
 #include "fs/package_format.hpp"
+#include "fs/package_lz4.hpp"
 
 #include <sonar/endian.h>
 #include <sonar/hash.h>
@@ -706,4 +707,23 @@ TEST_CASE("format v2 packed packages roundtrip, seek across LZ4 blocks, verify, 
     CHECK_EQ(fs.open("game:big.bin", 0, &bad), SL_ERROR_IO);
     CHECK(read_all(fs, "game:tiny.bin") == tiny);
     fs.stop();
+}
+
+TEST_CASE("fs: lz4_decompress_prefix decodes leading bytes from truncated compressed stream") {
+    std::vector<uint8_t> raw(16384u, 0u);
+    for (size_t i = 0; i < 64u; ++i)
+        raw[i] = static_cast<uint8_t>((i * 13u + 7u) & 0xFFu);
+    for (size_t i = 64u; i < raw.size(); ++i)
+        raw[i] = raw[i % 48u];
+
+    std::vector<uint8_t> comp(package::lz4_compress_bound(raw.size()));
+    const size_t csize = package::lz4_compress_block(raw.data(), raw.size(), comp.data(), comp.size());
+    REQUIRE(csize > 0u);
+    REQUIRE(csize < raw.size());
+
+    uint8_t prefix[64] = {};
+    const size_t chunk = std::min<size_t>(csize, 512u);
+    const size_t got = package::lz4_decompress_prefix(comp.data(), chunk, prefix, sizeof prefix);
+    CHECK_EQ(got, sizeof prefix);
+    CHECK(std::memcmp(prefix, raw.data(), sizeof prefix) == 0);
 }

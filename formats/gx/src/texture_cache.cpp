@@ -10,27 +10,20 @@
 #include "pack_name.hpp"
 
 #include <sonar/hash.h>
+#include <sonar/base/alloc.h>
 #include <sonar/base/config.h>
 #include <sonar/base/hash_map.hpp>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
+#include <sonar/dev/render.h>
 
 #include <cstddef>
 #include <cstdint>
-#if defined(SL_PLATFORM_DREAMCAST)
-#include <malloc.h>
-extern "C" void* sbrk(int);
-extern "C" uint32_t _arch_mem_top;
-#endif
 
 namespace {
 
 constexpr uint64_t texture_seed = 0x736c677874637831; // "slgxtcx1"
-#if defined(SL_PLATFORM_DREAMCAST)
-constexpr uint64_t frames_kept = 6; // release finished transition/logo textures promptly from PowerVR2 VRAM
-#else
-constexpr uint64_t frames_kept = 30; // frames a texture nothing binds stays cached for
-#endif
+constexpr uint64_t default_frames_kept = 30;          // default frames a texture nothing binds stays cached for
 
 // A native texture made from GX levels, found again by their hash.
 struct CachedTexture {
@@ -131,20 +124,14 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
         return {};
     if (count > SL_GX_MAX_LEVELS)
         count = SL_GX_MAX_LEVELS;
-#if defined(SL_PLATFORM_DREAMCAST)
-    // PowerVR2 FixedSink uploads level 0 only; skip decoding mip levels to avoid 1.33x RGBA8 decode RAM spikes.
-    count = 1;
-#endif
+    sl_render_texture_caps tcaps{};
+    sl_render_get_texture_caps(&tcaps);
+    if (!tcaps.supports_mipmaps)
+        count = 1;
     const sl_gx_texture& first = levels[0];
     sl_gx_target target = sl_gx_native_target(first.format);
-#if defined(SL_PLATFORM_DREAMCAST)
-    // PowerVR2 has no hardware BC1; decode CMPR directly through the 8-row 16-bit banded path.
-    if (target >= SL_GX_TARGET_BC1)
+    if (target > SL_GX_TARGET_BC1 || (!tcaps.supports_bc1 && target == SL_GX_TARGET_BC1))
         target = SL_GX_TARGET_RGBA8;
-#else
-    if (target > SL_GX_TARGET_BC1)
-        target = SL_GX_TARGET_RGBA8;
-#endif
 
     // The levels that decode whole, each half the last's size, down to 1 x 1, of the first's format and palette.
     uint32_t n = 0;
@@ -236,15 +223,14 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
     const uint64_t pack = packs != 0 ? pack_entry() : 0;
 
     sl_texture handle{};
-#if defined(SL_PLATFORM_CONSOLE)
-    if (n == 1 &&
-        (target == SL_GX_TARGET_RGBA8 || target == SL_GX_TARGET_RGB565 || target == SL_GX_TARGET_RG8 ||
-         target == SL_GX_TARGET_R8) &&
-        size_t{first.width} * first.height >= 16384u && (first.width & 7u) == 0 && (first.height & 7u) == 0) {
-        // Decode large GX textures (including 128x128/256x256 CI4/CI8/RGB5A3/RGB565/IA4/IA8 and 512x256 I4/I8 font
-        // atlases) in 8-row GX tile bands into compact 8/16-bit pixels (max 128 KiB), falling back to 2x2
-        // half-resolution (32 KiB) if fragmented console RAM cannot satisfy 128 KiB, so textures never drop out or
-        // retry every frame.
+    const bool use_banded =
+        tcaps.compact_scratch != 0 && n == 1 &&
+        ((target == SL_GX_TARGET_RGBA8 && tcaps.prefer_16bit != 0) || target == SL_GX_TARGET_RGB565 ||
+         target == SL_GX_TARGET_RG8 || target == SL_GX_TARGET_R8) &&
+        size_t{first.width} * first.height >= 16384u && (first.width & 7u) == 0 && (first.height & 7u) == 0;
+    if (use_banded) {
+        // Decode large GX textures in 8-row GX tile bands directly into the sink's compact pixel representation,
+        // respecting the sink's texel budget and falling back to 2x2 box-filtered half resolution under tight RAM.
         const uint32_t band_h = 8u;
         const size_t band_src = sl_gx_texture_size(first.format, first.width, band_h);
         const size_t band_bpp = target == SL_GX_TARGET_RGBA8 ? 4u : (target == SL_GX_TARGET_R8 ? 1u : 2u);
@@ -253,24 +239,20 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
         uint32_t out_w = first.width;
         uint32_t out_h = first.height;
         bool half_res = false;
-        if (size_t{out_w} * out_h > 65536u && out_w >= 16u && out_h >= 16u) {
+        if (tcaps.max_texture_texels > 0 && size_t{out_w} * out_h > tcaps.max_texture_texels && out_w >= 16u &&
+            out_h >= 16u) {
             out_w >>= 1;
             out_h >>= 1;
             half_res = true;
         }
-#if defined(SL_PLATFORM_DREAMCAST)
         if (!half_res && size_t{out_w} * out_h * out_bpp >= 131072u && out_w >= 16u && out_h >= 16u) {
-            const uintptr_t cur_brk = reinterpret_cast<uintptr_t>(sbrk(0));
-            const uintptr_t mem_top = static_cast<uintptr_t>(_arch_mem_top);
-            const struct mallinfo mi = mallinfo();
-            const size_t free_ram = (mem_top > cur_brk ? (mem_top - cur_brk) : 0u) + static_cast<size_t>(mi.fordblks);
-            if (free_ram < (768u << 10)) {
+            const size_t free_ram = sl_mem_platform_free_bytes();
+            if (free_ram != 0 && free_ram < (768u << 10)) {
                 out_w >>= 1;
                 out_h >>= 1;
                 half_res = true;
             }
         }
-#endif
         size_t out_bytes = size_t{out_w} * out_h * out_bpp;
         sonar::Vector<uint8_t> band_buf;
         if (band_src > 0 && band_buf.resize(band_bytes)) {
@@ -289,6 +271,10 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
                 auto* dst8 = cache->decoded.data();
                 auto* dst16 = reinterpret_cast<uint16_t*>(dst8);
                 const auto* src_base = static_cast<const uint8_t*>(first.data);
+                const bool pack_rgb565 = target == SL_GX_TARGET_RGBA8 &&
+                                         (first.format == SL_GX_TF_CI4 || first.format == SL_GX_TF_CI8) &&
+                                         first.tlut_format == SL_GX_TL_RGB565;
+                const bool pack_rgb5a1 = target == SL_GX_TARGET_RGBA8 && first.format == SL_GX_TF_CMPR;
                 for (uint32_t y = 0; y < first.height; y += band_h) {
                     sl_gx_texture band = first;
                     band.height = band_h;
@@ -303,10 +289,25 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
                         if (!half_res) {
                             const size_t px_count = size_t{first.width} * band_h;
                             uint16_t* row_dst = dst16 + size_t{y} * first.width;
-                            for (size_t k = 0; k < px_count; ++k) {
-                                const uint8_t* px = bp + k * 4u;
-                                row_dst[k] = static_cast<uint16_t>(((px[0] >> 4) << 12) | ((px[1] >> 4) << 8) |
-                                                                   ((px[2] >> 4) << 4) | (px[3] >> 4));
+                            if (pack_rgb565) {
+                                for (size_t k = 0; k < px_count; ++k) {
+                                    const uint8_t* px = bp + k * 4u;
+                                    row_dst[k] = static_cast<uint16_t>(((px[0] >> 3) << 11) | ((px[1] >> 2) << 5) |
+                                                                       (px[2] >> 3));
+                                }
+                            } else if (pack_rgb5a1) {
+                                for (size_t k = 0; k < px_count; ++k) {
+                                    const uint8_t* px = bp + k * 4u;
+                                    row_dst[k] = static_cast<uint16_t>(
+                                        ((uint32_t{px[0]} >> 3) << 11) | ((uint32_t{px[1]} >> 3) << 6) |
+                                        ((uint32_t{px[2]} >> 3) << 1) | (px[3] >= 128u ? 1u : 0u));
+                                }
+                            } else {
+                                for (size_t k = 0; k < px_count; ++k) {
+                                    const uint8_t* px = bp + k * 4u;
+                                    row_dst[k] = static_cast<uint16_t>(((px[0] >> 4) << 12) | ((px[1] >> 4) << 8) |
+                                                                       ((px[2] >> 4) << 4) | (px[3] >> 4));
+                                }
                             }
                         } else {
                             const uint32_t out_band_h = band_h >> 1;
@@ -315,16 +316,42 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
                                 const uint8_t* r0 = bp + size_t{by * 2u} * src_stride;
                                 const uint8_t* r1 = r0 + src_stride;
                                 uint16_t* row_dst = dst16 + size_t{(y >> 1) + by} * out_w;
-                                for (uint32_t bx = 0; bx < out_w; ++bx) {
-                                    const uint8_t* p00 = r0 + size_t{bx * 2u} * 4u;
-                                    const uint8_t* p01 = p00 + 4u;
-                                    const uint8_t* p10 = r1 + size_t{bx * 2u} * 4u;
-                                    const uint8_t* p11 = p10 + 4u;
-                                    const uint32_t r = (uint32_t{p00[0]} + p01[0] + p10[0] + p11[0] + 2u) >> 6;
-                                    const uint32_t g = (uint32_t{p00[1]} + p01[1] + p10[1] + p11[1] + 2u) >> 6;
-                                    const uint32_t b = (uint32_t{p00[2]} + p01[2] + p10[2] + p11[2] + 2u) >> 6;
-                                    const uint32_t a = (uint32_t{p00[3]} + p01[3] + p10[3] + p11[3] + 2u) >> 6;
-                                    row_dst[bx] = static_cast<uint16_t>((r << 12) | (g << 8) | (b << 4) | a);
+                                if (pack_rgb565) {
+                                    for (uint32_t bx = 0; bx < out_w; ++bx) {
+                                        const uint8_t* p00 = r0 + size_t{bx * 2u} * 4u;
+                                        const uint8_t* p01 = p00 + 4u;
+                                        const uint8_t* p10 = r1 + size_t{bx * 2u} * 4u;
+                                        const uint8_t* p11 = p10 + 4u;
+                                        const uint32_t r = (uint32_t{p00[0]} + p01[0] + p10[0] + p11[0] + 2u) >> 5;
+                                        const uint32_t g = (uint32_t{p00[1]} + p01[1] + p10[1] + p11[1] + 2u) >> 4;
+                                        const uint32_t b = (uint32_t{p00[2]} + p01[2] + p10[2] + p11[2] + 2u) >> 5;
+                                        row_dst[bx] = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+                                    }
+                                } else if (pack_rgb5a1) {
+                                    for (uint32_t bx = 0; bx < out_w; ++bx) {
+                                        const uint8_t* p00 = r0 + size_t{bx * 2u} * 4u;
+                                        const uint8_t* p01 = p00 + 4u;
+                                        const uint8_t* p10 = r1 + size_t{bx * 2u} * 4u;
+                                        const uint8_t* p11 = p10 + 4u;
+                                        const uint32_t r = (uint32_t{p00[0]} + p01[0] + p10[0] + p11[0] + 2u) >> 5;
+                                        const uint32_t g = (uint32_t{p00[1]} + p01[1] + p10[1] + p11[1] + 2u) >> 5;
+                                        const uint32_t b = (uint32_t{p00[2]} + p01[2] + p10[2] + p11[2] + 2u) >> 5;
+                                        const uint32_t a =
+                                            (uint32_t{p00[3]} + p01[3] + p10[3] + p11[3]) >= 510u ? 1u : 0u;
+                                        row_dst[bx] = static_cast<uint16_t>((r << 11) | (g << 6) | (b << 1) | a);
+                                    }
+                                } else {
+                                    for (uint32_t bx = 0; bx < out_w; ++bx) {
+                                        const uint8_t* p00 = r0 + size_t{bx * 2u} * 4u;
+                                        const uint8_t* p01 = p00 + 4u;
+                                        const uint8_t* p10 = r1 + size_t{bx * 2u} * 4u;
+                                        const uint8_t* p11 = p10 + 4u;
+                                        const uint32_t r = (uint32_t{p00[0]} + p01[0] + p10[0] + p11[0] + 2u) >> 6;
+                                        const uint32_t g = (uint32_t{p00[1]} + p01[1] + p10[1] + p11[1] + 2u) >> 6;
+                                        const uint32_t b = (uint32_t{p00[2]} + p01[2] + p10[2] + p11[2] + 2u) >> 6;
+                                        const uint32_t a = (uint32_t{p00[3]} + p01[3] + p10[3] + p11[3] + 2u) >> 6;
+                                        row_dst[bx] = static_cast<uint16_t>((r << 12) | (g << 8) | (b << 4) | a);
+                                    }
                                 }
                             }
                         }
@@ -345,6 +372,26 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
                                 }
                             }
                         }
+                    } else if (target == SL_GX_TARGET_RG8) {
+                        const uint8_t* bp = band_buf.data();
+                        if (!half_res) {
+                            std::memcpy(dst8 + size_t{y} * first.width * 2u, bp, band_bytes);
+                        } else {
+                            const uint32_t out_band_h = band_h >> 1;
+                            const size_t src_stride = size_t{first.width} * 2u;
+                            for (uint32_t by = 0; by < out_band_h; ++by) {
+                                const uint8_t* r0 = bp + size_t{by * 2u} * src_stride;
+                                const uint8_t* r1 = r0 + src_stride;
+                                uint8_t* row_dst = dst8 + size_t{(y >> 1) + by} * out_w * 2u;
+                                for (uint32_t bx = 0; bx < out_w; ++bx) {
+                                    const size_t sx = size_t{bx} * 4u;
+                                    row_dst[bx * 2u] = static_cast<uint8_t>(
+                                        (uint32_t{r0[sx]} + r0[sx + 2u] + r1[sx] + r1[sx + 2u] + 2u) >> 2);
+                                    row_dst[bx * 2u + 1u] = static_cast<uint8_t>(
+                                        (uint32_t{r0[sx + 1u]} + r0[sx + 3u] + r1[sx + 1u] + r1[sx + 3u] + 2u) >> 2);
+                                }
+                            }
+                        }
                     } else {
                         const auto* bp16 = reinterpret_cast<const uint16_t*>(band_buf.data());
                         if (!half_res) {
@@ -353,9 +400,23 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
                             const uint32_t out_band_h = band_h >> 1;
                             for (uint32_t by = 0; by < out_band_h; ++by) {
                                 const uint16_t* r0 = bp16 + size_t{by * 2u} * first.width;
+                                const uint16_t* r1 = r0 + first.width;
                                 uint16_t* row_dst = dst16 + size_t{(y >> 1) + by} * out_w;
-                                for (uint32_t bx = 0; bx < out_w; ++bx)
-                                    row_dst[bx] = r0[bx * 2u];
+                                for (uint32_t bx = 0; bx < out_w; ++bx) {
+                                    const uint32_t p00 = r0[bx * 2u];
+                                    const uint32_t p01 = r0[bx * 2u + 1u];
+                                    const uint32_t p10 = r1[bx * 2u];
+                                    const uint32_t p11 = r1[bx * 2u + 1u];
+                                    const uint32_t r = (((p00 >> 11) & 31u) + ((p01 >> 11) & 31u) +
+                                                        ((p10 >> 11) & 31u) + ((p11 >> 11) & 31u) + 2u) >>
+                                                       2;
+                                    const uint32_t g = (((p00 >> 5) & 63u) + ((p01 >> 5) & 63u) + ((p10 >> 5) & 63u) +
+                                                        ((p11 >> 5) & 63u) + 2u) >>
+                                                       2;
+                                    const uint32_t b =
+                                        ((p00 & 31u) + (p01 & 31u) + (p10 & 31u) + (p11 & 31u) + 2u) >> 2;
+                                    row_dst[bx] = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+                                }
                             }
                         }
                     }
@@ -366,7 +427,11 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
                     d.width = out_w;
                     d.height = out_h;
                     d.format =
-                        target == SL_GX_TARGET_RGBA8 ? SL_TEXTURE_RGBA4444 : static_cast<sl_texture_format>(target);
+                        pack_rgb565
+                            ? SL_TEXTURE_RGB565
+                            : (pack_rgb5a1 ? SL_TEXTURE_RGB5A1
+                                           : (target == SL_GX_TARGET_RGBA8 ? SL_TEXTURE_RGBA4444
+                                                                           : static_cast<sl_texture_format>(target)));
                     d.mip_count = 1;
                     d.data = cache->decoded.data();
                     d.debug_name = "gx texture";
@@ -377,13 +442,9 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
                     sonar::Vector<uint8_t>{}.swap(cache->decoded);
             }
         }
-    } else
-#endif
-    {
-#if defined(SL_PLATFORM_CONSOLE)
-        if (total > cache->decoded.capacity())
+    } else {
+        if (tcaps.compact_scratch && total > cache->decoded.capacity())
             sonar::Vector<uint8_t>{}.swap(cache->decoded);
-#endif
         if (!cache->decoded.resize(total))
             return {};
         size_t offset = 0;
@@ -398,10 +459,8 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
         d.debug_name = "gx texture";
         d.pack = pack;
         handle = sl_texture_create(&d);
-#if defined(SL_PLATFORM_CONSOLE)
-        if (cache->decoded.capacity() > 65536u)
+        if (tcaps.compact_scratch && cache->decoded.capacity() > 65536u)
             sonar::Vector<uint8_t>{}.swap(cache->decoded);
-#endif
     }
     if (!handle.id)
         return {};
@@ -522,6 +581,9 @@ void sl_gx_texture_cache_frame(sl_gx_texture_cache* cache) {
     }
     cache->packs = packs;
     cache->names = names;
+    sl_render_texture_caps tcaps{};
+    sl_render_get_texture_caps(&tcaps);
+    const uint64_t frames_kept = tcaps.cache_frames_kept ? tcaps.cache_frames_kept : default_frames_kept;
     size_t kept = 0;
     for (size_t i = 0; i < cache->textures.size(); ++i) {
         const CachedTexture t = cache->textures[i];

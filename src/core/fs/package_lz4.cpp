@@ -283,4 +283,80 @@ bool lz4_decompress_block(const uint8_t* src, size_t src_size, uint8_t* dst, siz
     return ip == iend && op == oend;
 }
 
+size_t lz4_decompress_prefix(const uint8_t* src, size_t src_size, uint8_t* dst, size_t want_size) {
+    if (!src || !dst || src_size == 0 || want_size == 0)
+        return 0;
+    const uint8_t* ip = src;
+    const uint8_t* const iend = src + src_size;
+    uint8_t* op = dst;
+    uint8_t* const oend = dst + want_size;
+
+    while (ip < iend && op < oend) {
+        const uint8_t token = *ip++;
+        size_t lit_len = token >> 4;
+        if (lit_len == 15) {
+            uint8_t s = 0;
+            do {
+                if (ip >= iend)
+                    return static_cast<size_t>(op - dst);
+                s = *ip++;
+                if (lit_len > SIZE_MAX - s)
+                    return static_cast<size_t>(op - dst);
+                lit_len += s;
+            } while (s == 255);
+        }
+        const size_t out_rem = static_cast<size_t>(oend - op);
+        const size_t in_rem = static_cast<size_t>(iend - ip);
+        if (lit_len >= out_rem) {
+            const size_t take = std::min(out_rem, in_rem);
+            if (take > 0) {
+                std::memcpy(op, ip, take);
+                op += take;
+            }
+            return static_cast<size_t>(op - dst);
+        }
+        if (lit_len > in_rem)
+            return static_cast<size_t>(op - dst);
+        if (lit_len > 0) {
+            std::memcpy(op, ip, lit_len);
+            ip += lit_len;
+            op += lit_len;
+        }
+        if (ip == iend || op == oend)
+            break;
+
+        if (static_cast<size_t>(iend - ip) < 2)
+            break;
+        const uint32_t offset = sl_load_le16(ip);
+        ip += 2;
+        if (offset == 0 || offset > static_cast<size_t>(op - dst))
+            break;
+
+        size_t match_len = (token & 0x0Fu) + min_match;
+        if ((token & 0x0Fu) == 15) {
+            uint8_t s = 0;
+            do {
+                if (ip >= iend)
+                    return static_cast<size_t>(op - dst);
+                s = *ip++;
+                if (match_len > SIZE_MAX - s)
+                    return static_cast<size_t>(op - dst);
+                match_len += s;
+            } while (s == 255);
+        }
+        const size_t copy_len = std::min(match_len, static_cast<size_t>(oend - op));
+        const uint8_t* match = op - offset;
+        if (offset >= copy_len) {
+            std::memcpy(op, match, copy_len);
+            op += copy_len;
+        } else {
+            for (size_t i = 0; i < copy_len; ++i)
+                op[i] = match[i];
+            op += copy_len;
+        }
+    }
+
+    return static_cast<size_t>(op - dst);
+}
+
 } // namespace sonar::fs::package

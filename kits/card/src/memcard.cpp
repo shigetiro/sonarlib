@@ -8,6 +8,7 @@
 #include "card_store.hpp"
 
 #include <sonar/alloc.h>
+#include <sonar/base/alloc.h>
 #include <sonar/base/config.h>
 #include <sonar/log.h>
 #include <sonar/base/sized.h>
@@ -23,11 +24,6 @@
 #include <mutex>
 #include <string_view>
 #include <utility>
-#if defined(SL_PLATFORM_DREAMCAST)
-#include <malloc.h>
-extern "C" void* sbrk(int);
-extern "C" uint32_t _arch_mem_top;
-#endif
 
 namespace {
 
@@ -94,7 +90,8 @@ struct File : sonar::card::StoredFile {
     uint32_t save_began = 0;
     uint32_t save_latest = 0;
 #if defined(SL_PLATFORM_CONSOLE)
-    uint32_t open_count = 0;
+    bool open = false;
+    bool has_block_writes = false;
     bool dirty = false;
     bool dirty_keep_backups = true;
 #endif
@@ -253,8 +250,9 @@ sl_memcard_result commit_entry(const Slot& s, uint32_t file_no, File& f, const s
                                bool keep_backups) {
 #if defined(SL_PLATFORM_CONSOLE)
     // On slow console storage (e.g. Dreamcast Maple VMU), coalesce metadata + block writes while the file is open and
-    // flush once on sl_memcard_close / unmount / shutdown instead of writing the entire 80-90 KiB file 3-4 times.
-    if (f.open_count > 0 && has_store()) {
+    // flush once on final block write / graphics completion / sl_memcard_close / unmount / shutdown instead of writing
+    // the entire 80-90 KiB file 3-4 times.
+    if (f.open && has_store()) {
         f.entry = changed;
         sl_card_dir_entry_encode(&f.entry, f.gci.data());
         f.dirty_keep_backups = f.dirty ? (f.dirty_keep_backups && keep_backups) : keep_backups;
@@ -300,15 +298,8 @@ bool load_header(Slot& s, uint16_t size_mbits, uint64_t now) {
 
 #if defined(SL_PLATFORM_CONSOLE)
 bool console_can_keep_clean_cache() {
-#if defined(SL_PLATFORM_DREAMCAST)
-    const uintptr_t cur_brk = reinterpret_cast<uintptr_t>(sbrk(0));
-    const uintptr_t mem_top = static_cast<uintptr_t>(_arch_mem_top);
-    const struct mallinfo mi = mallinfo();
-    const size_t free_ram = (mem_top > cur_brk ? (mem_top - cur_brk) : 0u) + static_cast<size_t>(mi.fordblks);
-    return free_ram > (3u << 20);
-#else
-    return false;
-#endif
+    const size_t free_ram = sl_mem_platform_free_bytes();
+    return free_ram == 0 || free_ram > (3u << 20);
 }
 
 // On low-RAM consoles (e.g. 16 MB Dreamcast), a card's files are backed by the save store, so keeping every
@@ -360,6 +351,7 @@ bool flush_dirty_file(const Slot& s, uint32_t file_no, File& f) {
     if (ok) {
         f.dirty = false;
         f.dirty_keep_backups = true;
+        f.has_block_writes = false;
     }
     return ok;
 }
@@ -369,7 +361,8 @@ void flush_all_dirty(Slot& s, bool evict_clean) {
         File& f = s.files[i];
         if (f.used && f.dirty)
             (void)flush_dirty_file(s, i, f);
-        f.open_count = 0;
+        f.open = false;
+        f.has_block_writes = false;
         f.dirty = false;
         f.dirty_keep_backups = true;
         f.host.reset();
@@ -466,7 +459,7 @@ sl_memcard_result change_entry(const Slot& s, uint32_t file_no, File& f, const s
             f.host.reset();
         }
 #if defined(SL_PLATFORM_CONSOLE)
-        if (f.open_count == 0)
+        if (!f.open)
             evict_gci(f);
 #endif
         return result;
@@ -474,7 +467,7 @@ sl_memcard_result change_entry(const Slot& s, uint32_t file_no, File& f, const s
     const bool made = f.host.empty();
     if (!make_host(f)) {
 #if defined(SL_PLATFORM_CONSOLE)
-        if (f.open_count == 0)
+        if (!f.open)
             evict_gci(f);
 #endif
         return SL_MEMCARD_IO_ERROR;
@@ -483,7 +476,7 @@ sl_memcard_result change_entry(const Slot& s, uint32_t file_no, File& f, const s
 #if defined(SL_PLATFORM_CONSOLE)
     (void)made;
     f.host.reset();
-    if (f.open_count == 0)
+    if (!f.open)
         evict_gci(f);
 #else
     if (result != SL_MEMCARD_READY && made)
@@ -510,14 +503,14 @@ sl_memcard_result write_covered(const Slot& s, uint32_t file_no, File& f, const 
         const sl_memcard_view& v = kit().views[f.view];
         v.to_console(v.user, &changed, buffer, f.gci.data() + SL_CARD_GCI_HEADER_SIZE, total);
         const sl_memcard_result result = commit_entry(s, file_no, f, changed, keep_backups);
-        if (f.open_count == 0)
+        if (!f.open)
             evict_gci(f);
         return result;
     }
     if (!ensure_gci(s, file_no, f))
         return SL_MEMCARD_IO_ERROR;
     if (!make_host(f)) {
-        if (f.open_count == 0)
+        if (!f.open)
             evict_gci(f);
         return SL_MEMCARD_IO_ERROR;
     }
@@ -526,7 +519,7 @@ sl_memcard_result write_covered(const Slot& s, uint32_t file_no, File& f, const 
     changed.time = time;
     const sl_memcard_result result = commit_converted(s, file_no, f, changed, keep_backups);
     f.host.reset();
-    if (f.open_count == 0)
+    if (!f.open)
         evict_gci(f);
     return result;
 #else
@@ -1149,7 +1142,13 @@ sl_memcard_result sl_memcard_open(uint32_t slot, const char* name, sl_memcard_fi
         if (out) {
             *out = sl_memcard_file{slot, file_no, s.files[file_no].entry.block_count * SL_CARD_BLOCK_SIZE};
 #if defined(SL_PLATFORM_CONSOLE)
-            ++s.files[file_no].open_count;
+            // Flush any other dirty file before switching active handles so unmatched CARDOpen calls can never strand
+            // pending writes in RAM.
+            for (uint32_t i = 0; i < SL_CARD_MAX_FILES; ++i) {
+                if (i != file_no && s.files[i].used && s.files[i].dirty)
+                    (void)flush_dirty_file(s, i, s.files[i]);
+            }
+            s.files[file_no].open = true;
 #endif
         }
         return SL_MEMCARD_READY;
@@ -1168,7 +1167,11 @@ sl_memcard_result sl_memcard_open_slot(uint32_t slot, uint32_t file_no, sl_memca
         if (out) {
             *out = sl_memcard_file{slot, file_no, f.entry.block_count * SL_CARD_BLOCK_SIZE};
 #if defined(SL_PLATFORM_CONSOLE)
-            ++f.open_count;
+            for (uint32_t i = 0; i < SL_CARD_MAX_FILES; ++i) {
+                if (i != file_no && s.files[i].used && s.files[i].dirty)
+                    (void)flush_dirty_file(s, i, s.files[i]);
+            }
+            f.open = true;
 #endif
         }
         return SL_MEMCARD_READY;
@@ -1183,16 +1186,14 @@ sl_memcard_result sl_memcard_close(const sl_memcard_file* file) {
         File& f = s.files[file->file_no];
         if (!f.used)
             return SL_MEMCARD_READY;
-        if (f.open_count > 0)
-            --f.open_count;
-        if (f.open_count == 0) {
-            const bool ok = flush_dirty_file(s, file->file_no, f);
-            f.host.reset();
-            if (!console_can_keep_clean_cache())
-                evict_gci(f);
-            if (!ok)
-                return SL_MEMCARD_IO_ERROR;
-        }
+        f.open = false;
+        const bool ok = flush_dirty_file(s, file->file_no, f);
+        f.has_block_writes = false;
+        f.host.reset();
+        if (!console_can_keep_clean_cache())
+            evict_gci(f);
+        if (!ok)
+            return SL_MEMCARD_IO_ERROR;
 #else
         (void)s;
 #endif
@@ -1209,8 +1210,11 @@ void sl_memcard_trim_cache(void) {
     for (Slot& s : k.slots) {
         if (!s.inserted)
             continue;
-        for (File& f : s.files) {
-            if (!f.dirty && f.open_count == 0) {
+        for (uint32_t i = 0; i < SL_CARD_MAX_FILES; ++i) {
+            File& f = s.files[i];
+            if (f.used && f.dirty)
+                (void)flush_dirty_file(s, i, f);
+            if (!f.dirty && !f.open) {
                 f.host.reset();
                 f.gci = sonar::Vector<uint8_t>();
             }
@@ -1256,9 +1260,14 @@ sl_memcard_result sl_memcard_create(uint32_t slot, const char* name, uint32_t si
         f.view = view_of(entry);
 #if defined(SL_PLATFORM_CONSOLE)
         if (out && has_store()) {
+            for (uint32_t i = 0; i < SL_CARD_MAX_FILES; ++i) {
+                if (i != file_no && s.files[i].used && s.files[i].dirty)
+                    (void)flush_dirty_file(s, i, s.files[i]);
+            }
             evict_other_clean(s, file_no);
             sl_card_dir_entry_encode(&f.entry, f.gci.data());
-            f.open_count = 1;
+            f.open = true;
+            f.has_block_writes = false;
             f.dirty = true;
             f.dirty_keep_backups = false;
         } else {
@@ -1389,7 +1398,7 @@ sl_memcard_result sl_memcard_read(const sl_memcard_file* file, void* buffer, uin
         if (length == 0)
             return SL_MEMCARD_READY;
 #if defined(SL_PLATFORM_CONSOLE)
-        if (f->open_count > 0 && has_store()) {
+        if (f->open && has_store()) {
             // Keep the currently-open file cached in RAM across consecutive CARDRead calls (saving seconds per read on
             // slow Maple VMU storage), while ensuring at most one clean file stays cached and freeing on CARDClose.
             evict_other_clean(s, file->file_no);
@@ -1440,21 +1449,21 @@ sl_memcard_result sl_memcard_read(const sl_memcard_file* file, void* buffer, uin
         if (f->view != no_view) {
             if (!make_host(*f)) {
 #if defined(SL_PLATFORM_CONSOLE)
-                if (f->open_count == 0)
+                if (!f->open)
                     evict_gci(*f);
 #endif
                 return SL_MEMCARD_IO_ERROR;
             }
             std::memcpy(buffer, f->host.data() + offset, length);
 #if defined(SL_PLATFORM_CONSOLE)
-            if (f->open_count == 0)
+            if (!f->open)
                 f->host.reset();
 #endif
         } else {
             std::memcpy(buffer, f->gci.data() + SL_CARD_GCI_HEADER_SIZE + offset, length);
         }
 #if defined(SL_PLATFORM_CONSOLE)
-        if (f->open_count == 0)
+        if (!f->open)
             evict_gci(*f);
 #endif
         return SL_MEMCARD_READY;
@@ -1479,8 +1488,16 @@ sl_memcard_result sl_memcard_write(const sl_memcard_file* file, const void* buff
         if (f->view != no_view) {
             const sl_memcard_result result =
                 write_covered(s, file->file_no, *f, buffer, length, offset, time, continued);
-            if (result == SL_MEMCARD_READY)
+            if (result == SL_MEMCARD_READY) {
+#if defined(SL_PLATFORM_CONSOLE)
+                f->has_block_writes = true;
+                if (f->dirty && offset + length == file_bytes(*f) && f->entry.icon_address != SL_CARD_ADDRESS_NONE) {
+                    if (!flush_dirty_file(s, file->file_no, *f))
+                        return SL_MEMCARD_IO_ERROR;
+                }
+#endif
                 saved(*f, time, continued);
+            }
             return result;
         }
 #if defined(SL_PLATFORM_CONSOLE)
@@ -1496,10 +1513,18 @@ sl_memcard_result sl_memcard_write(const sl_memcard_file* file, const void* buff
         sl_card_dir_entry changed = f->entry;
         changed.time = time;
         const sl_memcard_result result = commit_entry(s, file->file_no, *f, changed, continued);
-        if (f->open_count == 0)
-            evict_gci(*f);
-        if (result == SL_MEMCARD_READY)
+        if (result == SL_MEMCARD_READY) {
+            f->has_block_writes = true;
+            if (f->dirty && offset + length == file_bytes(*f) && f->entry.icon_address != SL_CARD_ADDRESS_NONE) {
+                if (!flush_dirty_file(s, file->file_no, *f))
+                    return SL_MEMCARD_IO_ERROR;
+            }
+            if (!f->open)
+                evict_gci(*f);
             saved(*f, time, continued);
+        } else if (!f->open) {
+            evict_gci(*f);
+        }
         return result;
 #else
         // Keep the bytes the write replaces, to put them back if the store refuses it.
@@ -1566,10 +1591,17 @@ sl_memcard_result sl_memcard_set_graphics(uint32_t slot, uint32_t file_no, const
             changed.icon_address == f.entry.icon_address && changed.icon_formats == f.entry.icon_formats &&
             changed.icon_speeds == f.entry.icon_speeds && changed.comment_address == f.entry.comment_address) {
             f.entry.time = time;
+            if (f.dirty && f.has_block_writes && !flush_dirty_file(s, file_no, f))
+                return SL_MEMCARD_IO_ERROR;
             return SL_MEMCARD_READY;
         }
-#endif
+        const sl_memcard_result cr = change_entry(s, file_no, f, changed);
+        if (cr == SL_MEMCARD_READY && f.dirty && f.has_block_writes && !flush_dirty_file(s, file_no, f))
+            return SL_MEMCARD_IO_ERROR;
+        return cr;
+#else
         return change_entry(s, file_no, f, changed);
+#endif
     });
 }
 

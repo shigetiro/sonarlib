@@ -241,7 +241,7 @@ void build_tlut_rgba8(const sl_gx_texture& t, uint32_t (&lut)[N]) {
     const uint32_t count = t.tlut_count < N ? t.tlut_count : N;
     const auto* tlut = static_cast<const uint8_t*>(t.tlut);
     for (uint32_t i = 0; i < count; ++i) {
-        uint8_t rgba[4];
+        uint8_t rgba[4] = {};
         put_tlut(rgba, t.tlut_format, sl_load_be16(tlut + 2 * i));
         std::memcpy(&lut[i], rgba, 4);
     }

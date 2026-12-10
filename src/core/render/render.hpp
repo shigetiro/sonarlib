@@ -284,6 +284,10 @@ class Renderer {
         const std::shared_lock lock(sink_mutex_);
         return sink_->features();
     }
+    sl_render_texture_caps texture_caps() const {
+        const std::shared_lock lock(sink_mutex_);
+        return sink_->texture_caps();
+    }
     RaysMissing rays_missing() const {
         const std::shared_lock lock(sink_mutex_);
         return sink_->rays_missing();

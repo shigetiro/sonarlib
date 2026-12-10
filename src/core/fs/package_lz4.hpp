@@ -18,4 +18,8 @@ size_t lz4_compress_block(const uint8_t* src, size_t src_size, uint8_t* dst, siz
 // output bytes. Returns true only if the entire input is consumed cleanly and produces exactly `expected_size` bytes.
 bool lz4_decompress_block(const uint8_t* src, size_t src_size, uint8_t* dst, size_t expected_size);
 
+// Decompresses up to `want_size` leading bytes from a standard LZ4 block (which may be a truncated prefix of a larger
+// compressed block). Returns the number of output bytes decoded (up to `want_size`).
+size_t lz4_decompress_prefix(const uint8_t* src, size_t src_size, uint8_t* dst, size_t want_size);
+
 } // namespace sonar::fs::package

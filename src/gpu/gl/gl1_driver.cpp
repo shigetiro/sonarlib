@@ -815,7 +815,13 @@ class Gl1Driver final : public FixedDriver {
     }
 
     void end_frame() override {
-        // Nothing to flush yet; overlay renders straight over the backbuffer before swap_buffers().
+#if defined(SL_PLATFORM_DREAMCAST)
+        // Compact transient texture staging buffers once per frame instead of freeing on every texture in a batch.
+        if (dc_tex16_scratch_.capacity() > 16384u)
+            Vector<uint16_t>{}.swap(dc_tex16_scratch_);
+        if (dc_vq_out_scratch_.capacity() > 16384u)
+            Vector<uint8_t>{}.swap(dc_vq_out_scratch_);
+#endif
     }
 
     bool swap_buffers() override {
@@ -1027,9 +1033,13 @@ class Gl1Driver final : public FixedDriver {
         // GLdc glAlphaFunc only accepts GL_GREATER and writes (uint8_t)(ref * 255) directly to PowerVR2's
         // PVR_PT_ALPHA_REF register, which hardware tests as (alpha >= ref). Furthermore, GLdc checks
         // GL_ALPHA_TEST before GL_BLEND and routes alpha-tested polygons to the non-blended punch-through list
-        // (_PT_LIST) instead of _TR_LIST; disable GL_ALPHA_TEST when blending is active so smooth alpha-blended
-        // draws (speech bubbles, HUD text, translucent effects) stay in _TR_LIST.
-        bool dc_alpha_on = s.alpha_test && !s.blend;
+        // (_PT_LIST) instead of _TR_LIST; only suppress GL_ALPHA_TEST when blending is a true alpha-transparent
+        // no-op at alpha == 0 (SRC_ALPHA with ONE_MINUS_SRC_ALPHA or ONE) so non-alpha blends never draw opaque
+        // black/solid quads for transparent glyph/sprite pixels.
+        const bool alpha_blended_noop_at_zero =
+            s.blend && s.src_color == BlendFactor::src_alpha &&
+            (s.dst_color == BlendFactor::one_minus_src_alpha || s.dst_color == BlendFactor::one);
+        bool dc_alpha_on = s.alpha_test && !alpha_blended_noop_at_zero;
         float dc_alpha_ref = s.alpha_ref;
         if (dc_alpha_on) {
             switch (s.alpha_compare) {
@@ -1337,10 +1347,12 @@ class Gl1Driver final : public FixedDriver {
                 else
                     pvr_h >>= 1;
             }
+            const bool allow_small_vq = format != FixedTexFormat::r8 && format != FixedTexFormat::rg8;
             const auto vram_bytes_for = [&](uint32_t w, uint32_t h, bool& use_vq) -> size_t {
-                use_vq = !is_dynamic && w == h &&
-                         (w >= 256u || (w == 128u && free_total_vram >= 0 && free_total_vram < 3145728) ||
-                          (w == 64u && free_total_vram >= 0 && free_total_vram < 1572864));
+                use_vq =
+                    !is_dynamic && w == h &&
+                    (w >= 256u || (allow_small_vq && w == 128u && free_total_vram >= 0 && free_total_vram < 1572864) ||
+                     (allow_small_vq && w == 64u && free_total_vram >= 0 && free_total_vram < 524288));
                 return use_vq ? pvr_vq_bytes(w) : (size_t{w} * h * 2u);
             };
             bool use_vq = false;
@@ -1399,8 +1411,6 @@ class Gl1Driver final : public FixedDriver {
                         uploaded = true;
                     }
                 }
-                if (dc_vq_out_scratch_.capacity() > 16384u)
-                    Vector<uint8_t>{}.swap(dc_vq_out_scratch_);
             }
             if (!uploaded) {
                 call_tex_image_2d(GL_TEXTURE_2D, 0, internal, static_cast<GLsizei>(pvr_w), static_cast<GLsizei>(pvr_h),
@@ -1411,8 +1421,6 @@ class Gl1Driver final : public FixedDriver {
                 dc_tex_h_[id] = static_cast<uint16_t>(pvr_h);
                 dc_tex_internal_[id] = static_cast<uint16_t>(internal);
             }
-            if (dc_tex16_scratch_.capacity() > 16384u)
-                Vector<uint16_t>{}.swap(dc_tex16_scratch_);
             (void)levels;
             (void)offset;
 #else
@@ -1520,8 +1528,6 @@ class Gl1Driver final : public FixedDriver {
                 dc_tex_h_[handle] = static_cast<uint16_t>(pvr_h);
                 dc_tex_internal_[handle] = static_cast<uint16_t>(internal);
             }
-            if (dc_tex16_scratch_.capacity() > 16384u)
-                Vector<uint16_t>{}.swap(dc_tex16_scratch_);
         } else {
             // Partial sub-rect updates (e.g. RmlUi glyph atlas updates): pass converted linear pixels to GLdc.
             if (format == FixedTexFormat::r8 || format == FixedTexFormat::rg8) {

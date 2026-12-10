@@ -920,4 +920,25 @@ TEST_CASE("gx texture cache: a texture found again is looked up in the packs onl
     sl_gx_texture_cache_destroy(cache);
 }
 
+TEST_CASE("gx texture cache: null sink texture caps default to full desktop fidelity") {
+    sl_render_texture_caps stopped{};
+    sl_render_get_texture_caps(&stopped);
+    CHECK_EQ(stopped.max_texture_texels, 0u);
+    CHECK_EQ(stopped.cache_frames_kept, 30u);
+    CHECK_EQ(stopped.prefer_16bit, 0u);
+    CHECK_EQ(stopped.supports_bc1, 1u);
+    CHECK_EQ(stopped.supports_mipmaps, 1u);
+    CHECK_EQ(stopped.compact_scratch, 0u);
+
+    Library library;
+    sl_render_texture_caps caps{};
+    sl_render_get_texture_caps(&caps);
+    CHECK_EQ(caps.max_texture_texels, 0u);
+    CHECK_EQ(caps.cache_frames_kept, 30u);
+    CHECK_EQ(caps.prefer_16bit, 0u);
+    CHECK_EQ(caps.supports_bc1, 1u);
+    CHECK_EQ(caps.supports_mipmaps, 1u);
+    CHECK_EQ(caps.compact_scratch, 0u);
+}
+
 TEST_CASE("gx texture cache: the header compiles as C") { CHECK_EQ(sl_test_gx_texture_cache_c(), 0); }

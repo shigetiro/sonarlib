@@ -612,6 +612,22 @@ typedef struct sl_ray_hit {
    SL_ERROR_NOT_INITIALIZED while stopped. Main thread. */
 SL_DEV_API sl_result sl_render_trace_rays(const sl_ray* rays, uint32_t count, uint32_t mask, sl_ray_hit* hits);
 
+/* Texture upload preferences and constraints of the active render sink, for format decoders and texture caches.
+   Modern GPU sinks and the null sink report full resolution, 32-bit RGBA8, BC1, mipmaps and 30-frame retention;
+   constrained fixed-function console sinks report their hardware limits so format caches decode directly to the
+   target's capabilities without platform-specific #ifdefs. */
+typedef struct sl_render_texture_caps {
+    uint32_t max_texture_texels; /* 0: unlimited; soft per-texture texel cap on low-VRAM sinks */
+    uint32_t cache_frames_kept;  /* frames an unreferenced cached texture is kept (0: default 30) */
+    uint8_t prefer_16bit;        /* 1: pack RGBA8 into 16-bit (RGB565/RGB5A1/RGBA4444) before upload */
+    uint8_t supports_bc1;        /* 1: accepts SL_TEXTURE_BC1 directly; 0: decode CMPR to RGBA/16-bit */
+    uint8_t supports_mipmaps;    /* 1: uses mip levels beyond level 0; 0: upload level 0 only */
+    uint8_t compact_scratch;     /* 1: decode large textures in tile bands and trim scratch buffers */
+} sl_render_texture_caps;
+/* Writes the active render sink's texture preferences into out (defaults while stopped). NULL out is ignored.
+   Any thread. */
+SL_DEV_API void sl_render_get_texture_caps(sl_render_texture_caps* out);
+
 SL_EXTERN_C_END
 
 #endif

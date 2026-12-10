@@ -114,13 +114,11 @@ typedef struct sl_musyx_desc {
     void* aram_user;        /**< passed as first argument to aram_* callbacks */
 } sl_musyx_desc;
 
-/** Sentinel base address passed as sndPushGroup's `samples` when sl_musyx_bind_samp_file() provides VFS backing
-    directly from the package without staging the `.samp` blob in main RAM. */
-#define SL_MUSYX_SAMP_VFS_SENTINEL ((uintptr_t)0xF0000000u)
-
-/** Binds a VFS file slice as the sample source for the next sndPushGroup(..., (void*)SL_MUSYX_SAMP_VFS_SENTINEL)
-    call; pass NULL for vfs_path to clear after sndPushGroup returns. */
-void sl_musyx_bind_samp_file(const char* vfs_path, uint64_t file_offset, uint32_t file_size);
+/** Binds a VFS file slice as the sample source for the next sndPushGroup() call so `.samp` data streams directly from
+    the package into hardware sound RAM or VFS-backed ARAM without staging the whole blob in main RAM. Returns an
+    opaque base token to pass as sndPushGroup()'s `samples` argument, or NULL when `vfs_path` is NULL or `file_size` is
+    0 (which clears the binding). Call with NULL after sndPushGroup() returns. */
+const void* sl_musyx_bind_samp_file(const char* vfs_path, uint64_t file_offset, uint32_t file_size);
 
 /** The kit's counts since sl_musyx_init, from sl_musyx_get_stats. */
 typedef struct sl_musyx_stats {

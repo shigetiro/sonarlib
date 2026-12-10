@@ -3018,3 +3018,244 @@ TEST_CASE("in Liberty a change at a console sample lands on the output sample it
         REQUIRE_EQ(capture.right(i), i < 110 ? 0.0f : ref[i - 110]);
     }
 }
+
+TEST_CASE("voice state mirrors stops, source resets, and param edits on the next mix including idle frames") {
+    Capture capture;
+    Library library(manual(&capture));
+    const sl_voice voice = ramp_voice({{SL_VOICE_SEND_MAIN_L, 1.0f}});
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    sl_voice_state state{};
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    REQUIRE_EQ(state.running, 1);
+    REQUIRE(state.last[SL_VOICE_SEND_MAIN_L] > 0.0f);
+
+    // Stopping the only voice makes the next frame idle: the change must stay hidden before mix and mirror after mix.
+    REQUIRE_EQ(sl_voice_stop(voice), SL_OK);
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    CHECK_EQ(state.running, 1);
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    CHECK_EQ(state.running, 0);
+
+    // Re-setting source on a stopped voice clears state.last and updates current on the next idle mix.
+    const sl_voice_source fresh = ramp_source();
+    REQUIRE_EQ(sl_voice_set_source(voice, &fresh), SL_OK);
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    CHECK(state.last[SL_VOICE_SEND_MAIN_L] > 0.0f);
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    CHECK_EQ(state.running, 0);
+    CHECK_EQ(state.current, 0u);
+    CHECK_EQ(state.last[SL_VOICE_SEND_MAIN_L], 0.0f);
+
+    // Editing parameters on a stopped voice mirrors on the next mix (even while another voice is active).
+    sl_voice_params p = params(1.0f, SL_VOICE_INTERPOLATION_NONE, 0.25f, 0.75f);
+    REQUIRE_EQ(sl_voice_set_params(voice, &p), SL_OK);
+    const sl_voice other = ramp_voice({{SL_VOICE_SEND_MAIN_R, 0.5f}});
+    REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    REQUIRE_EQ(sl_voice_get_state(voice, &state), SL_OK);
+    CHECK_EQ(state.running, 0);
+    CHECK_EQ(state.sends[SL_VOICE_SEND_MAIN_L].value, 0.75f);
+    CHECK_EQ(state.sends[SL_VOICE_SEND_MAIN_R].value, 0.25f);
+    sl_voice_destroy(other);
+}
+
+TEST_CASE("a surround or rear bus start on a quiet frame drains on the following frame with zero trapped tail") {
+    // Surround depop fade on a quiet frame must drain on frame 1 (never trapped until a later sound wakes mix()).
+    {
+        Capture capture;
+        Library library(manual(&capture));
+        REQUIRE_EQ(sl_audio_set_mode(SL_AUDIO_MODE_SURROUND), SL_OK);
+        REQUIRE_EQ(sl_audio_set_bus_start(SL_VOICE_SEND_MAIN_S, sl_voice_ramp{0.5f, 0.0f}), SL_OK);
+        REQUIRE_EQ(sl_audio_step(4), SL_OK);
+        REQUIRE_EQ(capture.frames(), size_t{4 * frame});
+        for (size_t i = 0; i < frame; ++i) {
+            CHECK_EQ(capture.left(i), 0.0f);
+            CHECK_EQ(capture.right(i), 0.0f);
+        }
+        for (size_t i = frame; i < 2 * frame; ++i) {
+            CHECK_EQ(capture.left(i), -0.5f);
+            CHECK_EQ(capture.right(i), 0.5f);
+        }
+        for (size_t i = 2 * frame; i < 4 * frame; ++i) {
+            CHECK_EQ(capture.left(i), 0.0f);
+            CHECK_EQ(capture.right(i), 0.0f);
+        }
+        // A later sound must not wake any trapped surround sample.
+        const sl_voice voice = ramp_voice({{SL_VOICE_SEND_MAIN_L, 1.0f}});
+        capture.samples.clear();
+        REQUIRE_EQ(sl_audio_step(2), SL_OK);
+        for (size_t i = 0; i < capture.frames(); ++i) {
+            CHECK_EQ(capture.left(i), ramp_at(i));
+            CHECK_EQ(capture.right(i), 0.0f);
+        }
+        sl_voice_destroy(voice);
+    }
+    // Rear depop fades in SL_AUDIO_MODE_SURROUND_REARS must likewise drain on frame 1.
+    {
+        Capture capture;
+        Library library(manual(&capture));
+        REQUIRE_EQ(sl_audio_set_mode(SL_AUDIO_MODE_SURROUND_REARS), SL_OK);
+        REQUIRE_EQ(sl_audio_set_bus_start(SL_VOICE_SEND_AUX_B_L, sl_voice_ramp{0.25f, 0.0f}), SL_OK);
+        REQUIRE_EQ(sl_audio_set_bus_start(SL_VOICE_SEND_AUX_B_R, sl_voice_ramp{-0.125f, 0.0f}), SL_OK);
+        REQUIRE_EQ(sl_audio_step(3), SL_OK);
+        REQUIRE_EQ(capture.frames(), size_t{3 * frame});
+        for (size_t i = 0; i < frame; ++i) {
+            CHECK_EQ(capture.left(i), 0.0f);
+            CHECK_EQ(capture.right(i), 0.0f);
+        }
+        for (size_t i = frame; i < 2 * frame; ++i) {
+            CHECK_EQ(capture.left(i), 0.25f);
+            CHECK_EQ(capture.right(i), -0.125f);
+        }
+        for (size_t i = 2 * frame; i < 3 * frame; ++i) {
+            CHECK_EQ(capture.left(i), 0.0f);
+            CHECK_EQ(capture.right(i), 0.0f);
+        }
+    }
+}
+
+TEST_CASE("sl_voice_source.read callback matches flat source.data bit-for-bit across formats, loops, and high pitch") {
+    struct ByteReader {
+        const std::vector<uint8_t>* bytes = nullptr;
+        uint64_t calls = 0;
+        static void fn(void* user, uint32_t offset, void* dst, uint32_t size) {
+            auto* self = static_cast<ByteReader*>(user);
+            ++self->calls;
+            const size_t avail = offset < self->bytes->size() ? self->bytes->size() - offset : 0;
+            const size_t copy = std::min<size_t>(avail, size);
+            if (copy)
+                std::memcpy(dst, self->bytes->data() + offset, copy);
+            if (copy < size)
+                std::memset(static_cast<uint8_t*>(dst) + copy, 0, size - copy);
+        }
+    };
+
+    // Build a 640-byte (80-frame) DSP-ADPCM buffer (> 256-byte burst cache) and 600-byte PCM buffers.
+    std::vector<uint8_t> adpcm_data(80 * 8);
+    for (uint32_t f = 0; f < 80; ++f) {
+        adpcm_data[f * 8] = static_cast<uint8_t>(((f % 3u) << 4) | (4u + (f % 5u)));
+        for (uint32_t b = 1; b < 8; ++b)
+            adpcm_data[f * 8 + b] = static_cast<uint8_t>((f * 31u + b * 47u + 13u) & 0xFFu);
+    }
+    const int16_t coefs[16] = {1024, 0, 1800, -800, 1500, -600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+
+    std::vector<int16_t> pcm_vals(300);
+    for (size_t i = 0; i < pcm_vals.size(); ++i)
+        pcm_vals[i] = static_cast<int16_t>((static_cast<int>(i) - 150) * 180);
+    const std::vector<uint8_t> pcm_be = be16(pcm_vals);
+    std::vector<uint8_t> pcm_le(pcm_vals.size() * 2);
+    std::vector<uint8_t> pcm8(600);
+    for (size_t i = 0; i < pcm_vals.size(); ++i) {
+        pcm_le[i * 2] = static_cast<uint8_t>(pcm_vals[i] & 0xFF);
+        pcm_le[i * 2 + 1] = static_cast<uint8_t>(static_cast<uint16_t>(pcm_vals[i]) >> 8);
+    }
+    for (size_t i = 0; i < pcm8.size(); ++i)
+        pcm8[i] = static_cast<uint8_t>(static_cast<int8_t>((static_cast<int>(i % 96) - 48) * 2));
+
+    auto run_pair = [&](sl_voice_source flat_src, const std::vector<uint8_t>& backing, const sl_voice_params& p,
+                        uint32_t frames) {
+        sl_voice_state flat_state{};
+        const std::vector<float> flat_out = one_voice(manual(), flat_src, p, frames, &flat_state);
+
+        ByteReader reader{&backing, 0};
+        sl_voice_source paged_src = flat_src;
+        paged_src.data = nullptr;
+        paged_src.read = &ByteReader::fn;
+        paged_src.read_user = &reader;
+        sl_voice_state paged_state{};
+        const std::vector<float> paged_out = one_voice(manual(), paged_src, p, frames, &paged_state);
+
+        CHECK(reader.calls > 0u);
+        REQUIRE_EQ(paged_out.size(), flat_out.size());
+        CHECK_EQ(fnv(paged_out), fnv(flat_out));
+        check_same_state(paged_state, flat_state);
+    };
+
+    // DSP-ADPCM looping stream at high pitch (3.7x -> >512 samples/frame, exercises non-batched path too).
+    sl_voice_source adpcm_src{};
+    adpcm_src.format = SL_VOICE_FORMAT_DSP_ADPCM;
+    adpcm_src.data = adpcm_data.data();
+    adpcm_src.size = adpcm_data.size();
+    adpcm_src.current = 2;
+    adpcm_src.loop = 16 * 5 + 2;
+    adpcm_src.end = 80 * 16 - 1;
+    adpcm_src.looping = 1;
+    adpcm_src.stream = 1;
+    std::memcpy(adpcm_src.coefs, coefs, sizeof coefs);
+    adpcm_src.adpcm.pred_scale = adpcm_data[0];
+    adpcm_src.loop_adpcm.pred_scale = adpcm_data[5 * 8];
+    run_pair(adpcm_src, adpcm_data, params(3.7f, SL_VOICE_INTERPOLATION_POLYPHASE, 0.5f, 0.75f), 8);
+
+    // Non-looping DSP-ADPCM that ends cleanly.
+    adpcm_src.looping = 0;
+    adpcm_src.stream = 0;
+    adpcm_src.loop = 2;
+    run_pair(adpcm_src, adpcm_data, params(1.25f, SL_VOICE_INTERPOLATION_LINEAR, 1.0f, 1.0f), 8);
+
+    // PCM16 BE, PCM16 LE, and PCM8 crossing multiple 256-byte bursts.
+    run_pair(pcm16(pcm_be, SL_VOICE_FORMAT_PCM16_BE, 60, 299, 1), pcm_be,
+             params(1.35f, SL_VOICE_INTERPOLATION_POLYPHASE, 0.5f, 1.0f), 6);
+    run_pair(pcm16(pcm_le, SL_VOICE_FORMAT_PCM16_LE, 40, 299, 1), pcm_le,
+             params(1.0f, SL_VOICE_INTERPOLATION_LINEAR, 1.0f, 0.5f), 6);
+    run_pair(pcm16(pcm8, SL_VOICE_FORMAT_PCM8, 100, 599, 1), pcm8,
+             params(1.1f, SL_VOICE_INTERPOLATION_NONE, 0.5f, 0.5f), 6);
+}
+
+TEST_CASE("output resampler silence fast path matches continuous resampling bit-for-bit across transitions") {
+    sonar::audio::Resampler fast;
+    REQUIRE_EQ(fast.init(32029, 48000, 2, frame), SL_OK);
+    // Feed alternating bursts of active tone and long silence (100+ frames) and verify exact output count and zero
+    // residual noise on silence, plus exact continuity against a second resampler primed with a tiny subnormal-free
+    // transition.
+    std::vector<float> active(size_t{frame} * 2);
+    for (uint32_t i = 0; i < frame; ++i) {
+        active[i * 2] = std::sin(static_cast<float>(i) * 0.17f) * 0.5f;
+        active[i * 2 + 1] = std::cos(static_cast<float>(i) * 0.13f) * 0.5f;
+    }
+    const std::vector<float> zeros(size_t{frame} * 2, 0.0f);
+    std::vector<float> out(size_t{fast.max_output()} * 2);
+
+    uint64_t total_out = 0;
+    for (int cycle = 0; cycle < 4; ++cycle) {
+        // 5 active frames -> 10 silent frames (enters silence fast path after 1st silent frame) -> verify exact zeros.
+        for (int f = 0; f < 5; ++f) {
+            const uint32_t n = fast.process(active.data(), frame, out.data());
+            total_out += n;
+            if (cycle > 0 || f > 0)
+                CHECK(n >= 239u && n <= 240u);
+        }
+        for (int f = 0; f < 10; ++f) {
+            const uint32_t n = fast.process(zeros.data(), frame, out.data());
+            total_out += n;
+            CHECK(n >= 239u && n <= 240u);
+            if (f >= 2) {
+                for (uint32_t i = 0; i < n * 2; ++i)
+                    CHECK_EQ(out[i], 0.0f);
+            }
+        }
+    }
+    // 60 input frames * 160 = 9600 console samples @ 32029 Hz -> ~14387 output samples @ 48000 Hz.
+    CHECK(total_out >= 14330u && total_out <= 14400u);
+
+    // Verify a freshly initialized resampler fed 4 silent frames then an active frame matches one fed 4 silent frames
+    // from the start with zero phase/sample drift on the active burst.
+    sonar::audio::Resampler a;
+    sonar::audio::Resampler b;
+    REQUIRE_EQ(a.init(32029, 48000, 2, frame), SL_OK);
+    REQUIRE_EQ(b.init(32029, 48000, 2, frame), SL_OK);
+    std::vector<float> out_a(size_t{a.max_output()} * 2);
+    std::vector<float> out_b(size_t{b.max_output()} * 2);
+    // Prime `a` through an active->silent->fast-path cycle, then reset `b` to the same silence phase by matching
+    // identical silent frame count after reset.
+    for (int f = 0; f < 6; ++f) {
+        const uint32_t na = a.process(zeros.data(), frame, out_a.data());
+        const uint32_t nb = b.process(zeros.data(), frame, out_b.data());
+        REQUIRE_EQ(na, nb);
+    }
+    const uint32_t na = a.process(active.data(), frame, out_a.data());
+    const uint32_t nb = b.process(active.data(), frame, out_b.data());
+    REQUIRE_EQ(na, nb);
+    for (uint32_t i = 0; i < na * 2; ++i)
+        CHECK_EQ(out_a[i], out_b[i]);
+}

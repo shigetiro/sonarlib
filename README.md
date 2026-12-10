@@ -1,107 +1,94 @@
 # sonarlib
 
-> **Early development.** sonarlib is at 0.x and hard development work is still going on. The API and ABI are not
-> stable: they change whenever the work needs them to, with no compatibility promise before 1.0. Expect breakage
-> between versions.
+> **Early development.** sonarlib is at 0.x and under active development. The API and ABI are not stable and change as
+> needed, with no compatibility promise before 1.0.
 
-sonarlib is a native runtime library for PC ports of decompiled games. A port compiles the game's own decompiled code
-for the PC and links sonarlib where the game used the console: graphics, windows, audio, input, files and saves,
-threads and timing. It targets GameCube games first; Switch 1 and Switch 2 games are next.
+sonarlib is a native C11 runtime library for ports of decompiled games. A port compiles the game's own decompiled code
+natively and links sonarlib where the game called the console: graphics, windows, audio, input, networking, files and
+saves, threads, and timing. It targets GameCube games today, with Switch 1 and Switch 2 next, and runs on both modern
+desktop GPUs and legacy fixed-function consoles.
 
 ## No GX, no TEV, no emulation
 
-There are two usual ways to play a GameCube game on a PC. An emulator runs the console: it sees memory and the GPU's
-command stream, never the game's objects. A port on a GX translation layer compiles the game's code but keeps its
-graphics calls and translates them as they come, every frame: the console's GX state machine, its vertex formats and
-TEV stages, replayed on a modern GPU, with matrices already multiplied by the camera.
+There are two usual ways to run a GameCube game natively or on PC. An emulator runs the console hardware and sees only
+memory and raw command streams, never the game's objects. A GX translation layer compiles the game's code but replays
+the console's GX state machine and TEV stages every frame with vertices already multiplied by the camera.
 
-sonarlib does neither. A port replaces the game's rendering at its seams, where the game calls its graphics middleware
-or GX, and after that nothing of GX runs: no GX state machine, no TEV interpreted.
+sonarlib does neither. A port replaces the game's rendering at its seams, where the game calls its middleware or GX,
+and after that nothing of GX runs:
 
-- **Kits compile the game's graphics once.** A kit takes the place of a middleware's hardware-facing code, such as
-  JSystem's, emu64's or Ninja's. It compiles the display lists, shapes and model trees the middleware draws from into
-  models, textures and materials once, and each tick records instances of them.
-- **Each material gets shaders of its own.** A TEV material is lowered to the library's own typed IR, and from that to
-  a vertex and a fragment shader that read, pass and sample only what that material uses. sonarlib writes the SPIR-V
-  itself; no shader compiler ships with it. Materials compute in floats; `sonar.video.exact_materials` computes them in
-  GX's 8-bit steps instead, for the console's exact colors.
+- **Kits compile assets once.** Middleware kits (`jsys`, `ninja`, `emu64`, `musyx`, `jaudio`, `dolphin_sdk`, `avetcp`)
+  compile display lists, shapes, and model trees into core meshes, textures, and materials once, then record instances
+  each tick.
+- **Materials lower directly to the target.** On modern GPUs, each TEV material lowers through sonarlib's typed IR to a
+  dedicated vertex and fragment shader emitted directly to SPIR-V, GLSL, or MSL (with no bundled shader compiler).
+  Materials compute in floats by default; `sonar.video.exact_materials` reproduces GX's 8-bit integer steps.
+- **One frame a tick.** The game runs at its original tick rate and records one scene frame per tick—views, cameras,
+  transforms, object identities, materials, lights, and target copies. Modern GPUs blend consecutive frames in a single
+  compute dispatch so the display runs smoothly at 60, 144, or 1000 fps without extra game ticks. The same scene data
+  powers widescreen, independent HUD scaling, resolution scaling, antialiasing, lighting, shadows, and reflections—or
+  the `original` preset to turn enhancements off.
 
-## One frame a tick
+## Render sinks
 
-The game's code runs once a tick, at the console's rate. Each tick records one frame of the whole scene: its views with
-their cameras, every object's world transform and identity, the materials, the lights and the copies between targets.
-The library knows what each thing is and where the camera stands, which an emulator or a translation layer can only
-rebuild with code for each game.
+Every recorded frame goes to a sink:
 
-Each image the display shows is made from the two latest frames, blended on the GPU in one compute dispatch. The game
-ticks at its own rate and the display runs at 60, 144 or 1000 fps, with no game code run for an image. The same frames
-give every port widescreen, any window size, a HUD scaled apart from the 3D view, resolution scaling and antialiasing,
-lighting, shadows and reflections, each with an off switch: the `original` preset turns them all off for the console's
-look.
+- **Modern GPU sink (`GpuSink`).** Draws on SDL_GPU (Vulkan on Linux; Direct3D 12 and Metal build targets) or the
+  built-in OpenGL 4.3/3.3 Core and OpenGL ES 3.1/3.0 backend (`SL_GPU_BACKEND_GL`). Uploads each tick once, batches
+  order-independent draws into instanced calls, caches compiled pipelines across runs, and optionally supports
+  ray-traced shadows and reflections on Vulkan (`SONAR_SDL3_RAYS`).
+- **Fixed-function sink (`FixedSink`).** Shared zero-shader, zero-FBO renderer (`SL_GPU_BACKEND_GL1`) for desktop GL 1.2
+  testing and legacy consoles (Dreamcast KOS + GLdc, plus PSP, PS Vita, GameCube/Wii, 3DS, and PS2 targets). Preserves
+  native triangle strips, buckets Opaque -> Punch-Through -> Translucent draws, packs textures into 16-bit formats
+  (`RGB565`, `RGB5A1`, `RGBA4444`), handles CPU skinning and morphing, and renders the RmlUi overlay directly over the
+  backbuffer (`FixedUiRenderer`).
+- **Null sink (`NullSink`).** Runs the same frames headlessly with no GPU and hashes every frame for deterministic
+  testing, input replays, and parity checks.
 
-## The GPU sink
+## Kits and formats
 
-A frame goes to a sink. The GPU sink draws it on SDL_GPU, Vulkan today:
-
-- A tick's records are written to the GPU once, not again for each image.
-- An image is one command buffer, submitted once. When the window shows the main target pixel for pixel with no post
-  effect, the main pass draws straight into the window's image.
-- Order-independent draws that differ only in their transforms are drawn as instances of one draw.
-- The pipelines a run made are listed, with the driver's compiled pipelines beside them, and made again at the next
-  start, so later runs draw with native shaders from their first frames.
-
-The null sink takes the same frames with no GPU and hashes them. Runs are deterministic: tests, recorded input replayed
-and frame and state hashes run headless and give the same result each time.
-
-For legacy fixed-function consoles (Dreamcast KOS + GLdc, GameCube/Wii opengx, PSP pspgl, 3DS picaGL, PS2 ps2gl,
-PS Vita vitaGL) and desktop OpenGL 1.2 testing (`SL_GPU_BACKEND_GL1` / `SONAR_GPU_BACKEND=gl1`), sonarlib also provides
-a shared fixed-function sink (`FixedSink`) that draws directly to the backbuffer with zero FBOs and zero shaders,
-preserves native triangle strips (`SL_PRIMITIVE_TRIANGLE_STRIP`), buckets draws into Opaque → Punch-Through →
-Translucent passes, packs textures into 16-bit console formats (`RGB565`, `RGB5A1`, `RGBA4444`), supports hardware
-antialiasing (`SL_RENDER_FEATURE_MSAA`), and keeps the full RmlUi overlay working via `FixedUiRenderer` with optional
-compact console fonts (`SONAR_UI_COMPACT_FONTS`).
+| Layer | Modules |
+|---|---|
+| **Core** | Render, window, input, exact/high-quality audio mixer, networking, virtual filesystem & packages, saves, settings, RmlUi overlay, OS/clock/threads, memory arenas & auxiliary RAM |
+| **Kits** | `dolphin_os`, `dolphin_sdk`, `vi`, `pad`, `card`, `jsys`, `jaudio`, `musyx`, `ninja`, `emu64`, `avetcp` |
+| **Formats** | `gx`, `disc`, `card`, `prs`, `afs`, `sfd` |
+| **Tools** | `sl_port.py` (host64/layout/convert rewrites, census, pun & symbol checks), `sl-capture` (Dolphin reference capture & trace diffing), `sl-seam-audit`, `sl-symbols`, `sl-dump-compare` |
 
 ## Measured on Animal Crossing
 
-A port of Animal Crossing runs on sonarlib, and the renderer's speed work was measured on it: on an RTX 3090 on
-Linux, rendered offscreen at 2560 × 1369. A window on a desktop also pays for the compositor, so it reads lower.
+The modern renderer's speed work was measured on an Animal Crossing port on Linux (RTX 3090, offscreen 2560 × 1369):
 
-- **The interpreter.** Before materials got shaders of their own, a general shader that interpreted TEV took about half
-  of the GPU's time for each pixel.
-- **The frame's cost,** in the title's demo, before and after the steps that cut it:
+| Metric | Before | After |
+|---|---|---|
+| Uncapped title demo | 3,012 fps | 5,745 – 5,921 fps |
+| At 1,000 fps (all threads) | 34% of one core | 15 – 16% of one core |
+| At 1,000 fps (GPU frame) | 166 µs | 109 – 113 µs |
 
-  | | Before | After |
-  |---|---|---|
-  | Uncapped | 3012 fps | 5745 to 5921 fps |
-  | At 1000 fps, every thread | 34% of a core | 15 to 16% of a core |
-  | At 1000 fps, the GPU | 166 µs a frame | 109 to 113 µs a frame |
-
-- **Floats instead of GX's 8-bit steps,** in a walk through the town played from a save: 64% fewer GPU instructions
-  issued, the GPU's frame at 1000 fps from 95.3 µs to 80.9, uncapped from 5336 fps to 6436, and on lavapipe, Mesa's
-  Vulkan driver on the CPU, run on two threads at 640 × 480 to stand for a weak device, from 163 fps to 315.
-- **After the speed work,** the town walk takes about 7% of one core at 120 fps and 13% at 1000 fps, every thread
-  together, and the GPU about 80 µs a frame at 1000 fps.
+Switching TEV evaluation from 8-bit integer steps to floats cut GPU instructions by 64% in a town walk (5,336 -> 6,436
+fps uncapped; 163 -> 315 fps on two-thread CPU lavapipe at 640 × 480). After optimization, a town walk uses ~7% of one
+core at 120 fps and ~13% at 1,000 fps (~80 µs GPU frame).
 
 ## Try it
 
-You need 64-bit Linux, the only host tested so far, with a Vulkan GPU, plus CMake 3.25 or newer, Ninja, GCC or
-Clang (C11 and C++20) and Python 3. SDL 3.4, RmlUi, FreeType and the shader tools come from the system when found;
-otherwise the build downloads pinned releases.
+Requirements: 64-bit Linux (the primary tested host) with a Vulkan or OpenGL GPU, CMake 3.25+, Ninja, GCC or Clang
+(C11 and C++20), and Python 3. SDL 3.4, FreeType, and shader tools are used from the system when installed, or fetched
+as pinned releases.
 
 ```sh
 git clone https://github.com/zeroz41/sonarlib.git
 cd sonarlib
 cmake --preset dev
 cmake --build --preset dev
-ctest --preset dev             # the tests run headless; no window opens
-./build/dev/examples/first     # a window with a quad moving across it, smooth at your display's rate
+ctest --preset dev             # headless tests; no window opens
+./build/dev/examples/first     # smooth interpolated window example
 ```
 
-Ray-traced shadows need SDL built from source with sonarlib's patches: configure with `-DSONAR_SDL3_RAYS=ON`.
-[Building](docs/building.md) lists the other options and presets.
+For ray-traced shadows and reflections on Vulkan, configure with `-DSONAR_SDL3_RAYS=ON`. For the zero-shader legacy
+profile or Dreamcast SH-4 cross-compilation, use `--preset legacy-gl1` or `--preset dreamcast-kos` (see
+[Building](docs/building.md)).
 
-To see a game running on it, build [pre:burst](https://github.com/zeroz41/project-osp), a port of Phantasy Star
-Online Episode I & II Plus for the GameCube.
+To see a full game running on sonarlib, check out [pre:burst](https://github.com/zeroz41/re-burst), a native port of
+*Phantasy Star Online Episode I & II Plus* targeting PC and Sega Dreamcast.
 
 ## Use it in a port
 
@@ -110,26 +97,27 @@ find_package(sonarlib REQUIRED)      # or add_subdirectory(sonarlib)
 target_link_libraries(my_port PRIVATE sonar::core sonar::kit_dolphin_os sonar::kit_pad sonar::kit_vi)
 ```
 
-The API is C11, included as `<sonar/...>`. Start with [Why sonarlib](docs/why-sonarlib.md) and
-[Getting started](docs/getting-started.md), then [Porting a game](docs/porting.md).
+The public API is C11 under `<sonar/...>`. Start with [Why sonarlib](docs/why-sonarlib.md),
+[Getting started](docs/getting-started.md), and [Porting a game](docs/porting.md).
 
 ## Status
 
-- **Games.** GameCube, with kits for the Dolphin SDK and for middleware: JSystem, JAudio, MusyX, Ninja, emu64 and
-  AVE-TCP. The library is designed for Switch 1 and Switch 2 games too, but has no Switch kits yet.
-- **Ports.** Animal Crossing's port runs on it, and pre:burst is playable offline. More ports are being brought up.
-- **Hosts.** Tested on 64-bit Linux with Vulkan. Windows, macOS, 32-bit hosts, Direct3D 12 and Metal are targets of
-  the build but are not tested; on Direct3D 12 and Metal a slower general shader draws every material for now. OpenGL
-  and more hosts come later.
+- **Game targets.** GameCube is supported with SDK and middleware kits (`dolphin_sdk`, `jsys`, `jaudio`, `musyx`,
+  `ninja`, `emu64`, `avetcp`). Switch 1 and Switch 2 are planned next.
+- **Ports.** *Animal Crossing* and *Phantasy Star Online Episode I & II Plus* (`pre:burst`, offline, online, and Sega
+  Dreamcast) run on sonarlib.
+- **Platforms & backends.** Tested on 64-bit Linux (Vulkan, OpenGL 3.3+/GLES 3.0+, and OpenGL 1.2 fixed-function) and
+  Sega Dreamcast (KallistiOS + GLdc, stock 16 MB hardware). Windows (Direct3D 12), macOS (Metal), 32-bit PC hosts, and
+  other legacy consoles are configured build targets and still being validated.
 
 ## Documentation
 
-The guides are in [`docs/`](docs/README.md). The API reference is the public headers' comments; with Doxygen 1.10 or
-newer, `cmake --build --preset dev --target docs` writes both as HTML to `build/dev/docs/html`.
+Guides live in [`docs/`](docs/README.md). Public headers carry Doxygen comments; with Doxygen 1.10+,
+`cmake --build --preset dev --target docs` generates HTML documentation in `build/dev/docs/html`.
 
 ## License
 
-sonarlib is licensed under the GNU General Public License, version 3 or (at your option) any later version. See
-[LICENSE](LICENSE). A port that links it must be distributed under GPLv3-compatible terms. sonarlib contains no
-Nintendo code or data: each player builds a port from their own copy of the game. Third-party code keeps its own
-license: see [third_party/README.md](third_party/README.md).
+sonarlib is licensed under the GNU General Public License, version 3 or (at your option) any later version—see
+[LICENSE](LICENSE). Ports linking sonarlib must be distributed under GPLv3-compatible terms. sonarlib contains no
+proprietary console code or game data; players build ports from their own copies of games. Third-party dependencies
+keep their own licenses—see [third_party/README.md](third_party/README.md).

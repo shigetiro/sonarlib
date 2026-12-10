@@ -10,6 +10,7 @@
 //   - Headless builds without SDL3 or a console GL SDK: returns SL_ERROR_UNSUPPORTED cleanly.
 #include "gpu/fixed_driver.hpp"
 #include "gpu/gl_state_cache.hpp"
+#include "gpu/pvr_vq.hpp"
 
 #include <sonar/base/config.h>
 #include <sonar/base/memory.hpp>
@@ -288,7 +289,7 @@ bool pack_and_twiddle_dc(FixedTexFormat format, uint32_t width, uint32_t height,
             for (uint32_t x = 0, sx_fp = 0; x < pvr_w; ++x, sx_fp += step_x) {
                 const size_t si = size_t{sy} * width + (need_resize ? (sx_fp >> 16) : x);
                 const uint32_t l = (is_r8 ? s8[si] : s8[si * 2u]) >> 4;
-                const uint32_t a = (is_r8 ? 255u : s8[si * 2u + 1u]) >> 4;
+                const uint32_t a = is_r8 ? l : (s8[si * 2u + 1u] >> 4);
                 dst[ty | tx] = static_cast<uint16_t>((a << 12) | (l << 8) | (l << 4) | l);
                 tx = (tx - x_mask) & x_mask;
             }
@@ -401,7 +402,13 @@ GLenum gl_tex_env(FixedTexEnv e) {
     case FixedTexEnv::replace: return GL_REPLACE;
     case FixedTexEnv::modulate: return GL_MODULATE;
     case FixedTexEnv::decal: return GL_DECAL;
-    case FixedTexEnv::add: return GL_ADD;
+    case FixedTexEnv::add:
+#if defined(SL_PLATFORM_DREAMCAST)
+        // GLdc only accepts GL_REPLACE, GL_MODULATE, and GL_DECAL (GL_ADD triggers GL_INVALID_ENUM).
+        return GL_MODULATE;
+#else
+        return GL_ADD;
+#endif
     }
     return GL_MODULATE;
 }
@@ -429,6 +436,7 @@ struct Gl1Procs {
     using PfnColorMask = void(APIENTRY*)(GLboolean, GLboolean, GLboolean, GLboolean);
     using PfnPolygonOffset = void(APIENTRY*)(GLfloat, GLfloat);
     using PfnMatrixMode = void(APIENTRY*)(GLenum);
+    using PfnLoadIdentity = void(APIENTRY*)();
     using PfnLoadMatrixf = void(APIENTRY*)(const GLfloat*);
     using PfnShadeModel = void(APIENTRY*)(GLenum);
     using PfnFogi = void(APIENTRY*)(GLenum, GLint);
@@ -437,6 +445,7 @@ struct Gl1Procs {
     using PfnLightModelfv = void(APIENTRY*)(GLenum, const GLfloat*);
     using PfnLightfv = void(APIENTRY*)(GLenum, GLenum, const GLfloat*);
     using PfnLightf = void(APIENTRY*)(GLenum, GLenum, GLfloat);
+    using PfnMaterialfv = void(APIENTRY*)(GLenum, GLenum, const GLfloat*);
     using PfnColorMaterial = void(APIENTRY*)(GLenum, GLenum);
     using PfnGenTextures = void(APIENTRY*)(GLsizei, GLuint*);
     using PfnDeleteTextures = void(APIENTRY*)(GLsizei, const GLuint*);
@@ -458,6 +467,8 @@ struct Gl1Procs {
     using PfnColor4ub = void(APIENTRY*)(GLubyte, GLubyte, GLubyte, GLubyte);
     using PfnDrawArrays = void(APIENTRY*)(GLenum, GLint, GLsizei);
     using PfnDrawElements = void(APIENTRY*)(GLenum, GLsizei, GLenum, const void*);
+    using PfnReadPixels = void(APIENTRY*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
+    using PfnReadBuffer = void(APIENTRY*)(GLenum);
     using PfnFlush = void(APIENTRY*)();
 
     PfnGetString get_string = nullptr;
@@ -480,6 +491,7 @@ struct Gl1Procs {
     PfnColorMask color_mask = nullptr;
     PfnPolygonOffset polygon_offset = nullptr;
     PfnMatrixMode matrix_mode = nullptr;
+    PfnLoadIdentity load_identity = nullptr;
     PfnLoadMatrixf load_matrixf = nullptr;
     PfnShadeModel shade_model = nullptr;
     PfnFogi fogi = nullptr;
@@ -488,6 +500,7 @@ struct Gl1Procs {
     PfnLightModelfv light_modelfv = nullptr;
     PfnLightfv lightfv = nullptr;
     PfnLightf lightf = nullptr;
+    PfnMaterialfv materialfv = nullptr;
     PfnColorMaterial color_material = nullptr;
     PfnGenTextures gen_textures = nullptr;
     PfnDeleteTextures delete_textures = nullptr;
@@ -508,6 +521,8 @@ struct Gl1Procs {
     PfnColor4ub color4ub = nullptr;
     PfnDrawArrays draw_arrays = nullptr;
     PfnDrawElements draw_elements = nullptr;
+    PfnReadPixels read_pixels = nullptr;
+    PfnReadBuffer read_buffer = nullptr;
     PfnFlush flush = nullptr;
 
     template <typename Fn>
@@ -536,6 +551,7 @@ struct Gl1Procs {
         ok = load(color_mask, "glColorMask") && ok;
         ok = load(polygon_offset, "glPolygonOffset") && ok;
         ok = load(matrix_mode, "glMatrixMode") && ok;
+        ok = load(load_identity, "glLoadIdentity") && ok;
         ok = load(load_matrixf, "glLoadMatrixf") && ok;
         ok = load(shade_model, "glShadeModel") && ok;
         ok = load(fogi, "glFogi") && ok;
@@ -544,6 +560,7 @@ struct Gl1Procs {
         ok = load(light_modelfv, "glLightModelfv") && ok;
         ok = load(lightfv, "glLightfv") && ok;
         ok = load(lightf, "glLightf") && ok;
+        ok = load(materialfv, "glMaterialfv") && ok;
         ok = load(color_material, "glColorMaterial") && ok;
         ok = load(gen_textures, "glGenTextures") && ok;
         ok = load(delete_textures, "glDeleteTextures") && ok;
@@ -563,6 +580,8 @@ struct Gl1Procs {
         ok = load(draw_arrays, "glDrawArrays") && ok;
         ok = load(draw_elements, "glDrawElements") && ok;
         ok = load(flush, "glFlush") && ok;
+        (void)load(read_pixels, "glReadPixels");
+        (void)load(read_buffer, "glReadBuffer");
         // Optional GL 1.3 / 1.4 entry points.
         (void)load(active_texture, "glActiveTexture");
         (void)load(client_active_texture, "glClientActiveTexture");
@@ -591,23 +610,28 @@ class Gl1Driver final : public FixedDriver {
         caps_.height = 480;
         caps_.max_samples = 2; // PowerVR2 hardware 2x horizontal FSAA
         caps_.max_texture_units = 2;
+        caps_.min_texture_size = 8; // PowerVR2 minimum texture dimension is 8x8
         caps_.max_texture_size = 1024;
+        caps_.max_texture_texels = 131072; // 512x256 (256 KiB at 16-bit) cap for 8 MiB VRAM
         caps_.prefer_16bit_textures = true;
+        caps_.compact_scratch = true;
         caps_.has_scissor = true;
         caps_.has_fog = true;
         caps_.has_tex_env_combine = false;
+        caps_.has_texture_matrix = false; // GLdc does not apply GL_TEXTURE matrix in draw arrays
         caps_.has_native_strips = true;
         caps_.has_pvr_vq = true;
         caps_.has_vsync = true;
+        caps_.has_split_translucent_list = true;
         samples_ = samples_ >= 2 ? 2 : 1;
 #if defined(GL_NEARZ_CLIPPING_KOS)
         GLdcConfig config;
         glKosInitConfig(&config);
         config.autosort_enabled = GL_FALSE;
         config.fsaa_enabled = samples_ >= 2 ? GL_TRUE : GL_FALSE;
-        config.initial_op_capacity = 1024;
-        config.initial_tr_capacity = 512;
-        config.initial_pt_capacity = 128;
+        config.initial_op_capacity = 4096;
+        config.initial_tr_capacity = 2048;
+        config.initial_pt_capacity = 512;
         config.initial_immediate_capacity = 64;
         glKosInitEx(&config);
 #else
@@ -631,13 +655,18 @@ class Gl1Driver final : public FixedDriver {
         caps_.height = 544;
         caps_.max_samples = 4;
         caps_.max_texture_units = 2;
+        caps_.min_texture_size = 1;
         caps_.max_texture_size = 4096;
+        caps_.max_texture_texels = 0;
         caps_.prefer_16bit_textures = false;
+        caps_.compact_scratch = false;
         caps_.has_scissor = true;
         caps_.has_fog = true;
         caps_.has_tex_env_combine = true;
+        caps_.has_texture_matrix = true;
         caps_.has_native_strips = true;
         caps_.has_vsync = true;
+        caps_.has_framebuffer_copy = gl_.read_pixels != nullptr;
         samples_ = samples_ >= 4 ? 4 : (samples_ >= 2 ? 2 : 1);
         const SceGxmMultisampleMode msaa = samples_ >= 4   ? SCE_GXM_MULTISAMPLE_4X
                                            : samples_ >= 2 ? SCE_GXM_MULTISAMPLE_2X
@@ -653,32 +682,41 @@ class Gl1Driver final : public FixedDriver {
         std::snprintf(caps_.device_name, sizeof caps_.device_name, "Flipper/Hollywood GX (opengx)");
         caps_.max_samples = 2;
         caps_.prefer_16bit_textures = true;
+        caps_.compact_scratch = true;
         caps_.max_texture_size = 1024;
+        caps_.has_texture_matrix = true;
 #elif defined(SL_PLATFORM_PSP)
         std::snprintf(caps_.device_name, sizeof caps_.device_name, "PSP GU (pspgl)");
         caps_.width = 480;
         caps_.height = 272;
         caps_.max_samples = 1;
         caps_.prefer_16bit_textures = true;
+        caps_.compact_scratch = true;
         caps_.max_texture_size = 512;
+        caps_.max_texture_texels = 131072;
+        caps_.has_texture_matrix = true;
 #elif defined(SL_PLATFORM_3DS)
         std::snprintf(caps_.device_name, sizeof caps_.device_name, "DMP PICA200 (picaGL)");
         caps_.width = 400;
         caps_.height = 240;
         caps_.max_samples = 1;
         caps_.prefer_16bit_textures = true;
+        caps_.compact_scratch = true;
         caps_.max_texture_size = 1024;
 #elif defined(SL_PLATFORM_PS2)
         std::snprintf(caps_.device_name, sizeof caps_.device_name, "PS2 Graphics Synthesizer (ps2gl)");
         caps_.max_samples = 1;
         caps_.prefer_16bit_textures = true;
+        caps_.compact_scratch = true;
         caps_.max_texture_size = 1024;
+        caps_.max_texture_texels = 131072;
 #endif
         caps_.max_texture_units = 2;
         caps_.has_scissor = true;
         caps_.has_fog = true;
         caps_.has_native_strips = true;
         caps_.has_vsync = true;
+        caps_.has_framebuffer_copy = gl_.read_pixels != nullptr;
         glShadeModel(GL_SMOOTH);
         initialized_ = true;
         return SL_OK;
@@ -696,6 +734,7 @@ class Gl1Driver final : public FixedDriver {
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+        SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
         if (samples_ > 1) {
             SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
@@ -738,13 +777,18 @@ class Gl1Driver final : public FixedDriver {
         gl_.get_integerv(GL_MAX_TEXTURE_SIZE, &max_tex);
         caps_.max_texture_size = max_tex > 0 ? static_cast<uint32_t>(max_tex) : 1024u;
         caps_.max_texture_units = gl_.active_texture && gl_.client_active_texture ? 2u : 1u;
+        caps_.min_texture_size = 1;
+        caps_.max_texture_texels = 0;
         caps_.max_samples = 4;
         caps_.prefer_16bit_textures = false;
+        caps_.compact_scratch = false;
         caps_.has_scissor = true;
         caps_.has_fog = true;
         caps_.has_tex_env_combine = true;
+        caps_.has_texture_matrix = true;
         caps_.has_native_strips = true;
         caps_.has_vsync = true;
+        caps_.has_framebuffer_copy = gl_.read_pixels != nullptr;
 
         gl_.shade_model(GL_SMOOTH);
         gl_.enable(GL_COLOR_MATERIAL);
@@ -765,13 +809,7 @@ class Gl1Driver final : public FixedDriver {
         if (!SDL_GL_MakeCurrent(active_window_, gl_ctx_))
             return false;
 #endif
-        cache_.invalidate();
-        client_arrays_valid_ = false;
-        use_const_color_ = false;
-        const_color_ = 0xFFFFFFFFu;
-        const_color_applied_ = false;
-        fog_params_valid_ = false;
-        lighting_params_valid_ = false;
+        reset_frame_caches();
         return true;
     }
 
@@ -827,13 +865,7 @@ class Gl1Driver final : public FixedDriver {
             caps_.width = width;
             caps_.height = height;
         }
-        cache_.invalidate();
-        client_arrays_valid_ = false;
-        use_const_color_ = false;
-        const_color_ = 0xFFFFFFFFu;
-        const_color_applied_ = false;
-        fog_params_valid_ = false;
-        lighting_params_valid_ = false;
+        reset_frame_caches();
         return true;
 #else
         (void)native_window;
@@ -905,13 +937,42 @@ class Gl1Driver final : public FixedDriver {
     }
 
     void set_projection(const float matrix[16]) override {
-        call_matrix_mode(GL_PROJECTION);
+        if (proj_valid_ && std::memcmp(last_proj_, matrix, sizeof last_proj_) == 0) {
+            cache_.avoided += 2;
+            return;
+        }
+        std::memcpy(last_proj_, matrix, sizeof last_proj_);
+        proj_valid_ = true;
+        select_matrix_mode(GL_PROJECTION);
         call_load_matrixf(matrix);
+        cache_.issued += 1;
     }
 
     void set_modelview(const float matrix[16]) override {
-        call_matrix_mode(GL_MODELVIEW);
+        if (mv_valid_ && std::memcmp(last_mv_, matrix, sizeof last_mv_) == 0) {
+            cache_.avoided += 2;
+            return;
+        }
+        std::memcpy(last_mv_, matrix, sizeof last_mv_);
+        mv_valid_ = true;
+        select_matrix_mode(GL_MODELVIEW);
         call_load_matrixf(matrix);
+        cache_.issued += 1;
+    }
+
+    void set_texture_matrix(const float matrix[16]) override {
+        if (!caps_.has_texture_matrix)
+            return;
+        if (tex_mtx_valid_ && std::memcmp(last_tex_mtx_, matrix, sizeof last_tex_mtx_) == 0) {
+            cache_.avoided += 2;
+            return;
+        }
+        std::memcpy(last_tex_mtx_, matrix, sizeof last_tex_mtx_);
+        tex_mtx_valid_ = true;
+        select_tex_unit(0);
+        select_matrix_mode(GL_TEXTURE);
+        call_load_matrixf(matrix);
+        cache_.issued += 1;
     }
 
     void set_raster_state(const FixedRasterState& s) override {
@@ -961,6 +1022,37 @@ class Gl1Driver final : public FixedDriver {
                 call_blend_equation(eq);
         }
 
+#if defined(SL_PLATFORM_DREAMCAST)
+        // GLdc glAlphaFunc only accepts GL_GREATER and writes (uint8_t)(ref * 255) directly to PowerVR2's
+        // PVR_PT_ALPHA_REF register, which hardware tests as (alpha >= ref). Any other enum raises GL_INVALID_ENUM
+        // and leaves PVR_PT_ALPHA_REF stuck at 0xFF, discarding every punch-through polygon.
+        bool dc_alpha_on = s.alpha_test;
+        float dc_alpha_ref = s.alpha_ref;
+        if (dc_alpha_on) {
+            switch (s.alpha_compare) {
+            case CompareOp::greater_equal: dc_alpha_ref = std::clamp(s.alpha_ref, 0.0f, 1.0f); break;
+            case CompareOp::greater: dc_alpha_ref = std::clamp(s.alpha_ref + (1.0f / 255.0f), 0.0f, 1.0f); break;
+            case CompareOp::not_equal:
+                if (s.alpha_ref <= 0.0f)
+                    dc_alpha_ref = 1.0f / 255.0f;
+                else
+                    dc_alpha_on = false;
+                break;
+            case CompareOp::always: dc_alpha_on = false; break;
+            default: dc_alpha_ref = std::clamp(s.alpha_ref, 0.0f, 1.0f); break;
+            }
+        }
+        if (cache_.should_set_alpha_test(dc_alpha_on)) {
+            if (dc_alpha_on)
+                call_enable(GL_ALPHA_TEST);
+            else
+                call_disable(GL_ALPHA_TEST);
+        }
+        if (dc_alpha_on) {
+            if (cache_.should_set_alpha_func(GL_GREATER, dc_alpha_ref))
+                call_alpha_func(GL_GREATER, dc_alpha_ref);
+        }
+#else
         if (cache_.should_set_alpha_test(s.alpha_test)) {
             if (s.alpha_test)
                 call_enable(GL_ALPHA_TEST);
@@ -972,6 +1064,7 @@ class Gl1Driver final : public FixedDriver {
             if (cache_.should_set_alpha_func(af, s.alpha_ref))
                 call_alpha_func(af, s.alpha_ref);
         }
+#endif
 
         if (cache_.should_set_color_mask(s.color_mask)) {
             call_color_mask((s.color_mask & 1u) ? GL_TRUE : GL_FALSE, (s.color_mask & 2u) ? GL_TRUE : GL_FALSE,
@@ -1041,23 +1134,64 @@ class Gl1Driver final : public FixedDriver {
             else
                 call_disable(GL_LIGHTING);
         }
+        const bool want_norm = lighting.enabled && lighting.normalize;
+        if (!normalize_valid_ || normalize_enabled_ != want_norm) {
+            if (want_norm)
+                call_enable(GL_NORMALIZE);
+            else
+                call_disable(GL_NORMALIZE);
+            normalize_enabled_ = want_norm;
+            normalize_valid_ = true;
+        }
         if (!lighting.enabled)
             return;
         if (lighting_params_valid_ && std::memcmp(&last_lighting_, &lighting, sizeof lighting) == 0) {
             cache_.avoided += 8;
             return;
         }
+        const bool need_cm_update = !lighting_params_valid_ || last_lighting_.color_material != lighting.color_material;
+        const bool need_mat_update =
+            need_cm_update || std::memcmp(last_lighting_.material_diffuse, lighting.material_diffuse,
+                                          sizeof lighting.material_diffuse) != 0;
+        const FixedColorMaterial prev_cm = last_lighting_.color_material;
         last_lighting_ = lighting;
         lighting_params_valid_ = true;
+
+        static constexpr float zero_rgba[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        if (need_cm_update) {
+            if (prev_cm == FixedColorMaterial::emission && lighting.color_material != FixedColorMaterial::emission)
+                call_materialfv(GL_FRONT_AND_BACK, GL_EMISSION, zero_rgba);
+            if (lighting.color_material == FixedColorMaterial::none) {
+                call_disable(GL_COLOR_MATERIAL);
+            } else {
+                call_enable(GL_COLOR_MATERIAL);
+                call_color_material(GL_FRONT_AND_BACK, lighting.color_material == FixedColorMaterial::emission
+                                                           ? GL_EMISSION
+                                                           : GL_AMBIENT_AND_DIFFUSE);
+            }
+        }
+        if (need_mat_update && lighting.color_material != FixedColorMaterial::ambient_and_diffuse)
+            call_materialfv(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE, lighting.material_diffuse);
+
         call_light_modelfv(GL_LIGHT_MODEL_AMBIENT, lighting.ambient);
+
+        // OpenGL transforms GL_POSITION by the current GL_MODELVIEW matrix; FixedLightingState lights are in eye space,
+        // so load identity on GL_MODELVIEW while submitting light positions and restore the cached modelview afterward.
         const uint32_t count = std::min<uint32_t>(lighting.light_count, 8u);
+        bool loaded_identity_mv = false;
         for (uint32_t i = 0; i < 8; ++i) {
             const GLenum light = static_cast<GLenum>(GL_LIGHT0 + i);
             if (i < count && lighting.lights[i].enabled) {
+                if (!loaded_identity_mv) {
+                    select_matrix_mode(GL_MODELVIEW);
+                    call_load_identity();
+                    loaded_identity_mv = true;
+                }
                 call_enable(light);
                 call_lightfv(light, GL_POSITION, lighting.lights[i].position);
                 call_lightfv(light, GL_DIFFUSE, lighting.lights[i].diffuse);
                 call_lightfv(light, GL_AMBIENT, lighting.lights[i].ambient);
+                call_lightfv(light, GL_SPECULAR, zero_rgba);
                 if (lighting.lights[i].positional) {
                     call_lightf(light, GL_CONSTANT_ATTENUATION, lighting.lights[i].constant_att);
                     call_lightf(light, GL_LINEAR_ATTENUATION, lighting.lights[i].linear_att);
@@ -1066,6 +1200,10 @@ class Gl1Driver final : public FixedDriver {
             } else {
                 call_disable(light);
             }
+        }
+        if (loaded_identity_mv && mv_valid_) {
+            select_matrix_mode(GL_MODELVIEW);
+            call_load_matrixf(last_mv_);
         }
     }
 
@@ -1154,21 +1292,16 @@ class Gl1Driver final : public FixedDriver {
             const uint32_t levels = std::max<uint32_t>(mip_count, 1u);
             size_t offset = 0;
 #if defined(SL_PLATFORM_DREAMCAST)
-            // Pre-twiddle and convert to PowerVR2's native 16-bit twiddled layout (ARGB4444 / ARGB1555 / RGB565)
-            // in one pass so GLdc's glTexImage2D uploads directly via Store Queue (sq_cpy) with zero memalign(),
-            // zero TWIDDLE_TABLE allocation, and in-place VRAM reuse on subsequent dynamic updates.
+            // Pre-twiddle and convert to PowerVR2's native 16-bit twiddled layout (ARGB4444 / ARGB1555 / RGB565),
+            // and VQ-compress static square textures >= 128x128 (or 64x64 under VRAM pressure) so 256x256 textures
+            // take 18 KiB instead of 128 KiB (7.1x VRAM savings) at full native resolution. Both paths upload via
+            // GLdc's Store Queue (sq_cpy) fast path with zero memalign() and zero TWIDDLE_TABLE allocation.
             GLint free_total_vram = -1;
             GLint free_contig_vram = -1;
             glGetIntegerv(GL_FREE_TEXTURE_MEMORY_KOS, &free_total_vram);
             glGetIntegerv(GL_FREE_CONTIGUOUS_TEXTURE_MEMORY_KOS, &free_contig_vram);
-            const bool is_font_or_dynamic = (format == FixedTexFormat::r8 || format == FixedTexFormat::rg8 || !data);
-            uint32_t max_texels = is_font_or_dynamic ? 65536u : 131072u;
-            if (!is_font_or_dynamic && free_total_vram >= 0 && free_total_vram < 2621440)
-                max_texels = 65536u; // 128 KiB (256x256) below 2.5 MiB free VRAM
-            if (!is_font_or_dynamic && free_total_vram >= 0 && free_total_vram < 1048576)
-                max_texels = 16384u; // 32 KiB (128x128) below 1.0 MiB free VRAM
-            if (!is_font_or_dynamic && free_total_vram >= 0 && free_total_vram < 393216)
-                max_texels = 4096u; // 8 KiB (64x64) below 384 KiB free VRAM
+            const bool is_dynamic = (data == nullptr);
+            const uint32_t max_texels = is_dynamic ? 65536u : 131072u;
 
             uint32_t pvr_w = next_pvr_dim(width);
             uint32_t pvr_h = next_pvr_dim(height);
@@ -1180,23 +1313,27 @@ class Gl1Driver final : public FixedDriver {
                 else
                     break;
             }
-            // Keep dynamic/font textures crisp unless contiguous VRAM genuinely cannot hold them; static textures
-            // step down earlier so GLdc never hits its fatal defragmenter assert (GL/texture.c:114).
-            const size_t margin_bytes = is_font_or_dynamic ? 32768u : 131072u;
-            while (free_contig_vram >= 0 &&
-                   (size_t{pvr_w} * pvr_h * 2u + margin_bytes) > static_cast<size_t>(free_contig_vram) &&
+            const auto vram_bytes_for = [&](uint32_t w, uint32_t h, bool& use_vq) -> size_t {
+                use_vq = !is_dynamic && w == h &&
+                         (w >= 256u || (w == 128u && free_total_vram >= 0 && free_total_vram < 2097152) ||
+                          (w == 64u && free_total_vram >= 0 && free_total_vram < 1048576));
+                return use_vq ? pvr_vq_bytes(w) : (size_t{w} * h * 2u);
+            };
+            bool use_vq = false;
+            size_t need_bytes = vram_bytes_for(pvr_w, pvr_h, use_vq);
+            const size_t margin_bytes = is_dynamic ? 32768u : 65536u;
+            while (free_contig_vram >= 0 && (need_bytes + margin_bytes) > static_cast<size_t>(free_contig_vram) &&
                    (pvr_w > 8u || pvr_h > 8u)) {
                 if (pvr_w >= pvr_h && pvr_w > 8u)
                     pvr_w >>= 1;
                 else if (pvr_h > 8u)
                     pvr_h >>= 1;
+                need_bytes = vram_bytes_for(pvr_w, pvr_h, use_vq);
             }
-            const size_t hard_contig_margin = is_font_or_dynamic ? 16384u : 65536u;
-            const size_t hard_total_margin = is_font_or_dynamic ? 32768u : 98304u;
-            if ((free_contig_vram >= 0 &&
-                 (size_t{pvr_w} * pvr_h * 2u + hard_contig_margin) > static_cast<size_t>(free_contig_vram)) ||
-                (free_total_vram >= 0 &&
-                 (size_t{pvr_w} * pvr_h * 2u + hard_total_margin) > static_cast<size_t>(free_total_vram))) {
+            const size_t hard_contig_margin = is_dynamic ? 16384u : 32768u;
+            const size_t hard_total_margin = is_dynamic ? 32768u : 65536u;
+            if ((free_contig_vram >= 0 && (need_bytes + hard_contig_margin) > static_cast<size_t>(free_contig_vram)) ||
+                (free_total_vram >= 0 && (need_bytes + hard_total_margin) > static_cast<size_t>(free_total_vram))) {
                 call_delete_textures(1, &id);
                 cache_.forget_texture(id);
                 return 0;
@@ -1210,8 +1347,38 @@ class Gl1Driver final : public FixedDriver {
                 cache_.forget_texture(id);
                 return 0;
             }
-            call_tex_image_2d(GL_TEXTURE_2D, 0, internal, static_cast<GLsizei>(pvr_w), static_cast<GLsizei>(pvr_h), 0,
-                              fmt, type, twiddled);
+            bool uploaded = false;
+            if (use_vq) {
+                Pvr16Format pvr_fmt = Pvr16Format::argb4444;
+                GLenum vq_internal = GL_COMPRESSED_ARGB_4444_VQ_TWID_KOS;
+                if (internal == GL_RGB565_TWID_KOS) {
+                    pvr_fmt = Pvr16Format::rgb565;
+                    vq_internal = GL_COMPRESSED_RGB_565_VQ_TWID_KOS;
+                } else if (internal == GL_ARGB1555_TWID_KOS) {
+                    pvr_fmt = Pvr16Format::argb1555;
+                    vq_internal = GL_COMPRESSED_ARGB_1555_VQ_TWID_KOS;
+                }
+                const size_t block_count = size_t{pvr_w >> 1} * (pvr_h >> 1);
+                const size_t vq_bytes = pvr_vq_bytes(pvr_w);
+                if (dc_vq_order_scratch_.resize(block_count) && dc_vq_out_scratch_.resize(vq_bytes + 32u)) {
+                    const uintptr_t raw = reinterpret_cast<uintptr_t>(dc_vq_out_scratch_.data());
+                    auto* vq_out = reinterpret_cast<uint8_t*>((raw + 31u) & ~uintptr_t{31u});
+                    if (encode_pvr_vq_twiddled(twiddled, pvr_w, pvr_fmt, dc_vq_order_scratch_.data(), vq_out)) {
+                        glCompressedTexImage2D(GL_TEXTURE_2D, 0, vq_internal, static_cast<GLsizei>(pvr_w),
+                                               static_cast<GLsizei>(pvr_h), 0, static_cast<GLsizei>(vq_bytes), vq_out);
+                        internal = static_cast<GLint>(vq_internal);
+                        uploaded = true;
+                    }
+                }
+                if (dc_vq_order_scratch_.capacity() > 8192u)
+                    Vector<uint16_t>{}.swap(dc_vq_order_scratch_);
+                if (dc_vq_out_scratch_.capacity() > 16384u)
+                    Vector<uint8_t>{}.swap(dc_vq_out_scratch_);
+            }
+            if (!uploaded) {
+                call_tex_image_2d(GL_TEXTURE_2D, 0, internal, static_cast<GLsizei>(pvr_w), static_cast<GLsizei>(pvr_h),
+                                  0, fmt, type, twiddled);
+            }
             if (id < 1024u) {
                 dc_tex_w_[id] = static_cast<uint16_t>(pvr_w);
                 dc_tex_h_[id] = static_cast<uint16_t>(pvr_h);
@@ -1231,6 +1398,11 @@ class Gl1Driver final : public FixedDriver {
                                   static_cast<GLsizei>(lh), 0, fmt, type, level_ptr);
                 offset += level_bytes;
             }
+#if defined(SL_GL1_SDL3)
+            // Core GL 1.2 GL_TEXTURE_MAX_LEVEL ensures partial mip chains remain texture-complete.
+            if (levels > 1)
+                call_tex_parameteri(GL_TEXTURE_2D, 0x813Du, static_cast<GLint>(levels - 1u));
+#endif
 #endif
         }
         return id;
@@ -1329,7 +1501,7 @@ class Gl1Driver final : public FixedDriver {
                     const bool is_r8 = (format == FixedTexFormat::r8);
                     for (size_t i = 0; i < count; ++i) {
                         const uint32_t l = (is_r8 ? s8[i] : s8[i * 2u]) >> 4;
-                        const uint32_t a = (is_r8 ? 255u : s8[i * 2u + 1u]) >> 4;
+                        const uint32_t a = is_r8 ? l : (s8[i * 2u + 1u] >> 4);
                         dc_tex16_scratch_[i] = static_cast<uint16_t>((l << 12) | (l << 8) | (l << 4) | a);
                     }
                     fmt = GL_RGBA;
@@ -1390,25 +1562,23 @@ class Gl1Driver final : public FixedDriver {
                      uint32_t vertex_count) override {
         if (!vertices || !vertex_count)
             return;
-        bind_vertex_arrays(vertices, normals);
+        bind_vertex_arrays(vertices, normals, vertex_count);
         call_draw_arrays(gl_primitive(primitive), 0, static_cast<GLsizei>(vertex_count));
     }
 
     void draw_indexed_u16(Primitive primitive, const FixedVertex* vertices, const float* normals, uint32_t vertex_count,
                           const uint16_t* indices, uint32_t index_count) override {
-        (void)vertex_count;
         if (!vertices || !indices || !index_count)
             return;
-        bind_vertex_arrays(vertices, normals);
+        bind_vertex_arrays(vertices, normals, vertex_count);
         call_draw_elements(gl_primitive(primitive), static_cast<GLsizei>(index_count), GL_UNSIGNED_SHORT, indices);
     }
 
     void draw_indexed_u32(Primitive primitive, const FixedVertex* vertices, const float* normals, uint32_t vertex_count,
                           const uint32_t* indices, uint32_t index_count) override {
-        (void)vertex_count;
         if (!vertices || !indices || !index_count)
             return;
-        bind_vertex_arrays(vertices, normals);
+        bind_vertex_arrays(vertices, normals, vertex_count);
 #if defined(SL_PLATFORM_DREAMCAST) || defined(SL_PLATFORM_PSP)
         // PowerVR2 / GLdc prefer 16-bit indices; convert u32 -> u16 when vertex_count fits in uint16_t.
         if (vertex_count <= 65536u && dc_idx16_scratch_.resize(index_count)) {
@@ -1426,6 +1596,70 @@ class Gl1Driver final : public FixedDriver {
 
     uint64_t state_changes_avoided() const override { return cache_.avoided; }
     uint64_t state_changes_issued() const override { return cache_.issued; }
+
+    bool read_pixels(void* out_rgba, uint32_t width, uint32_t height, uint32_t row_bytes) override {
+#if defined(SL_GL1_SDL3)
+        if (!out_rgba || !width || !height || !gl_ctx_ || !active_window_ || !gl_.read_pixels)
+            return false;
+        if (!SDL_GL_MakeCurrent(active_window_, gl_ctx_))
+            return false;
+        if (gl_.read_buffer)
+            gl_.read_buffer(GL_BACK);
+        gl_.pixel_storei(GL_PACK_ALIGNMENT, 1);
+        const size_t tight_row = size_t{width} * 4u;
+        if (!readback_scratch_.resize_uninitialized(tight_row * height))
+            return false;
+        gl_.read_pixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height), GL_RGBA, GL_UNSIGNED_BYTE,
+                        readback_scratch_.data());
+        auto* dst = static_cast<uint8_t*>(out_rgba);
+        for (uint32_t y = 0; y < height; ++y) {
+            const uint8_t* src_row = readback_scratch_.data() + size_t{height - 1u - y} * tight_row;
+            std::memcpy(dst + size_t{y} * row_bytes, src_row, tight_row);
+        }
+        return true;
+#else
+        (void)out_rgba;
+        (void)width;
+        (void)height;
+        (void)row_bytes;
+        return false;
+#endif
+    }
+
+    bool read_framebuffer_rect(int32_t x, int32_t y, uint32_t width, uint32_t height, void* out_rgba) override {
+#if defined(SL_GL1_SDL3)
+        if (!out_rgba || !width || !height || !gl_ctx_ || !active_window_ || !gl_.read_pixels)
+            return false;
+        uint32_t fb_w = caps_.width, fb_h = caps_.height;
+        (void)window_size(fb_w, fb_h);
+        if (!fb_w || !fb_h)
+            return false;
+        const int32_t gl_y = static_cast<int32_t>(fb_h) - (y + static_cast<int32_t>(height));
+        if (x < 0 || gl_y < 0 || static_cast<uint32_t>(x) + width > fb_w || static_cast<uint32_t>(gl_y) + height > fb_h)
+            return false;
+        if (gl_.read_buffer)
+            gl_.read_buffer(GL_BACK);
+        gl_.pixel_storei(GL_PACK_ALIGNMENT, 1);
+        const size_t tight_row = size_t{width} * 4u;
+        if (!readback_scratch_.resize_uninitialized(tight_row * height))
+            return false;
+        gl_.read_pixels(x, gl_y, static_cast<GLsizei>(width), static_cast<GLsizei>(height), GL_RGBA, GL_UNSIGNED_BYTE,
+                        readback_scratch_.data());
+        auto* dst = static_cast<uint8_t*>(out_rgba);
+        for (uint32_t row = 0; row < height; ++row) {
+            const uint8_t* src_row = readback_scratch_.data() + size_t{height - 1u - row} * tight_row;
+            std::memcpy(dst + size_t{row} * tight_row, src_row, tight_row);
+        }
+        return true;
+#else
+        (void)x;
+        (void)y;
+        (void)width;
+        (void)height;
+        (void)out_rgba;
+        return false;
+#endif
+    }
 
   private:
     void shutdown() {
@@ -1495,7 +1729,43 @@ class Gl1Driver final : public FixedDriver {
         call_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag_f);
     }
 
-    void bind_vertex_arrays(const FixedVertex* vertices, const float* normals) {
+    void reset_frame_caches() {
+        cache_.invalidate();
+        client_arrays_valid_ = false;
+        use_const_color_ = false;
+        const_color_ = 0xFFFFFFFFu;
+        const_color_applied_ = false;
+        fog_params_valid_ = false;
+        lighting_params_valid_ = false;
+        normalize_valid_ = false;
+        matrix_mode_ = 0;
+        proj_valid_ = false;
+        mv_valid_ = false;
+        tex_mtx_valid_ = false;
+        last_vtx_ptr_ = nullptr;
+        last_col_ptr_ = nullptr;
+        last_col_stride_ = 0;
+        last_uv0_ptr_ = nullptr;
+        last_uv1_ptr_ = nullptr;
+        last_nrm_ptr_ = nullptr;
+        if (caps_.has_texture_matrix) {
+            select_tex_unit(0);
+            select_matrix_mode(GL_TEXTURE);
+            call_load_identity();
+            static constexpr float ident[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            std::memcpy(last_tex_mtx_, ident, sizeof last_tex_mtx_);
+            tex_mtx_valid_ = true;
+        }
+    }
+
+    void select_matrix_mode(GLenum mode) {
+        if (matrix_mode_ == mode)
+            return;
+        matrix_mode_ = mode;
+        call_matrix_mode(mode);
+    }
+
+    void bind_vertex_arrays(const FixedVertex* vertices, const float* normals, uint32_t vertex_count) {
         if (!client_arrays_valid_) {
             call_enable_client_state(GL_VERTEX_ARRAY);
             client_ca_enabled_ = use_const_color_;            // force initial sync below
@@ -1503,10 +1773,48 @@ class Gl1Driver final : public FixedDriver {
             client_ta_enabled_[1] = true;                     // force initial disable unless needed
             client_na_enabled_ = !(normals && cache_.lighting_enabled);
             client_tex_unit_ = UINT32_MAX;
+            last_vtx_ptr_ = nullptr;
+            last_col_ptr_ = nullptr;
+            last_col_stride_ = 0;
+            last_uv0_ptr_ = nullptr;
+            last_uv1_ptr_ = nullptr;
+            last_nrm_ptr_ = nullptr;
             client_arrays_valid_ = true;
         }
-        call_vertex_pointer(3, GL_FLOAT, sizeof(FixedVertex), &vertices[0].x);
-        const bool want_ca = !use_const_color_;
+        if (last_vtx_ptr_ != &vertices[0].x) {
+            call_vertex_pointer(3, GL_FLOAT, sizeof(FixedVertex), &vertices[0].x);
+            last_vtx_ptr_ = &vertices[0].x;
+        }
+
+        const bool lit_const_material = cache_.lighting_enabled && lighting_params_valid_ &&
+                                        last_lighting_.color_material == FixedColorMaterial::none;
+        bool want_ca = !use_const_color_ && !lit_const_material;
+        const void* col_ptr = &vertices[0].color;
+        GLsizei col_stride = sizeof(FixedVertex);
+
+#if defined(SL_PLATFORM_DREAMCAST)
+        // GLdc ignores glColor4ub when GL_COLOR_ARRAY is disabled, substituting hardcoded 0xFFFFFFFF via
+        // __fillWhiteARGB. Keep GL_COLOR_ARRAY disabled for white or glMaterial-driven lit draws (zero reads), and
+        // back non-white constant colors with a cached 4-byte-per-vertex array (8x less bandwidth than vertex copies).
+        if (use_const_color_ && !lit_const_material && const_color_ != 0xFFFFFFFFu && vertex_count > 0) {
+            const bool need_grow = dc_const_color_buf_.size() < vertex_count;
+            if (need_grow || dc_const_color_val_ != const_color_) {
+                const size_t fill_n = std::max<size_t>(vertex_count, dc_const_color_buf_.size());
+                if (dc_const_color_buf_.resize(fill_n)) {
+                    std::fill_n(dc_const_color_buf_.data(), fill_n, const_color_);
+                    dc_const_color_val_ = const_color_;
+                }
+            }
+            if (dc_const_color_buf_.size() >= vertex_count) {
+                want_ca = true;
+                col_ptr = dc_const_color_buf_.data();
+                col_stride = 4;
+            }
+        }
+#else
+        (void)vertex_count;
+#endif
+
         if (want_ca != client_ca_enabled_) {
             if (want_ca)
                 call_enable_client_state(GL_COLOR_ARRAY);
@@ -1515,8 +1823,12 @@ class Gl1Driver final : public FixedDriver {
             client_ca_enabled_ = want_ca;
         }
         if (want_ca) {
-            call_color_pointer(4, GL_UNSIGNED_BYTE, sizeof(FixedVertex), &vertices[0].color);
-        } else if (!const_color_applied_ || last_const_color_ != const_color_) {
+            if (last_col_ptr_ != col_ptr || last_col_stride_ != col_stride) {
+                call_color_pointer(4, GL_UNSIGNED_BYTE, col_stride, col_ptr);
+                last_col_ptr_ = col_ptr;
+                last_col_stride_ = col_stride;
+            }
+        } else if (!lit_const_material && (!const_color_applied_ || last_const_color_ != const_color_)) {
             call_color4ub(static_cast<GLubyte>(const_color_ & 0xFFu), static_cast<GLubyte>((const_color_ >> 8) & 0xFFu),
                           static_cast<GLubyte>((const_color_ >> 16) & 0xFFu),
                           static_cast<GLubyte>((const_color_ >> 24) & 0xFFu));
@@ -1532,9 +1844,10 @@ class Gl1Driver final : public FixedDriver {
                 call_disable_client_state(GL_TEXTURE_COORD_ARRAY);
             client_ta_enabled_[0] = want_t0;
         }
-        if (want_t0) {
+        if (want_t0 && last_uv0_ptr_ != &vertices[0].u) {
             select_client_tex_unit(0);
             call_tex_coord_pointer(2, GL_FLOAT, sizeof(FixedVertex), &vertices[0].u);
+            last_uv0_ptr_ = &vertices[0].u;
         }
         if (caps_.max_texture_units > 1) {
             const bool want_t1 = cache_.tex2d_enabled[1];
@@ -1546,9 +1859,10 @@ class Gl1Driver final : public FixedDriver {
                     call_disable_client_state(GL_TEXTURE_COORD_ARRAY);
                 client_ta_enabled_[1] = want_t1;
             }
-            if (want_t1) {
+            if (want_t1 && last_uv1_ptr_ != &vertices[0].u1) {
                 select_client_tex_unit(1);
                 call_tex_coord_pointer(2, GL_FLOAT, sizeof(FixedVertex), &vertices[0].u1);
+                last_uv1_ptr_ = &vertices[0].u1;
             }
         }
         const bool want_n = normals != nullptr && cache_.lighting_enabled;
@@ -1559,8 +1873,10 @@ class Gl1Driver final : public FixedDriver {
                 call_disable_client_state(GL_NORMAL_ARRAY);
             client_na_enabled_ = want_n;
         }
-        if (want_n)
+        if (want_n && last_nrm_ptr_ != normals) {
             call_normal_pointer(GL_FLOAT, 12, normals);
+            last_nrm_ptr_ = normals;
+        }
     }
 
     void select_client_tex_unit(uint32_t unit) {
@@ -1605,6 +1921,7 @@ class Gl1Driver final : public FixedDriver {
     void call_color_mask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) { gl_.color_mask(r, g, b, a); }
     void call_polygon_offset(float s, float c) { gl_.polygon_offset(s, c); }
     void call_matrix_mode(GLenum m) { gl_.matrix_mode(m); }
+    void call_load_identity() { gl_.load_identity(); }
     void call_load_matrixf(const float* m) { gl_.load_matrixf(m); }
     void call_fogi(GLenum p, GLint v) { gl_.fogi(p, v); }
     void call_fogf(GLenum p, float v) { gl_.fogf(p, v); }
@@ -1612,6 +1929,8 @@ class Gl1Driver final : public FixedDriver {
     void call_light_modelfv(GLenum p, const float* v) { gl_.light_modelfv(p, v); }
     void call_lightfv(GLenum l, GLenum p, const float* v) { gl_.lightfv(l, p, v); }
     void call_lightf(GLenum l, GLenum p, float v) { gl_.lightf(l, p, v); }
+    void call_materialfv(GLenum f, GLenum p, const float* v) { gl_.materialfv(f, p, v); }
+    void call_color_material(GLenum f, GLenum m) { gl_.color_material(f, m); }
     void call_gen_textures(GLsizei n, GLuint* t) { gl_.gen_textures(n, t); }
     void call_delete_textures(GLsizei n, const GLuint* t) { gl_.delete_textures(n, t); }
     void call_bind_texture(GLenum tgt, GLuint t) { gl_.bind_texture(tgt, t); }
@@ -1657,6 +1976,7 @@ class Gl1Driver final : public FixedDriver {
     void call_color_mask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) { glColorMask(r, g, b, a); }
     void call_polygon_offset(float s, float c) { glPolygonOffset(s, c); }
     void call_matrix_mode(GLenum m) { glMatrixMode(m); }
+    void call_load_identity() { glLoadIdentity(); }
     void call_load_matrixf(const float* m) { glLoadMatrixf(m); }
     void call_fogi(GLenum p, GLint v) { glFogi(p, v); }
     void call_fogf(GLenum p, float v) { glFogf(p, v); }
@@ -1664,6 +1984,8 @@ class Gl1Driver final : public FixedDriver {
     void call_light_modelfv(GLenum p, const float* v) { glLightModelfv(p, v); }
     void call_lightfv(GLenum l, GLenum p, const float* v) { glLightfv(l, p, v); }
     void call_lightf(GLenum l, GLenum p, float v) { glLightf(l, p, v); }
+    void call_materialfv(GLenum f, GLenum p, const float* v) { glMaterialfv(f, p, v); }
+    void call_color_material(GLenum f, GLenum m) { glColorMaterial(f, m); }
     void call_gen_textures(GLsizei n, GLuint* t) { glGenTextures(n, t); }
     void call_delete_textures(GLsizei n, const GLuint* t) { glDeleteTextures(n, const_cast<GLuint*>(t)); }
     void call_bind_texture(GLenum tgt, GLuint t) { glBindTexture(tgt, t); }
@@ -1703,6 +2025,21 @@ class Gl1Driver final : public FixedDriver {
     FixedFogState last_fog_{};
     bool lighting_params_valid_ = false;
     FixedLightingState last_lighting_{};
+    bool normalize_valid_ = false;
+    bool normalize_enabled_ = false;
+    GLenum matrix_mode_ = 0;
+    bool proj_valid_ = false;
+    float last_proj_[16] = {};
+    bool mv_valid_ = false;
+    float last_mv_[16] = {};
+    bool tex_mtx_valid_ = false;
+    float last_tex_mtx_[16] = {};
+    const void* last_vtx_ptr_ = nullptr;
+    const void* last_col_ptr_ = nullptr;
+    GLsizei last_col_stride_ = 0;
+    const void* last_uv0_ptr_ = nullptr;
+    const void* last_uv1_ptr_ = nullptr;
+    const void* last_nrm_ptr_ = nullptr;
     bool client_ta_enabled_[2] = {false, false};
     bool client_na_enabled_ = false;
     uint32_t client_tex_unit_ = UINT32_MAX;
@@ -1711,6 +2048,10 @@ class Gl1Driver final : public FixedDriver {
     uint16_t dc_tex_w_[1024] = {};
     uint16_t dc_tex_h_[1024] = {};
     uint16_t dc_tex_internal_[1024] = {};
+    Vector<uint32_t> dc_const_color_buf_;
+    uint32_t dc_const_color_val_ = 0;
+    Vector<uint16_t> dc_vq_order_scratch_;
+    Vector<uint8_t> dc_vq_out_scratch_;
 #endif
 #if defined(SL_PLATFORM_DREAMCAST) || defined(SL_PLATFORM_PSP)
     Vector<uint16_t> dc_tex16_scratch_;
@@ -1722,6 +2063,7 @@ class Gl1Driver final : public FixedDriver {
     SDL_Window* active_window_ = nullptr;
     SDL_GLContext gl_ctx_ = nullptr;
     bool owns_sdl_video_ = false;
+    Vector<uint8_t> readback_scratch_;
 #endif
 };
 

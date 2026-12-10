@@ -11,6 +11,10 @@ target_include_directories(sonar_kit_ninja PUBLIC "$<BUILD_INTERFACE:${CMAKE_CUR
                                                 "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_link_libraries(sonar_kit_ninja PUBLIC sonar::core sonar::fmt_gx)
 sl_target_defaults(sonar_kit_ninja)
+if(SONAR_TARGET_CONSOLE AND NOT MSVC)
+    set_source_files_properties(src/screen.cpp src/draw.cpp src/ginja_draw.cpp src/pose.cpp PROPERTIES
+        COMPILE_OPTIONS "-O2")
+endif()
 
 if(SONAR_BUILD_TESTS)
     sl_add_test(kit_ninja TIER unit SOURCES tests/bindings_test.cpp tests/compile_test.cpp tests/draw_test.cpp

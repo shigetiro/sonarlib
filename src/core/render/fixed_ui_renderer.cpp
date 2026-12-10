@@ -56,19 +56,17 @@ bool FixedUiRenderer::init() {
     sampler.wrap_v = gpu::AddressMode::clamp_to_edge;
     sampler.min_filter = gpu::Filter::nearest;
     sampler.mag_filter = gpu::Filter::nearest;
+    const uint32_t dim = std::clamp<uint32_t>(driver_.caps().min_texture_size, 1u, 16u);
+    const size_t texels = size_t{dim} * dim;
     if (driver_.caps().prefer_16bit_textures) {
-#if defined(SL_PLATFORM_DREAMCAST)
-        // PowerVR2 requires textures to be at least 8x8 pixels.
-        uint16_t white16[64];
-        std::fill_n(white16, 64, uint16_t{0xFFFFu});
-        white_tex_ = driver_.create_texture(8, 8, gpu::FixedTexFormat::rgba4444, 1, white16, sizeof white16, sampler);
-#else
-        const uint16_t white16 = 0xFFFFu;
-        white_tex_ = driver_.create_texture(1, 1, gpu::FixedTexFormat::rgba4444, 1, &white16, sizeof white16, sampler);
-#endif
+        uint16_t white16[256];
+        std::fill_n(white16, texels, uint16_t{0xFFFFu});
+        white_tex_ = driver_.create_texture(dim, dim, gpu::FixedTexFormat::rgba4444, 1, white16,
+                                            texels * sizeof(uint16_t), sampler);
     } else {
-        const uint8_t white32[4] = {255, 255, 255, 255};
-        white_tex_ = driver_.create_texture(1, 1, gpu::FixedTexFormat::rgba8, 1, white32, sizeof white32, sampler);
+        uint8_t white32[1024];
+        std::fill_n(white32, texels * 4u, uint8_t{255});
+        white_tex_ = driver_.create_texture(dim, dim, gpu::FixedTexFormat::rgba8, 1, white32, texels * 4u, sampler);
     }
     if (!white_tex_) {
         SL_ERROR(log_module, "fixed UI renderer could not create its white texture");

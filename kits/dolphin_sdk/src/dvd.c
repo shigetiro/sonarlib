@@ -29,6 +29,7 @@
 #include <sonar/log.h>
 #include <sonar/fs.h>
 #include <sonar/os.h>
+#include <sonar/runtime.h>
 #include <sonar/time.h>
 
 #include <stdio.h>
@@ -113,7 +114,7 @@ static int32_t next_open;
 static sl_os_irq irq;
 static sl_dolphin_sdk_dvd_command_block* queue_head;
 static sl_dolphin_sdk_dvd_command_block* queue_tail;
-static sl_dolphin_sdk_dvd_command_block* active_block;
+static sl_dolphin_sdk_dvd_command_block* volatile active_block;
 static int active_open_slot = -1;
 static int active_canceled;
 static uint32_t busy_polls;
@@ -127,7 +128,7 @@ static int32_t missing_count;
 
 static const char* entry_path(int32_t idx) { return path_arena + entries[idx].path_offset; }
 
-static int use_async_io(void) { return sl_os_is_started() && !sl_os_is_deterministic(); }
+static int use_async_io(void) { return sl_os_is_started() && !sl_os_is_deterministic() && sl_runtime_is_running(); }
 
 static int fold(int c) { return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c; }
 
@@ -995,9 +996,17 @@ int32_t DVDCancel(volatile sl_dolphin_sdk_dvd_command_block* volatile_block) {
         active_canceled = 1;
         if (queued(block))
             unlink_block(block);
-        if (!sl_os_is_irq_active() && sl_os_thread_current().id != 0) {
+        if (!sl_os_is_irq_active() && sl_os_thread_current().id != 0 && !disabled) {
             sl_os_irq_restore(disabled);
-            while (active_block == block) {
+            for (;;) {
+                const int d = sl_os_irq_disable();
+                const int done = active_block != block;
+                sl_os_irq_restore(d);
+                if (done)
+                    break;
+                /* Keep the sonar/os CPU token while yielding the host thread so lower-priority busy-wait OS threads
+                   (such as CRI ADX's adx_lock guard thread) cannot starve the caller before the I/O worker raises
+                   fs_irq; sl_os_irq_dispatch() delivers the completion interrupt directly on this thread. */
                 sl_time_sleep_ns(1000000u);
                 (void)sl_os_irq_dispatch();
             }

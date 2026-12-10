@@ -350,11 +350,42 @@ bool is_identity(const sl_mat34& m) {
            m.m[2][2] == 1.0f && m.m[2][3] == 0.0f;
 }
 
+// Fast single-precision interior check for corner 0 of a 4-vertex quad: float32 projection error at console
+// resolutions is < 1e-4 px, so a 1 px margin inside [0.5, dim - 0.5] proves corner 0 cannot sit on or outside the
+// frame boundary and therefore the quad cannot satisfy fills_frame().
+bool quad_corner0_interior(const sl_view_desc& d, const sl_mat34& m, bool pos_identity,
+                           const sl_ninja_screen_vertex* corners, uint32_t width, uint32_t height) {
+    const sl_mat44& p = d.camera.projection;
+    const sl_viewport& viewport = d.viewport;
+    const float px0 = corners[0].position[0];
+    const float py0 = corners[0].position[1];
+    const float pz0 = corners[0].position[2];
+    float ex = px0, ey = py0, ez = pz0;
+    if (!pos_identity) {
+        ex = m.m[0][0] * px0 + m.m[0][1] * py0 + m.m[0][2] * pz0 + m.m[0][3];
+        ey = m.m[1][0] * px0 + m.m[1][1] * py0 + m.m[1][2] * pz0 + m.m[1][3];
+        ez = m.m[2][0] * px0 + m.m[2][1] * py0 + m.m[2][2] * pz0 + m.m[2][3];
+    }
+    const float cw = p.m[3][0] * ex + p.m[3][1] * ey + p.m[3][2] * ez + p.m[3][3];
+    if (!(cw > 1e-6f))
+        return false;
+    const float cx = p.m[0][0] * ex + p.m[0][1] * ey + p.m[0][2] * ez + p.m[0][3];
+    const float cy = p.m[1][0] * ex + p.m[1][1] * ey + p.m[1][2] * ez + p.m[1][3];
+    const float inv_w = cw == 1.0f ? 1.0f : (1.0f / cw);
+    const float fx = viewport.x + (cx * inv_w + 1.0f) * (0.5f * viewport.width);
+    const float fy = viewport.y + (1.0f - cy * inv_w) * (0.5f * viewport.height);
+    const float hi_x = static_cast<float>(width) - 1.5f;
+    const float hi_y = static_cast<float>(height) - 1.5f;
+    return (fx > 1.5f && fx < hi_x) || (fy > 1.5f && fy < hi_y);
+}
+
 // The fill rule (screen.h), J2D's: the corners, through the position matrix, the projection and the viewport in
 // double, make an axis-aligned rectangle that, clipped to the viewport, covers every pixel center of the frame.
 bool fills_frame(const sl_view_desc& d, const sl_mat34& m, bool pos_identity, const sl_ninja_screen_vertex* corners,
                  uint32_t width, uint32_t height) {
     if (!sl_view_spans_width(&d, width))
+        return false;
+    if (quad_corner0_interior(d, m, pos_identity, corners, width, height))
         return false;
     const sl_mat44& p = d.camera.projection;
     const sl_viewport& viewport = d.viewport;
@@ -637,6 +668,16 @@ struct sl_ninja_screen {
         sl_anchor anchor = SL_ANCHOR_CENTER; // the draws'
         bool text = false;
         bool unordered = false; // of an id of its frame alone (run_id)
+        // Snapshot of the input state that opened a plain triangle/quad/strip/fan run, letting consecutive glyphs, UI
+        // quads, and over-scene particles sharing identical GX state append directly without re-validating or copying
+        // keys and views.
+        bool fast_ok = false;
+        bool fast_pos_identity = false;
+        bool fast_raw_pos_identity = false;
+        bool fast_scene_space = false;
+        sl_mat34 fast_m{};
+        sl_mat34 fast_scene_view{};
+        sl_ninja_screen_state fast_state{};
         sonar::Vector<sl_ninja_screen_vertex> vertices;
     } run;
 
@@ -751,6 +792,7 @@ struct sl_ninja_screen {
         if (!run.open)
             return SL_OK;
         run.open = false;
+        run.fast_ok = false;
         const sl_result r = record_run();
         run.vertices.clear();
         if (r != SL_OK)
@@ -804,7 +846,7 @@ struct sl_ninja_screen {
         const bool same = w.view != nullptr && std::memcmp(w.view, &s.position, sizeof(sl_mat34)) == 0;
         const sl_mat34 m = same ? sl_mat34_identity() : sonar::ninja::multiply(inverse, s.position);
         const uint32_t n = wide ? segments_of(p, count) * 6 : expanded(p, count);
-        if (!world.resize(n))
+        if (!world.resize_uninitialized(n))
             return SL_ERROR_OUT_OF_MEMORY;
         sl_ninja_screen_vertex* out = world.data();
         if (wide) {
@@ -1061,8 +1103,169 @@ void sl_ninja_screen_destroy(sl_ninja_screen* screen) {
 sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const sl_ninja_screen_state* state,
                                sl_ninja_screen_primitive primitive, const sl_ninja_screen_vertex* vertices,
                                uint32_t count) {
-    sl_ninja_screen_state scratch;
     const uint32_t p = primitive_of(primitive);
+    // Fast path for consecutive 2D quads/triangles/strips/fans joining the open run under identical GX state (e.g. font
+    // glyphs, UI panels, title sparkles): skips state validation, key/view construction, and 300+ bytes of struct
+    // comparisons per sprite.
+    if (screen && frame && state && vertices && screen->run.open && screen->run.fast_ok && screen->run.frame == frame &&
+        state->struct_size == sizeof(sl_ninja_screen_state) && count > 0 && count <= max_vertices &&
+        ((p == SL_NINJA_SCREEN_QUADS && (count & 3u) == 0) || (p == SL_NINJA_SCREEN_TRIANGLES && count % 3u == 0) ||
+         ((p == SL_NINJA_SCREEN_TRIANGLE_STRIP || p == SL_NINJA_SCREEN_TRIANGLE_FAN) && count >= 3))) {
+        const uint32_t n = p == SL_NINJA_SCREEN_QUADS       ? (count >> 2) * 6u
+                           : p == SL_NINJA_SCREEN_TRIANGLES ? count
+                                                            : (count - 2u) * 3u;
+        const size_t at = screen->run.vertices.size();
+        constexpr size_t tail_off = offsetof(sl_ninja_screen_state, projection);
+        constexpr size_t tail_bytes = offsetof(sl_ninja_screen_state, scene_view) - tail_off;
+        const bool scene_ok =
+            screen->run.fast_scene_space
+                ? (state->scene_view != nullptr &&
+                   std::memcmp(state->scene_view, &screen->run.fast_scene_view, sizeof(sl_mat34)) == 0)
+                : (state->scene_view == nullptr || screen->run.place != Place::over_scene);
+        if (at + n <= max_run && scene_ok &&
+            std::memcmp(reinterpret_cast<const uint8_t*>(&screen->run.fast_state) + tail_off,
+                        reinterpret_cast<const uint8_t*>(state) + tail_off, tail_bytes) == 0) {
+            const bool same_pos =
+                std::memcmp(&screen->run.fast_state.position, &state->position, sizeof(sl_mat34)) == 0;
+            if (same_pos || !screen->run.fast_scene_space) {
+                const bool raw_pos_id = same_pos ? screen->run.fast_raw_pos_identity : is_identity(state->position);
+                const bool pos_id = same_pos ? screen->run.fast_pos_identity : raw_pos_id;
+                const sl_mat34& m = same_pos ? screen->run.fast_m : state->position;
+                const bool may_fill = screen->run.place != Place::backdrop && count == 4 &&
+                                      (p == SL_NINJA_SCREEN_QUADS || p == SL_NINJA_SCREEN_TRIANGLE_STRIP ||
+                                       p == SL_NINJA_SCREEN_TRIANGLE_FAN);
+                if (!may_fill || quad_corner0_interior(screen->run.view, state->position, raw_pos_id, vertices,
+                                                       screen->frame_width, screen->frame_height)) {
+                    if (!screen->run.vertices.resize_uninitialized(at + n))
+                        return SL_ERROR_OUT_OF_MEMORY;
+                    sl_ninja_screen_vertex* out = screen->run.vertices.data() + at;
+                    auto xform_v = [&](const sl_ninja_screen_vertex& v, sl_ninja_screen_vertex& o) {
+                        o.position[0] = m.m[0][0] * v.position[0] + m.m[0][1] * v.position[1] +
+                                        m.m[0][2] * v.position[2] + m.m[0][3];
+                        o.position[1] = m.m[1][0] * v.position[0] + m.m[1][1] * v.position[1] +
+                                        m.m[1][2] * v.position[2] + m.m[1][3];
+                        o.position[2] = m.m[2][0] * v.position[0] + m.m[2][1] * v.position[1] +
+                                        m.m[2][2] * v.position[2] + m.m[2][3];
+                        std::memcpy(o.color, v.color, sizeof o.color);
+                        o.uv[0] = v.uv[0];
+                        o.uv[1] = v.uv[1];
+                    };
+                    if (p == SL_NINJA_SCREEN_QUADS) {
+                        if (pos_id) {
+                            for (uint32_t q = 0; q < count; q += 4, out += 6) {
+                                out[0] = vertices[q + 0];
+                                out[1] = vertices[q + 1];
+                                out[2] = vertices[q + 2];
+                                out[3] = vertices[q + 0];
+                                out[4] = vertices[q + 2];
+                                out[5] = vertices[q + 3];
+                            }
+                        } else {
+                            for (uint32_t q = 0; q < count; q += 4, out += 6) {
+                                sl_ninja_screen_vertex tv[4];
+                                for (int k = 0; k < 4; ++k)
+                                    xform_v(vertices[q + k], tv[k]);
+                                out[0] = tv[0];
+                                out[1] = tv[1];
+                                out[2] = tv[2];
+                                out[3] = tv[0];
+                                out[4] = tv[2];
+                                out[5] = tv[3];
+                            }
+                        }
+                    } else if (p == SL_NINJA_SCREEN_TRIANGLE_STRIP) {
+                        if (pos_id) {
+                            if (count == 4) {
+                                out[0] = vertices[0];
+                                out[1] = vertices[1];
+                                out[2] = vertices[2];
+                                out[3] = vertices[2];
+                                out[4] = vertices[1];
+                                out[5] = vertices[3];
+                            } else {
+                                sl_ninja_screen_vertex prev0 = vertices[0], prev1 = vertices[1];
+                                for (uint32_t i = 2; i < count; ++i, out += 3) {
+                                    const sl_ninja_screen_vertex& cur = vertices[i];
+                                    if ((i & 1u) == 0) {
+                                        out[0] = prev0;
+                                        out[1] = prev1;
+                                        out[2] = cur;
+                                    } else {
+                                        out[0] = prev1;
+                                        out[1] = prev0;
+                                        out[2] = cur;
+                                    }
+                                    prev0 = prev1;
+                                    prev1 = cur;
+                                }
+                            }
+                        } else {
+                            sl_ninja_screen_vertex prev0, prev1;
+                            xform_v(vertices[0], prev0);
+                            xform_v(vertices[1], prev1);
+                            for (uint32_t i = 2; i < count; ++i, out += 3) {
+                                sl_ninja_screen_vertex cur;
+                                xform_v(vertices[i], cur);
+                                if ((i & 1u) == 0) {
+                                    out[0] = prev0;
+                                    out[1] = prev1;
+                                    out[2] = cur;
+                                } else {
+                                    out[0] = prev1;
+                                    out[1] = prev0;
+                                    out[2] = cur;
+                                }
+                                prev0 = prev1;
+                                prev1 = cur;
+                            }
+                        }
+                    } else if (p == SL_NINJA_SCREEN_TRIANGLE_FAN) {
+                        if (pos_id) {
+                            if (count == 4) {
+                                out[0] = vertices[0];
+                                out[1] = vertices[1];
+                                out[2] = vertices[2];
+                                out[3] = vertices[0];
+                                out[4] = vertices[2];
+                                out[5] = vertices[3];
+                            } else {
+                                const sl_ninja_screen_vertex& v0 = vertices[0];
+                                sl_ninja_screen_vertex prev = vertices[1];
+                                for (uint32_t i = 2; i < count; ++i, out += 3) {
+                                    const sl_ninja_screen_vertex& cur = vertices[i];
+                                    out[0] = v0;
+                                    out[1] = prev;
+                                    out[2] = cur;
+                                    prev = cur;
+                                }
+                            }
+                        } else {
+                            sl_ninja_screen_vertex v0, prev;
+                            xform_v(vertices[0], v0);
+                            xform_v(vertices[1], prev);
+                            for (uint32_t i = 2; i < count; ++i, out += 3) {
+                                sl_ninja_screen_vertex cur;
+                                xform_v(vertices[i], cur);
+                                out[0] = v0;
+                                out[1] = prev;
+                                out[2] = cur;
+                                prev = cur;
+                            }
+                        }
+                    } else if (pos_id) {
+                        std::memcpy(out, vertices, size_t{count} * sizeof(sl_ninja_screen_vertex));
+                    } else {
+                        for (uint32_t i = 0; i < count; ++i)
+                            xform_v(vertices[i], out[i]);
+                    }
+                    ++screen->stats.draws;
+                    return SL_OK;
+                }
+            }
+        }
+    }
+
+    sl_ninja_screen_state scratch;
     if (!screen || !frame || !state || !vertices || count > max_vertices || !takes(p, count) ||
         !(state = SL_SIZED_READ_GROWN(sl_ninja_screen_state, swapped, state, &scratch)) || !valid(*state) ||
         (state->kind == SL_NINJA_SCREEN_OVER_SCENE && state->scene_view &&
@@ -1224,7 +1427,7 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
     const uint32_t bound = sonar::ninja::backdrop_bound(reach, lines, n);
     uint32_t total = n;
     if (bound != 0) {
-        if (!screen->backdrop.resize(size_t{n} + bound))
+        if (!screen->backdrop.resize_uninitialized(size_t{n} + bound))
             return SL_ERROR_OUT_OF_MEMORY;
         sl_ninja_screen_vertex* made = screen->backdrop.data();
         transform_into(made);
@@ -1252,9 +1455,20 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
         run.anchor = where.draws;
         run.text = text;
         run.unordered = unordered;
+        run.fast_ok = ((place == Place::game_2d || place == Place::over_scene || place == Place::backdrop) && !lines &&
+                       bound == 0 && !about.on && state->struct_size == sizeof(sl_ninja_screen_state));
+        if (run.fast_ok) {
+            run.fast_state = s;
+            run.fast_pos_identity = m_identity;
+            run.fast_raw_pos_identity = pos_identity;
+            run.fast_scene_space = scene_space;
+            run.fast_m = m;
+            if (scene_space)
+                run.fast_scene_view = *s.scene_view;
+        }
     }
     const size_t at = run.vertices.size();
-    if (!run.vertices.resize(at + total)) {
+    if (!run.vertices.resize_uninitialized(at + total)) {
         if (at == 0)
             run.open = false;
         return SL_ERROR_OUT_OF_MEMORY;

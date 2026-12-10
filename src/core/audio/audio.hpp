@@ -98,11 +98,12 @@ class Engine {
         sl_voice_stolen_fn stolen = nullptr;
         void* stolen_user = nullptr;
         uint32_t changes = no_change; // its first change at a sample, in changes_
+        bool state_dirty = false;     // mix state changed since state was last mirrored
     };
 
     static constexpr uint32_t no_change = ~0u;
 #if defined(SL_PLATFORM_CONSOLE)
-    static constexpr uint32_t changes_per_voice = 2;
+    static constexpr uint32_t changes_per_voice = 6;
 #else
     static constexpr uint32_t changes_per_voice = 8;
 #endif
@@ -142,6 +143,9 @@ class Engine {
     // the slot's list back to the pool.
     sl_result queue(Slot& slot, const Change& change);
     void drop_changes(Slot& slot);
+    // With voices_ held: mirrors a slot's working mix state into its published readback state, and marks a slot dirty.
+    void mark_dirty(Slot& slot);
+    void sync_slot_state(Slot& slot);
     // One slot's frame, split at its changes, which it gives back. Needs voices_.
     void mix_slot(Slot& slot, uint32_t count, float* const* buses);
     // One frame's mix of `count` samples into output_: the voices, the aux sends and returns, and the output stage
@@ -175,9 +179,10 @@ class Engine {
     sl_audio_desc desc_{};
     std::mutex voices_;
     Vector<Slot> slots_;
-    uint32_t high_slot_ = 0; // one past the highest alive slot index, so idle mixes skip unused tail slots
-    uint32_t next_slot_ = 0; // where the next create starts looking, so freed slots come back last
-    uint64_t orders_ = 0;    // priorities given so far
+    uint32_t high_slot_ = 0;   // one past the highest alive slot index, so idle mixes skip unused tail slots
+    uint32_t dirty_slots_ = 0; // alive slots whose published state needs mirroring on the next mix
+    uint32_t next_slot_ = 0;   // where the next create starts looking, so freed slots come back last
+    uint64_t orders_ = 0;      // priorities given so far
     MixSetup setup_;
     Vector<float> polyphase_;     // the polyphase weights, polyphase_size
     Vector<float> sinc_;          // the Liberty kernel (allocated only in SL_AUDIO_TIER_LIBERTY)

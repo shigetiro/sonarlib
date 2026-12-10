@@ -234,9 +234,9 @@ s32 aramStoreData(u8* src, u32 size) {
     u32 len;
     len = (size + 0x1F) & ~0x1Fu;
     start = (s32)aramWrite;
-    if (sl_mx_samp_vfs_path != NULL && (uintptr_t)src >= SL_MUSYX_SAMP_VFS_SENTINEL &&
-        (uintptr_t)src - SL_MUSYX_SAMP_VFS_SENTINEL <= (uintptr_t)sl_mx_samp_vfs_size) {
-        const u32 rel = (u32)((uintptr_t)src - SL_MUSYX_SAMP_VFS_SENTINEL);
+    if (sl_mx_samp_vfs_path != NULL && (uintptr_t)src >= SL_MX_SAMP_VFS_BASE &&
+        (uintptr_t)src - SL_MX_SAMP_VFS_BASE <= (uintptr_t)sl_mx_samp_vfs_size) {
+        const u32 rel = (u32)((uintptr_t)src - SL_MX_SAMP_VFS_BASE);
         const uint64_t foff = sl_mx_samp_vfs_offset + rel;
         /* Samples fitting in dedicated AICA SPU RAM stream straight into SPU RAM once (zero disc seeks during SFX
            playback); samples past SPU RAM map directly to the VFS package (zero Main RAM). */
@@ -263,6 +263,8 @@ s32 aramStoreData(u8* src, u32 size) {
                 sl_mx_aram_zero_cb(sl_mx_aram_user, aramWrite + size, len - size);
         } else if (sl_mx_aram_map_cb != NULL) {
             (void)sl_mx_aram_map_cb(sl_mx_aram_user, aramWrite, size, sl_mx_samp_vfs_path, foff);
+            if (len > size && sl_mx_aram_zero_cb != NULL)
+                sl_mx_aram_zero_cb(sl_mx_aram_user, aramWrite + size, len - size);
         }
         aramWrite += len;
         return start;

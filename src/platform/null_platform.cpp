@@ -47,4 +47,14 @@ float audio_gain() { return 0.0f; }
 
 bool decode_png(const void*, size_t, uint32_t*, uint32_t*, Vector<uint8_t>*) { return false; }
 
+uint32_t aux_ram_alloc(uint32_t, uint32_t, uint32_t* out_size) {
+    if (out_size)
+        *out_size = 0;
+    return 0;
+}
+void aux_ram_free(uint32_t) {}
+void aux_ram_read(uint32_t, uint32_t, void*, uint32_t) {}
+void aux_ram_write(uint32_t, uint32_t, const void*, uint32_t) {}
+void aux_ram_zero(uint32_t, uint32_t, uint32_t) {}
+
 } // namespace sonar::platform

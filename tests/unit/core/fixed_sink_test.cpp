@@ -11,6 +11,7 @@
 
 #include <gpu/fixed_driver.hpp>
 #include <gpu/gl_state_cache.hpp>
+#include <gpu/pvr_vq.hpp>
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/render.h>
@@ -32,7 +33,17 @@ using namespace sonar::render;
 struct RecordedDraw {
     Primitive primitive = Primitive::triangle_list;
     FixedRasterState raster{};
+    FixedFogState fog{};
+    FixedLightingState lighting{};
+    float projection[16] = {};
+    float modelview[16] = {};
+    float tex_matrix[16] = {};
+    bool const_color_enabled = false;
+    uint32_t const_color = 0xFFFFFFFFu;
     uint32_t tex0 = 0;
+    uint32_t tex1 = 0;
+    FixedTexEnv tex_env0 = FixedTexEnv::modulate;
+    FixedTexEnv tex_env1 = FixedTexEnv::modulate;
     uint32_t vertex_count = 0;
     uint32_t index_count = 0;
     FixedVertex first_vertex{};
@@ -47,19 +58,26 @@ struct RecordedTex {
 
 class RecordingFixedDriver final : public FixedDriver {
   public:
-    RecordingFixedDriver(uint32_t max_samples, bool prefer_16bit) {
+    RecordingFixedDriver(uint32_t max_samples, bool prefer_16bit, uint32_t min_tex = 1, uint32_t max_texels = 0,
+                         bool has_tex_mtx = false) {
         std::snprintf(caps_.driver, sizeof caps_.driver, "gldc");
         std::snprintf(caps_.device_name, sizeof caps_.device_name, "Mock Dreamcast PowerVR2");
         caps_.width = 640;
         caps_.height = 480;
         caps_.max_samples = max_samples;
         caps_.max_texture_units = 2;
+        caps_.min_texture_size = min_tex;
         caps_.max_texture_size = 1024;
+        caps_.max_texture_texels = max_texels;
         caps_.prefer_16bit_textures = prefer_16bit;
         caps_.has_scissor = true;
         caps_.has_fog = true;
+        caps_.has_texture_matrix = has_tex_mtx;
         caps_.has_native_strips = true;
         caps_.has_pvr_vq = true;
+        caps_.has_split_translucent_list = true;
+        cur_mv_[0] = cur_mv_[5] = cur_mv_[10] = cur_mv_[15] = 1.0f;
+        cur_tex_mtx_[0] = cur_tex_mtx_[5] = cur_tex_mtx_[10] = cur_tex_mtx_[15] = 1.0f;
     }
 
     void destroy() override {
@@ -89,11 +107,17 @@ class RecordingFixedDriver final : public FixedDriver {
             ++scissors_enabled;
     }
     void clear(bool, const float[4], bool, float) override { ++clears; }
-    void set_projection(const float[16]) override {}
-    void set_modelview(const float[16]) override {}
+    void set_projection(const float m[16]) override { std::memcpy(cur_proj_, m, sizeof cur_proj_); }
+    void set_modelview(const float m[16]) override { std::memcpy(cur_mv_, m, sizeof cur_mv_); }
+    void set_texture_matrix(const float m[16]) override { std::memcpy(cur_tex_mtx_, m, sizeof cur_tex_mtx_); }
     void set_raster_state(const FixedRasterState& s) override { cur_raster_ = s; }
-    void set_fog(const FixedFogState&) override {}
-    void set_lighting(const FixedLightingState&) override {}
+    void set_fog(const FixedFogState& f) override { cur_fog_ = f; }
+    void set_lighting(const FixedLightingState& l) override { cur_lighting_ = l; }
+    bool supports_constant_color() const override { return allow_const_color; }
+    void set_constant_color(bool enabled, uint32_t rgba8) override {
+        cur_const_enabled_ = enabled;
+        cur_const_color_ = rgba8;
+    }
 
     uint32_t create_texture(uint32_t width, uint32_t height, FixedTexFormat format, uint32_t, const void*, size_t,
                             const FixedSamplerState&) override {
@@ -101,20 +125,49 @@ class RecordingFixedDriver final : public FixedDriver {
         (void)textures.push_back({h, width, height, format});
         return h;
     }
-    void update_texture(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, FixedTexFormat, const void*) override {
+    void update_texture(uint32_t, uint32_t, uint32_t, uint32_t width, uint32_t height, FixedTexFormat fmt,
+                        const void* data) override {
         ++tex_updates;
+        last_update_format = fmt;
+        if (fmt == FixedTexFormat::rgba8 && data && width && height) {
+            std::memcpy(last_update_pixel, data, 4);
+            has_last_update_pixel = true;
+        }
     }
     void destroy_texture(uint32_t) override { ++tex_destroys; }
-    void bind_texture(uint32_t unit, uint32_t handle, const FixedSamplerState*, FixedTexEnv) override {
-        if (unit == 0)
+    void bind_texture(uint32_t unit, uint32_t handle, const FixedSamplerState*, FixedTexEnv env) override {
+        if (unit == 0) {
             cur_tex0_ = handle;
+            cur_tex_env0_ = env;
+        } else if (unit == 1) {
+            cur_tex1_ = handle;
+            cur_tex_env1_ = env;
+        }
+    }
+    bool read_framebuffer_rect(int32_t, int32_t, uint32_t width, uint32_t height, void* out_rgba) override {
+        if (!caps_.has_framebuffer_copy || !out_rgba || !width || !height)
+            return false;
+        auto* dst = static_cast<uint8_t*>(out_rgba);
+        for (size_t i = 0; i < size_t{width} * height; ++i)
+            std::memcpy(dst + i * 4u, fb_fill_pixel, 4);
+        return true;
     }
 
     void draw_arrays(Primitive primitive, const FixedVertex* vertices, const float*, uint32_t vertex_count) override {
         RecordedDraw rd{};
         rd.primitive = primitive;
         rd.raster = cur_raster_;
+        rd.fog = cur_fog_;
+        rd.lighting = cur_lighting_;
+        std::memcpy(rd.projection, cur_proj_, sizeof cur_proj_);
+        std::memcpy(rd.modelview, cur_mv_, sizeof cur_mv_);
+        std::memcpy(rd.tex_matrix, cur_tex_mtx_, sizeof cur_tex_mtx_);
+        rd.const_color_enabled = cur_const_enabled_;
+        rd.const_color = cur_const_color_;
         rd.tex0 = cur_tex0_;
+        rd.tex1 = cur_tex1_;
+        rd.tex_env0 = cur_tex_env0_;
+        rd.tex_env1 = cur_tex_env1_;
         rd.vertex_count = vertex_count;
         if (vertices && vertex_count)
             rd.first_vertex = vertices[0];
@@ -125,7 +178,14 @@ class RecordingFixedDriver final : public FixedDriver {
         RecordedDraw rd{};
         rd.primitive = primitive;
         rd.raster = cur_raster_;
+        rd.fog = cur_fog_;
+        rd.lighting = cur_lighting_;
+        std::memcpy(rd.modelview, cur_mv_, sizeof cur_mv_);
+        std::memcpy(rd.tex_matrix, cur_tex_mtx_, sizeof cur_tex_mtx_);
+        rd.const_color_enabled = cur_const_enabled_;
+        rd.const_color = cur_const_color_;
         rd.tex0 = cur_tex0_;
+        rd.tex_env0 = cur_tex_env0_;
         rd.vertex_count = vertex_count;
         rd.index_count = index_count;
         if (vertices && vertex_count)
@@ -137,7 +197,14 @@ class RecordingFixedDriver final : public FixedDriver {
         RecordedDraw rd{};
         rd.primitive = primitive;
         rd.raster = cur_raster_;
+        rd.fog = cur_fog_;
+        rd.lighting = cur_lighting_;
+        std::memcpy(rd.modelview, cur_mv_, sizeof cur_mv_);
+        std::memcpy(rd.tex_matrix, cur_tex_mtx_, sizeof cur_tex_mtx_);
+        rd.const_color_enabled = cur_const_enabled_;
+        rd.const_color = cur_const_color_;
         rd.tex0 = cur_tex0_;
+        rd.tex_env0 = cur_tex_env0_;
         rd.vertex_count = vertex_count;
         rd.index_count = index_count;
         if (vertices && vertex_count)
@@ -146,11 +213,26 @@ class RecordingFixedDriver final : public FixedDriver {
     }
 
     bool owned = false;
+    bool allow_const_color = false;
     FixedCaps caps_{};
     uint32_t active_samples_ = 1;
     uint32_t next_tex_ = 1;
     FixedRasterState cur_raster_{};
+    FixedFogState cur_fog_{};
+    FixedLightingState cur_lighting_{};
+    float cur_proj_[16] = {};
+    float cur_mv_[16] = {};
+    float cur_tex_mtx_[16] = {};
+    bool cur_const_enabled_ = false;
+    uint32_t cur_const_color_ = 0xFFFFFFFFu;
     uint32_t cur_tex0_ = 0;
+    uint32_t cur_tex1_ = 0;
+    FixedTexEnv cur_tex_env0_ = FixedTexEnv::modulate;
+    FixedTexEnv cur_tex_env1_ = FixedTexEnv::modulate;
+    FixedTexFormat last_update_format = FixedTexFormat::rgba8;
+    uint8_t fb_fill_pixel[4] = {0, 0, 0, 128};
+    uint8_t last_update_pixel[4] = {};
+    bool has_last_update_pixel = false;
     uint32_t begins = 0;
     uint32_t ends = 0;
     uint32_t swaps = 0;
@@ -353,6 +435,468 @@ TEST_CASE("fixed_sink: triangle strips, pass bucketing (OP->PT->TR), CPU morphin
     sink->destroy();
 }
 
+TEST_CASE("fixed_sink: GX fog inversion, lighting channels, single-joint rigid fast path, and texel caps") {
+    RecordingFixedDriver driver(/*max_samples=*/2, /*prefer_16bit=*/true, /*min_tex=*/8, /*max_texels=*/131072,
+                                /*has_tex_mtx=*/false);
+    driver.allow_const_color = true;
+    sl_render_desc desc{};
+    desc.width = 640;
+    desc.height = 480;
+
+    RenderSink* sink = nullptr;
+    REQUIRE(create_fixed_sink_with_driver(desc, 16, 16, 16, false, &driver, &sink) == SL_OK);
+    REQUIRE(sink != nullptr);
+
+    // 1. Verify texel capping (512x512 -> 512x256 = 131072 texels) + dynamic RGBA8->RGBA4444 updates via FixedCaps.
+    {
+        Vector<uint8_t> big_rgba;
+        REQUIRE(big_rgba.resize(512u * 512u * 4u, 255u));
+        sonar::render::Texture t_big{};
+        t_big.width = 512;
+        t_big.height = 512;
+        t_big.format = SL_TEXTURE_RGBA8;
+        t_big.mip_count = 1;
+        sink->texture_created(handle_make_id(0, 1), t_big, big_rgba.data());
+
+        sonar::render::Texture t_dyn{};
+        t_dyn.width = 16;
+        t_dyn.height = 16;
+        t_dyn.format = SL_TEXTURE_RGBA8;
+        t_dyn.mip_count = 1;
+        t_dyn.flags = SL_TEXTURE_DYNAMIC;
+        sink->texture_created(handle_make_id(1, 1), t_dyn, nullptr);
+        Vector<uint8_t> dyn_px;
+        REQUIRE(dyn_px.resize(16u * 16u * 4u, 0x80u));
+        sink->texture_updated(handle_make_id(1, 1), t_dyn, dyn_px.data());
+    }
+
+    // 2. Single-joint rigid mesh with normals (no weights) -> must use modelview directly, no CPU vertex copy!
+    struct RigidVtx {
+        float x, y, z;
+        float nx, ny, nz;
+        float u, v;
+        uint8_t joints[4];
+    };
+    const RigidVtx verts[3] = {
+        {1, 0, 0, 0, 1, 0, 0, 0, {0, 0, 0, 0}},
+        {2, 0, 0, 0, 1, 0, 1, 0, {0, 0, 0, 0}},
+        {1, 1, 0, 0, 1, 0, 0, 1, {0, 0, 0, 0}},
+    };
+    Mesh mesh{};
+    mesh.vertex_count = 3;
+    mesh.vertex_stride = sizeof(RigidVtx);
+    mesh.primitive = SL_PRIMITIVE_TRIANGLES;
+    mesh.has_joints = true;
+    mesh.attribute_count = 4;
+    mesh.attributes[0] = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, offsetof(RigidVtx, x)};
+    mesh.attributes[1] = {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, offsetof(RigidVtx, nx)};
+    mesh.attributes[2] = {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, offsetof(RigidVtx, u)};
+    mesh.attributes[3] = {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, offsetof(RigidVtx, joints)};
+    const uint32_t mesh_id = handle_make_id(0, 1);
+    sink->mesh_created(mesh_id, mesh, verts, nullptr, nullptr, nullptr, nullptr, nullptr);
+
+    // 3. Combiner material with GX linear perspective fog, lit channel 0 (register material, light mask bit 0 only),
+    //    and GX_DECAL stage 0.
+    Material mat_lit{};
+    mat_lit.blend = SL_BLEND_OPAQUE;
+    mat_lit.has_combiner = true;
+    mat_lit.combiner.stage_count = 1;
+    mat_lit.combiner.stages[0].texture = 0;
+    mat_lit.combiner.stages[0].color = {SL_CC_RASC, SL_CC_TEXC,    SL_CC_TEXA, SL_CC_ZERO, SL_TEV_ADD,
+                                        SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    mat_lit.combiner.fog = SL_FOG_LINEAR;
+    mat_lit.combiner.channel_count = 1;
+    mat_lit.combiner.lighting[0] = {1,     SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                    0x01u, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+    mat_lit.combiner.lighting[2] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                    0, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+    const uint32_t mat_lit_id = handle_make_id(0, 1);
+    sink->material_created(mat_lit_id, mat_lit);
+
+    // Unlit combiner material with register material color (blue, half alpha).
+    Material mat_unlit{};
+    mat_unlit.blend = SL_BLEND_ALPHA;
+    mat_unlit.has_combiner = true;
+    mat_unlit.combiner.stage_count = 1;
+    mat_unlit.combiner.stages[0].texture = SL_COMBINER_NO_TEXTURE;
+    mat_unlit.combiner.fog = SL_FOG_NONE;
+    mat_unlit.combiner.channel_count = 1;
+    mat_unlit.combiner.lighting[0] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                      0, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+    mat_unlit.combiner.lighting[2] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                      0, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+    const uint32_t mat_unlit_id = handle_make_id(1, 1);
+    sink->material_created(mat_unlit_id, mat_unlit);
+
+    // Perspective projection matching GX near=1, far=2000 (core z in [0, w]).
+    const float near_z = 1.0f, far_z = 2000.0f;
+    sl_view_desc vd{};
+    vd.target = SL_TARGET_MAIN;
+    vd.camera.view.m[0][0] = vd.camera.view.m[1][1] = vd.camera.view.m[2][2] = 1.0f;
+    vd.camera.projection.m[0][0] = 1.0f;
+    vd.camera.projection.m[1][1] = 1.0f;
+    vd.camera.projection.m[2][2] = -far_z / (far_z - near_z);
+    vd.camera.projection.m[2][3] = -(far_z * near_z) / (far_z - near_z);
+    vd.camera.projection.m[3][2] = -1.0f;
+    vd.camera.projection.m[3][3] = 0.0f;
+
+    // Exact GXSetFog registers for startz=100, endz=1000, near=1, far=2000 (shift=2).
+    const float range = 1000.0f - 100.0f;
+    const float depth = far_z - near_z;
+    sl_combiner_params cp{};
+    cp.fog_b_shift = 2;
+    cp.fog_a = (far_z * near_z) / (depth * range) / 4.0f;
+    cp.fog_c = 100.0f / range;
+    cp.fog_color[0] = 51;
+    cp.fog_color[1] = 102;
+    cp.fog_color[2] = 153;
+    cp.ambient[0][0] = 51;
+    cp.ambient[0][1] = 51;
+    cp.ambient[0][2] = 51;
+    cp.ambient[0][3] = 255;
+    cp.material[0][0] = 255;
+    cp.material[0][1] = 128;
+    cp.material[0][2] = 64;
+    cp.material[0][3] = 192;
+
+    // Transform 1: rigid mesh translated by +10 on X; Transform 2: distant sun light at (0, 100000, 0);
+    // Transform 3: 2D UV scroll (+0.25, +0.5).
+    sl_mat34 xforms[3] = {};
+    xforms[0].m[0][0] = xforms[0].m[1][1] = xforms[0].m[2][2] = 1.0f;
+    xforms[0].m[0][3] = 10.0f;
+    xforms[1].m[0][0] = xforms[1].m[1][1] = xforms[1].m[2][2] = 1.0f;
+    xforms[1].m[1][3] = 100000.0f;
+    xforms[2].m[0][0] = xforms[2].m[1][1] = xforms[2].m[2][2] = 1.0f;
+    xforms[2].m[0][3] = 0.25f;
+    xforms[2].m[1][3] = 0.5f;
+
+    sl_light_desc lights[2] = {};
+    lights[0].xform = {2};
+    lights[0].color[0] = lights[0].color[1] = lights[0].color[2] = lights[0].color[3] = 255;
+    lights[1].xform = {2};
+    lights[1].color[0] = 255;
+    lights[1].color[3] = 255;
+
+    sl_xform draw_xf = {1};
+    sl_xform tex_xf = {3};
+    sl_light draw_lights[2] = {{1}, {2}};
+    sl_texture_binding tb{};
+    tb.texture = {handle_make_id(0, 1)};
+
+    sl_resolved_draw rdraws[2] = {};
+    rdraws[0].view = {1};
+    rdraws[0].desc.mesh = {mesh_id};
+    rdraws[0].desc.range = {0, 3};
+    rdraws[0].desc.material = {mat_lit_id};
+    rdraws[0].desc.xforms = &draw_xf;
+    rdraws[0].desc.xform_count = 1;
+    rdraws[0].desc.textures = &tb;
+    rdraws[0].desc.texture_count = 1;
+    rdraws[0].desc.texture_xforms = &tex_xf;
+    rdraws[0].desc.texture_xform_count = 1;
+    rdraws[0].desc.lights = draw_lights;
+    rdraws[0].desc.light_count = 2;
+    rdraws[0].desc.color = {1, 1, 1, 1};
+    rdraws[0].desc.combiner_params = &cp;
+
+    rdraws[1].view = {1};
+    rdraws[1].desc.mesh = {mesh_id};
+    rdraws[1].desc.range = {0, 3};
+    rdraws[1].desc.material = {mat_unlit_id};
+    rdraws[1].desc.xforms = &draw_xf;
+    rdraws[1].desc.xform_count = 1;
+    rdraws[1].desc.color = {1, 1, 1, 1};
+    rdraws[1].desc.combiner_params = &cp;
+
+    sl_resolved_frame rf{};
+    rf.view_count = 1;
+    rf.views = &vd;
+    rf.draw_count = 2;
+    rf.draws = rdraws;
+    rf.xform_count = 3;
+    rf.xforms = xforms;
+    rf.light_count = 2;
+    rf.lights = lights;
+
+    Frame frame{};
+    REQUIRE(frame.order.resize(2));
+    REQUIRE(frame.draw_ok.resize(2));
+    REQUIRE(frame.view_first.resize(2));
+    frame.order[0] = 0;
+    frame.order[1] = 1;
+    frame.draw_ok[0] = frame.draw_ok[1] = 1;
+    frame.view_first[0] = 0;
+    frame.view_first[1] = 2;
+
+    sink->present(rf, frame, nullptr, nullptr);
+
+    // Verify FixedUiRenderer created its 8x8 white texture via caps.min_texture_size, our 512x512 texture was capped to
+    // 512x256 (131072 texels) and packed to RGB565, and the dynamic texture updated in RGBA4444.
+    bool saw_white_8x8 = false;
+    bool saw_capped_rgb565 = false;
+    bool saw_dyn_rgba4444 = false;
+    for (const RecordedTex& t : driver.textures) {
+        if (t.width == 8u && t.height == 8u && t.format == FixedTexFormat::rgba4444)
+            saw_white_8x8 = true;
+        if (t.width * t.height == 131072u && t.format == FixedTexFormat::rgb565)
+            saw_capped_rgb565 = true;
+        if (t.width == 16u && t.height == 16u && t.format == FixedTexFormat::rgba4444)
+            saw_dyn_rgba4444 = true;
+    }
+#if defined(SONAR_WITH_UI)
+    CHECK(saw_white_8x8);
+#else
+    (void)saw_white_8x8;
+#endif
+    CHECK(saw_capped_rgb565);
+    CHECK(saw_dyn_rgba4444);
+    CHECK(driver.tex_updates == 1u);
+    CHECK(driver.last_update_format == FixedTexFormat::rgba4444);
+
+    if (driver.draws.size() == 2) {
+        // Draw 0 (opaque, lit): exact GX fog inversion (~100..1000), decal TexEnv, directional light (w=0) respecting
+        // mask (1 light only), FixedColorMaterial::none carrying register material color, rigid modelview (+10 X) with
+        // untransformed local vertex X=1, and CPU UV scroll (+0.25, +0.5).
+        const RecordedDraw& d0 = driver.draws[0];
+        CHECK(d0.fog.enabled);
+        CHECK(!d0.fog.exp && !d0.fog.exp2);
+        CHECK(std::fabs(d0.fog.start - 100.0f) < 0.25f);
+        CHECK(std::fabs(d0.fog.end - 1000.0f) < 0.5f);
+        CHECK(d0.tex_env0 == FixedTexEnv::decal);
+        CHECK(d0.lighting.enabled);
+        CHECK(d0.lighting.light_count == 1u);
+        CHECK(!d0.lighting.lights[0].positional);
+        CHECK(std::fabs(d0.lighting.lights[0].position[1] - 1.0f) < 1e-4f);
+        CHECK(d0.lighting.lights[0].position[3] == 0.0f);
+        CHECK(d0.lighting.color_material == FixedColorMaterial::none);
+        CHECK(std::fabs(d0.lighting.material_diffuse[0] - 1.0f) < 1e-3f);
+        CHECK(std::fabs(d0.lighting.material_diffuse[3] - 192.0f / 255.0f) < 1e-3f);
+        CHECK(std::fabs(d0.modelview[12] - 10.0f) < 1e-4f);
+        CHECK(std::fabs(d0.first_vertex.x - 1.0f) < 1e-4f);
+        CHECK(std::fabs(d0.first_vertex.u - 0.25f) < 1e-4f);
+        CHECK(std::fabs(d0.first_vertex.v - 0.5f) < 1e-4f);
+
+        // Draw 1 (translucent, unlit): register material color applied via constant color with zero CPU vertex copy.
+        const RecordedDraw& d1 = driver.draws[1];
+        CHECK(!d1.fog.enabled);
+        CHECK(!d1.lighting.enabled);
+        CHECK(d1.const_color_enabled);
+        CHECK((d1.const_color & 0xFFu) == 255u);
+        CHECK(((d1.const_color >> 8) & 0xFFu) == 128u);
+        CHECK(((d1.const_color >> 16) & 0xFFu) == 64u);
+        CHECK(((d1.const_color >> 24) & 0xFFu) == 192u);
+        CHECK(std::fabs(d1.modelview[12] - 10.0f) < 1e-4f);
+        CHECK(std::fabs(d1.first_vertex.x - 1.0f) < 1e-4f);
+    } else {
+        CHECK(driver.draws.size() == 2);
+    }
+
+    sink->destroy();
+}
+
+TEST_CASE("fixed_sink: 2D overlay painter order, normal/position texgen, depth offset, and framebuffer copy") {
+    RecordingFixedDriver driver(/*max_samples=*/1, /*prefer_16bit=*/false, /*min_tex=*/1, /*max_texels=*/0,
+                                /*has_tex_mtx=*/true);
+    driver.caps_.has_split_translucent_list = true;
+    driver.caps_.has_framebuffer_copy = true;
+    driver.fb_fill_pixel[0] = 0;
+    driver.fb_fill_pixel[1] = 0;
+    driver.fb_fill_pixel[2] = 0;
+    driver.fb_fill_pixel[3] = 128; // alpha=0x80 -> RA4 intensity=0x11, alpha=0x88
+
+    sl_render_desc rdesc{};
+    rdesc.width = 640;
+    rdesc.height = 480;
+    rdesc.samples = 1;
+    RenderSink* sink = nullptr;
+    REQUIRE(create_fixed_sink_with_driver(rdesc, 8, 8, 8, false, &driver, &sink) == SL_OK);
+    REQUIRE(sink != nullptr);
+
+    struct PnVert {
+        float x, y, z, nx, ny, nz;
+    };
+    const PnVert verts[3] = {
+        {2.0f, 4.0f, 6.0f, 1.0f, 0.0f, 0.0f},
+        {0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f},
+        {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f},
+    };
+    Mesh mesh{};
+    mesh.vertex_count = 3;
+    mesh.vertex_stride = sizeof(PnVert);
+    mesh.index_format = SL_INDEX_NONE;
+    mesh.primitive = SL_PRIMITIVE_TRIANGLES;
+    mesh.attribute_count = 2;
+    mesh.attributes[0] = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+    mesh.attributes[1] = {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12};
+    const uint32_t mesh_id = handle_make_id(0, 1);
+    sink->mesh_created(mesh_id, mesh, verts, nullptr, nullptr, nullptr, nullptr, nullptr);
+
+    // Diffuse texture (slot 0) and copy-target shadow texture (slot 1).
+    const uint8_t white_px[16] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+    sonar::render::Texture t0{};
+    t0.width = 2;
+    t0.height = 2;
+    t0.format = SL_TEXTURE_RGBA8;
+    t0.mip_count = 1;
+    const uint32_t tex0_id = handle_make_id(0, 1);
+    sink->texture_created(tex0_id, t0, white_px);
+
+    sonar::render::Texture t_copy{};
+    t_copy.width = 4;
+    t_copy.height = 4;
+    t_copy.format = SL_TEXTURE_RGBA8;
+    t_copy.mip_count = 1;
+    t_copy.flags = SL_TEXTURE_COPY_TARGET;
+    const uint32_t tex_copy_id = handle_make_id(1, 1);
+    sink->texture_created(tex_copy_id, t_copy, nullptr);
+
+    // Material 0: 2D translucent dialog panel (depth_test off).
+    Material m_panel{};
+    m_panel.blend = SL_BLEND_ALPHA;
+    m_panel.flags = SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE;
+    const uint32_t mat_panel = handle_make_id(0, 1);
+    sink->material_created(mat_panel, m_panel);
+
+    // Material 1: 2D opaque scrollbar drawn AFTER panel (must promote to ONE/ZERO on split-list GPUs).
+    Material m_bar{};
+    m_bar.blend = SL_BLEND_OPAQUE;
+    m_bar.flags = SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE;
+    const uint32_t mat_bar = handle_make_id(1, 1);
+    sink->material_created(mat_bar, m_bar);
+
+    // Material 2: 3D envmap (stage 0 FROM_NORMAL) + projected shadow receiver (stage 1 DECAL FROM_POSITION) + depth
+    // offset.
+    Material m_env_shadow{};
+    m_env_shadow.blend = SL_BLEND_OPAQUE;
+    m_env_shadow.depth_offset = -0.05f;
+    m_env_shadow.has_combiner = true;
+    m_env_shadow.combiner.stage_count = 2;
+    m_env_shadow.combiner.stages[0].texture = 0;
+    m_env_shadow.combiner.stages[0].texcoord = 0;
+    m_env_shadow.combiner.stages[0].color = {SL_CC_ZERO, SL_CC_TEXC, SL_CC_RASC, SL_CC_ZERO, SL_TEV_ADD, 0, 0, 1, 0};
+    m_env_shadow.combiner.stages[1].texture = 1;
+    m_env_shadow.combiner.stages[1].texcoord = 1;
+    m_env_shadow.combiner.stages[1].color = {SL_CC_CPREV, SL_CC_TEXC, SL_CC_TEXA, SL_CC_ZERO, SL_TEV_ADD, 0, 0, 1, 0};
+    m_env_shadow.combiner.texgen_count = 2;
+    m_env_shadow.combiner.texgens[0] = {SL_TEXGEN_MATRIX, SL_TEXGEN_FROM_NORMAL, 0, 1, 0, 0};
+    m_env_shadow.combiner.texgens[1] = {SL_TEXGEN_MATRIX, SL_TEXGEN_FROM_POSITION, 1, 1, 0, 0};
+    const uint32_t mat_env_shadow = handle_make_id(2, 1);
+    sink->material_created(mat_env_shadow, m_env_shadow);
+
+    // View 0: shadow pass + copy to tex_copy_id; View 1: scene with env+shadow receiver, then translucent panel +
+    // opaque bar.
+    sl_view_desc views[2] = {};
+    for (int i = 0; i < 2; ++i) {
+        views[i].target = SL_TARGET_MAIN;
+        views[i].camera.view.m[0][0] = views[i].camera.view.m[1][1] = views[i].camera.view.m[2][2] = 1.0f;
+        views[i].camera.projection.m[0][0] = views[i].camera.projection.m[1][1] = views[i].camera.projection.m[2][2] =
+            views[i].camera.projection.m[3][3] = 1.0f;
+    }
+
+    // Xform 1: identity; Xform 2: envmap (-0.5*nx + 0.5, -0.5*ny + 0.5); Xform 3: projected pos (s=x, t=y, q=2).
+    sl_mat34 xforms[3] = {};
+    xforms[0].m[0][0] = xforms[0].m[1][1] = xforms[0].m[2][2] = 1.0f;
+    xforms[1].m[0][0] = -0.5f;
+    xforms[1].m[0][3] = 0.5f;
+    xforms[1].m[1][1] = -0.5f;
+    xforms[1].m[1][3] = 0.5f;
+    xforms[1].m[2][3] = 1.0f;
+    xforms[2].m[0][0] = 0.5f;  // s = 0.5 * 2 = 1.0
+    xforms[2].m[1][1] = 0.25f; // t = 0.25 * 4 = 1.0
+    xforms[2].m[2][3] = 2.0f;  // q = 2.0 -> u1 = 0.5, v1 = 0.5
+
+    sl_xform model_xf{1};
+    sl_xform tex_xfs[2] = {{2}, {3}};
+    sl_texture_binding binds[2] = {};
+    binds[0].texture = {tex0_id};
+    binds[1].texture = {tex_copy_id};
+
+    sl_resolved_draw rdraws[3] = {};
+    // Draw 0: env+shadow receiver in view 1.
+    rdraws[0].view = {2};
+    rdraws[0].desc.mesh = {mesh_id};
+    rdraws[0].desc.range = {0, 3};
+    rdraws[0].desc.material = {mat_env_shadow};
+    rdraws[0].desc.xforms = &model_xf;
+    rdraws[0].desc.xform_count = 1;
+    rdraws[0].desc.texture_xforms = tex_xfs;
+    rdraws[0].desc.texture_xform_count = 2;
+    rdraws[0].desc.textures = binds;
+    rdraws[0].desc.texture_count = 2;
+    rdraws[0].desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
+    // Draw 1: translucent panel in view 1.
+    rdraws[1].view = {2};
+    rdraws[1].desc.mesh = {mesh_id};
+    rdraws[1].desc.range = {0, 3};
+    rdraws[1].desc.material = {mat_panel};
+    rdraws[1].desc.xforms = &model_xf;
+    rdraws[1].desc.xform_count = 1;
+    rdraws[1].desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
+    // Draw 2: opaque 2D scrollbar after translucent panel in view 1.
+    rdraws[2].view = {2};
+    rdraws[2].desc.mesh = {mesh_id};
+    rdraws[2].desc.range = {0, 3};
+    rdraws[2].desc.material = {mat_bar};
+    rdraws[2].desc.xforms = &model_xf;
+    rdraws[2].desc.xform_count = 1;
+    rdraws[2].desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
+
+    sl_copy_desc copy{};
+    copy.view = {1}; // runs after view 0
+    copy.source = {0, 0, 4, 4};
+    copy.texture = {tex_copy_id};
+    copy.format = SL_COPY_RA4;
+    copy.flags = SL_COPY_FLAG_INTENSITY | SL_COPY_FLAG_CLEAR_COLOR | SL_COPY_FLAG_CLEAR_DEPTH;
+
+    sl_resolved_frame rf{};
+    rf.view_count = 2;
+    rf.views = views;
+    rf.draw_count = 3;
+    rf.draws = rdraws;
+    rf.xform_count = 3;
+    rf.xforms = xforms;
+    rf.copy_count = 1;
+    rf.copies = &copy;
+
+    Frame frame{};
+    REQUIRE(frame.order.resize(3));
+    REQUIRE(frame.draw_ok.resize(3));
+    REQUIRE(frame.view_first.resize(3));
+    frame.order[0] = 0;
+    frame.order[1] = 1;
+    frame.order[2] = 2;
+    frame.draw_ok[0] = frame.draw_ok[1] = frame.draw_ok[2] = 1;
+    frame.view_first[0] = 0;
+    frame.view_first[1] = 0;
+    frame.view_first[2] = 3;
+
+    sink->present(rf, frame, nullptr, nullptr);
+
+    // Copy ran RA4 + INTENSITY on {0,0,0,128}: Y=16 -> bits4(16)=0x11, alpha=bits4(128)=0x88.
+    CHECK(driver.has_last_update_pixel);
+    CHECK(driver.last_update_pixel[0] == 0x11u);
+    CHECK(driver.last_update_pixel[3] == 0x88u);
+
+    REQUIRE(driver.draws.size() == 3);
+    // Draw 0: envmap u=0.0, v=0.5 (normal=(1,0,0)); projected shadow u1=0.5, v1=0.5; depth_offset folded into proj[14].
+    const RecordedDraw& d0 = driver.draws[0];
+    CHECK(d0.tex1 != 0);
+    CHECK(d0.tex_env1 == FixedTexEnv::decal);
+    CHECK(std::fabs(d0.first_vertex.u - 0.0f) < 1e-4f);
+    CHECK(std::fabs(d0.first_vertex.v - 0.5f) < 1e-4f);
+    CHECK(std::fabs(d0.first_vertex.u1 - 0.5f) < 1e-4f);
+    CHECK(std::fabs(d0.first_vertex.v1 - 0.5f) < 1e-4f);
+    CHECK(std::fabs(d0.projection[14] - (-1.1f)) < 1e-4f);
+
+    // Draw 1: translucent panel; Draw 2: opaque 2D scrollbar stays AFTER panel and promotes to ONE/ZERO on PowerVR2.
+    const RecordedDraw& d1 = driver.draws[1];
+    const RecordedDraw& d2 = driver.draws[2];
+    CHECK(d1.raster.blend && d1.raster.src_color == BlendFactor::src_alpha);
+    CHECK(d2.raster.blend && d2.raster.src_color == BlendFactor::one && d2.raster.dst_color == BlendFactor::zero);
+
+    sink->destroy();
+}
+
 #if defined(SONAR_WITH_UI)
 TEST_CASE("fixed_ui_renderer: renders real RmlUi overlay pages with zero FBOs and RGBA4444 glyphs") {
     sl_init_desc init{};
@@ -404,3 +948,116 @@ TEST_CASE("fixed_ui_renderer: renders real RmlUi overlay pages with zero FBOs an
     sl_shutdown();
 }
 #endif
+
+TEST_CASE("pvr_vq: encodes PowerVR2 twiddled VQ losslessly for small palettes and sharply on 256x256 UI") {
+    // Store-Queue alignment: every VQ texture >= 64x64 is a multiple of 32 bytes.
+    CHECK(pvr_vq_bytes(64u) == 3072u);
+    CHECK(pvr_vq_bytes(128u) == 6144u);
+    CHECK(pvr_vq_bytes(256u) == 18432u);
+    CHECK(pvr_vq_bytes(512u) == 67584u);
+    CHECK(pvr_vq_bytes(64u) % 32u == 0u);
+    CHECK(pvr_vq_bytes(128u) % 32u == 0u);
+    CHECK(pvr_vq_bytes(256u) % 32u == 0u);
+
+    // 1. Lossless roundtrip when <= 256 unique 2x2 blocks exist (all 3 PowerVR2 16-bit formats).
+    const Pvr16Format fmts[3] = {Pvr16Format::rgb565, Pvr16Format::argb1555, Pvr16Format::argb4444};
+    for (Pvr16Format fmt : fmts) {
+        const uint32_t side = 64u;
+        const size_t n_px = size_t{side} * side;
+        const size_t n_blk = size_t{side >> 1} * (side >> 1);
+        Vector<uint16_t> src;
+        Vector<uint16_t> order;
+        Vector<uint8_t> vq;
+        Vector<uint16_t> dec;
+        REQUIRE(src.resize(n_px));
+        REQUIRE(order.resize(n_blk));
+        REQUIRE(vq.resize(pvr_vq_bytes(side)));
+        REQUIRE(dec.resize(n_px));
+
+        // Fill with 64 distinct 2x2 patterns repeated across the 1024 blocks.
+        for (size_t b = 0; b < n_blk; ++b) {
+            const uint32_t pat = static_cast<uint32_t>(b & 63u);
+            for (uint32_t p = 0; p < 4u; ++p) {
+                const uint32_t r = ((pat + p * 7u) * 3u) & 0x0Fu;
+                const uint32_t g = ((pat * 5u + p * 3u) + 1u) & 0x0Fu;
+                const uint32_t bl = ((pat * 11u + p) + 2u) & 0x0Fu;
+                const uint32_t a = (pat & 1u) ? 15u : ((p & 1u) ? 15u : 0u);
+                if (fmt == Pvr16Format::rgb565)
+                    src[b * 4u + p] = static_cast<uint16_t>(((r << 1) << 11) | ((g << 2) << 5) | (bl << 1));
+                else if (fmt == Pvr16Format::argb1555)
+                    src[b * 4u + p] =
+                        static_cast<uint16_t>(((a ? 1u : 0u) << 15) | ((r << 1) << 10) | ((g << 1) << 5) | (bl << 1));
+                else
+                    src[b * 4u + p] = static_cast<uint16_t>((a << 12) | (r << 8) | (g << 4) | bl);
+            }
+        }
+        REQUIRE(encode_pvr_vq_twiddled(src.data(), side, fmt, order.data(), vq.data()));
+        REQUIRE(decode_pvr_vq_twiddled(vq.data(), side, dec.data()));
+        CHECK(std::memcmp(src.data(), dec.data(), n_px * sizeof(uint16_t)) == 0);
+    }
+
+    // 2. 256x256 ARGB4444 UI texture: transparent background + gradient band + sharp white glyphs stays crisp.
+    const uint32_t side = 256u;
+    const size_t n_px = size_t{side} * side;
+    const size_t n_blk = size_t{side >> 1} * (side >> 1);
+    Vector<uint16_t> src;
+    Vector<uint16_t> order;
+    Vector<uint8_t> vq;
+    Vector<uint16_t> dec;
+    REQUIRE(src.resize(n_px));
+    REQUIRE(order.resize(n_blk));
+    REQUIRE(vq.resize(pvr_vq_bytes(side)));
+    REQUIRE(dec.resize(n_px));
+
+    for (size_t b = 0; b < n_blk; ++b) {
+        if (b < 10000u) {
+            // Transparent background
+            src[b * 4u + 0u] = 0x0000u;
+            src[b * 4u + 1u] = 0x0000u;
+            src[b * 4u + 2u] = 0x0000u;
+            src[b * 4u + 3u] = 0x0000u;
+        } else if (b < 13000u) {
+            // Smooth cyan gradient band
+            const uint32_t t = static_cast<uint32_t>((b - 10000u) * 15u / 3000u);
+            const uint16_t px = static_cast<uint16_t>((0xFu << 12) | (0u << 8) | (t << 4) | 0xFu);
+            src[b * 4u + 0u] = px;
+            src[b * 4u + 1u] = px;
+            src[b * 4u + 2u] = px;
+            src[b * 4u + 3u] = px;
+        } else {
+            // Crisp white text edges (left opaque, right clear; top opaque, bottom clear)
+            const uint16_t w = 0xFFFFu;
+            const uint16_t z = 0x0000u;
+            const uint32_t kind = static_cast<uint32_t>(b & 3u);
+            src[b * 4u + 0u] = w;
+            src[b * 4u + 1u] = (kind == 0u || kind == 2u) ? w : z;
+            src[b * 4u + 2u] = (kind == 1u || kind == 2u) ? w : z;
+            src[b * 4u + 3u] = (kind == 2u) ? w : z;
+        }
+    }
+
+    REQUIRE(encode_pvr_vq_twiddled(src.data(), side, Pvr16Format::argb4444, order.data(), vq.data()));
+    REQUIRE(decode_pvr_vq_twiddled(vq.data(), side, dec.data()));
+
+    uint64_t total_abs_err = 0;
+    uint32_t max_alpha_err = 0;
+    for (size_t i = 0; i < n_px; ++i) {
+        const int a0 = (src[i] >> 12) & 0xF;
+        const int r0 = (src[i] >> 8) & 0xF;
+        const int g0 = (src[i] >> 4) & 0xF;
+        const int b0 = src[i] & 0xF;
+        const int a1 = (dec[i] >> 12) & 0xF;
+        const int r1 = (dec[i] >> 8) & 0xF;
+        const int g1 = (dec[i] >> 4) & 0xF;
+        const int b1 = dec[i] & 0xF;
+        const uint32_t ae = static_cast<uint32_t>(a0 > a1 ? a0 - a1 : a1 - a0);
+        if (ae > max_alpha_err)
+            max_alpha_err = ae;
+        total_abs_err += ae + static_cast<uint32_t>(r0 > r1 ? r0 - r1 : r1 - r0) +
+                         static_cast<uint32_t>(g0 > g1 ? g0 - g1 : g1 - g0) +
+                         static_cast<uint32_t>(b0 > b1 ? b0 - b1 : b1 - b0);
+    }
+    // Exact alpha edges and near-zero quantization error across all 65,536 texels.
+    CHECK(max_alpha_err == 0u);
+    CHECK(total_abs_err == 0u);
+}

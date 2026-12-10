@@ -256,4 +256,19 @@ float audio_gain();
 // init. Any thread.
 bool decode_png(const void* data, size_t size, uint32_t* width, uint32_t* height, Vector<uint8_t>* rgba);
 
+// ---- Auxiliary RAM ------------------------------------------------------------------------------------------------
+
+// Allocates up to `max_bytes` of dedicated hardware auxiliary/sound RAM (leaving `reserve_bytes` free for the
+// platform's audio streaming) and zeroes it. Returns a nonzero opaque handle and writes the allocated size in bytes to
+// *out_size, or returns 0 (with *out_size = 0) on hosts without dedicated auxiliary RAM. Any thread.
+uint32_t aux_ram_alloc(uint32_t max_bytes, uint32_t reserve_bytes, uint32_t* out_size);
+// Frees a region allocated by aux_ram_alloc; 0 is ignored. Any thread.
+void aux_ram_free(uint32_t region);
+// Reads `size` bytes starting at `offset` inside `region` into `dst` (handles unaligned offsets and sizes). Any thread.
+void aux_ram_read(uint32_t region, uint32_t offset, void* dst, uint32_t size);
+// Writes `size` bytes from `src` to `offset` inside `region` (handles unaligned offsets and sizes). Any thread.
+void aux_ram_write(uint32_t region, uint32_t offset, const void* src, uint32_t size);
+// Zeroes `size` bytes starting at `offset` inside `region`. Any thread.
+void aux_ram_zero(uint32_t region, uint32_t offset, uint32_t size);
+
 } // namespace sonar::platform

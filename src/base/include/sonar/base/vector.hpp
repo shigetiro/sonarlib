@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <new>
+#include <type_traits>
 #include <utility>
 
 namespace sonar {
@@ -95,6 +96,15 @@ class Vector {
             size_ = size;
         }
         truncate(size);
+        return true;
+    }
+    // Grows storage without value-initializing new elements (for scratch buffers overwritten immediately).
+    [[nodiscard]] bool resize_uninitialized(size_t size) {
+        static_assert(std::is_trivially_default_constructible_v<T> && std::is_trivially_destructible_v<T>,
+                      "resize_uninitialized requires trivial element type");
+        if (size > capacity_ && !reallocate(grown_capacity(size)))
+            return false;
+        size_ = size;
         return true;
     }
     // Grows with copies of `value`, which may be an element of this vector, or shrinks by destroying the tail.

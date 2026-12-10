@@ -203,6 +203,12 @@ typedef enum sl_voice_format {
     again. */
 typedef uint32_t (*sl_voice_fill_fn)(void* user, float* samples, uint32_t count);
 
+/** Reads `size` bytes starting at byte offset `offset` of a voice's sample store into `dst`. Used when
+    `sl_voice_source.data` is NULL for DSP-ADPCM, PCM16 and PCM8 sources, so a kit can back ARAM with hardware sound
+    RAM, VFS file windows or demand-paged memory while reusing core's decoders, loops and state readback. Runs during
+    the mix on the mixing thread, with the same re-entrancy rules as `sl_voice_fill_fn`. */
+typedef void (*sl_voice_read_fn)(void* user, uint32_t offset, void* dst, uint32_t size);
+
 /** What a voice plays. Addresses count from `data` in the format's units, as the accelerator's did, so a kit can pass
     the console's own: `data` is then the start of the ARAM arena (SL_MEM_ARENA_ARAM). */
 typedef struct sl_voice_source {
@@ -228,6 +234,10 @@ typedef struct sl_voice_source {
         the samples read. Data, size, loop, end, looping and stream are not used. */
     sl_voice_fill_fn fill;
     void* fill_user; /**< passed to fill */
+    /** Optional paged byte reader used when `data` is NULL for DSP-ADPCM, PCM16 and PCM8 sources; `size` still bounds
+        the addressable byte range. Ignored when `data` is non-NULL or for SL_VOICE_FORMAT_FILL. */
+    sl_voice_read_fn read;
+    void* read_user; /**< passed to read */
 } sl_voice_source;
 
 /** How a voice reads between its samples, in the Exact tier. In Liberty, both interpolations are the windowed sinc,

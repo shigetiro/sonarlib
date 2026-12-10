@@ -8,6 +8,8 @@
 
 #include <stdint.h>
 
+SL_EXTERN_C_BEGIN
+
 #define SL_DSDK_MAIN_MEMORY_DEFAULT (24u << 20)
 #define SL_DSDK_ARAM_DEFAULT (16u << 20)
 
@@ -30,5 +32,7 @@ void sl_dsdk_gba_shutdown(void);
 void sl_dsdk_ar_shutdown(void);
 void sl_dsdk_ai_shutdown(void);
 void sl_dsdk_dsp_shutdown(void);
+
+SL_EXTERN_C_END
 
 #endif

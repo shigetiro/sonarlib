@@ -341,6 +341,11 @@ sl_mem_arena_destroy
 sl_mem_arena_find
 sl_mem_arena_get_info
 sl_mem_arena_note_free
+sl_mem_aux_alloc
+sl_mem_aux_free
+sl_mem_aux_read
+sl_mem_aux_write
+sl_mem_aux_zero
 sl_mem_console_size
 sl_mem_console_size_done
 sl_mem_console_size_next
@@ -673,6 +678,7 @@ sl_texture_pack_find
 sl_texture_release
 sl_texture_set_names
 sl_texture_set_pack
+sl_texture_update
 sl_tick_count
 sl_tick_next_deadline_ns
 sl_tick_wait

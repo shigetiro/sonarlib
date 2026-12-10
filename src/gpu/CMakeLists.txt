@@ -42,3 +42,6 @@ target_include_directories(sonar_gpu
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(sonar_gpu PUBLIC sonar::base)
 sl_target_defaults(sonar_gpu)
+if(SONAR_TARGET_CONSOLE AND NOT MSVC)
+    set_source_files_properties(gl/gl1_driver.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+endif()

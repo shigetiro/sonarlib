@@ -601,10 +601,16 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
         if (result != SL_OK)
             return result;
     }
+#if defined(SL_PLATFORM_CONSOLE)
+    constexpr bool default_interpolation = false;
+#else
+    constexpr bool default_interpolation = true;
+#endif
     if (!sl_settings_find(video_key::interpolation).id) {
         const sl_result result = register_bool(
             video_key::interpolation, "Frame interpolation",
-            "Blends the game's last two frames at each present; off shows each frame once, as the game drew it");
+            "Blends the game's last two frames at each present; off shows each frame once, as the game drew it",
+            default_interpolation);
         if (result != SL_OK)
             return result;
     }
@@ -612,7 +618,8 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
         const sl_result result = register_bool(
             video_key::present_delay, "Presentation delay",
             "While frames blend, shows them a few milliseconds later, by the time the game takes to make each one, so "
-            "no present waits for a frame; off holds the latest frame while the next is made, a small stutter");
+            "no present waits for a frame; off holds the latest frame while the next is made, a small stutter",
+            default_interpolation);
         if (result != SL_OK)
             return result;
     }
@@ -621,7 +628,8 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
             video_key::smooth_motion, "Smooth motion",
             "While frames blend, carries a looping motion that starts over, as of gates and lights, on to its last "
             "pose and in from its first, and blends menus, HUD and chat balloons; off holds the new pose for the "
-            "whole frame, a small hitch at each loop, and steps the 2D at each tick");
+            "whole frame, a small hitch at each loop, and steps the 2D at each tick",
+            default_interpolation);
         if (result != SL_OK)
             return result;
     }
@@ -1938,8 +1946,12 @@ sl_result WindowSystem::pump() {
     // present, or when input started since the last pump. Now is the present's time on the runtime's clock. A pump
     // that does not drain still takes a device script's close and runs input's update, as each pump did.
     const uint64_t generation = input_generation();
-    if (!pump_rule_.drains(runtime_frame_time(sl_time_now_ns()), runtime_next_partition_deadline(),
-                           generation != input_generation_ || overlay_visible())) {
+#if defined(SL_PLATFORM_CONSOLE)
+    const bool force_drain = true;
+#else
+    const bool force_drain = generation != input_generation_ || overlay_visible();
+#endif
+    if (!pump_rule_.drains(runtime_frame_time(sl_time_now_ns()), runtime_next_partition_deadline(), force_drain)) {
         take_script_requests();
         sl_input_update();
         return SL_OK;
@@ -2357,11 +2369,11 @@ void WindowSystem::apply_video_pacing() {
 
 void WindowSystem::apply_video_interpolation() {
     const sl_setting setting = sl_settings_find(video_key::interpolation);
-    interpolate_ = !setting.id || sl_settings_get_bool(setting) != 0;
+    interpolate_ = setting.id ? sl_settings_get_bool(setting) != 0 : default_video_interpolation;
     const sl_setting delay = sl_settings_find(video_key::present_delay);
-    present_delay_ = !delay.id || sl_settings_get_bool(delay) != 0;
+    present_delay_ = delay.id ? sl_settings_get_bool(delay) != 0 : default_video_interpolation;
     const sl_setting smooth = sl_settings_find(video_key::smooth_motion);
-    smooth_motion_ = !smooth.id || sl_settings_get_bool(smooth) != 0;
+    smooth_motion_ = smooth.id ? sl_settings_get_bool(smooth) != 0 : default_video_interpolation;
 }
 
 void WindowSystem::apply_video_resolution() {

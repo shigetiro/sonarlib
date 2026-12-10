@@ -33,100 +33,221 @@ uint64_t source_units(const sl_voice_source& source) {
     }
 }
 
-// The next sample of a fill source: from those it gave, else from a new call for what the frame still reads. A
-// source that gives none has ended, and the voice stops.
-float read_fill(VoiceMix& voice, const MixSetup& setup, Reads& reads) {
-    if (reads.left == 0) {
-        const auto ask = static_cast<uint32_t>(std::clamp<uint64_t>(reads.want, 1, setup.fill_capacity));
-        const uint32_t got = std::min(voice.source.fill(voice.source.fill_user, setup.fill, ask), ask);
-        if (got == 0) {
-            voice.running = false;
-            reads.stopped = true;
-            return 0.0f;
-        }
-        reads.filled = setup.fill;
-        reads.left = got;
-        reads.want -= std::min<uint64_t>(reads.want, got);
+// Flat host-memory byte view for voice sources with source.data != nullptr.
+struct FlatBytes {
+    const uint8_t* data;
+    size_t size;
+
+    uint8_t at(uint32_t off) const { return data[off]; }
+    const uint8_t* span(uint32_t off, uint32_t& avail) const {
+        avail = static_cast<uint32_t>(std::min<size_t>(size - off, UINT32_MAX));
+        return data + off;
     }
-    --reads.left;
-    ++voice.current;
-    return clamp_sample(*reads.filled++);
-}
+};
+
+// 8-byte-aligned burst cache over sl_voice_source.read for paged / hardware sound-RAM / VFS sources.
+// Starting each burst at (off & ~7u) and sizing it to the caller's remaining byte budget avoids reading unused
+// leading/trailing bytes over slow sound-RAM buses (such as Dreamcast AICA G2) while preserving 8-byte ADPCM frame
+// alignment and 4-byte DMA/SPU read alignment.
+struct PagedBytes {
+    static constexpr uint32_t capacity = 512u;
+
+    PagedBytes(const sl_voice_source& s, uint32_t hint_bytes) : source(s), hint(hint_bytes) {}
+    const sl_voice_source& source;
+    alignas(4) uint8_t chunk[capacity];
+    uint32_t base = UINT32_MAX;
+    uint32_t len = 0;
+    uint32_t hint = capacity;
+
+    void load(uint32_t off) {
+        if (base != UINT32_MAX && off >= base && off < base + len)
+            return;
+        const uint32_t want = off & ~7u;
+        const uint32_t ask = std::clamp<uint32_t>((hint + 7u) & ~7u, 64u, capacity);
+        const size_t rem = source.size > want ? (source.size - want) : 0u;
+        const auto n = static_cast<uint32_t>(std::min<size_t>(ask, rem));
+        if (n > 0)
+            source.read(source.read_user, want, chunk, n);
+        if (n < ask)
+            std::memset(chunk + n, 0, ask - n);
+        base = want;
+        len = n;
+    }
+
+    uint8_t at(uint32_t off) {
+        load(off);
+        return (off >= base && off < base + len) ? chunk[off - base] : 0u;
+    }
+
+    const uint8_t* span(uint32_t off, uint32_t& avail) {
+        load(off);
+        const uint32_t in = off - base;
+        avail = in < len ? (len - in) : 0u;
+        return chunk + in;
+    }
+};
 
 // Stops the voice and its reads until the frame ends.
-float stop_reads(VoiceMix& voice, Reads& reads) {
+void stop_reads(VoiceMix& voice, Reads& reads) {
     voice.running = false;
     reads.stopped = true;
-    return 0.0f;
 }
 
-// Reads the sample at the voice's address and moves past it, as the accelerator did: past a frame's last nibble it
-// loads the next header, and past `end` it loops or, without a loop, stops the voice and its reads until the frame
-// ends. A loop after the end reads on to the data's end, where the voice stops.
-float read_sample(VoiceMix& voice, const MixSetup& setup, Reads& reads) {
-    if (reads.stopped)
-        return 0.0f;
+template <class Bytes>
+void decode_adpcm_run(VoiceMix& voice, Reads& reads, Bytes& bytes, float* dst, uint32_t want) {
     const sl_voice_source& source = voice.source;
-    if (raw(source.format) == SL_VOICE_FORMAT_FILL)
-        return read_fill(voice, setup, reads);
-    const auto* data = static_cast<const uint8_t*>(source.data);
-    uint32_t read = voice.current;
-    float sample = 0.0f;
-    switch (raw(source.format)) {
-    case SL_VOICE_FORMAT_DSP_ADPCM: {
-        int16_t value = 0;
-        uint32_t at = voice.current;
-        if (sl_adpcm_dsp_decode(data, source.size, source.coefs, &voice.adpcm, &at, &value, 1) != 1)
-            return stop_reads(voice, reads); // past the data: a loop after the end, its end not moved in time
-        read = at - 1;
-        if (at % 16 == 0 && at / 2 < source.size) {
-            voice.adpcm.pred_scale = data[at / 2];
-            at += 2;
+    const size_t size = source.size;
+    const uint64_t nibbles = uint64_t{size} * 2;
+    const int16_t* const coefs = source.coefs;
+    uint32_t at = voice.current;
+    sl_adpcm_dsp_context c = voice.adpcm;
+    int32_t predictor = (c.pred_scale >> 4) & 7;
+    int32_t c1 = coefs[predictor * 2];
+    int32_t c2 = coefs[predictor * 2 + 1];
+    int32_t scale = 1 << (c.pred_scale & 0xf);
+    const auto reload_header = [&](uint16_t ps) {
+        c.pred_scale = ps;
+        predictor = (ps >> 4) & 7;
+        c1 = coefs[predictor * 2];
+        c2 = coefs[predictor * 2 + 1];
+        scale = 1 << (ps & 0xf);
+    };
+    uint32_t done = 0;
+    while (done < want) {
+        if ((at & 15u) < 2u) {
+            if (at / 2 >= size) {
+                voice.current = at;
+                voice.adpcm = c;
+                stop_reads(voice, reads);
+                std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
+                return;
+            }
+            reload_header(bytes.at((at >> 1) & ~7u));
+            at = (at & ~15u) + 2u;
         }
-        voice.current = at;
-        sample = static_cast<float>(value) / 32768.0f;
-        break;
-    }
-    case SL_VOICE_FORMAT_PCM16_BE: {
-        if (size_t{read} * 2 + 2 > source.size)
-            return stop_reads(voice, reads);
-        const uint8_t* p = data + size_t{read} * 2;
-        sample = static_cast<float>(static_cast<int16_t>((p[0] << 8) | p[1])) / 32768.0f;
-        voice.current = read + 1;
-        break;
-    }
-    case SL_VOICE_FORMAT_PCM16_LE: {
-        if (size_t{read} * 2 + 2 > source.size)
-            return stop_reads(voice, reads);
-        const uint8_t* p = data + size_t{read} * 2;
-        sample = static_cast<float>(static_cast<int16_t>(p[0] | (p[1] << 8))) / 32768.0f;
-        voice.current = read + 1;
-        break;
-    }
-    case SL_VOICE_FORMAT_PCM8:
-        if (read >= source.size)
-            return stop_reads(voice, reads);
-        sample = static_cast<float>(static_cast<int8_t>(data[read])) / 128.0f;
-        voice.current = read + 1;
-        break;
-    default: break;
-    }
-    if (read == source.end) {
-        voice.current = source.loop;
-        if (source.looping) {
-            voice.adpcm.pred_scale = source.loop_adpcm.pred_scale;
-            if (source.stream) {
-                ++voice.loops;
+        if (at >= nibbles) {
+            voice.current = at;
+            voice.adpcm = c;
+            stop_reads(voice, reads);
+            std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
+            return;
+        }
+        // Fast inner run within the current 16-nibble (8-byte aligned) ADPCM frame.
+        const uint32_t frame_byte = (at >> 4) << 3;
+        uint32_t frame_avail = 0;
+        const uint8_t* frame = bytes.span(frame_byte, frame_avail);
+        const uint32_t frame_end = (at & ~15u) + 16u;
+        uint32_t limit = frame_end;
+        if (limit > nibbles)
+            limit = static_cast<uint32_t>(nibbles);
+        if (at <= source.end && source.end + 1u < limit)
+            limit = source.end + 1u;
+        uint32_t run = limit - at;
+        if (run > want - done)
+            run = want - done;
+        int32_t yn1 = c.yn1;
+        int32_t yn2 = c.yn2;
+        for (uint32_t k = 0; k < run; ++k) {
+            const uint32_t local = at & 15u;
+            const uint8_t byte = frame[local >> 1];
+            int32_t value = (local & 1u) ? (byte & 0xf) : (byte >> 4);
+            if (value >= 8)
+                value -= 16;
+            const int32_t raw_sample = value * scale + ((0x400 + c1 * yn1 + c2 * yn2) >> 11);
+            const int16_t sample = static_cast<int16_t>(std::clamp<int32_t>(raw_sample, INT16_MIN, INT16_MAX));
+            yn2 = yn1;
+            yn1 = sample;
+            dst[done++] = static_cast<float>(sample) * (1.0f / 32768.0f);
+            ++at;
+        }
+        c.yn1 = static_cast<int16_t>(yn1);
+        c.yn2 = static_cast<int16_t>(yn2);
+        const uint32_t read = at - 1u;
+        if ((at & 15u) == 0 && (at >> 1) < size) {
+            reload_header(bytes.at(at >> 1));
+            at += 2u;
+        }
+        if (read == source.end) {
+            at = source.loop;
+            if (source.looping) {
+                reload_header(source.loop_adpcm.pred_scale);
+                if (source.stream) {
+                    ++voice.loops;
+                } else {
+                    c.yn1 = source.loop_adpcm.yn1;
+                    c.yn2 = source.loop_adpcm.yn2;
+                }
             } else {
-                voice.adpcm.yn1 = source.loop_adpcm.yn1;
-                voice.adpcm.yn2 = source.loop_adpcm.yn2;
+                voice.current = at;
+                voice.adpcm = c;
+                stop_reads(voice, reads);
+                if (done < want)
+                    std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
+                return;
+            }
+        }
+    }
+    voice.current = at;
+    voice.adpcm = c;
+}
+
+template <class Bytes>
+void decode_pcm_run(VoiceMix& voice, Reads& reads, Bytes& bytes, uint32_t fmt, float* dst, uint32_t want) {
+    const sl_voice_source& source = voice.source;
+    const uint32_t sample_bytes = fmt == SL_VOICE_FORMAT_PCM8 ? 1u : 2u;
+    const size_t max_samples = source.size / sample_bytes;
+    uint32_t at = voice.current;
+    uint32_t done = 0;
+    while (done < want) {
+        if (at >= max_samples) {
+            voice.current = at;
+            stop_reads(voice, reads);
+            std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
+            return;
+        }
+        const uint32_t byte_off = at * sample_bytes;
+        uint32_t avail_bytes = 0;
+        const uint8_t* p = bytes.span(byte_off, avail_bytes);
+        size_t limit = std::min<size_t>(max_samples, size_t{at} + avail_bytes / sample_bytes);
+        if (at <= source.end && size_t{source.end} + 1u < limit)
+            limit = size_t{source.end} + 1u;
+        const uint32_t run = static_cast<uint32_t>(std::min<size_t>(limit - at, want - done));
+        if (fmt == SL_VOICE_FORMAT_PCM16_BE) {
+            for (uint32_t k = 0; k < run; ++k, p += 2) {
+                const int16_t s = static_cast<int16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+                dst[done++] = static_cast<float>(s) * (1.0f / 32768.0f);
+            }
+        } else if (fmt == SL_VOICE_FORMAT_PCM16_LE) {
+            for (uint32_t k = 0; k < run; ++k, p += 2) {
+                const int16_t s = static_cast<int16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
+                dst[done++] = static_cast<float>(s) * (1.0f / 32768.0f);
             }
         } else {
-            voice.running = false;
-            reads.stopped = true;
+            for (uint32_t k = 0; k < run; ++k)
+                dst[done++] = static_cast<float>(static_cast<int8_t>(p[k])) * (1.0f / 128.0f);
+        }
+        at += run;
+        const uint32_t read = at - 1u;
+        if (read == source.end) {
+            at = source.loop;
+            if (source.looping) {
+                voice.adpcm.pred_scale = source.loop_adpcm.pred_scale;
+                if (source.stream) {
+                    ++voice.loops;
+                } else {
+                    voice.adpcm.yn1 = source.loop_adpcm.yn1;
+                    voice.adpcm.yn2 = source.loop_adpcm.yn2;
+                }
+            } else {
+                voice.current = at;
+                stop_reads(voice, reads);
+                if (done < want)
+                    std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
+                return;
+            }
         }
     }
-    return sample;
+    voice.current = at;
 }
 
 void push_history(VoiceMix& voice, float sample) {
@@ -141,7 +262,9 @@ uint32_t exact_ratio(const sl_voice_params& params) {
     return static_cast<uint32_t>(std::lround(static_cast<double>(params.pitch) * 65536.0));
 }
 
-// Decodes `want` source samples into `dst`, updating voice state identically to `want` calls to read_sample().
+// Decodes `want` source samples into `dst`, moving past each as the accelerator did: past a frame's last nibble it
+// loads the next header, and past `end` it loops or, without a loop, stops the voice and its reads until the frame
+// ends. A loop after the end reads on to the data's end, where the voice stops.
 void read_samples(VoiceMix& voice, const MixSetup& setup, Reads& reads, float* dst, uint32_t want) {
     if (want == 0)
         return;
@@ -152,156 +275,26 @@ void read_samples(VoiceMix& voice, const MixSetup& setup, Reads& reads, float* d
     const sl_voice_source& source = voice.source;
     const uint32_t fmt = raw(source.format);
     if (fmt == SL_VOICE_FORMAT_DSP_ADPCM) {
-        const auto* data = static_cast<const uint8_t*>(source.data);
-        const size_t size = source.size;
-        const uint64_t nibbles = uint64_t{size} * 2;
-        const int16_t* const coefs = source.coefs;
-        uint32_t at = voice.current;
-        sl_adpcm_dsp_context c = voice.adpcm;
-        int32_t predictor = (c.pred_scale >> 4) & 7;
-        int32_t c1 = coefs[predictor * 2];
-        int32_t c2 = coefs[predictor * 2 + 1];
-        int32_t scale = 1 << (c.pred_scale & 0xf);
-        const auto reload_header = [&](uint16_t ps) {
-            c.pred_scale = ps;
-            predictor = (ps >> 4) & 7;
-            c1 = coefs[predictor * 2];
-            c2 = coefs[predictor * 2 + 1];
-            scale = 1 << (ps & 0xf);
-        };
-        uint32_t done = 0;
-        while (done < want) {
-            if ((at & 15u) < 2u) {
-                if (at / 2 >= size) {
-                    voice.current = at;
-                    voice.adpcm = c;
-                    stop_reads(voice, reads);
-                    std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
-                    return;
-                }
-                reload_header(data[(at / 2) & ~size_t{7}]);
-                at = (at & ~15u) + 2;
-            }
-            if (at >= nibbles) {
-                voice.current = at;
-                voice.adpcm = c;
-                stop_reads(voice, reads);
-                std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
-                return;
-            }
-            // Fast inner run within the current 16-nibble ADPCM frame, before source.end and end-of-data.
-            const uint32_t frame_end = (at & ~15u) + 16u;
-            uint32_t limit = frame_end;
-            if (limit > nibbles)
-                limit = static_cast<uint32_t>(nibbles);
-            if (at <= source.end && source.end + 1u < limit)
-                limit = source.end + 1u;
-            uint32_t run = limit - at;
-            if (run > want - done)
-                run = want - done;
-            int32_t yn1 = c.yn1;
-            int32_t yn2 = c.yn2;
-            for (uint32_t k = 0; k < run; ++k) {
-                const uint8_t byte = data[at >> 1];
-                int32_t value = (at & 1u) ? (byte & 0xf) : (byte >> 4);
-                if (value >= 8)
-                    value -= 16;
-                const int32_t raw_sample = value * scale + ((0x400 + c1 * yn1 + c2 * yn2) >> 11);
-                const int16_t sample = static_cast<int16_t>(std::clamp<int32_t>(raw_sample, INT16_MIN, INT16_MAX));
-                yn2 = yn1;
-                yn1 = sample;
-                dst[done++] = static_cast<float>(sample) * (1.0f / 32768.0f);
-                ++at;
-            }
-            c.yn1 = static_cast<int16_t>(yn1);
-            c.yn2 = static_cast<int16_t>(yn2);
-            const uint32_t read = at - 1u;
-            if ((at & 15u) == 0 && (at >> 1) < size) {
-                reload_header(data[at >> 1]);
-                at += 2;
-            }
-            if (read == source.end) {
-                at = source.loop;
-                if (source.looping) {
-                    reload_header(source.loop_adpcm.pred_scale);
-                    if (source.stream) {
-                        ++voice.loops;
-                    } else {
-                        c.yn1 = source.loop_adpcm.yn1;
-                        c.yn2 = source.loop_adpcm.yn2;
-                    }
-                } else {
-                    voice.current = at;
-                    voice.adpcm = c;
-                    voice.running = false;
-                    reads.stopped = true;
-                    if (done < want)
-                        std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
-                    return;
-                }
-            }
+        if (source.data) {
+            FlatBytes bytes{static_cast<const uint8_t*>(source.data), source.size};
+            decode_adpcm_run(voice, reads, bytes, dst, want);
+        } else {
+            const uint32_t hint = ((want + 13u) / 14u + 2u) * 8u;
+            PagedBytes bytes{source, hint};
+            decode_adpcm_run(voice, reads, bytes, dst, want);
         }
-        voice.current = at;
-        voice.adpcm = c;
         return;
     }
     if (fmt == SL_VOICE_FORMAT_PCM16_BE || fmt == SL_VOICE_FORMAT_PCM16_LE || fmt == SL_VOICE_FORMAT_PCM8) {
-        const auto* data = static_cast<const uint8_t*>(source.data);
-        const uint32_t sample_bytes = fmt == SL_VOICE_FORMAT_PCM8 ? 1u : 2u;
-        const size_t max_samples = source.size / sample_bytes;
-        uint32_t at = voice.current;
-        uint32_t done = 0;
-        while (done < want) {
-            if (at >= max_samples) {
-                voice.current = at;
-                stop_reads(voice, reads);
-                std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
-                return;
-            }
-            size_t limit = max_samples;
-            if (at <= source.end && size_t{source.end} + 1u < limit)
-                limit = size_t{source.end} + 1u;
-            uint32_t run = static_cast<uint32_t>(std::min<size_t>(limit - at, want - done));
-            if (fmt == SL_VOICE_FORMAT_PCM16_BE) {
-                const uint8_t* p = data + size_t{at} * 2;
-                for (uint32_t k = 0; k < run; ++k, p += 2) {
-                    const int16_t s = static_cast<int16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
-                    dst[done++] = static_cast<float>(s) * (1.0f / 32768.0f);
-                }
-            } else if (fmt == SL_VOICE_FORMAT_PCM16_LE) {
-                const uint8_t* p = data + size_t{at} * 2;
-                for (uint32_t k = 0; k < run; ++k, p += 2) {
-                    const int16_t s = static_cast<int16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
-                    dst[done++] = static_cast<float>(s) * (1.0f / 32768.0f);
-                }
-            } else {
-                const uint8_t* p = data + at;
-                for (uint32_t k = 0; k < run; ++k)
-                    dst[done++] = static_cast<float>(static_cast<int8_t>(p[k])) * (1.0f / 128.0f);
-            }
-            at += run;
-            const uint32_t read = at - 1u;
-            if (read == source.end) {
-                at = source.loop;
-                if (source.looping) {
-                    voice.adpcm.pred_scale = source.loop_adpcm.pred_scale;
-                    if (source.stream) {
-                        ++voice.loops;
-                    } else {
-                        voice.adpcm.yn1 = source.loop_adpcm.yn1;
-                        voice.adpcm.yn2 = source.loop_adpcm.yn2;
-                    }
-                } else {
-                    voice.current = at;
-                    voice.running = false;
-                    reads.stopped = true;
-                    if (done < want)
-                        std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
-                    return;
-                }
-            }
+        if (source.data) {
+            FlatBytes bytes{static_cast<const uint8_t*>(source.data), source.size};
+            decode_pcm_run(voice, reads, bytes, fmt, dst, want);
+        } else {
+            const uint32_t sample_bytes = fmt == SL_VOICE_FORMAT_PCM8 ? 1u : 2u;
+            const uint32_t hint = want * sample_bytes + 8u;
+            PagedBytes bytes{source, hint};
+            decode_pcm_run(voice, reads, bytes, fmt, dst, want);
         }
-        voice.current = at;
         return;
     }
     if (fmt == SL_VOICE_FORMAT_FILL) {
@@ -311,8 +304,7 @@ void read_samples(VoiceMix& voice, const MixSetup& setup, Reads& reads, float* d
                 const auto ask = static_cast<uint32_t>(std::clamp<uint64_t>(reads.want, 1, setup.fill_capacity));
                 const uint32_t got = std::min(source.fill(source.fill_user, setup.fill, ask), ask);
                 if (got == 0) {
-                    voice.running = false;
-                    reads.stopped = true;
+                    stop_reads(voice, reads);
                     std::memset(dst + done, 0, size_t{want - done} * sizeof(float));
                     return;
                 }
@@ -331,8 +323,13 @@ void read_samples(VoiceMix& voice, const MixSetup& setup, Reads& reads, float* d
         }
         return;
     }
-    for (uint32_t i = 0; i < want; ++i)
-        dst[i] = read_sample(voice, setup, reads);
+    std::memset(dst, 0, size_t{want} * sizeof(float));
+}
+
+float read_sample(VoiceMix& voice, const MixSetup& setup, Reads& reads) {
+    float sample = 0.0f;
+    read_samples(voice, setup, reads, &sample, 1);
+    return sample;
 }
 
 // Resamples `count` console samples as the console did: the position is its 16.16, whole samples push into the
@@ -589,7 +586,7 @@ sl_result check_source(const sl_voice_source& source) {
     if (raw(source.format) == SL_VOICE_FORMAT_FILL)
         return source.fill ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
     const uint64_t units = source_units(source);
-    if (!source.data || units == 0)
+    if ((!source.data && (!source.read || source.size > UINT32_MAX)) || units == 0)
         return SL_ERROR_INVALID_ARGUMENT;
     if (source.end >= units || source.current > source.end || source.loop >= units)
         return SL_ERROR_INVALID_ARGUMENT;

@@ -308,12 +308,17 @@ void Engine::arm_alarm() {
     const uint64_t ticks = frames / rate * cycle + frames % rate * cycle / rate;
     uint64_t due = alarm_start_ + ticks;
     if (!sl_os_is_deterministic()) {
-        // In real-time mode (especially on single-core consoles), resync forward if an I/O stall or heavy frame
-        // put the 5 ms audio alarm far behind real time, avoiding a catch-up IRQ storm that starves the game thread.
-        // Allow up to 60 ms (12 frames) of jitter so 100 Hz (10 ms) OS timers still deliver full 32 kHz audio.
+        // In real-time mode, resync forward only when an I/O stall, suspend, or heavy frame puts the 5 ms audio alarm
+        // far behind real time, avoiding a catch-up IRQ storm. On single-core consoles keep a tight 60 ms (12-frame)
+        // window; on desktop allow 500 ms (100 frames) so brief load/shader hitches never drop audio ticks.
+#if defined(SL_PLATFORM_CONSOLE)
+        constexpr uint64_t catchup_frames = 12;
+#else
+        constexpr uint64_t catchup_frames = 100;
+#endif
         const uint64_t now = os::system_now();
         const uint64_t frame_ticks = cycle / rate;
-        if (due + frame_ticks * 12 < now) {
+        if (due + frame_ticks * catchup_frames < now) {
             due = now + frame_ticks;
             alarm_start_ = due - ticks;
         }
@@ -376,6 +381,7 @@ sl_voice Engine::claim(uint32_t index) {
     if (ring)
         std::memset(ring, 0, sinc_history * sizeof(float));
     slot.state = sl_voice_state{};
+    slot.state_dirty = false;
     slot.priority = 0;
     slot.stolen = nullptr;
     slot.stolen_user = nullptr;
@@ -387,6 +393,11 @@ sl_voice Engine::claim(uint32_t index) {
 
 void Engine::release(Slot& slot) {
     float* const ring = slot.mix.ring;
+    if (slot.state_dirty) {
+        slot.state_dirty = false;
+        if (dirty_slots_ > 0)
+            --dirty_slots_;
+    }
     slot.alive = false;
     slot.generation = handle_next_generation(slot.generation);
     slot.mix = VoiceMix{};
@@ -411,6 +422,30 @@ sl_result Engine::queue(Slot& slot, const Change& change) {
     entry.next = *link;
     *link = index;
     return SL_OK;
+}
+
+void Engine::mark_dirty(Slot& slot) {
+    if (!slot.state_dirty) {
+        slot.state_dirty = true;
+        ++dirty_slots_;
+    }
+}
+
+void Engine::sync_slot_state(Slot& slot) {
+    const VoiceMix& voice = slot.mix;
+    sl_voice_state& state = slot.state;
+    state.running = voice.running ? 1 : 0;
+    state.current = voice.current;
+    state.loops = voice.loops;
+    state.adpcm = voice.adpcm;
+    state.volume = voice.params.volume;
+    std::memcpy(state.sends, voice.params.sends, sizeof state.sends);
+    std::memcpy(state.last, voice.last, sizeof state.last);
+    if (slot.state_dirty) {
+        slot.state_dirty = false;
+        if (dirty_slots_ > 0)
+            --dirty_slots_;
+    }
 }
 
 void Engine::drop_changes(Slot& slot) {
@@ -510,6 +545,7 @@ sl_result Engine::voice_set_source(sl_voice voice, const sl_voice_source& source
     mix.loops = 0;
     std::memset(mix.last, 0, sizeof mix.last);
     reset_history(mix);
+    mark_dirty(*slot);
     return SL_OK;
 }
 
@@ -523,6 +559,7 @@ sl_result Engine::voice_set_params(sl_voice voice, const sl_voice_params& params
     if (!slot)
         return SL_ERROR_NOT_FOUND;
     slot->mix.params = params;
+    mark_dirty(*slot);
     return SL_OK;
 }
 
@@ -536,6 +573,7 @@ sl_result Engine::voice_run(sl_voice voice, bool run) {
     if (run && !slot->mix.has_source)
         return SL_ERROR_INVALID_ARGUMENT;
     slot->mix.running = run;
+    mark_dirty(*slot);
     return SL_OK;
 }
 
@@ -824,6 +862,13 @@ void Engine::mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with
     const bool aux_returns_active =
         (with_aux[0] && aux_[0].return_active > 0) || (with_aux[1] && aux_[1].return_active > 0);
     if (!any_active && bus_starts_ == 0 && !aux_returns_active && fold_active_frames_ == 0 && mode == mixed_mode_) {
+        if (dirty_slots_ > 0) {
+            for (uint32_t idx = 0; idx < high_slot_; ++idx) {
+                Slot& slot = slots_[idx];
+                if (slot.alive && slot.state_dirty)
+                    sync_slot_state(slot);
+            }
+        }
         const bool dpl2 = mode == SL_AUDIO_MODE_DPL2;
         const bool rears = dpl2 || mode == SL_AUDIO_MODE_SURROUND_REARS;
         const auto parity = static_cast<uint32_t>(frame % 2);
@@ -847,7 +892,7 @@ void Engine::mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with
             bus.channels[parity] = channels;
             bus.sent[parity] = true;
             for (uint32_t c = 0; c < channels; ++c)
-                bus.returns[c].take_add(scratch_.data(), count, 0.0f);
+                bus.returns[c].drop(count);
         }
         std::memset(output_.data(), 0, size_t{count} * 2 * sizeof(float));
         return;
@@ -857,7 +902,8 @@ void Engine::mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with
     float* buses[SL_VOICE_SEND_COUNT];
     for (uint32_t send = 0; send < SL_VOICE_SEND_COUNT; ++send)
         buses[send] = buses_.data() + size_t{send} * count;
-    if (bus_starts_ != 0 && count != 0) {
+    const bool had_bus_starts = bus_starts_ != 0;
+    if (had_bus_starts && count != 0) {
         // In Liberty a start's ramp covers the frame's output samples as a voice's does.
         const float scale = setup_.liberty ? static_cast<float>(desc_.frame_samples) / static_cast<float>(count) : 1.0f;
         for (uint32_t send = 0; send < SL_VOICE_SEND_COUNT; ++send) {
@@ -875,21 +921,16 @@ void Engine::mix(uint64_t frame, uint32_t count, uint32_t mode, const bool* with
         Slot& slot = slots_[idx];
         if (!slot.alive)
             continue;
-        if (!slot.mix.running && slot.changes == no_change)
+        if (!slot.mix.running && slot.changes == no_change) {
+            if (slot.state_dirty)
+                sync_slot_state(slot);
             continue;
+        }
         mix_slot(slot, count, buses);
-        const VoiceMix& voice = slot.mix;
-        sl_voice_state& state = slot.state;
-        state.running = voice.running ? 1 : 0;
-        state.current = voice.current;
-        state.loops = voice.loops;
-        state.adpcm = voice.adpcm;
-        state.volume = voice.params.volume;
-        std::memcpy(state.sends, voice.params.sends, sizeof state.sends);
-        std::memcpy(state.last, voice.last, sizeof state.last);
+        sync_slot_state(slot);
     }
     mix_buses(frame, count, mode, with_aux, buses);
-    if (any_active || aux_returns_active)
+    if (any_active || had_bus_starts || aux_returns_active)
         fold_active_frames_ = 2;
     else if (fold_active_frames_ > 0)
         --fold_active_frames_;

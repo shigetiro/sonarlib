@@ -291,20 +291,6 @@ typedef struct DSPvoice {
     u8 host_order;           /* a 16-bit PCM stream's voice: its samples are in the host's byte order */
     u32 loops_base;          /* the block's loop count when its source was given */
     sl_voice_loop loop_sent; /* the loop core plays */
-    struct {
-        u8 format;     /* 0x00 ADPCM, 0x0A PCM16, 0x19 PCM8 */
-        u8 host_order; /* 1: PCM16_LE, 0: PCM16_BE */
-        u8 looping;
-        u8 stream;
-        u8 stopped;
-        u32 current;
-        u32 loop;
-        u32 end;
-        u32 loops;
-        s16 coefs[16];
-        sl_adpcm_dsp_context adpcm;
-        sl_adpcm_dsp_context loop_adpcm;
-    } fill;
 } DSPvoice;
 
 typedef struct DSPhostDPop {
@@ -485,6 +471,15 @@ extern void (*sl_mx_aram_unmap_cb)(void* user, uint32_t ar_addr, uint32_t size);
 extern u32 sl_mx_aram_spu_size;
 extern void* sl_mx_aram_user;
 #include <sonar/fs.h>
+
+/* Private base token returned by sl_musyx_bind_samp_file() and recognized by aramStoreData() when sndPushGroup()
+   passes `samples + sample_offset` for a VFS-backed `.samp` slice. Uses a non-canonical address on 64-bit hosts and
+   unmapped high space on 32-bit targets so it never collides with heap allocations. */
+#if UINTPTR_MAX > UINT32_MAX
+#define SL_MX_SAMP_VFS_BASE ((uintptr_t)0xF000000000000000ull)
+#else
+#define SL_MX_SAMP_VFS_BASE ((uintptr_t)0xF0000000u)
+#endif
 
 extern const char* sl_mx_samp_vfs_path;
 extern sl_file sl_mx_samp_vfs_file;

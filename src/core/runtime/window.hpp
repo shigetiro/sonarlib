@@ -276,9 +276,13 @@ class WindowSystem {
     // sl_window_alpha.
     float alpha(sl_window window, uint64_t present_ns) const;
     // False while the window is bound with sonar.video.interpolation off, from the frame_begin that applied it.
-    bool interpolates(sl_window window) const { return window.id != bound_.id || interpolate_; }
+    bool interpolates(sl_window window) const {
+        return window.id != bound_.id ? default_video_interpolation : interpolate_;
+    }
     // False while the window is bound with sonar.video.present_delay off, from the frame_begin that applied it.
-    bool delays(sl_window window) const { return window.id != bound_.id || present_delay_; }
+    bool delays(sl_window window) const {
+        return window.id != bound_.id ? default_video_interpolation : present_delay_;
+    }
     // Nonzero while the overlay is shown, through the event route.
     static bool overlay_visible();
     sl_result present(sl_window window, float alpha);
@@ -497,38 +501,43 @@ class WindowSystem {
     sl_window_mode last_fullscreen_ = SL_WINDOW_BORDERLESS; // the last the platform took for the bound window
     bool pointer_hidden_ = false;
 
-    bool interpolate_ = true;                         // sonar.video.interpolation, for the bound window
-    bool present_delay_ = true;                       // sonar.video.present_delay, for the bound window
-    bool smooth_motion_ = true;                       // sonar.video.smooth_motion, for the bound window
-    bool widescreen_ = true;                          // sonar.video.widescreen
-    uint32_t render_scale_ = 0;                       // sonar.video.render_scale
-    bool dynamic_resolution_ = false;                 // sonar.video.dynamic_resolution
-    uint32_t ui_scale_ = 100;                         // sonar.video.ui_scale
-    sl_post_desc post_ = {};                          // the picture settings' chain, as Followed has it
-    uint32_t supersampling_ = 1;                      // sonar.video.supersampling
-    uint32_t samples_ = 1;                            // sonar.video.msaa, as Followed has it
-    bool specialized_shaders_ = true;                 // sonar.video.specialized_shaders
-    bool exact_materials_ = false;                    // sonar.video.exact_materials
-    bool smooth_text_ = false;                        // sonar.video.smooth_text
-    bool smooth_cutouts_ = true;                      // sonar.video.smooth_cutouts
-    bool texture_packs_ = false;                      // sonar.video.texture_packs
-    bool mipmaps_ = false;                            // sonar.video.mipmaps
-    uint32_t anisotropy_ = 0;                         // sonar.video.anisotropy, as Followed has it
-    int32_t lod_bias_ = 0;                            // sonar.video.lod_bias
-    sl_bloom bloom_ = SL_BLOOM_OFF;                   // sonar.video.bloom
-    bool occlusion_ = false;                          // sonar.video.ambient_occlusion
-    bool bounce_ = false;                             // sonar.video.bounce_lighting
-    uint32_t lighting_ = 0;                           // the lighting settings, as Followed has them
-    sl_shadows shadows_ = SL_SHADOWS_OFF;             // sonar.video.shadows
-    sl_reflections reflections_ = SL_REFLECTIONS_OFF; // sonar.video.reflections
-    float draw_distance_ = 1.0f;                      // sonar.video.draw_distance, as window_draw_distance has it
-    bool preset_writing_ = false;                     // choose_preset or follow_preset is setting settings
-    uint32_t preset_overrode_ = 0;                    // bits of the preset's settings it overrode for the session
-    uint32_t backend_last_choice_ = 0;                // last working sonar.video.backend choice index
-    bool backend_reverting_ = false;                  // reverting sonar.video.backend after a failed live switch
-    bool following_ = false;                          // the bound window had a frame_begin
-    Followed followed_ = {};                          // as that window's last frame_begin read them
-    uint64_t ticks_without_frame_ = 0;                // as the last frame_begin saw them
+#if defined(SL_PLATFORM_CONSOLE)
+    static constexpr bool default_video_interpolation = false;
+#else
+    static constexpr bool default_video_interpolation = true;
+#endif
+    bool interpolate_ = default_video_interpolation;   // sonar.video.interpolation, for the bound window
+    bool present_delay_ = default_video_interpolation; // sonar.video.present_delay, for the bound window
+    bool smooth_motion_ = default_video_interpolation; // sonar.video.smooth_motion, for the bound window
+    bool widescreen_ = true;                           // sonar.video.widescreen
+    uint32_t render_scale_ = 0;                        // sonar.video.render_scale
+    bool dynamic_resolution_ = false;                  // sonar.video.dynamic_resolution
+    uint32_t ui_scale_ = 100;                          // sonar.video.ui_scale
+    sl_post_desc post_ = {};                           // the picture settings' chain, as Followed has it
+    uint32_t supersampling_ = 1;                       // sonar.video.supersampling
+    uint32_t samples_ = 1;                             // sonar.video.msaa, as Followed has it
+    bool specialized_shaders_ = true;                  // sonar.video.specialized_shaders
+    bool exact_materials_ = false;                     // sonar.video.exact_materials
+    bool smooth_text_ = false;                         // sonar.video.smooth_text
+    bool smooth_cutouts_ = true;                       // sonar.video.smooth_cutouts
+    bool texture_packs_ = false;                       // sonar.video.texture_packs
+    bool mipmaps_ = false;                             // sonar.video.mipmaps
+    uint32_t anisotropy_ = 0;                          // sonar.video.anisotropy, as Followed has it
+    int32_t lod_bias_ = 0;                             // sonar.video.lod_bias
+    sl_bloom bloom_ = SL_BLOOM_OFF;                    // sonar.video.bloom
+    bool occlusion_ = false;                           // sonar.video.ambient_occlusion
+    bool bounce_ = false;                              // sonar.video.bounce_lighting
+    uint32_t lighting_ = 0;                            // the lighting settings, as Followed has them
+    sl_shadows shadows_ = SL_SHADOWS_OFF;              // sonar.video.shadows
+    sl_reflections reflections_ = SL_REFLECTIONS_OFF;  // sonar.video.reflections
+    float draw_distance_ = 1.0f;                       // sonar.video.draw_distance, as window_draw_distance has it
+    bool preset_writing_ = false;                      // choose_preset or follow_preset is setting settings
+    uint32_t preset_overrode_ = 0;                     // bits of the preset's settings it overrode for the session
+    uint32_t backend_last_choice_ = 0;                 // last working sonar.video.backend choice index
+    bool backend_reverting_ = false;                   // reverting sonar.video.backend after a failed live switch
+    bool following_ = false;                           // the bound window had a frame_begin
+    Followed followed_ = {};                           // as that window's last frame_begin read them
+    uint64_t ticks_without_frame_ = 0;                 // as the last frame_begin saw them
     HandlePool<Window, SL_WINDOW_MAX> windows_{SL_WINDOW_MAX};
     Device devices_[max_devices];
     Joystick joysticks_[max_joysticks];

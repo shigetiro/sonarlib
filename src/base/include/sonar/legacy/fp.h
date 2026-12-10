@@ -421,8 +421,8 @@ static inline double sl_fp_detail_fcti(double x, int nearest) {
     } else if (x > 2147483647.0) {
         value = 0x7fffffffu;
     } else {
-        /* In range, so the conversion truncates exactly, and x less its integer part is exact. */
-        int64_t i = (int64_t)x;
+        /* In range [-2^31, 2^31 - 1], so the conversion truncates exactly into int32_t and x - i is exact. */
+        int32_t i = (int32_t)x;
         if (nearest) {
             const double rest = x - (double)i;
             if (rest > 0.5 || (rest == 0.5 && (i & 1) != 0))
@@ -452,20 +452,48 @@ static inline double sl_fp_fctiw(double x) { return sl_fp_detail_fcti(x, 1); }
 
 static inline double sl_fp_fctiwz(double x) { return sl_fp_detail_fcti(x, 0); }
 
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+static inline int32_t sl_fp_detail_fctiw_i32_f(float fx) {
+    if (fx != fx || fx <= -2147483648.0f)
+        return INT32_MIN;
+    if (fx >= 2147483648.0f)
+        return INT32_MAX;
+    int32_t i = (int32_t)fx;
+    const float rest = fx - (float)i;
+    if (rest > 0.5f || (rest == 0.5f && (i & 1) != 0))
+        i += 1;
+    else if (rest < -0.5f || (rest == -0.5f && (i & 1) != 0))
+        i -= 1;
+    return i;
+}
+
+static inline int32_t sl_fp_detail_fctiwz_i32_f(float fx) {
+    if (fx != fx || fx <= -2147483648.0f)
+        return INT32_MIN;
+    if (fx >= 2147483648.0f)
+        return INT32_MAX;
+    return (int32_t)fx;
+}
+#endif
+
 /** The integer fctiw gives for x: x rounded to nearest even, saturating to [INT32_MIN, INT32_MAX] with a NaN giving
     INT32_MIN, independent of the host's rounding mode. Any thread. */
 static inline int32_t sl_fp_fctiw_i32(double x) {
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+    return sl_fp_detail_fctiw_i32_f((float)x);
+#else
     if (x != x || x < -2147483648.0)
         return INT32_MIN;
     if (x > 2147483647.0)
         return INT32_MAX;
-    int64_t i = (int64_t)x;
+    int32_t i = (int32_t)x;
     const double rest = x - (double)i;
     if (rest > 0.5 || (rest == 0.5 && (i & 1) != 0))
         i += 1;
     else if (rest < -0.5 || (rest == -0.5 && (i & 1) != 0))
         i -= 1;
-    return (int32_t)i;
+    return i;
+#endif
 }
 
 /** The integer fctiwz gives for x: x rounded toward zero, a NaN or a value below INT32_MIN INT32_MIN, a value above
@@ -474,12 +502,7 @@ static inline int32_t sl_fp_fctiw_i32(double x) {
     value for every x, where the host's conversion is undefined out of the type's range. Any thread. */
 static inline int32_t sl_fp_fctiwz_i32(double x) {
 #ifdef SONAR_LEGACY_FP_FAST_SINGLE
-    const float fx = (float)x;
-    if (fx != fx || fx <= -2147483648.0f)
-        return INT32_MIN;
-    if (fx >= 2147483647.0f)
-        return INT32_MAX;
-    return (int32_t)fx;
+    return sl_fp_detail_fctiwz_i32_f((float)x);
 #else
     if (x != x || x <= -2147483648.0)
         return INT32_MIN;
@@ -488,6 +511,12 @@ static inline int32_t sl_fp_fctiwz_i32(double x) {
     return (int32_t)x;
 #endif
 }
+
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+/* Keep float arguments in single precision so single-FPU consoles skip double promotion and FPU mode switches. */
+#define sl_fp_fctiw_i32(x) sl_fp_detail_fctiw_i32_f((float)(x))
+#define sl_fp_fctiwz_i32(x) sl_fp_detail_fctiwz_i32_f((float)(x))
+#endif
 /** @} */
 
 /** stfiwx: the low word of a register's image stored at p, as a uint32_t in the host's byte order. After fctiw or

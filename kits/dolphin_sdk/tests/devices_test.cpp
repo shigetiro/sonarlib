@@ -5,6 +5,7 @@
 // the DSP's task mails with a test microcode and with none.
 #include <sonar/audio.h>
 #include <sonar/dev/audio.h>
+#include <sonar/fs.h>
 #include <sonar/kit/dolphin_sdk/layouts.h>
 #include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
 #include <sonar/input.h>
@@ -20,8 +21,11 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <string>
+#include <vector>
 
 extern "C" {
 typedef void (*VIRetraceCallback)(uint32_t);
@@ -865,6 +869,111 @@ TEST_CASE("an ARQ request copies at once both ways; its callback runs in interru
     ARQPostRequest(&down, 0x2A, 1, 0, (16u << 20) - 4, reinterpret_cast<uintptr_t>(back), 0x10, on_arq);
     CHECK_EQ(g_arq.count, 4);
     CHECK_EQ(back[0], uint8_t{0});
+}
+
+TEST_CASE("tiered ARAM backs ranges with VFS windows, LRU reads, write-over-map, and lazy demand pages") {
+    namespace fs = std::filesystem;
+    const fs::path tmp_dir = fs::current_path() / "tmp" / "kit_dsdk_tiered_aram";
+    std::error_code ec;
+    fs::remove_all(tmp_dir, ec);
+    fs::create_directories(tmp_dir, ec);
+
+    // 128 KiB fixture file (> 64 KiB 8x8 KiB LRU cache so sequential + random reads force cache evictions).
+    std::vector<uint8_t> fixture(128u << 10);
+    for (size_t i = 0; i < fixture.size(); ++i)
+        fixture[i] = static_cast<uint8_t>((i * 37u + (i >> 8) * 19u + 5u) & 0xFFu);
+    {
+        std::ofstream out(tmp_dir / "samples.bin", std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(fixture.data()), static_cast<std::streamsize>(fixture.size()));
+        REQUIRE(out.good());
+    }
+
+    sl_dolphin_sdk_desc desc{};
+    desc.aram_size = 4u << 20;
+    desc.aram_tiered = 1;
+    Library library(&desc);
+    REQUIRE(library.started);
+
+    sl_fs_desc fs_desc{};
+    fs_desc.flags = SL_FS_INIT_NO_USER_MOUNT;
+    REQUIRE_EQ(sl_fs_init(&fs_desc), SL_OK);
+    sl_mount_desc mount{};
+    mount.name = "artest";
+    const std::string host_path = tmp_dir.string();
+    mount.host_path = host_path.c_str();
+    sl_mount mounted{};
+    REQUIRE_EQ(sl_fs_mount(&mount, &mounted), SL_OK);
+
+    // Tiered mode exposes no flat host pointer; callers use the tiered read/write/map API.
+    void* flat = reinterpret_cast<void*>(0x1);
+    uint32_t aram_bytes = 0;
+    REQUIRE_EQ(sl_dolphin_sdk_get_aram(&flat, &aram_bytes), SL_OK);
+    CHECK(flat == nullptr);
+    CHECK_EQ(aram_bytes, 4u << 20);
+
+    // Unwritten ARAM reads back as zero.
+    uint8_t buf[512];
+    std::memset(buf, 0xCC, sizeof buf);
+    sl_dolphin_sdk_aram_read(0x4000, buf, sizeof buf);
+    for (uint8_t b : buf)
+        CHECK_EQ(b, 0u);
+
+    // Contiguous VFS mappings merge into a single window and survive LRU cache eviction across all 128 KiB.
+    REQUIRE_EQ(sl_dolphin_sdk_aram_map_file(0x10000, 64u << 10, "artest:samples.bin", 0), SL_OK);
+    REQUIRE_EQ(sl_dolphin_sdk_aram_map_file(0x20000, 64u << 10, "artest:samples.bin", 64u << 10), SL_OK);
+    std::vector<uint8_t> readback(128u << 10, 0);
+    sl_dolphin_sdk_aram_read(0x10000, readback.data(), static_cast<uint32_t>(readback.size()));
+    CHECK_EQ(std::memcmp(readback.data(), fixture.data(), fixture.size()), 0);
+    // Straddling non-aligned reads after LRU eviction match the fixture byte-for-byte.
+    std::vector<uint8_t> slice(4096, 0);
+    sl_dolphin_sdk_aram_read(0x10000 + 7900, slice.data(), static_cast<uint32_t>(slice.size()));
+    CHECK_EQ(std::memcmp(slice.data(), fixture.data() + 7900, slice.size()), 0);
+
+    // Punching a hole out of the middle splits the window cleanly: middle becomes zero, left & right stay mapped.
+    sl_dolphin_sdk_aram_unmap_range(0x18000, 0x4000);
+    std::vector<uint8_t> mid(0x4000, 0xEE);
+    sl_dolphin_sdk_aram_read(0x18000, mid.data(), static_cast<uint32_t>(mid.size()));
+    for (uint8_t b : mid)
+        CHECK_EQ(b, 0u);
+    sl_dolphin_sdk_aram_read(0x17F00, buf, 256);
+    CHECK_EQ(std::memcmp(buf, fixture.data() + 0x7F00, 256), 0);
+    sl_dolphin_sdk_aram_read(0x1C000, buf, 256);
+    CHECK_EQ(std::memcmp(buf, fixture.data() + 0xC000, 256), 0);
+
+    // Writing over a mapped VFS window unmaps that slice and stores the new bytes in lazy pages.
+    uint8_t patch[128];
+    for (uint32_t i = 0; i < sizeof patch; ++i)
+        patch[i] = static_cast<uint8_t>(0xA0u + (i & 0x3Fu));
+    sl_dolphin_sdk_aram_write(0x1C040, patch, sizeof patch);
+    sl_dolphin_sdk_aram_read(0x1C000, buf, 256);
+    CHECK_EQ(std::memcmp(buf, fixture.data() + 0xC000, 0x40), 0);
+    CHECK_EQ(std::memcmp(buf + 0x40, patch, sizeof patch), 0);
+    CHECK_EQ(std::memcmp(buf + 0xC0, fixture.data() + 0xC0C0, 0x40), 0);
+
+    // ARQPostRequest copies both directions through tiered lazy pages; unmap releases them back to zero.
+    uint32_t blocks[2];
+    REQUIRE_EQ(ARInit(blocks, 2), 0x4000u);
+    ARQInit();
+    const uint32_t at = ARAlloc(0x200);
+    std::vector<uint8_t> up_data(0x200);
+    for (size_t i = 0; i < up_data.size(); ++i)
+        up_data[i] = static_cast<uint8_t>(i * 11u + 3u);
+    std::vector<uint8_t> down_data(0x200, 0);
+    sl_dolphin_sdk_arq_request req{};
+    ARQPostRequest(&req, 1, 0, 0, reinterpret_cast<uintptr_t>(up_data.data()), at, 0x200, nullptr);
+    ARQPostRequest(&req, 1, 1, 0, at, reinterpret_cast<uintptr_t>(down_data.data()), 0x200, nullptr);
+    CHECK_EQ(std::memcmp(up_data.data(), down_data.data(), 0x200), 0);
+
+    // Full-page unmap drops the lazy page back to zero.
+    sl_dolphin_sdk_aram_write(0x100000, up_data.data(), 0x200);
+    sl_dolphin_sdk_aram_unmap_range(0x100000, 0x4000);
+    sl_dolphin_sdk_aram_read(0x100000, buf, 0x200);
+    for (uint8_t b : buf)
+        CHECK_EQ(b, 0u);
+
+    sl_dolphin_sdk_shutdown();
+    sl_fs_shutdown();
+    fs::remove_all(tmp_dir, ec);
 }
 
 // ---- AI

@@ -9,6 +9,8 @@
 #include <sonar/import.h>
 #include <sonar/log.h>
 #include <sonar/os.h>
+#include <sonar/runtime.h>
+#include <sonar/time.h>
 
 #include "sl_test.hpp"
 
@@ -653,4 +655,126 @@ TEST_CASE("the disk ID is sys/boot.bin's header, or zeros on a disc without one"
         CHECK(DVDOpen(path("data2"), &file));
         CHECK_EQ(file.length, 8u);
     }
+}
+
+TEST_CASE("real-time async DVD reads complete via fs interrupt and DVDCancel never deadlocks") {
+    const fs::path dir = scratch("rt_async");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    const std::vector<uint8_t> big = pattern(65536, 9);
+    write_file(dir / "big.bin", big);
+
+    sl_init_desc init{};
+    init.log_level = SL_LOG_OFF;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+
+    sl_os_desc os_desc{};
+    os_desc.deterministic = 0;
+    REQUIRE_EQ(sl_os_start(&os_desc), SL_OK);
+    sl_os_thread_desc thread{};
+    thread.name = "dvd-rt-main";
+    thread.priority = 16;
+    sl_os_thread self{};
+    REQUIRE_EQ(sl_os_thread_attach(&thread, &self), SL_OK);
+
+    sl_fs_desc fs_desc{};
+    fs_desc.io_threads = 1;
+    fs_desc.flags = SL_FS_INIT_NO_USER_MOUNT;
+    REQUIRE_EQ(sl_fs_init(&fs_desc), SL_OK);
+    sl_mount_desc mount{};
+    mount.name = "dvdrt";
+    const std::string host_path = dir.string();
+    mount.host_path = host_path.c_str();
+    sl_mount mounted{};
+    REQUIRE_EQ(sl_fs_mount(&mount, &mounted), SL_OK);
+
+    sl_runtime_desc rt_desc{};
+    rt_desc.deterministic = 0;
+    REQUIRE_EQ(sl_runtime_start(&rt_desc), SL_OK);
+
+    sl_dolphin_sdk_desc sdk{};
+    sdk.disc = "dvdrt:";
+    REQUIRE_EQ(sl_dolphin_sdk_init(&sdk), SL_OK);
+    DVDInit();
+
+    sl_dolphin_sdk_dvd_file_info f0{};
+    sl_dolphin_sdk_dvd_file_info f1{};
+    REQUIRE(DVDOpen(path("big.bin"), &f0));
+    REQUIRE(DVDOpen(path("big.bin"), &f1));
+
+    // Normal real-time async read completes via fs_interrupt on the OS CPU.
+    std::vector<uint8_t> dst0(65536, 0);
+    std::vector<uint8_t> dst1(65536, 0);
+    reset_completions();
+    REQUIRE(DVDReadAsyncPrio(&f0, dst0.data(), 65536, 0, done0, 2));
+    for (int tries = 0; tries < 500 && DVDGetCommandBlockStatus(&f0.cb) != 0; ++tries) {
+        sl_os_token_release();
+        sl_time_sleep_ns(1000000u);
+        sl_os_token_acquire();
+    }
+    CHECK_EQ(DVDGetCommandBlockStatus(&f0.cb), 0);
+    CHECK_EQ(completions[0].calls, 1);
+    CHECK_EQ(completions[0].result, 65536);
+    CHECK_EQ(completions[0].in_interrupt, 1);
+    CHECK_EQ(std::memcmp(dst0.data(), big.data(), big.size()), 0);
+
+    // Canceling an active + queued read (and canceling with IRQs disabled) never deadlocks.
+    reset_completions();
+    REQUIRE(DVDReadAsyncPrio(&f0, dst0.data(), 65536, 0, done0, 2));
+    REQUIRE(DVDReadAsyncPrio(&f1, dst1.data(), 65536, 0, done1, 2));
+    CHECK_EQ(DVDCancel(&f0.cb), 0);
+    CHECK_EQ(DVDCancel(&f1.cb), 0);
+    CHECK_EQ(completions[0].calls, 1);
+    CHECK_EQ(completions[1].calls, 1);
+
+    // Canceling an active read while a lower-priority busy-wait OS thread is runnable (as CRI ADX's adx_lock does)
+    // must never release the OS CPU token to the busy-wait thread and deadlock.
+    struct BusyGuard {
+        std::atomic<bool> stop{false};
+        std::atomic<uint32_t> spins{0};
+    } guard;
+    sl_os_thread_desc busy_desc{};
+    busy_desc.name = "dvd-busy-guard";
+    busy_desc.priority = 8;
+    busy_desc.entry = [](void* arg) -> void* {
+        auto* g = static_cast<BusyGuard*>(arg);
+        while (!g->stop.load(std::memory_order_acquire))
+            g->spins.fetch_add(1, std::memory_order_relaxed);
+        return nullptr;
+    };
+    busy_desc.arg = &guard;
+    const sl_os_thread busy_thread = sl_os_thread_create(&busy_desc);
+    REQUIRE(busy_thread.id != 0);
+    REQUIRE_EQ(sl_os_thread_start(busy_thread), SL_OK);
+    reset_completions();
+    REQUIRE(DVDReadAsyncPrio(&f0, dst0.data(), 65536, 0, done0, 2));
+    CHECK_EQ(DVDCancel(&f0.cb), 0);
+    CHECK_EQ(completions[0].calls, 1);
+    CHECK_EQ(guard.spins.load(std::memory_order_relaxed), 0u);
+    guard.stop.store(true, std::memory_order_release);
+    REQUIRE_EQ(sl_os_thread_join(busy_thread, nullptr), SL_OK);
+    sl_os_thread_destroy(busy_thread);
+
+    reset_completions();
+    const int was = sl_os_irq_disable();
+    REQUIRE(DVDReadAsyncPrio(&f0, dst0.data(), 65536, 0, done0, 2));
+    CHECK_EQ(DVDCancel(&f0.cb), 0);
+    sl_os_irq_restore(was);
+    // Drain any in-flight completion cleanly before freeing stack buffers.
+    for (int tries = 0; tries < 200 && DVDGetDriveStatus() != 0; ++tries) {
+        sl_os_token_release();
+        sl_time_sleep_ns(1000000u);
+        sl_os_token_acquire();
+    }
+    CHECK_EQ(DVDClose(&f0), 1);
+    CHECK_EQ(DVDClose(&f1), 1);
+
+    sl_dolphin_sdk_shutdown();
+    sl_runtime_stop();
+    sl_fs_shutdown();
+    sl_os_thread_exit(nullptr);
+    sl_os_stop();
+    sl_shutdown();
+    fs::remove_all(dir, ec);
 }

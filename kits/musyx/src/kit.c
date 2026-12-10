@@ -58,27 +58,34 @@ static sl_audio_mode given_mode;
 static int given_aux[2];
 static int aux_logged;
 static int studio_logged;
-
-/* Per-aux-bus activity tracking: once an aux effect has received silence and produced all-zero 32-bit DSP output for
-   SL_MX_AUX_TAIL_FRAMES consecutive 5 ms frames (320 ms, exceeding MusyX's longest ReverbHI comb + predelay line),
-   skip calling the effect on further all-zero frames until non-zero input arrives or the callback changes. */
-#define SL_MX_AUX_TAIL_FRAMES 64u
-static u32 aux_tail[2];
-static SND_AUX_CALLBACK aux_last_fn[2];
+/* Nonzero once any non-zero sample has reached the bus under its current handler/user pair; skips processing
+   all-zero delay lines on completely untouched aux buses with bit-exact results. */
+static int aux_ever_sent[2];
+static SND_AUX_CALLBACK aux_last_handler[2];
 static void* aux_last_user[2];
 
 /* ---- Aux callbacks -------------------------------------------------------------------------------------------- */
 
-/* A sample of core's in the DSP's 32-bit units: rounded to the nearest, halves away from zero, saturating. */
+/* A sample of core's in the DSP's 32-bit units: rounded to the nearest, halves away from zero, saturating.
+   Uses pure single-precision arithmetic (exact by Sterbenz's lemma for |scaled| < 2^23, and every float with
+   |scaled| >= 2^23 is already an exact integer) so single-FPU consoles avoid double-precision mode switches. */
 static s32 to_dsp(float x) {
     const f32 scaled = x * 32768.0f;
-    if (scaled == 0.0f)
+    if (!(scaled == scaled))
         return 0;
-    /* In (-4194304.0f, 4194304.0f) (|x| < 128.0, covering all normal audio), single-precision ±0.5f is bit-exact
-       and avoids 64-bit double mode switches on single-precision FPU targets. */
-    if (scaled > -4194304.0f && scaled < 4194304.0f)
-        return (s32)(scaled < 0.0f ? scaled - 0.5f : scaled + 0.5f);
-    return sl_mx_f2i(scaled < 0.0f ? (f64)scaled - 0.5 : (f64)scaled + 0.5);
+    if (scaled >= 2147483648.0f)
+        return INT32_MAX;
+    if (scaled <= -2147483648.0f)
+        return INT32_MIN;
+    if (scaled >= 8388608.0f || scaled <= -8388608.0f)
+        return (s32)scaled;
+    const s32 t = (s32)scaled;
+    const f32 frac = scaled - (f32)t;
+    if (frac >= 0.5f)
+        return t + 1;
+    if (frac <= -0.5f)
+        return t - 1;
+    return t;
 }
 
 /* Core's aux effect on bus A or B (user): the heard studio's callback, as salHandleAuxProcessing called it. */
@@ -93,7 +100,6 @@ static void run_aux(void* user, float* const* channels, uint32_t channel_count, 
     uint32_t c;
     uint32_t i;
     int in_nonzero = 0;
-    u32 out_or = 0;
 
     (void)rate;
     if (heard != NULL) {
@@ -120,12 +126,6 @@ static void run_aux(void* user, float* const* channels, uint32_t channel_count, 
             memset(channels[c], 0, (size_t)frames * sizeof(float));
         return;
     }
-    if (bus < 2u && (handler != aux_last_fn[bus] || handler_user != aux_last_user[bus])) {
-        aux_last_fn[bus] = handler;
-        aux_last_user[bus] = handler_user;
-        /* Probe once on activation so generator callbacks stay alive while idle reverb/chorus go dormant at once. */
-        aux_tail[bus] = 1u;
-    }
     for (c = 0; c < 3 && !in_nonzero; ++c) {
         const float* const ch = channels[c];
         for (i = 0; i < SL_MX_FRAME_SAMPLES; ++i) {
@@ -135,8 +135,15 @@ static void run_aux(void* user, float* const* channels, uint32_t channel_count, 
             }
         }
     }
-    if (!in_nonzero && bus < 2u && aux_tail[bus] == 0u) {
-        for (c = 3; c < channel_count; ++c)
+    if (aux_last_handler[bus] != handler || aux_last_user[bus] != handler_user) {
+        aux_last_handler[bus] = handler;
+        aux_last_user[bus] = handler_user;
+        aux_ever_sent[bus] = 0;
+    }
+    if (in_nonzero) {
+        aux_ever_sent[bus] = 1;
+    } else if (!aux_ever_sent[bus]) {
+        for (c = 0; c < channel_count; ++c)
             memset(channels[c], 0, (size_t)frames * sizeof(float));
         return;
     }
@@ -145,8 +152,6 @@ static void run_aux(void* user, float* const* channels, uint32_t channel_count, 
     lines[1] = work + SL_MX_FRAME_SAMPLES;
     lines[2] = work + 2u * SL_MX_FRAME_SAMPLES;
     if (in_nonzero) {
-        if (bus < 2u)
-            aux_tail[bus] = SL_MX_AUX_TAIL_FRAMES;
         for (c = 0; c < 3; ++c) {
             for (i = 0; i < SL_MX_FRAME_SAMPLES; ++i)
                 lines[c][i] = to_dsp(channels[c][i]);
@@ -160,17 +165,8 @@ static void run_aux(void* user, float* const* channels, uint32_t channel_count, 
     info.data.buffer_update.surround = lines[2];
     handler(0, &info, handler_user);
     for (c = 0; c < 3; ++c) {
-        for (i = 0; i < SL_MX_FRAME_SAMPLES; ++i) {
-            const s32 v = lines[c][i];
-            out_or |= (u32)v;
-            channels[c][i] = (f32)v * (1.0f / 32768.0f);
-        }
-    }
-    if (bus < 2u) {
-        if (out_or != 0u)
-            aux_tail[bus] = SL_MX_AUX_TAIL_FRAMES;
-        else if (!in_nonzero && aux_tail[bus] > 0u)
-            --aux_tail[bus];
+        for (i = 0; i < SL_MX_FRAME_SAMPLES; ++i)
+            channels[c][i] = (f32)lines[c][i] * (1.0f / 32768.0f);
     }
     for (c = 3; c < channel_count; ++c)
         memset(channels[c], 0, (size_t)frames * sizeof(float));
@@ -353,19 +349,26 @@ sl_result sl_musyx_init(const sl_musyx_desc* desc) {
     return SL_OK;
 }
 
-void sl_musyx_bind_samp_file(const char* vfs_path, uint64_t file_offset, uint32_t file_size) {
+const void* sl_musyx_bind_samp_file(const char* vfs_path, uint64_t file_offset, uint32_t file_size) {
     if (sl_mx_samp_vfs_file.id != 0) {
         (void)sl_fs_close(sl_mx_samp_vfs_file);
         sl_mx_samp_vfs_file.id = 0;
     }
+    if (vfs_path == NULL || file_size == 0) {
+        sl_mx_samp_vfs_path = NULL;
+        sl_mx_samp_vfs_offset = 0;
+        sl_mx_samp_vfs_size = 0;
+        return NULL;
+    }
     sl_mx_samp_vfs_path = vfs_path;
     sl_mx_samp_vfs_offset = file_offset;
     sl_mx_samp_vfs_size = file_size;
-    if (vfs_path != NULL && sl_mx_aram_spu_size != 0 && sl_mx_aram_write_cb != NULL) {
+    if (sl_mx_aram_spu_size != 0 && sl_mx_aram_write_cb != NULL) {
         sl_file f = {0};
         if (sl_fs_open(vfs_path, 0, &f) == SL_OK)
             sl_mx_samp_vfs_file = f;
     }
+    return (const void*)SL_MX_SAMP_VFS_BASE;
 }
 
 sl_result sl_mx_setup_default(void) {
@@ -420,8 +423,8 @@ void sl_musyx_shutdown(void) {
     studio_given = 0;
     given_mode = SL_AUDIO_MODE_STEREO;
     given_aux[0] = given_aux[1] = 0;
-    aux_tail[0] = aux_tail[1] = 0;
-    aux_last_fn[0] = aux_last_fn[1] = NULL;
+    aux_ever_sent[0] = aux_ever_sent[1] = 0;
+    aux_last_handler[0] = aux_last_handler[1] = NULL;
     aux_last_user[0] = aux_last_user[1] = NULL;
     aux_logged = 0;
     studio_logged = 0;

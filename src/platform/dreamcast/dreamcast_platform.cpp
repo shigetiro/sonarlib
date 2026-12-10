@@ -23,6 +23,7 @@
 #include <dc/maple/purupuru.h>
 #include <dc/sound/sound.h>
 #include <dc/sound/stream.h>
+#include <dc/spu.h>
 #include <dc/video.h>
 #include <kos.h>
 #endif
@@ -103,16 +104,23 @@ void* dc_audio_callback(snd_stream_hnd_t, int req, int* actual) {
     return g_audio_out;
 }
 
+// Maps Dreamcast Maple controller buttons to sonarlib's canonical gamepad buttons.
+// core/input's GameCube profile binds SOUTH->A, WEST->B, EAST->X, NORTH->Y, and RIGHT_SHOULDER->Z, so Dreamcast's
+// physical B (cancel) maps to WEST and X maps to EAST to match button labels directly (A=A, B=B, X=X, Y=Y).
 uint32_t map_dc_buttons(uint32_t dc) {
     uint32_t bits = 0;
     if (dc & CONT_A)
         bits |= 1u << SL_INPUT_GAMEPAD_SOUTH;
     if (dc & CONT_B)
-        bits |= 1u << SL_INPUT_GAMEPAD_EAST;
-    if (dc & CONT_X)
         bits |= 1u << SL_INPUT_GAMEPAD_WEST;
+    if (dc & CONT_X)
+        bits |= 1u << SL_INPUT_GAMEPAD_EAST;
     if (dc & CONT_Y)
         bits |= 1u << SL_INPUT_GAMEPAD_NORTH;
+    if (dc & CONT_C)
+        bits |= 1u << SL_INPUT_GAMEPAD_LEFT_SHOULDER;
+    if (dc & CONT_Z)
+        bits |= 1u << SL_INPUT_GAMEPAD_RIGHT_SHOULDER;
     if (dc & CONT_START)
         bits |= 1u << SL_INPUT_GAMEPAD_START;
     if (dc & CONT_DPAD_UP)
@@ -447,17 +455,31 @@ bool audio_put(const float* samples, uint32_t frames) {
     const uint32_t free_frames = audio_ring_frames - (w - r);
     const uint32_t n = std::min(frames, free_frames);
     const float scale = g_audio_gain.load(std::memory_order_relaxed) * 32767.0f;
+    constexpr uint32_t ring_mask = audio_ring_frames - 1u;
     bool nonzero = false;
-    for (uint32_t f = 0; f < n; ++f) {
-        const uint32_t idx = (w % audio_ring_frames) * 2u;
-        for (uint32_t c = 0; c < g_audio_channels; ++c) {
-            const float v = std::clamp(samples[f * g_audio_channels + c] * scale, -32768.0f, 32767.0f);
-            const int16_t pcm = static_cast<int16_t>(v);
-            if (pcm != 0)
+    if (g_audio_channels == 2u) {
+        for (uint32_t f = 0; f < n; ++f) {
+            const uint32_t idx = (w & ring_mask) * 2u;
+            const float fl = samples[f * 2u] * scale;
+            const float fr = samples[f * 2u + 1u] * scale;
+            const int16_t pl = fl >= 32767.0f ? INT16_MAX : (fl <= -32768.0f ? INT16_MIN : static_cast<int16_t>(fl));
+            const int16_t pr = fr >= 32767.0f ? INT16_MAX : (fr <= -32768.0f ? INT16_MIN : static_cast<int16_t>(fr));
+            g_audio_ring[idx] = pl;
+            g_audio_ring[idx + 1u] = pr;
+            if ((pl | pr) != 0)
                 nonzero = true;
-            g_audio_ring[idx + c] = pcm;
+            ++w;
         }
-        ++w;
+    } else {
+        for (uint32_t f = 0; f < n; ++f) {
+            const uint32_t idx = (w & ring_mask) * 2u;
+            const float fm = samples[f] * scale;
+            const int16_t pm = fm >= 32767.0f ? INT16_MAX : (fm <= -32768.0f ? INT16_MIN : static_cast<int16_t>(fm));
+            g_audio_ring[idx] = pm;
+            if (pm != 0)
+                nonzero = true;
+            ++w;
+        }
     }
     if (nonzero && !g_audio_nonzero_logged) {
         g_audio_nonzero_logged = true;
@@ -505,5 +527,133 @@ float audio_gain() {
 }
 
 bool decode_png(const void*, size_t, uint32_t*, uint32_t*, Vector<uint8_t>*) { return false; }
+
+uint32_t aux_ram_alloc(uint32_t max_bytes, uint32_t reserve_bytes, uint32_t* out_size) {
+    if (out_size)
+        *out_size = 0;
+#if defined(_arch_dreamcast) || defined(__DREAMCAST__)
+    const uint32_t avail = snd_mem_available();
+    uint32_t want = avail > reserve_bytes ? ((avail - reserve_bytes) & ~4095u) : 0u;
+    if (want > max_bytes)
+        want = max_bytes & ~4095u;
+    if (want < 65536u)
+        return 0;
+    const uint32_t base = snd_mem_malloc(want);
+    if (base == 0)
+        return 0;
+    spu_memset(base, 0u, want);
+    if (out_size)
+        *out_size = want;
+    return base;
+#else
+    (void)max_bytes;
+    (void)reserve_bytes;
+    return 0;
+#endif
+}
+
+void aux_ram_free(uint32_t region) {
+#if defined(_arch_dreamcast) || defined(__DREAMCAST__)
+    if (region != 0)
+        snd_mem_free(region);
+#else
+    (void)region;
+#endif
+}
+
+void aux_ram_read(uint32_t region, uint32_t offset, void* dst, uint32_t size) {
+#if defined(_arch_dreamcast) || defined(__DREAMCAST__)
+    if (region == 0 || !dst || size == 0)
+        return;
+    auto* out = static_cast<uint8_t*>(dst);
+    while (size > 0) {
+        const uint32_t aligned_off = offset & ~3u;
+        const uint32_t lead = offset & 3u;
+        if (lead == 0 && size >= 4u && (reinterpret_cast<uintptr_t>(out) & 3u) == 0) {
+            const uint32_t bulk = size & ~3u;
+            spu_memread(out, region + aligned_off, bulk);
+            out += bulk;
+            offset += bulk;
+            size -= bulk;
+        } else {
+            uint32_t tmp[16];
+            const uint32_t max_chunk = static_cast<uint32_t>(sizeof tmp) - lead;
+            const uint32_t take = size < max_chunk ? size : max_chunk;
+            const uint32_t read_len = (lead + take + 3u) & ~3u;
+            spu_memread(tmp, region + aligned_off, read_len);
+            std::memcpy(out, reinterpret_cast<const uint8_t*>(tmp) + lead, take);
+            out += take;
+            offset += take;
+            size -= take;
+        }
+    }
+#else
+    (void)region;
+    (void)offset;
+    (void)dst;
+    (void)size;
+#endif
+}
+
+void aux_ram_write(uint32_t region, uint32_t offset, const void* src, uint32_t size) {
+#if defined(_arch_dreamcast) || defined(__DREAMCAST__)
+    if (region == 0 || !src || size == 0)
+        return;
+    const auto* in = static_cast<const uint8_t*>(src);
+    while (size > 0) {
+        const uint32_t aligned_off = offset & ~3u;
+        const uint32_t lead = offset & 3u;
+        if (lead == 0 && size >= 4u && (reinterpret_cast<uintptr_t>(in) & 3u) == 0) {
+            const uint32_t bulk = size & ~3u;
+            spu_memload(region + aligned_off, const_cast<uint8_t*>(in), bulk);
+            in += bulk;
+            offset += bulk;
+            size -= bulk;
+        } else {
+            uint32_t tmp[16];
+            const uint32_t max_chunk = static_cast<uint32_t>(sizeof tmp) - lead;
+            const uint32_t take = size < max_chunk ? size : max_chunk;
+            const uint32_t rw_len = (lead + take + 3u) & ~3u;
+            if (lead != 0 || ((lead + take) & 3u) != 0)
+                spu_memread(tmp, region + aligned_off, rw_len);
+            std::memcpy(reinterpret_cast<uint8_t*>(tmp) + lead, in, take);
+            spu_memload(region + aligned_off, tmp, rw_len);
+            in += take;
+            offset += take;
+            size -= take;
+        }
+    }
+#else
+    (void)region;
+    (void)offset;
+    (void)src;
+    (void)size;
+#endif
+}
+
+void aux_ram_zero(uint32_t region, uint32_t offset, uint32_t size) {
+#if defined(_arch_dreamcast) || defined(__DREAMCAST__)
+    if (region == 0 || size == 0)
+        return;
+    static constexpr uint32_t zeros[16] = {};
+    while (size > 0) {
+        if ((offset & 3u) == 0 && size >= 4u) {
+            const uint32_t bulk = size & ~3u;
+            spu_memset(region + offset, 0u, bulk);
+            offset += bulk;
+            size -= bulk;
+        } else {
+            const uint32_t take = size < 64u ? size : 64u;
+            aux_ram_write(region, offset, zeros, take);
+            offset += take;
+            size -= take;
+        }
+    }
+#else
+    (void)region;
+    (void)offset;
+    (void)size;
+#endif
+}
 
 } // namespace sonar::platform

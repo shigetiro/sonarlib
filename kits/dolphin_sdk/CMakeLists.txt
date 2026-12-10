@@ -3,7 +3,7 @@
 # SDK's own, dolphin_os, vi, pad and card.
 add_library(sonar_kit_dolphin_sdk STATIC
             src/sdk.c src/os.c src/os_alloc.c src/ppc.c src/dvd.c src/card.c src/vi.c src/pad.c src/si.c src/exi.c
-            src/gba.c src/ar.c src/ai.c src/dsp.c src/mtx.c src/render_mode.c)
+            src/gba.c src/ar.cpp src/ai.c src/dsp.c src/mtx.c src/render_mode.c)
 add_library(sonar::kit_dolphin_sdk ALIAS sonar_kit_dolphin_sdk)
 target_include_directories(sonar_kit_dolphin_sdk PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
                                                         "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")

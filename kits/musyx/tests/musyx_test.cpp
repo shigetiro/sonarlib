@@ -6,6 +6,7 @@
 // voice's first studio.
 #include <sonar/audio.h>
 #include <sonar/dev/audio.h>
+#include <sonar/fs.h>
 #include <sonar/kit/musyx/layouts.h>
 #include <sonar/kit/musyx/musyx.h>
 #include <sonar/os.h>
@@ -20,6 +21,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <vector>
 
 extern "C" int sl_test_musyx_c(void);
@@ -875,4 +879,252 @@ TEST_CASE("callback-backed ARAM matches flat ARAM bit-for-bit across ADPCM, PCM1
         CHECK_EQ(tiered.right[i], flat.right[i]);
     }
     CHECK(peak_val > 0.01f);
+}
+
+TEST_CASE("aux callbacks stay active past long silent pre-delays and never freeze or burst stale tails") {
+    Library library;
+    REQUIRE(library.started);
+    g_captured = Captured{};
+
+    // A 100-frame (500 ms) delay line mimicking ReverbHI's long preDelay/tail: outputs zeros for 99 frames after an
+    // impulse, then emits the impulse on frame 100, then returns to exact zero forever.
+    struct LongDelayAux {
+        enum : uint32_t { kDelayFrames = 100 };
+        std::vector<int32_t> ring = std::vector<int32_t>(kDelayFrames * kFrame, 0);
+        uint32_t pos = 0;
+        uint32_t calls = 0;
+        int32_t max_in = 0;
+
+        static void fn(uint8_t reason, sl_musyx_aux_info* info, void* user) {
+            auto* self = static_cast<LongDelayAux*>(user);
+            if (reason != 0)
+                return;
+            ++self->calls;
+            int32_t* l = info->data.buffer_update.left;
+            int32_t* r = info->data.buffer_update.right;
+            int32_t* s = info->data.buffer_update.surround;
+            for (uint32_t i = 0; i < kFrame; ++i) {
+                if (l[i] > self->max_in)
+                    self->max_in = l[i];
+                const int32_t delayed = self->ring[self->pos];
+                self->ring[self->pos] = l[i];
+                self->pos = (self->pos + 1u) % static_cast<uint32_t>(self->ring.size());
+                l[i] = delayed;
+                r[i] = delayed;
+                s[i] = 0;
+            }
+        }
+    };
+
+    sl_audio_desc audio{};
+    audio.sink = SL_AUDIO_SINK_NULL;
+    audio.pacing = SL_AUDIO_PACE_MANUAL;
+    audio.console_rate = kConsoleRate;
+    audio.frame_samples = kFrame;
+    audio.frame_fn = [](void*, uint64_t) { sl_musyx_frame(); };
+    audio.capture_fn = on_capture;
+    REQUIRE_EQ(sl_audio_init(&audio), SL_OK);
+
+    uint32_t frq = 0;
+    REQUIRE_EQ(hwInit(&frq, 16, 2, 0), 0);
+    hwInitSampleMem(0, 1u << 20);
+    // Short 160-sample (5 ms) menu-blip sample sent only to Aux A.
+    const uint32_t blip_addr = save_pcm16(pcm16(kFrame, 12000));
+    LongDelayAux aux{};
+    hwSetAUXProcessingCallbacks(0, LongDelayAux::fn, &aux, nullptr, nullptr);
+
+    sndActive = 1;
+    // Frame 0: play one 5 ms blip into Aux A (dry = 0, auxA = 1).
+    start_pcm16(0, blip_addr, kFrame, false, 0, 0.0f, 1.0f);
+    // Step 120 frames (600 ms): the blip enters the delay line around frame 1-2, sits completely silent for 100
+    // frames (500 ms > old 320 ms dormancy threshold!), and MUST emerge around frame 102-104.
+    REQUIRE_EQ(sl_audio_step(120), SL_OK);
+    CHECK(aux.calls >= 115u);
+    CHECK(aux.max_in > 5000);
+
+    // Check that silence holds during frames 10..95, the delayed echo emerges in frames 98..112, and silence returns
+    // cleanly in frames 113..119 (zero frozen tail left in the delay line).
+    float mid_peak = 0.0f;
+    for (size_t i = 10 * kFrame; i < 95 * kFrame; ++i)
+        mid_peak = std::fmax(mid_peak, std::fabs(g_captured.left[i]));
+    float echo_peak = 0.0f;
+    for (size_t i = 98 * kFrame; i < 112 * kFrame; ++i)
+        echo_peak = std::fmax(echo_peak, std::fabs(g_captured.left[i]));
+    float tail_peak = 0.0f;
+    for (size_t i = 113 * kFrame; i < 120 * kFrame; ++i)
+        tail_peak = std::fmax(tail_peak, std::fabs(g_captured.left[i]));
+
+    CHECK_EQ(mid_peak, 0.0f);
+    CHECK(echo_peak > 0.1f);
+    CHECK_EQ(tail_peak, 0.0f);
+
+    sl_musyx_shutdown();
+    sl_audio_shutdown();
+}
+
+TEST_CASE("rapid menu SFX start, stop, retrigger, and depop decay cleanly to exact silence with zero errors") {
+    Library library;
+    REQUIRE(library.started);
+    g_captured = Captured{};
+
+    sl_audio_desc audio{};
+    audio.sink = SL_AUDIO_SINK_NULL;
+    audio.pacing = SL_AUDIO_PACE_MANUAL;
+    audio.console_rate = kConsoleRate;
+    audio.frame_samples = kFrame;
+    audio.frame_fn = [](void*, uint64_t) { sl_musyx_frame(); };
+    audio.capture_fn = on_capture;
+    REQUIRE_EQ(sl_audio_init(&audio), SL_OK);
+
+    uint32_t frq = 0;
+    REQUIRE_EQ(hwInit(&frq, 16, 2, 0), 0);
+    hwInitSampleMem(0, 1u << 20);
+    const uint32_t sfx_addr = save_pcm16(pcm16(kFrame * 2, 10000));
+    sndActive = 1;
+
+    // Trigger, break (depop), and immediately retrigger the same voice across 8 rapid menu presses.
+    for (int press = 0; press < 8; ++press) {
+        start_pcm16(0, sfx_addr, kFrame * 2, false, press, 0.9f, 0.0f);
+        REQUIRE_EQ(sl_audio_step(1), SL_OK);
+        hwBreak(0);
+        REQUIRE_EQ(sl_audio_step(1), SL_OK);
+    }
+    // Let the final depop fade finish, then step 20 silent frames and verify exact zero with no ghost retriggers.
+    REQUIRE_EQ(sl_audio_step(25), SL_OK);
+    CHECK_EQ(hwIsActive(0), 0u);
+    CHECK_EQ(stats().voice_errors, 0u);
+    CHECK_EQ(stats().transfer_errors, 0u);
+
+    const size_t total = g_captured.left.size();
+    REQUIRE(total >= 41u * kFrame);
+    float burst_peak = 0.0f;
+    for (size_t i = 0; i < 16u * kFrame; ++i)
+        burst_peak = std::fmax(burst_peak, std::fabs(g_captured.left[i]));
+    CHECK(burst_peak > 0.1f);
+
+    // After depop finishes, MusyX's DoDepopFade leaves at most a constant < 160/32768 DC remainder with zero pops or
+    // phantom retriggers across all subsequent quiet frames.
+    const size_t quiet_start = total - 15u * kFrame;
+    const float dc_l = g_captured.left[quiet_start];
+    const float dc_r = g_captured.right[quiet_start];
+    CHECK(std::fabs(dc_l) < 160.0f / 32768.0f);
+    CHECK(std::fabs(dc_r) < 160.0f / 32768.0f);
+    for (size_t i = quiet_start; i < total; ++i) {
+        CHECK_EQ(g_captured.left[i], dc_l);
+        CHECK_EQ(g_captured.right[i], dc_r);
+    }
+
+    sl_musyx_shutdown();
+    sl_audio_shutdown();
+}
+
+TEST_CASE("sl_musyx_bind_samp_file streams samples via opaque token and matches flat ARAM bit-for-bit") {
+    Library library;
+    REQUIRE(library.started);
+
+    namespace fs = std::filesystem;
+    const fs::path tmp_dir = fs::current_path() / "tmp" / "kit_musyx_samp_vfs";
+    std::error_code ec;
+    fs::remove_all(tmp_dir, ec);
+    fs::create_directories(tmp_dir, ec);
+
+    // Write a 1024-byte file with a 128-byte header followed by a 400-sample big-endian PCM16 blob.
+    std::vector<uint8_t> pcm(400 * 2);
+    for (uint32_t i = 0; i < 400; ++i) {
+        const int16_t v = static_cast<int16_t>((static_cast<int32_t>(i) - 200) * 40);
+        pcm[2 * i] = static_cast<uint8_t>(static_cast<uint16_t>(v) >> 8);
+        pcm[2 * i + 1] = static_cast<uint8_t>(v);
+    }
+    std::vector<uint8_t> file_bytes(128 + pcm.size(), 0xA5);
+    std::memcpy(file_bytes.data() + 128, pcm.data(), pcm.size());
+    {
+        std::ofstream out(tmp_dir / "bank.bin", std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(file_bytes.data()), static_cast<std::streamsize>(file_bytes.size()));
+        REQUIRE(out.good());
+    }
+
+    sl_fs_desc fs_desc{};
+    fs_desc.flags = SL_FS_INIT_NO_USER_MOUNT;
+    REQUIRE_EQ(sl_fs_init(&fs_desc), SL_OK);
+    sl_mount_desc mount{};
+    mount.name = "mxtest";
+    const std::string host_path = tmp_dir.string();
+    mount.host_path = host_path.c_str();
+    sl_mount mounted{};
+    REQUIRE_EQ(sl_fs_mount(&mount, &mounted), SL_OK);
+
+    // Run once with flat RAM and once with sl_musyx_bind_samp_file() streaming into callback ARAM.
+    auto run_once = [&](bool via_vfs) -> Captured {
+        g_captured = Captured{};
+        CallbackAram cb{};
+        cb.mem.assign(1u << 20, 0);
+        std::vector<uint8_t> flat_mem(1u << 20, 0);
+
+        sl_musyx_desc desc{};
+        desc.aram_size = 1u << 20;
+        if (via_vfs) {
+            desc.aram_read = CallbackAram::read;
+            desc.aram_write = CallbackAram::write;
+            desc.aram_zero = CallbackAram::zero;
+            desc.aram_spu_size = 1u << 19;
+            desc.aram_user = &cb;
+        } else {
+            desc.aram = flat_mem.data();
+        }
+        REQUIRE_EQ(sl_musyx_init(&desc), SL_OK);
+
+        sl_audio_desc audio{};
+        audio.sink = SL_AUDIO_SINK_NULL;
+        audio.pacing = SL_AUDIO_PACE_MANUAL;
+        audio.console_rate = kConsoleRate;
+        audio.frame_samples = kFrame;
+        audio.frame_fn = [](void*, uint64_t) { sl_musyx_frame(); };
+        audio.capture_fn = on_capture;
+        REQUIRE_EQ(sl_audio_init(&audio), SL_OK);
+
+        uint32_t frq = 0;
+        REQUIRE_EQ(hwInit(&frq, 16, 2, 0), 0);
+        hwInitSampleMem(0, 1u << 20);
+
+        sl_musyx_sample_header hdr{};
+        hdr.length = (2u << 24) | 400u;
+        sl_musyx_sample_header* p_hdr = &hdr;
+        uintptr_t addr = 0;
+        if (via_vfs) {
+            const void* token = sl_musyx_bind_samp_file("mxtest:bank.bin", 128, static_cast<uint32_t>(pcm.size()));
+            REQUIRE(token != nullptr);
+            addr = reinterpret_cast<uintptr_t>(token);
+            hwSaveSample(&p_hdr, &addr);
+            CHECK(sl_musyx_bind_samp_file(nullptr, 0, 0) == nullptr);
+        } else {
+            addr = reinterpret_cast<uintptr_t>(pcm.data());
+            hwSaveSample(&p_hdr, &addr);
+        }
+
+        sndActive = 1;
+        start_pcm16(0, static_cast<uint32_t>(addr), 400, true, 0, 0.8f, 0.0f);
+        REQUIRE_EQ(sl_audio_step(6), SL_OK);
+        CHECK_EQ(stats().voice_errors, 0u);
+        CHECK_EQ(stats().transfer_errors, 0u);
+
+        Captured out = g_captured;
+        sl_musyx_shutdown();
+        sl_audio_shutdown();
+        return out;
+    };
+
+    const Captured flat = run_once(false);
+    const Captured vfs = run_once(true);
+    REQUIRE_EQ(flat.left.size(), 6u * kFrame);
+    REQUIRE_EQ(vfs.left.size(), flat.left.size());
+    float peak_val = 0.0f;
+    for (size_t i = 0; i < flat.left.size(); ++i) {
+        peak_val = std::fmax(peak_val, std::fabs(flat.left[i]));
+        CHECK_EQ(vfs.left[i], flat.left[i]);
+        CHECK_EQ(vfs.right[i], flat.right[i]);
+    }
+    CHECK(peak_val > 0.05f);
+
+    sl_fs_shutdown();
+    fs::remove_all(tmp_dir, ec);
 }

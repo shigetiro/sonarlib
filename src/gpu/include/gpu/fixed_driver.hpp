@@ -86,9 +86,18 @@ struct FixedLight {
     float quad_att = 0.0f;
 };
 
+enum class FixedColorMaterial : uint8_t {
+    ambient_and_diffuse = 0, // vertex color drives GL_AMBIENT_AND_DIFFUSE
+    emission = 1,            // vertex color drives GL_EMISSION; material_diffuse sets GL_AMBIENT_AND_DIFFUSE
+    none = 2,                // GL_COLOR_MATERIAL off; material_diffuse sets GL_AMBIENT_AND_DIFFUSE
+};
+
 struct FixedLightingState {
     bool enabled = false;
+    bool normalize = true;
+    FixedColorMaterial color_material = FixedColorMaterial::ambient_and_diffuse;
     float ambient[4] = {0.2f, 0.2f, 0.2f, 1.0f};
+    float material_diffuse[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     uint32_t light_count = 0;
     FixedLight lights[8] = {};
 };
@@ -108,14 +117,20 @@ struct FixedCaps {
     uint32_t height = 480;
     uint32_t max_samples = 1; // > 1 enables SL_RENDER_FEATURE_MSAA (e.g. DC 2x FSAA, GC AA, Vita 4x MSAA)
     uint32_t max_texture_units = 1;
+    uint32_t min_texture_size = 1; // hardware minimum texture width/height (e.g. 8 on PowerVR2)
     uint32_t max_texture_size = 1024;
+    uint32_t max_texture_texels = 0;    // 0 = unlimited; soft texel cap on low-VRAM targets (e.g. 131072 = 512x256)
     bool prefer_16bit_textures = false; // auto-pack RGBA8 -> RGB565/RGB5A1/RGBA4444 on 8 MB VRAM targets
+    bool compact_scratch = false;       // trim transient upload scratch buffers on RAM-constrained consoles
     bool has_scissor = true;
     bool has_fog = true;
     bool has_tex_env_combine = false;
+    bool has_texture_matrix = false; // driver applies GL_TEXTURE matrix during draw calls
     bool has_native_strips = true;
     bool has_pvr_vq = false;
     bool has_vsync = true;
+    bool has_split_translucent_list = false; // hardware separates OP/PT/TR lists (e.g. PowerVR2 TA)
+    bool has_framebuffer_copy = false;       // driver implements read_framebuffer_rect() for sl_frame_copy
 };
 
 struct FixedDriverDesc {
@@ -167,8 +182,9 @@ class FixedDriver {
     virtual void set_viewport(int32_t x, int32_t y, int32_t width, int32_t height) = 0;
     virtual void set_scissor(bool enabled, int32_t x, int32_t y, int32_t width, int32_t height) = 0;
     virtual void clear(bool color, const float rgba[4], bool depth, float depth_value) = 0;
-    virtual void set_projection(const float matrix[16]) = 0; // column-major
-    virtual void set_modelview(const float matrix[16]) = 0;  // column-major
+    virtual void set_projection(const float matrix[16]) = 0;                  // column-major
+    virtual void set_modelview(const float matrix[16]) = 0;                   // column-major
+    virtual void set_texture_matrix(const float matrix[16]) { (void)matrix; } // column-major, unit 0
     virtual void set_raster_state(const FixedRasterState& state) = 0;
     virtual void set_fog(const FixedFogState& fog) = 0;
     virtual void set_lighting(const FixedLightingState& lighting) = 0;
@@ -199,6 +215,25 @@ class FixedDriver {
     // Optional state-cache telemetry.
     virtual uint64_t state_changes_avoided() const { return 0; }
     virtual uint64_t state_changes_issued() const { return 0; }
+
+    // Optional RGBA8 top-down backbuffer readback (used by headless goldens and tests on desktop GL1).
+    virtual bool read_pixels(void* out_rgba, uint32_t width, uint32_t height, uint32_t row_bytes) {
+        (void)out_rgba;
+        (void)width;
+        (void)height;
+        (void)row_bytes;
+        return false;
+    }
+
+    // Optional top-down RGBA8 backbuffer sub-rect readback (x, y from top-left) for sl_frame_copy.
+    virtual bool read_framebuffer_rect(int32_t x, int32_t y, uint32_t width, uint32_t height, void* out_rgba) {
+        (void)x;
+        (void)y;
+        (void)width;
+        (void)height;
+        (void)out_rgba;
+        return false;
+    }
 };
 
 // Creates the built-in OpenGL 1.2 fixed-function driver (GLdc on Dreamcast, opengx on GC/Wii, pspgl on PSP,

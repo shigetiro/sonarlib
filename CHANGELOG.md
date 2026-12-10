@@ -71,7 +71,13 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - `sl_dolphin_sdk_render_mode` and `sl_dolphin_sdk_adjust_for_overscan`, GX's render modes and their overscan, and
   `sl_gx_texture_buffer_size`, `GXGetTexBufferSize`'s, so a seam sets up a game's video with no GX.
 - Audio: a voice's loop changed while it plays (`sl_voice_set_loop`), changes within a frame at the console's
-  millisecond, and the surround fold with Dolby Pro Logic II's rears (`SL_AUDIO_MODE_SURROUND_REARS`).
+  millisecond, paged voice readers (`sl_voice_read_fn`) for hardware auxiliary RAM (`sl_mem_aux_alloc` /
+  `sl_mem_aux_read` / `sl_mem_aux_write` / `sl_mem_aux_zero`), and the surround fold with Dolby Pro Logic II's rears
+  (`SL_AUDIO_MODE_SURROUND_REARS`).
+- Fixed-function console render stack (`FixedSink`, `Gl1Driver`, `FixedUiRenderer`) and Sega Dreamcast (KallistiOS +
+  GLdc) support: hardware PowerVR2 2x2 VQ texture compression (`gpu/pvr_vq.hpp`), PowerVR2 split-list (OP/PT/TR) draw
+  ordering, GLdc punch-through alpha test translation, Maple controller and VMU support, AICA SPU RAM backing for ARAM
+  and MusyX voices, and `DVDCancel` busy-wait guard thread safety.
 - Placed arenas (`sl_mem_arena_desc.place_align`, `place_offset`): the dolphin_os kit's main memory sits where a
   pointer into it, cast to 32 bits, is the console's address, on 64-bit hosts; tested on Linux only, untested on
   Windows and macOS.

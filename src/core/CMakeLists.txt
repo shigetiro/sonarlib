@@ -42,6 +42,7 @@ add_library(sonar_core STATIC
     log/log_file.cpp
     measure.cpp
     mem/arena.cpp
+    mem/aux_ram.cpp
     mem/console_size.cpp
     mem/image.cpp
     net/addr.cpp
@@ -100,6 +101,12 @@ target_include_directories(sonar_core
            "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(sonar_core PUBLIC sonar::base PRIVATE sonar_platform sonar_gpu)
+if(SONAR_TARGET_CONSOLE AND NOT MSVC)
+    # Keep hot audio mixing and fixed-function render inner loops compiled at -O2 even when the console toolchain
+    # uses -Os globally for RAM fit.
+    set_source_files_properties(audio/audio_api.cpp audio/voice.cpp render/fixed_sink.cpp PROPERTIES
+        COMPILE_OPTIONS "-O2")
+endif()
 if(SONAR_WITH_BASISU)
     target_link_libraries(sonar_core PRIVATE sonar_basisu)
     target_compile_definitions(sonar_core PRIVATE SONAR_WITH_BASISU=1)

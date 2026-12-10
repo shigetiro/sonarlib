@@ -26,6 +26,8 @@
 
 #include <sonar/os.h>
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- The layer's globals ------------------------------------------------------------------------------------ */
@@ -268,6 +270,13 @@ void hwSetStreamLoopPS(s32 voice, u8 ps) { dspVoice[voice].streamLoopPS = ps; }
 
 void hwStart(s32 v, u8 studio) {
     dspVoice[v].singleOffset = (u8)salTimeOffset;
+    if (getenv("SL_DEBUG_HWSTART") != NULL) {
+        fprintf(stderr, "hwStart frame=%llu v=%d smp=0x%04x comp=%u len=%u loop=%u studio=%u vol=(%u,%u) pitch=%u\n",
+                (unsigned long long)sl_mx_stats.frames, (int)v, (unsigned)dspVoice[v].smp_id,
+                (unsigned)dspVoice[v].smp_info.comp_type, (unsigned)dspVoice[v].smp_info.length,
+                (unsigned)dspVoice[v].smp_info.loop_length, (unsigned)studio, (unsigned)dspVoice[v].volL,
+                (unsigned)dspVoice[v].volR, (unsigned)dspVoice[v].pitch[(u8)salTimeOffset]);
+    }
     salActivateVoice(&dspVoice[v], studio);
 }
 

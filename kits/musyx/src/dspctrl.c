@@ -44,8 +44,6 @@
    and all pso-decomp contributors): src/musyx/runtime/hw_dspctrl.c. Its notice is in internal.h. */
 #include "internal.h"
 
-#include <sonar/adpcm.h>
-
 #include <string.h>
 
 static const char* const log_module = "musyx";
@@ -422,255 +420,12 @@ static int same_loop(const sl_voice_loop* a, const sl_voice_loop* b) {
            a->loop_adpcm.yn2 == b->loop_adpcm.yn2;
 }
 
-/* Refills a 256-byte aligned burst buffer from callback-backed ARAM only when crossing a 256-byte boundary. */
-static inline void mx_aram_burst_load(u32 byte_off, u8 chunk[256], u32* chunk_base) {
-    const u32 want_base = byte_off & ~255u;
-    if (want_base != *chunk_base) {
-        const u32 avail = sl_mx_aram_size - want_base;
-        const u32 n = avail < 256u ? avail : 256u;
-        sl_mx_aram_read_cb(sl_mx_aram_user, want_base, chunk, n);
-        if (n < 256u)
-            memset(chunk + n, 0, 256u - n);
-        *chunk_base = want_base;
-    }
-}
-
-/* Streaming fill callback used when MusyX ARAM is callback-backed (AICA SPU RAM / VFS / demand pages).
-   Decodes contiguous ADPCM frame runs and PCM runs inside a 256-byte stack burst cache, matching
-   sonar::audio::read_samples() bit-for-bit. */
-static uint32_t mx_aram_voice_fill(void* user, float* out, uint32_t count) {
-    DSPvoice* v = (DSPvoice*)user;
-    u8 chunk[256];
-    u32 chunk_base = 0xFFFFFFFFu;
-    u32 produced = 0;
-
-    if (v == NULL || v->fill.stopped || sl_mx_aram_read_cb == NULL || count == 0)
-        return 0;
-
-    if (v->fill.format == 0x00) {
-        const u64 nibbles = (u64)sl_mx_aram_size * 2u;
-        const s16* const coefs = v->fill.coefs;
-        u32 at = v->fill.current;
-        u8 pred_scale = (u8)(v->fill.adpcm.pred_scale & 0xffu);
-        s32 predictor = (pred_scale >> 4) & 7;
-        s32 c1 = coefs[predictor * 2];
-        s32 c2 = coefs[predictor * 2 + 1];
-        s32 scale = 1 << (pred_scale & 0xf);
-        s32 yn1 = v->fill.adpcm.yn1;
-        s32 yn2 = v->fill.adpcm.yn2;
-
-        while (produced < count) {
-            if ((at & 15u) < 2u) {
-                const u32 hdr_byte = (at >> 1) & ~7u;
-                if ((at >> 1) >= sl_mx_aram_size) {
-                    v->fill.stopped = 1;
-                    break;
-                }
-                mx_aram_burst_load(hdr_byte, chunk, &chunk_base);
-                pred_scale = chunk[hdr_byte - chunk_base];
-                predictor = (pred_scale >> 4) & 7;
-                c1 = coefs[predictor * 2];
-                c2 = coefs[predictor * 2 + 1];
-                scale = 1 << (pred_scale & 0xf);
-                at = (at & ~15u) + 2u;
-            }
-            if ((u64)at >= nibbles) {
-                v->fill.stopped = 1;
-                break;
-            }
-            const u32 frame_byte = (at >> 4) << 3;
-            mx_aram_burst_load(frame_byte, chunk, &chunk_base);
-            const u8* frame = chunk + (frame_byte - chunk_base);
-
-            u32 limit = (at & ~15u) + 16u;
-            if ((u64)limit > nibbles)
-                limit = (u32)nibbles;
-            if (at <= v->fill.end && v->fill.end + 1u < limit)
-                limit = v->fill.end + 1u;
-            u32 run = limit - at;
-            if (run > count - produced)
-                run = count - produced;
-
-            for (u32 k = 0; k < run; ++k) {
-                const u32 local = at & 15u;
-                const u8 byte = frame[local >> 1];
-                s32 value = (local & 1u) ? (byte & 0xf) : (byte >> 4);
-                if (value >= 8)
-                    value -= 16;
-                s32 raw_sample = value * scale + ((0x400 + c1 * yn1 + c2 * yn2) >> 11);
-                if (raw_sample > 32767)
-                    raw_sample = 32767;
-                else if (raw_sample < -32768)
-                    raw_sample = -32768;
-                yn2 = yn1;
-                yn1 = raw_sample;
-                out[produced++] = (f32)raw_sample * (1.0f / 32768.0f);
-                ++at;
-            }
-
-            const u32 read = at - 1u;
-            if ((at & 15u) == 0 && (at >> 1) < sl_mx_aram_size) {
-                const u32 hdr_byte = at >> 1;
-                mx_aram_burst_load(hdr_byte, chunk, &chunk_base);
-                pred_scale = chunk[hdr_byte - chunk_base];
-                predictor = (pred_scale >> 4) & 7;
-                c1 = coefs[predictor * 2];
-                c2 = coefs[predictor * 2 + 1];
-                scale = 1 << (pred_scale & 0xf);
-                at += 2u;
-            }
-            if (read == v->fill.end) {
-                at = v->fill.loop;
-                if (v->fill.looping) {
-                    pred_scale = (u8)(v->fill.loop_adpcm.pred_scale & 0xffu);
-                    predictor = (pred_scale >> 4) & 7;
-                    c1 = coefs[predictor * 2];
-                    c2 = coefs[predictor * 2 + 1];
-                    scale = 1 << (pred_scale & 0xf);
-                    if (v->fill.stream) {
-                        ++v->fill.loops;
-                    } else {
-                        yn1 = v->fill.loop_adpcm.yn1;
-                        yn2 = v->fill.loop_adpcm.yn2;
-                    }
-                } else {
-                    v->fill.stopped = 1;
-                    break;
-                }
-            }
-        }
-        v->fill.current = at;
-        v->fill.adpcm.pred_scale = pred_scale;
-        v->fill.adpcm.yn1 = (s16)yn1;
-        v->fill.adpcm.yn2 = (s16)yn2;
-        return produced;
-    }
-
-    if (v->fill.format == 0x0A) {
-        const u32 max_samples = sl_mx_aram_size >> 1;
-        u32 cur = v->fill.current;
-        while (produced < count) {
-            if (cur >= max_samples) {
-                v->fill.stopped = 1;
-                break;
-            }
-            const u32 byte_off = cur << 1;
-            mx_aram_burst_load(byte_off, chunk, &chunk_base);
-            const u32 chunk_end_samples = (chunk_base + 256u) >> 1;
-            u32 limit = chunk_end_samples < max_samples ? chunk_end_samples : max_samples;
-            if (cur <= v->fill.end && v->fill.end + 1u < limit)
-                limit = v->fill.end + 1u;
-            u32 run = limit - cur;
-            if (run > count - produced)
-                run = count - produced;
-            const u8* p = chunk + (byte_off - chunk_base);
-            if (v->fill.host_order) {
-                for (u32 k = 0; k < run; ++k, p += 2) {
-                    const s16 s = (s16)((u16)p[0] | ((u16)p[1] << 8));
-                    out[produced++] = (f32)s * (1.0f / 32768.0f);
-                }
-            } else {
-                for (u32 k = 0; k < run; ++k, p += 2) {
-                    const s16 s = (s16)(((u16)p[0] << 8) | p[1]);
-                    out[produced++] = (f32)s * (1.0f / 32768.0f);
-                }
-            }
-            cur += run;
-            if (cur - 1u == v->fill.end) {
-                cur = v->fill.loop;
-                if (v->fill.looping) {
-                    if (v->fill.stream)
-                        ++v->fill.loops;
-                } else {
-                    v->fill.stopped = 1;
-                    break;
-                }
-            }
-        }
-        v->fill.current = cur;
-        return produced;
-    }
-
-    if (v->fill.format == 0x19) {
-        u32 cur = v->fill.current;
-        while (produced < count) {
-            if (cur >= sl_mx_aram_size) {
-                v->fill.stopped = 1;
-                break;
-            }
-            mx_aram_burst_load(cur, chunk, &chunk_base);
-            u32 limit = chunk_base + 256u;
-            if (limit > sl_mx_aram_size)
-                limit = sl_mx_aram_size;
-            if (cur <= v->fill.end && v->fill.end + 1u < limit)
-                limit = v->fill.end + 1u;
-            u32 run = limit - cur;
-            if (run > count - produced)
-                run = count - produced;
-            const u8* p = chunk + (cur - chunk_base);
-            for (u32 k = 0; k < run; ++k)
-                out[produced++] = (f32)(s8)p[k] * (1.0f / 128.0f);
-            cur += run;
-            if (cur - 1u == v->fill.end) {
-                cur = v->fill.loop;
-                if (v->fill.looping) {
-                    if (v->fill.stream)
-                        ++v->fill.loops;
-                } else {
-                    v->fill.stopped = 1;
-                    break;
-                }
-            }
-        }
-        v->fill.current = cur;
-        return produced;
-    }
-
-    v->fill.stopped = 1;
-    return 0;
-}
-
 /* A new voice's source, from its block. Returns 1, or 0 when core refused it. */
 static int give_source(DSPvoice* dsp_vptr) {
     const _PB* pb = dsp_vptr->pb;
     sl_voice_source source = {SL_SIZE(sl_voice_source)};
     sl_result result;
     u32 i;
-
-    if (sl_mx_aram == NULL && sl_mx_aram_read_cb != NULL) {
-        if (pb->addr.format != 0x00 && pb->addr.format != 0x0A && pb->addr.format != 0x19) {
-            voice_error(SL_ERROR_INVALID_ARGUMENT, "sample format");
-            return 0;
-        }
-        dsp_vptr->fill.format = (u8)pb->addr.format;
-        dsp_vptr->fill.host_order = dsp_vptr->host_order;
-        dsp_vptr->fill.looping = pb->addr.loopFlag != 0 ? 1u : 0u;
-        dsp_vptr->fill.stream = pb->loopType != 0 ? 1u : 0u;
-        dsp_vptr->fill.stopped = 0;
-        dsp_vptr->fill.current = pb_address(pb->addr.currentAddressHi, pb->addr.currentAddressLo);
-        dsp_vptr->fill.loop = pb_address(pb->addr.loopAddressHi, pb->addr.loopAddressLo);
-        dsp_vptr->fill.end = pb_address(pb->addr.endAddressHi, pb->addr.endAddressLo);
-        dsp_vptr->fill.loops = 0;
-        for (i = 0; i < 8; ++i) {
-            dsp_vptr->fill.coefs[2 * i] = (s16)pb->adpcm.a[i][0];
-            dsp_vptr->fill.coefs[2 * i + 1] = (s16)pb->adpcm.a[i][1];
-        }
-        dsp_vptr->fill.adpcm.pred_scale = (uint8_t)pb->adpcm.pred_scale;
-        dsp_vptr->fill.adpcm.yn1 = (s16)pb->adpcm.yn1;
-        dsp_vptr->fill.adpcm.yn2 = (s16)pb->adpcm.yn2;
-        dsp_vptr->fill.loop_adpcm = loop_context(pb);
-        source.format = SL_VOICE_FORMAT_FILL;
-        source.fill = mx_aram_voice_fill;
-        source.fill_user = dsp_vptr;
-        result = sl_voice_set_source(dsp_vptr->voice, &source);
-        if (result != SL_OK) {
-            voice_error(result, "sample");
-            return 0;
-        }
-        dsp_vptr->loops_base = pb->streamLoopCnt;
-        dsp_vptr->loop_sent = block_loop(pb);
-        return 1;
-    }
 
     switch (pb->addr.format) {
     case 0x00: source.format = SL_VOICE_FORMAT_DSP_ADPCM; break;
@@ -684,6 +439,10 @@ static int give_source(DSPvoice* dsp_vptr) {
     /* The gains the builder sets, 0x800 for 16 bits and 0x100 for 8, are the formats' full scale, core's own. */
     source.data = sl_mx_aram;
     source.size = sl_mx_aram_size;
+    if (sl_mx_aram == NULL && sl_mx_aram_read_cb != NULL) {
+        source.read = sl_mx_aram_read_cb;
+        source.read_user = sl_mx_aram_user;
+    }
     source.current = pb_address(pb->addr.currentAddressHi, pb->addr.currentAddressLo);
     source.loop = pb_address(pb->addr.loopAddressHi, pb->addr.loopAddressLo);
     source.end = pb_address(pb->addr.endAddressHi, pb->addr.endAddressLo);
@@ -732,14 +491,7 @@ static void run_voice(DSPvoice* dsp_vptr, u32 newVoice, int heard) {
     } else {
         sl_voice_loop loop = block_loop(pb);
         if (!same_loop(&loop, &dsp_vptr->loop_sent)) {
-            if (sl_mx_aram == NULL && sl_mx_aram_read_cb != NULL) {
-                dsp_vptr->fill.loop = loop.loop;
-                dsp_vptr->fill.end = loop.end;
-                dsp_vptr->fill.looping = loop.looping ? 1u : 0u;
-                dsp_vptr->fill.loop_adpcm = loop.loop_adpcm;
-            } else {
-                check(sl_voice_set_loop(dsp_vptr->voice, &loop), "loop");
-            }
+            check(sl_voice_set_loop(dsp_vptr->voice, &loop), "loop");
             /* Refused or not, once a change. */
             dsp_vptr->loop_sent = loop;
         }
@@ -1474,24 +1226,13 @@ void sl_mx_read_back(void) {
             continue;
         }
         pb = dsp_vptr->pb;
-        if (sl_mx_aram == NULL && sl_mx_aram_read_cb != NULL) {
-            pb->addr.currentAddressHi = (u16)(dsp_vptr->fill.current >> 16);
-            pb->addr.currentAddressLo = (u16)dsp_vptr->fill.current;
-            pb->streamLoopCnt = (u16)(dsp_vptr->loops_base + dsp_vptr->fill.loops);
-            if (pb->addr.format == 0) {
-                pb->adpcm.pred_scale = dsp_vptr->fill.adpcm.pred_scale;
-                pb->adpcm.yn1 = (u16)dsp_vptr->fill.adpcm.yn1;
-                pb->adpcm.yn2 = (u16)dsp_vptr->fill.adpcm.yn2;
-            }
-        } else {
-            pb->addr.currentAddressHi = (u16)(state.current >> 16);
-            pb->addr.currentAddressLo = (u16)state.current;
-            pb->streamLoopCnt = (u16)(dsp_vptr->loops_base + state.loops);
-            if (pb->addr.format == 0) {
-                pb->adpcm.pred_scale = state.adpcm.pred_scale;
-                pb->adpcm.yn1 = (u16)state.adpcm.yn1;
-                pb->adpcm.yn2 = (u16)state.adpcm.yn2;
-            }
+        pb->addr.currentAddressHi = (u16)(state.current >> 16);
+        pb->addr.currentAddressLo = (u16)state.current;
+        pb->streamLoopCnt = (u16)(dsp_vptr->loops_base + state.loops);
+        if (pb->addr.format == 0) {
+            pb->adpcm.pred_scale = state.adpcm.pred_scale;
+            pb->adpcm.yn1 = (u16)state.adpcm.yn1;
+            pb->adpcm.yn2 = (u16)state.adpcm.yn2;
         }
         /* The DSP wrote a send's last sample only when it mixed the send. */
         for (i = 0; i < SL_VOICE_SEND_COUNT; ++i) {

@@ -71,6 +71,18 @@ class Delay {
         size_ -= n;
     }
 
+    // Discards the next `count` samples without mixing them into a buffer.
+    void drop(uint32_t count) {
+        const size_t n = count < size_ ? count : size_;
+        if (n == 0)
+            return;
+        reset_ = false;
+        head_ += n;
+        if (head_ >= ring_.size())
+            head_ -= ring_.size();
+        size_ -= n;
+    }
+
   private:
     Vector<float> ring_;
     size_t head_ = 0; // the oldest sample's place

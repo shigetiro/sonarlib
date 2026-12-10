@@ -37,6 +37,10 @@ typedef struct sl_dolphin_sdk_desc {
         sl_dolphin_sdk_shutdown. Id 0: CARDInit opens the default store, user:saves, or one in memory when that cannot
         be opened, and the shutdown closes it. */
     sl_save_store card_store;
+    /** ARAM storage mode: 0 selects flat host memory on desktop and tiered ARAM (hardware auxiliary RAM + VFS file
+        windows + lazy 16 KiB pages) on memory-constrained consoles; >0 forces tiered ARAM on any host; <0 forces flat
+        host memory. */
+    int32_t aram_tiered;
 } sl_dolphin_sdk_desc;
 
 /** A DSP microcode a kit runs on the host for the middleware that drove it. The glue's DSP library hands it the tasks

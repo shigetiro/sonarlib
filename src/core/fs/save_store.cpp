@@ -188,24 +188,29 @@ class DreamcastVmuStorage final : public SaveStorage {
             pending_tmp_raw_size_ = size;
             pending_tmp_compressed_ = false;
             if (size > 0) {
-                // Compress immediately while staging .tmp so we never keep a second uncompressed copy of a 120+ KiB
-                // GameCube memory card file in Dreamcast Main RAM alongside SaveStore::write()'s encoded buffer.
-                // Try compact 16 KiB and 32 KiB LZ4 buffers first. If the payload is incompressible (e.g. encrypted
-                // save data > 32 KiB), stream it directly to the target VMU file with zero extra heap copies.
-                const size_t cap_bound = std::min(package::lz4_compress_bound(size), size_t{32768});
-                const size_t tries[2] = {std::min(cap_bound, size_t{16384}), cap_bound};
-                for (int t = 0; t < 2 && !pending_tmp_compressed_; ++t) {
-                    if (t > 0 && tries[t] == tries[t - 1])
+                // Compress immediately while staging .tmp so we keep VMU footprint minimal and avoid holding a second
+                // uncompressed copy alongside SaveStore::write()'s encoded buffer. Escalate through compact buffer
+                // sizes so sparse or partially-empty GameCube saves (e.g. 90 KiB PSO saves) shrink to a handful of
+                // 512-byte VMU blocks, falling back to direct streaming only if incompressible or tight on RAM.
+                const size_t max_comp = std::min(package::lz4_compress_bound(size), size > 512 ? size - 512 : size);
+                const size_t tries[4] = {std::min(max_comp, size_t{16384}), std::min(max_comp, size_t{32768}),
+                                         std::min(max_comp, size_t{65536}), max_comp};
+                for (int t = 0; t < 4 && !pending_tmp_compressed_; ++t) {
+                    if (tries[t] == 0 || (t > 0 && tries[t] == tries[t - 1]))
                         continue;
                     ByteBuffer comp;
-                    if (comp.resize(tries[t])) {
-                        const size_t csize =
-                            package::lz4_compress_block(static_cast<const uint8_t*>(data), size, comp.data(), tries[t]);
-                        if (csize > 0 && csize < size) {
-                            if (!pending_tmp_data_.assign(comp.data(), csize))
-                                return SL_ERROR_OUT_OF_MEMORY;
-                            pending_tmp_compressed_ = true;
+                    if (!comp.resize(tries[t]))
+                        break;
+                    const size_t csize =
+                        package::lz4_compress_block(static_cast<const uint8_t*>(data), size, comp.data(), tries[t]);
+                    if (csize > 0 && csize < size) {
+                        if (tries[t] - csize <= 4096) {
+                            (void)comp.resize(csize);
+                            pending_tmp_data_ = std::move(comp);
+                        } else if (!pending_tmp_data_.assign(comp.data(), csize)) {
+                            return SL_ERROR_OUT_OF_MEMORY;
                         }
+                        pending_tmp_compressed_ = true;
                     }
                 }
                 if (!pending_tmp_compressed_) {
@@ -394,20 +399,8 @@ class DreamcastVmuStorage final : public SaveStorage {
     sl_result write_two_parts(const char* name, const void* p0, size_t l0, const void* p1, size_t l1) override {
         if (!name || !name[0] || (!p0 && l0) || (!p1 && l1))
             return SL_ERROR_INVALID_ARGUMENT;
-        // If the payload body beyond the first 8 KiB card block (banner/icon header) is all zero (e.g. newly created
-        // GameCube memory card files), let the caller take the standard LZ4 path so it compresses to ~3 blocks.
-        const auto* b1 = static_cast<const uint8_t*>(p1);
-        bool all_zero = true;
-        const size_t check_from = l1 > 8192 ? 8192 : (l1 > 64 ? 64 : 0);
-        for (size_t i = check_from; i < l1; ++i) {
-            if (b1[i] != 0) {
-                all_zero = false;
-                break;
-            }
-        }
-        if (all_zero)
-            return SL_ERROR_UNSUPPORTED;
-        return write_vmu_stream_parts(name, static_cast<const uint8_t*>(p0), l0, b1, l1, l0 + l1, false);
+        return write_vmu_stream_parts(name, static_cast<const uint8_t*>(p0), l0, static_cast<const uint8_t*>(p1), l1,
+                                      l0 + l1, false);
     }
 
     sl_result sync() override { return SL_OK; }
@@ -737,18 +730,19 @@ class DreamcastVmuStorage final : public SaveStorage {
         size_t body_len = size;
         bool compressed = false;
         if (size > 0) {
-            const size_t cap_bound = std::min(package::lz4_compress_bound(size), size_t{32768});
-            const size_t tries[2] = {std::min(cap_bound, size_t{16384}), cap_bound};
-            for (int t = 0; t < 2 && !compressed; ++t) {
-                if (t == 1 && tries[1] == tries[0])
+            const size_t max_comp = std::min(package::lz4_compress_bound(size), size > 512 ? size - 512 : size);
+            const size_t tries[4] = {std::min(max_comp, size_t{16384}), std::min(max_comp, size_t{32768}),
+                                     std::min(max_comp, size_t{65536}), max_comp};
+            for (int t = 0; t < 4 && !compressed; ++t) {
+                if (tries[t] == 0 || (t > 0 && tries[t] == tries[t - 1]))
+                    continue;
+                if (!comp.resize(tries[t]))
                     break;
-                if (comp.resize(tries[t])) {
-                    const size_t csize = package::lz4_compress_block(body, size, comp.data(), tries[t]);
-                    if (csize > 0 && csize < size) {
-                        body = comp.data();
-                        body_len = csize;
-                        compressed = true;
-                    }
+                const size_t csize = package::lz4_compress_block(body, size, comp.data(), tries[t]);
+                if (csize > 0 && csize < size) {
+                    body = comp.data();
+                    body_len = csize;
+                    compressed = true;
                 }
             }
         }
@@ -1081,22 +1075,38 @@ sl_result SaveStore::write(const sl_save_write_desc& desc) {
     if (!save::valid_save_name(desc.name) || (desc.flags & ~uint64_t{SL_SAVE_WRITE_KEEP_BACKUPS}))
         return SL_ERROR_INVALID_ARGUMENT;
     std::lock_guard lock(mutex_);
+    ByteBuffer bytes;
+    save::Decoded decoded;
+    Copy copy;
+    const sl_result found = read_newest(desc.name, bytes, decoded, copy);
+    if (found != SL_OK && found != SL_ERROR_NOT_FOUND && found != SL_ERROR_IO && found != SL_ERROR_VERSION_MISMATCH) {
 #if defined(SL_PLATFORM_DREAMCAST)
-    if (backups_ == 0 && crash_ == CrashPoint::none && desc.section_count == 1 && desc.sections &&
-        desc.sections[0].size > 32768 && (!desc.metadata || !desc.metadata->image_rgba8)) {
+        if (found != SL_ERROR_OUT_OF_MEMORY)
+            return found;
+#else
+        return found;
+#endif
+    }
+    const uint64_t sequence = found == SL_OK ? decoded.sequence + 1 : 1;
+    sl_result result = found == SL_ERROR_OUT_OF_MEMORY ? SL_ERROR_OUT_OF_MEMORY : save::encode(desc, sequence, bytes);
+#if defined(SL_PLATFORM_DREAMCAST)
+    if (result == SL_ERROR_OUT_OF_MEMORY && backups_ == 0 && crash_ == CrashPoint::none && desc.section_count == 1 &&
+        desc.sections && (!desc.metadata || !desc.metadata->image_rgba8)) {
+        // Low-RAM fallback: stream header + caller payload straight to VMU without copying the section into RAM.
+        bytes = ByteBuffer{};
         PathBuf current;
         if (!save_file_name(desc.name, 0, current))
             return SL_ERROR_INVALID_ARGUMENT;
-        uint64_t sequence = 1;
+        uint64_t fb_seq = 1;
         uint8_t hdr[save::header_size];
         size_t got = 0;
         const sl_result pr = storage_->read_prefix(current.c_str(), hdr, sizeof hdr, &got);
         if (pr == SL_OK && got == sizeof hdr && std::memcmp(hdr, save::magic, sizeof save::magic) == 0 &&
             sl_load_le64(hdr + 56) == sl_hash_xxh3(hdr, 56, 0)) {
-            sequence = sl_load_le64(hdr + 32) + 1;
+            fb_seq = sl_load_le64(hdr + 32) + 1;
         }
         ByteBuffer prefix;
-        const sl_result er = save::encode_single_prefix(desc, sequence, prefix);
+        const sl_result er = save::encode_single_prefix(desc, fb_seq, prefix);
         if (er != SL_OK)
             return er;
         const sl_result wr = storage_->write_two_parts(current.c_str(), prefix.data(), prefix.size(),
@@ -1105,14 +1115,6 @@ sl_result SaveStore::write(const sl_save_write_desc& desc) {
             return wr == SL_OK ? storage_->sync() : wr;
     }
 #endif
-    ByteBuffer bytes;
-    save::Decoded decoded;
-    Copy copy;
-    const sl_result found = read_newest(desc.name, bytes, decoded, copy);
-    if (found != SL_OK && found != SL_ERROR_NOT_FOUND && found != SL_ERROR_IO && found != SL_ERROR_VERSION_MISMATCH)
-        return found;
-    const uint64_t sequence = found == SL_OK ? decoded.sequence + 1 : 1;
-    const sl_result result = save::encode(desc, sequence, bytes);
     if (result != SL_OK)
         return result;
     return commit(desc.name, bytes, desc.flags & SL_SAVE_WRITE_KEEP_BACKUPS);

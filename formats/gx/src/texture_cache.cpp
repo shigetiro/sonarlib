@@ -224,10 +224,6 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
 
     const uint64_t pack = packs != 0 ? pack_entry() : 0;
 
-    sl_texture handle{};
-#if defined(SL_PLATFORM_DREAMCAST)
-    // On Dreamcast, decode level 0 at full sharp resolution (up to 512x256 = 131,072 texels) and let FixedSink pack
-    // RGBA8 to the sharpest 16-bit PowerVR2 format (RGB565 / RGB5A1 / RGBA4444).
     if (!cache->decoded.resize(total))
         return {};
     size_t offset = 0;
@@ -236,29 +232,15 @@ sl_texture get_levels(sl_gx_texture_cache* cache, const sl_gx_texture* levels, u
     sl_texture_desc d{};
     d.width = first.width;
     d.height = first.height;
-    d.mip_count = n;
     d.format = static_cast<sl_texture_format>(target);
+    d.mip_count = n;
     d.data = cache->decoded.data();
     d.debug_name = "gx texture";
     d.pack = pack;
-    handle = sl_texture_create(&d);
+    const sl_texture handle = sl_texture_create(&d);
+#if defined(SL_PLATFORM_CONSOLE)
     if (cache->decoded.capacity() > 65536u)
         sonar::Vector<uint8_t>{}.swap(cache->decoded);
-#else
-    if (!cache->decoded.resize(total))
-        return {};
-    size_t offset = 0;
-    for (uint32_t i = 0; i < n; ++i)
-        offset += sl_gx_texture_decode(&levels[i], target, cache->decoded.data() + offset, total - offset);
-    sl_texture_desc d{};
-    d.width = first.width;
-    d.height = first.height;
-    d.format = static_cast<sl_texture_format>(target);
-    d.mip_count = n;
-    d.data = cache->decoded.data();
-    d.debug_name = "gx texture";
-    d.pack = pack;
-    handle = sl_texture_create(&d);
 #endif
     if (!handle.id)
         return {};

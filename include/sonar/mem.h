@@ -175,6 +175,29 @@ SL_API void sl_mem_console_size_done(void);
     since the process started: 0 where every pool holds its records in the console's count. Any thread. */
 SL_API uint64_t sl_mem_console_size_overruns(void);
 
+/** A region of dedicated hardware auxiliary RAM (such as Dreamcast AICA sound RAM), made by sl_mem_aux_alloc and
+    freed by sl_mem_aux_free. A zero id is no region. */
+typedef struct sl_mem_aux {
+    uint32_t id; /**< the region's id; 0 is none */
+} sl_mem_aux;
+
+/** Allocates up to `max_bytes` of dedicated hardware auxiliary RAM (leaving at least `reserve_bytes` free for the
+    platform's own audio streaming) and zeroes it. Writes the allocated size in bytes to *out_size when non-NULL and
+    returns a nonzero handle, or returns a zero handle (and sets *out_size to 0) on hosts without dedicated auxiliary
+    RAM or when less than 64 KiB is available. Any thread. */
+SL_API sl_mem_aux sl_mem_aux_alloc(uint32_t max_bytes, uint32_t reserve_bytes, uint32_t* out_size);
+/** Frees a region allocated by sl_mem_aux_alloc. A zero handle does nothing. Any thread. */
+SL_API void sl_mem_aux_free(sl_mem_aux region);
+/** Reads `size` bytes starting at byte offset `offset` of `region` into `dst`, handling unaligned offsets and sizes.
+    A zero handle, NULL dst or size 0 does nothing. Any thread. */
+SL_API void sl_mem_aux_read(sl_mem_aux region, uint32_t offset, void* dst, uint32_t size);
+/** Writes `size` bytes from `src` to byte offset `offset` of `region`, handling unaligned offsets and sizes. A zero
+    handle, NULL src or size 0 does nothing. Any thread. */
+SL_API void sl_mem_aux_write(sl_mem_aux region, uint32_t offset, const void* src, uint32_t size);
+/** Zeroes `size` bytes starting at byte offset `offset` of `region`. A zero handle or size 0 does nothing. Any
+    thread. */
+SL_API void sl_mem_aux_zero(sl_mem_aux region, uint32_t offset, uint32_t size);
+
 SL_EXTERN_C_END
 
 #endif

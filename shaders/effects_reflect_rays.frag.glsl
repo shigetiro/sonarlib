@@ -295,10 +295,26 @@ void main() {
     const float face_len = length(faced.xyz);
     const vec3 face = face_len > 1e-6 ? faced.xyz / face_len : vec3(0.0, 0.0, 1.0);
     const vec3 view_dir = eye.xyz / distance;
+    const float roughness = clamp(faced.w, 0.0, 1.0);
     // Clamp the view angle against relief-tilted normals so steep bumps at grazing angles never bounce rays into the
     // surface itself.
     const float ndv = min(dot(view_dir, face), -0.05);
-    const vec3 ray = normalize(view_dir - 2.0 * ndv * face);
+    vec3 ray = normalize(view_dir - 2.0 * ndv * face);
+    // Surface-type reflection scattering: smooth surfaces (water, glass, mirrors) trace an exact mirror ray, while
+    // rough painted/brushed surfaces scatter stochastically within their GGX microfacet lobe (filtered smoothly by the
+    // half-res mip chain) so contact reflections stay crisp while distant reflections soften naturally with roughness.
+    if (roughness > 0.08) {
+        const float n1 = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        const float n2 = fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(17.0, 31.0), vec2(0.06711056, 0.00583715))));
+        const float angle = n1 * 6.2831853;
+        const float spread = roughness * roughness * 0.20 * sqrt(n2);
+        const vec3 ref_axis = abs(ray.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        const vec3 rt1 = normalize(cross(ref_axis, ray));
+        const vec3 rt2 = cross(ray, rt1);
+        vec3 jittered = normalize(ray + (rt1 * cos(angle) + rt2 * sin(angle)) * spread);
+        if (dot(jittered, face) > 0.05)
+            ray = jittered;
+    }
     const vec4 start = vec4(eye.xyz + face * max(distance * 0.004, 0.02), 1.0);
     const vec3 origin = vec3(dot(world_x, start), dot(world_y, start), dot(world_z, start));
     const vec3 direction = normalize(vec3(dot(world_x.xyz, ray), dot(world_y.xyz, ray), dot(world_z.xyz, ray)));
@@ -357,13 +373,15 @@ void main() {
         if (dot(normal, direction) > 0.0)
             normal = -normal;
 
-        // The copy, at the level of the ray's cone.
+        // The copy, at the level of the ray's roughness-widened cone (contact stays crisp; distant hits diffuse by
+        // roughness^2).
         vec4 texture_color = vec4(1.0);
         if (held && layer != none) {
             const vec2 at = weights[0] * uv[0] + weights[1] * uv[1] + weights[2] * uv[2];
             const vec2 d1 = uv[1] - uv[0], d2 = uv[2] - uv[0];
             const float texels = abs(d1.x * d2.y - d1.y * d2.x) * cone.z * cone.z;
-            const float width = cone.x * (distance + t) / max(abs(dot(normal, direction)), 0.1);
+            const float rough_cone = max(cone.x, roughness * roughness * 0.45);
+            const float width = (cone.x * distance + rough_cone * t) / max(abs(dot(normal, direction)), 0.15);
             const float level = 0.5 * log2(max(texels, 1e-20) / max(twice_area, 1e-20)) + log2(max(width, 1e-20));
             const vec2 wrapped_at =
                 vec2(wrapped(at.x, sampling & 3u, cone.z), wrapped(at.y, (sampling >> 2) & 3u, cone.z));
@@ -414,7 +432,7 @@ void main() {
                 const float raw_share = clamp(key_color.w, 0.0, 1.0);
                 const float k_lin = exp2(log2(max(raw_share, 1e-6)) * 2.2);
                 const float a_lin = exp2(log2(max(1.0 - raw_share, 1e-6)) * 2.2);
-                const float lin_share = k_lin / max(k_lin + a_lin + 0.18 * k_lin, 1e-4);
+                const float lin_share = k_lin / max(k_lin + a_lin + 0.24 * k_lin, 1e-4);
                 const float key_term = lin_share * key_ndl;
                 const float dir_share = key_term / max((1.0 - lin_share) + key_term, 1e-4);
                 const float fade = clamp((key_ndl - 0.03) * 6.5, 0.0, 1.0);
@@ -431,12 +449,12 @@ void main() {
                     const float d2 = dot(d, d);
                     const float x2 = d2 / (place.w * place.w);
                     const float window = max(0.0, 1.0 - x2 * x2);
-                    const float falloff = window * window / (1.0 + 8.0 * x2);
+                    const float falloff = window * window / (1.0 + 10.0 * x2);
                     const float diffuse = d2 > 0.0 ? max(0.0, dot(d, normal) * inversesqrt(d2)) : 1.0;
                     const float contrib = falloff * diffuse;
                     if (shadows_on && contrib > 1e-4 && d2 > 0.0) {
                         const float l_dist = sqrt(d2);
-                        const float l_stop = max(place.w * 0.03, 0.25);
+                        const float l_stop = clamp(place.w * 0.03, 0.25, 0.70);
                         if (l_dist > l_stop + l_lift &&
                             trace_any_hit(l_orig, d / l_dist, l_dist - l_stop, shadow_occludes_mask))
                             continue;
@@ -452,11 +470,14 @@ void main() {
                 vec3 added;
                 if ((flags & hit_lit) == 0u) {
                     const float luma = dot(decode(material), vec3(0.2126, 0.7152, 0.0722));
-                    added = moving + console + steady * (0.5 * clamp(luma / 0.3, 0.0, 1.0));
+                    const float headroom = 1.0 / (1.0 + 1.50 * luma);
+                    added = moving + console + steady * (0.60 * headroom * clamp(luma / 0.25, 0.0, 1.0));
                 } else {
                     added =
                         (flags & hit_vertex_material) != 0u ? moving + steady : decode(material) * (moving + steady);
                 }
+                const float added_peak = max(added.r, max(added.g, added.b));
+                added *= 1.0 / (1.0 + 0.70 * added_peak);
                 const vec3 base_lin = decode(rasterized) * prelit_keep;
                 const vec3 brighter = encode(base_lin + added);
                 const bvec3 moved = prelit_keep < 1.0 ? bvec3(true) : greaterThan(added, vec3(0.0));

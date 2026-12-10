@@ -163,7 +163,7 @@ double round_up(double r) {
 } // namespace
 
 const float shadow_disc[shadow_disc_taps][2] = {
-    {0.8500f, 0.3521f},   {-0.3521f, 0.8500f}, {-0.8500f, -0.3521f}, {0.3521f, -0.8500f},
+    {0.3800f, 0.1600f},   {-0.2600f, 0.6200f}, {-0.7600f, -0.3200f}, {0.3521f, -0.8500f},
     {-0.0042f, -0.0276f}, {0.9170f, -0.3838f}, {-0.3802f, -0.9146f}, {0.3741f, 0.9026f},
     {-0.9102f, 0.3989f},  {-0.5228f, 0.0537f}, {0.3066f, 0.3849f},   {0.4086f, -0.3247f},
     {-0.0582f, -0.5364f}, {-0.1866f, 0.4144f}, {-0.4391f, -0.3488f}, {0.5490f, 0.0573f},
@@ -484,8 +484,7 @@ FirstSplit first_split(const sl_mat34& view, const sl_mat44& projection, const F
 double shadow_penumbra(double radius, bool sky, uint32_t size) {
     if (size == 0)
         return 0.0;
-    return sky ? radius * sky_penumbra
-               : radius * key_penumbra * static_cast<double>(shadow_map_size(1)) / static_cast<double>(size);
+    return sky ? radius * sky_penumbra : radius * key_penumbra;
 }
 
 double blend_radius(RadiusBlend& blend, double radius, double now, bool cut) {

@@ -1408,8 +1408,8 @@ struct WantLight {
 // glow's, 0.6 of it in linear light; a moving one's, its glow's light times its tint as it is (the color it shows over
 // white), so the glow in linear light where its texture's glow sets the color over white, and the color as it is where
 // no texture does.
-constexpr float test_fixed_intensity = 0.72f;
-constexpr float test_moving_intensity = 1.35f;
+constexpr float test_fixed_intensity = 0.52f;
+constexpr float test_moving_intensity = 1.00f;
 float fixed_part(float shown) { return test_fixed_intensity * std::pow(shown / 255.0f, 2.2f); }
 float linear_part(float shown) { return test_moving_intensity * std::pow(shown / 255.0f, 2.2f); }
 float tinted_part(float shown) { return test_moving_intensity * (shown / 255.0f); }
@@ -1757,8 +1757,8 @@ TEST_CASE("what glows: every additive effect, and a map's fogged glows") {
         {d_object, {0.5f, 0.5f, 0.5f}, 4.0f, {tinted_part(100), tinted_part(50), 0.0f}},
         {d_sparks, {10.5f, 0.0f, 0.0f}, 12.0f, {0.0f, tinted_part(128), tinted_part(64)}},
         {d_halos, {40.5f, 0.5f, 0.0f}, fixed_reach(20.0f, halo_peak), {halo_peak, fixed_part(100), 0.0f}},
-        {d_halos, {50.5f, 0.5f, 0.0f}, fixed_reach(20.0f, halo_peak), {halo_peak, fixed_part(100), 0.0f}},
         {d_glow, {20.5f, 0.5f, 0.5f}, 8.0f, {fixed_part(100), fixed_part(50), 0.0f}},
+        {d_halos, {50.5f, 0.5f, 0.0f}, fixed_reach(20.0f, halo_peak), {halo_peak, fixed_part(100), 0.0f}},
     };
     CHECK_CLASS(r.f, d_halos, SL_DRAW_CLASS_WORLD, R::world, f_static | f_receives | SL_DRAW_GIVES_LIGHT);
     CHECK_CLASS(r.f, d_object, SL_DRAW_CLASS_WORLD, R::kit, f_receives | SL_DRAW_GIVES_LIGHT);

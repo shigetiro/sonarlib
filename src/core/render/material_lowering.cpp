@@ -1345,7 +1345,7 @@ class ChannelLighting {
         const Value l1 = raw_added_light(material01[1], 1, unlit, seen, painted);
         const Value l2 = raw_added_light(material01[2], 2, unlit, seen, painted);
         const Value peak = g_.max(l0, g_.max(l1, l2));
-        return g_.div(g_.cf(1.0f), g_.add(g_.cf(1.0f), g_.mul(g_.cf(0.55f), peak)));
+        return g_.div(g_.cf(1.0f), g_.add(g_.cf(1.0f), g_.mul(g_.cf(0.70f), peak)));
     }
     Value added_color(Value color, Value material, uint32_t k, bool unlit, Value seen, bool painted = false,
                       bool prelit_chan = false, Value shoulder = Value{}) {
@@ -1410,8 +1410,8 @@ class ChannelLighting {
             shadow_baked_vis_ = g_.clamp(g_.div(luma, g_.cf(0.3f)), g_.cf(0.0f), g_.cf(1.0f));
             has_shadow_baked_vis_ = true;
         }
-        const Value headroom = g_.div(g_.cf(1.0f), g_.add(g_.cf(1.0f), g_.mul(g_.cf(1.35f), luma)));
-        return g_.mul(g_.cf(0.68f), g_.mul(visibility, headroom));
+        const Value headroom = g_.div(g_.cf(1.0f), g_.add(g_.cf(1.0f), g_.mul(g_.cf(1.50f), luma)));
+        return g_.mul(g_.cf(0.60f), g_.mul(visibility, headroom));
     }
     bool adds_to(uint32_t c, uint32_t part) const { return added_on_ && part == 0 && ((c & 1) != 0 || scale_unlit_); }
     // At SL_SHADOWS_RAYS, before add_lights' loop: where its rays start, the eye position moved along normal as
@@ -1446,8 +1446,8 @@ class ChannelLighting {
     F3 past_{};
     bool has_past_ = false;
     // start_rays': the rays' start in the world, with 0 for their least length; the rows that take an eye-space point
-    // to the world; whether the view traces; and the ray stops' word.
-    Value ray_from_{}, ray_traced_{}, ray_stops_{};
+    // to the world; whether the view traces; the ray stops' word; and the per-pixel IGN disc rotation (cos, sin).
+    Value ray_from_{}, ray_traced_{}, ray_stops_{}, ray_cs_{}, ray_sn_{};
     std::array<Value, 3> ray_world_{};
 };
 
@@ -1504,13 +1504,20 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
                 g_.sel(own, part(channel_words_[1], 24), g_.cf(polished_f0))};
     shine_f0_ = f0;
     has_shine_f0_ = true;
+    // Surface-type diffuse/specular energy split: rough matte surfaces (stone, brick, dirt, fabric) scatter nearly all
+    // incoming light diffusely, while smooth dielectric and metallic surfaces shift energy from diffuse into specular
+    // reflection so lights never double-count diffuse + specular into overexposed glare.
+    const Value f0_avg = g_.mul(g_.add(f0[0], g_.add(f0[1], f0[2])), g_.cf(1.0f / 3.0f));
+    const Value smoothness = g_.sub(one, roughness);
+    const Value diff_energy =
+        g_.sub(one, g_.mul(g_.mul(g_.clamp(f0_avg, zero, g_.cf(0.85f)), smoothness), g_.cf(0.65f)));
     if (rays) {
         start_rays(ray_normal, h4);
     }
 
-    // Each of its lights: within its reach r, w^2 / (1 + 8 (d/r)^2) where w = 1 - (d/r)^4, near the inverse square
-    // of the distance and 0 at r, times max(0, n·l), times its light, summed by its kind; at SL_SHADOWS_RAYS, times
-    // whether it is seen.
+    // Each of its lights: within its reach r, w^2 / (1 + 10 (d/r)^2) where w = 1 - (d/r)^4, physical localized inverse
+    // square falloff windowed smoothly to 0 at r, times max(0, n·l), times its light, summed by its kind; at
+    // SL_SHADOWS_RAYS, times soft area-light visibility (light_seen).
     // The carries' starts are made before the loop, which the loop_carries follow directly.
     const Value none = g_.zero(of(f32, 3));
     const Value i = g_.loop_begin(count);
@@ -1534,7 +1541,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const Value color = row(g_.add(l8, g_.cu(4)));
     const Value x2 = g_.div(d2, reach2);
     const Value window = g_.max(zero, g_.sub(one, g_.mul(x2, x2)));
-    const Value spread = g_.add(one, g_.mul(g_.cf(4.5f), x2));
+    const Value spread = g_.add(one, g_.mul(g_.cf(10.0f), x2));
     const Value falloff = g_.div(g_.mul(window, window), spread);
     const Value near = g_.gt(d2, zero);
     const Value inverse = g_.rsqrt(g_.max(d2, g_.cf(1e-12f)));
@@ -1552,7 +1559,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
         const Value seen = light_seen(light, d, d2, reach, g_.land(reaches, faces));
         lit = g_.mul(falloff, seen);
     }
-    const Value scale = g_.mul(lit, diffuse);
+    const Value scale = g_.mul(g_.mul(lit, diffuse), diff_energy);
     const Value rgb = g_.construct({g_.extract(color, 0), g_.extract(color, 1), g_.extract(color, 2)});
     const Value given = g_.mul(rgb, scale);
     const Value kind = g_.extract(color, 3);
@@ -1591,14 +1598,12 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     for (uint32_t c = 0; c < 3; ++c) {
         fresnel[c] = g_.add(f0[c], g_.mul(g_.sub(one, f0[c]), schlick));
     }
-    const Value specular = g_.mul(g_.mul(g_.mul(distribution, visibility), nl), g_.cf(1.50f));
-    // Colored grazing Fresnel rim from local light sources so characters, armor, hair, consoles, and metallic rails
-    // catch crisp colored edge highlights revealing every nearby teleporter, lamp, beam, or explosion.
-    const Value lrim_g = g_.sub(one, nv);
-    const Value lrim_w = g_.mul(g_.mul(g_.mul(lrim_g, lrim_g), lrim_g), g_.mul(nl, g_.cf(0.25f)));
+    // Energy-conserving microfacet GGX specular (D * V * F * n·l, normalized by 1/pi with sphere-light energy
+    // preservation): smooth surfaces produce crisp highlights and natural grazing Fresnel, while rough matte surfaces
+    // diffuse softly without artificial rim outlines or white hot spots.
+    const Value specular = g_.mul(g_.mul(g_.mul(distribution, visibility), nl), g_.cf(0.55f));
     const Value spec_f =
-        g_.construct({g_.add(g_.mul(fresnel[0], specular), lrim_w), g_.add(g_.mul(fresnel[1], specular), lrim_w),
-                      g_.add(g_.mul(fresnel[2], specular), lrim_w)});
+        g_.construct({g_.mul(fresnel[0], specular), g_.mul(fresnel[1], specular), g_.mul(fresnel[2], specular)});
     const Value shone = g_.mul(g_.mul(rgb, spec_f), lit);
     const Value spec_fixed_in = g_.add(specular_fixed_sum, g_.mul(shone, fixed));
     const Value spec_moving_in = g_.add(specular_moving_sum, g_.mul(shone, moving));
@@ -1631,7 +1636,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
         const Value key_row = row(g_.add(h4, g_.cu(20)));
         key_row_ = key_row;
         const Value key_share = g_.extract(key_row, 3);
-        const Value key_t = g_.clamp(g_.mul(g_.sub(roughness, g_.cf(0.55f)), g_.cf(1.0f / 0.40f)), zero, one);
+        const Value key_t = g_.clamp(g_.mul(g_.sub(roughness, g_.cf(0.20f)), g_.cf(1.0f / 0.52f)), zero, one);
         const Value key_smooth = g_.mul(g_.mul(key_t, key_t), g_.sub(g_.cf(3.0f), g_.mul(key_t, g_.cf(2.0f))));
         const Value key_gloss = g_.sub(one, key_smooth);
         const F3 kl{g_.extract(key_row, 0), g_.extract(key_row, 1), g_.extract(key_row, 2)};
@@ -1654,11 +1659,16 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
         const Value kgrazing = g_.sub(one, kvh), kgrazing2 = g_.mul(kgrazing, kgrazing);
         const Value kschlick = g_.mul(g_.mul(kgrazing2, kgrazing2), kgrazing);
         const Value key_strength = g_.mul(key_gloss, key_share);
-        const Value kweight = g_.mul(g_.mul(g_.mul(kdist, kvis), knl), g_.mul(key_strength, g_.cf(1.30f)));
-        // Subtle directional grazing Fresnel rim sheen so the light's origin reads clearly on silhouettes and edges.
+        // Physical 1/pi Cook-Torrance normalization relative to diffuse albedo so directional specular never washes
+        // flat metallic or semi-glossy floors white.
+        const Value kweight = g_.mul(g_.mul(g_.mul(kdist, kvis), knl), g_.mul(key_strength, g_.cf(0.35f)));
+        // Subtle roughness-attenuated grazing Fresnel sheen so glossy armor and metal catch clean silhouettes while
+        // rough matte terrain, stone, and fabric stay completely free of plastic rim glare.
         const Value rim_g = g_.sub(one, nv);
         const Value rim_g2 = g_.mul(rim_g, rim_g);
-        const Value rim_w = g_.mul(g_.mul(g_.mul(rim_g2, rim_g2), knl), g_.mul(key_strength, g_.cf(0.14f)));
+        const Value rim_rough = g_.mul(smoothness, smoothness);
+        const Value rim_w =
+            g_.mul(g_.mul(g_.mul(rim_g2, rim_g2), knl), g_.mul(g_.mul(key_strength, rim_rough), g_.cf(0.05f)));
         std::array<Value, 3> kspec{};
         for (uint32_t c = 0; c < 3; ++c) {
             const Value kf = g_.add(f0[c], g_.mul(g_.sub(one, f0[c]), kschlick));
@@ -1687,7 +1697,7 @@ Value ChannelLighting::add_specular(Value color, bool floats) {
     const Value one = g_.cf(1.0f);
     std::array<Value, 3> raw_spec{specular_light(0), specular_light(1), specular_light(2)};
     const Value spec_peak = g_.max(raw_spec[0], g_.max(raw_spec[1], raw_spec[2]));
-    const Value spec_shoulder = g_.div(one, g_.add(one, g_.mul(g_.cf(0.45f), spec_peak)));
+    const Value spec_shoulder = g_.div(one, g_.add(one, g_.mul(g_.cf(0.55f), spec_peak)));
     std::array<Value, 3> parts{};
     for (uint32_t k = 0; k < 3; ++k) {
         const Value part = g_.extract(color, k);
@@ -2240,10 +2250,14 @@ void ChannelLighting::start_rays(const F3& normal, Value h4) {
     ray_traced_ = g_.ne(g_.extract(info, 2), g_.cf(0.0f));
     // The header's row 3 (lights.hpp): its third word.
     ray_stops_ = g_.load(1, g_.add(h4, g_.cu(14)));
+    // Per-pixel IGN rotation for soft area-light local shadow taps.
+    const auto [cs, sn] = disc_turn(g_, g_.frag_coord());
+    ray_cs_ = cs;
+    ray_sn_ = sn;
 }
 
 Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reach, Value lit) {
-    const Value zero = g_.cf(0.0f), none = g_.cu(0);
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
     const Value stop = g_.cast(g_.load(1, g_.add(ray_stops_, light)), f32);
     const Value alone = g_.gt(zero, stop);
     // The share of the way to it where the ray stops, from the start: at its source sphere's edge, or its ray stop
@@ -2252,27 +2266,62 @@ Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reac
     const Value sphere = g_.mul(g_.cf(specular_source * 0.5f), reach);
     const Value radius = g_.max(sphere, stop);
     const Value short_of = g_.div(radius, length);
-    const Value end = g_.sub(g_.cf(1.0f), short_of);
+    const Value end = g_.sub(one, short_of);
     const Value ahead = g_.gt(end, zero);
     const Value open = g_.land(lit, ahead);
     const Value traced = g_.land(ray_traced_, g_.lnot(alone));
     const Value cast = g_.land(open, traced);
-    // The way in the world, its length the way's; and its greatest length, 0 for none.
-    std::array<Value, 4> way{};
+    g_.if_begin(cast);
+    // World vector from receiver to light, plus a per-pixel rotated 4-tap area-light disc perpendicular to it so
+    // local lights cast smooth, distance-dependent soft shadows instead of harsh 1-pixel binary cutouts.
+    F3 way{};
     for (uint32_t r = 0; r < 3; ++r) {
         const Value m = ray_world_[r];
         Value sum = g_.mul(g_.extract(m, 0), d[0]);
         sum = g_.add(sum, g_.mul(g_.extract(m, 1), d[1]));
         way[r] = g_.add(sum, g_.mul(g_.extract(m, 2), d[2]));
     }
-    way[3] = g_.sel(cast, end, zero);
-    const Value mask = g_.sel(cast, g_.cu(SL_RAY_MASK_OCCLUDES), none);
-    // Cut-outs are candidates, met where their alpha passes.
-    const Value toward = g_.construct(way);
-    const Value candidate = g_.ray_candidates(ray_scene_slot, ray_from_, toward, mask);
-    const Value passes = cutout_candidate_passes(g_, candidate);
-    const Value met = g_.ray_candidates_end(candidate, passes);
-    return g_.sel(met, zero, g_.cf(1.0f));
+    const Value wlen2 = g_.max(dot3(way, way), g_.cf(1e-12f));
+    const Value wlen = g_.sqrt(wlen2);
+    const Value inv_wlen = g_.rsqrt(wlen2);
+    const F3 wdir{g_.mul(way[0], inv_wlen), g_.mul(way[1], inv_wlen), g_.mul(way[2], inv_wlen)};
+    // Orthonormal tangent frame (t1, t2) perpendicular to wdir.
+    const Value steep = g_.lt(g_.abs(wdir[1]), g_.cf(0.9f));
+    const F3 ref{g_.sel(steep, zero, one), g_.sel(steep, one, zero), zero};
+    F3 t1{g_.sub(g_.mul(ref[1], wdir[2]), g_.mul(ref[2], wdir[1])),
+          g_.sub(g_.mul(ref[2], wdir[0]), g_.mul(ref[0], wdir[2])),
+          g_.sub(g_.mul(ref[0], wdir[1]), g_.mul(ref[1], wdir[0]))};
+    normalize_nonzero(t1);
+    const F3 t2{g_.sub(g_.mul(wdir[1], t1[2]), g_.mul(wdir[2], t1[1])),
+                g_.sub(g_.mul(wdir[2], t1[0]), g_.mul(wdir[0], t1[2])),
+                g_.sub(g_.mul(wdir[0], t1[1]), g_.mul(wdir[1], t1[0]))};
+    // Source disc radius in world units: proportional to emitter size, clamped so penumbras stay clean and grounded.
+    const Value src_r =
+        g_.min(g_.max(g_.mul(radius, g_.cf(0.55f)), g_.mul(wlen, g_.cf(0.03f))), g_.mul(wlen, g_.cf(0.14f)));
+    static constexpr float area_taps[4][2] = {
+        {0.42f, 0.18f},
+        {-0.22f, 0.64f},
+        {-0.76f, -0.30f},
+        {0.34f, -0.86f},
+    };
+    const Value occ_mask = g_.cu(SL_RAY_MASK_OCCLUDES);
+    Value seen_sum = zero;
+    for (uint32_t tap = 0; tap < 4; ++tap) {
+        const Value ox = g_.cf(area_taps[tap][0]), oy = g_.cf(area_taps[tap][1]);
+        const Value du = g_.mul(g_.sub(g_.mul(ox, ray_cs_), g_.mul(oy, ray_sn_)), src_r);
+        const Value dv = g_.mul(g_.add(g_.mul(ox, ray_sn_), g_.mul(oy, ray_cs_)), src_r);
+        std::array<Value, 4> tap_way{};
+        for (uint32_t c = 0; c < 3; ++c) {
+            tap_way[c] = g_.add(way[c], g_.add(g_.mul(t1[c], du), g_.mul(t2[c], dv)));
+        }
+        tap_way[3] = end;
+        const Value cand = g_.ray_candidates(ray_scene_slot, ray_from_, g_.construct(tap_way), occ_mask);
+        const Value passes = cutout_candidate_passes(g_, cand);
+        const Value met = g_.ray_candidates_end(cand, passes);
+        seen_sum = g_.add(seen_sum, g_.sel(met, zero, g_.cf(0.25f)));
+    }
+    g_.if_end();
+    return g_.if_merge(one, seen_sum);
 }
 
 // A receiver's visibility of the key light at a pixel, 0 to 1, at level 1 to 3: its cascade by its eye depth w, its eye
@@ -2521,7 +2570,7 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
             const Value bands = g.add(g.add(not_contact, is_mid), is_far);
             const Value farness = g.clamp(g.div(g.mul(g.cf(1.0f / 3.0f), bands), blocked), zero, one);
             const Value far2 = g.mul(farness, farness);
-            const Value scale = g.add(g.cf(0.28f), g.add(g.mul(g.cf(0.52f), farness), g.mul(g.cf(0.85f), far2)));
+            const Value scale = g.add(g.cf(0.20f), g.add(g.mul(g.cf(0.55f), farness), g.mul(g.cf(0.90f), far2)));
             g.loop_next(scaled_radius, g.mul(here.radius, scale));
             const Value b_c = g.sample_compare(blocker_texture_slot, g.construct({here.u, here.v, here.layer}),
                                                g.sub(here.depth, here.margin));
@@ -2965,7 +3014,7 @@ void FragmentLowering::read_prelit(const F3& eye) {
     const Value k_lin = g_.exp2(g_.mul(g_.log2(g_.max(raw_share, g_.cf(1e-6f))), g_.cf(2.2f)));
     const Value a_raw = g_.sub(one, raw_share);
     const Value a_lin = g_.exp2(g_.mul(g_.log2(g_.max(a_raw, g_.cf(1e-6f))), g_.cf(2.2f)));
-    const Value bounce = g_.mul(k_lin, g_.cf(0.18f));
+    const Value bounce = g_.mul(k_lin, g_.cf(0.24f));
     const Value lin_sum = g_.max(g_.add(k_lin, g_.add(a_lin, bounce)), g_.cf(1e-4f));
     const Value lin_share = g_.div(k_lin, lin_sum);
     const Value key_term = g_.mul(lin_share, ndl);

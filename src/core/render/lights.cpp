@@ -807,8 +807,10 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
             float* row = reinterpret_cast<float*>(&words_[light_words + size_t{i} * 8]);
             row[0] = c.x, row[1] = c.y, row[2] = c.z, row[3] = reach;
             row[4] = light.color[0], row[5] = light.color[1], row[6] = light.color[2], row[7] = light.kind;
-            // Its ray stop: none toward a light of its owner alone, else its size or the least, the larger.
-            const float size = std::isfinite(light.size) ? std::max(light.size, stop) : stop;
+            // Its ray stop: none toward a light of its owner alone, else its size clamped around the least stop (when
+            // world_meter is known) so merged light clusters never skip solid intervening counters or walls.
+            const float raw_size = std::isfinite(light.size) ? std::max(light.size, stop) : stop;
+            const float size = stop > 0.0f ? std::min(raw_size, stop * 2.5f) : raw_size;
             const float ray_stop = light.owner != 0 ? -1.0f : size * eye.scale;
             std::memcpy(&words_[stop_words + i], &ray_stop, sizeof ray_stop);
 

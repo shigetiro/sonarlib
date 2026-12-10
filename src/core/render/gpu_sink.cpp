@@ -10596,10 +10596,15 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                 fs.reflect_strength = c.strength;
                 // Sharp water (rough == 0) encodes wave amplitude 1.0 in the upper 16 bits of reflect_shine; glass
                 // mirrors keep 0 so they remain completely flat while liquids receive animated wave normals.
+                // Metallic surfaces carry their peak Fresnel reflectance in reflect_shine so reflections preserve
+                // metallic specular response even when added_lights is off.
                 const float rough = c.cls == SL_DRAW_CLASS_WATER && c.rough == 0
                                         ? 1.0f
                                         : reflective_roughness(c.rough, c.plane, c.shine[0]);
-                fs.reflect_shine = reflect_shine(c.f0, rough);
+                const float shine_f0 = c.shine[0] != 0
+                                           ? static_cast<float>(std::max({c.shine[1], c.shine[2], c.shine[3]})) / 255.0f
+                                           : 0.0f;
+                fs.reflect_shine = reflect_shine(std::max(c.f0, shine_f0), rough);
             }
             if (need_stages && material.stage_count)
                 std::memcpy(fs.stages, material.stages, material.stage_count * sizeof(fs.stages[0]));

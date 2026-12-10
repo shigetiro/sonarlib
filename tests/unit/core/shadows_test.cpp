@@ -599,11 +599,12 @@ TEST_CASE("a caster's filter at each level") {
     using sonar::render::shadow_map_size;
     using sonar::render::shadow_penumbra;
     using sonar::render::sky_penumbra;
-    // Under a key light: the share at low's maps, half of it at medium's and a quarter at high's, so each level
-    // filters across as many of its first cascade's texels; under the sky the same share at every level; none at rays.
+    // Under a key light: constant physical world-space penumbra across all shadow-map sizes so higher resolutions
+    // produce cleaner, contact-hardened soft shadows rather than shrinking into razor-hard stencils; under the sky the
+    // same share at every level; none at rays.
     CHECK_NEAR(shadow_penumbra(1.04, false, shadow_map_size(1)), 1.04 * key_penumbra, 1e-12);
-    CHECK_NEAR(shadow_penumbra(1.04, false, shadow_map_size(2)), 1.04 * key_penumbra / 2.0, 1e-12);
-    CHECK_NEAR(shadow_penumbra(1.04, false, shadow_map_size(3)), 1.04 * key_penumbra / 4.0, 1e-12);
+    CHECK_NEAR(shadow_penumbra(1.04, false, shadow_map_size(2)), 1.04 * key_penumbra, 1e-12);
+    CHECK_NEAR(shadow_penumbra(1.04, false, shadow_map_size(3)), 1.04 * key_penumbra, 1e-12);
     for (uint32_t level = 1; level <= 3; ++level) {
         CHECK_NEAR(shadow_penumbra(1.04, true, shadow_map_size(level)), 1.04 * sky_penumbra, 1e-12);
         // In step with the radius, as the blend takes it.

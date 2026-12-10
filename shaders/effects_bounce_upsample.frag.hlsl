@@ -64,13 +64,13 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float3 srgb = saturate(color_texture.Load(int3(int2(v.position.xy), 0)).rgb);
     const float3 scene_lin = srgb * (srgb * (srgb * 0.305306011 + 0.682171111) + 0.012522878);
     const float scene_luma = dot(scene_lin, float3(0.2126, 0.7152, 0.0722));
-    // Modulate bounce by the surface's own linear reflectance so dark dirt, bark, metal, and shaded walls keep deep
-    // black levels and texture contrast while midtone and lit surfaces catch vivid colored indirect bounce without
-    // washing out.
+    // Modulate bounce by a physical diffuse albedo estimate that stays responsive inside shadows (so indirect GI
+    // naturally fills shadowed regions with colored bounce) while keeping pitch-black space void dark and bright
+    // direct-lit highlights crisp without washout.
     const float3 chroma = scene_lin / max(scene_luma, 1.0e-4);
-    const float target_refl = min(scene_luma * 1.35 + 0.075 * sqrt(max(scene_luma, 0.0)), 0.75);
-    const float3 albedo = min(chroma * target_refl, 0.80) * smoothstep(0.002, 0.020, scene_luma);
-    const float highlight_guard = 1.0 / (1.0 + 2.8 * scene_luma);
+    const float target_refl = clamp(0.16 + 0.62 * sqrt(max(scene_luma, 0.0)), 0.16, 0.78);
+    const float3 albedo = min(chroma * target_refl, 0.82) * smoothstep(0.001, 0.015, scene_luma);
+    const float highlight_guard = 1.0 / (1.0 + 2.4 * scene_luma);
     const float3 added_lin = max(irr, 0.0) * albedo * highlight_guard;
     const float3 lin_out = max(scene_lin + added_lin, 0.0);
     const float3 s1 = sqrt(lin_out);

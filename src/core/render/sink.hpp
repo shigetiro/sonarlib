@@ -262,14 +262,14 @@ struct TextureDetail {
 };
 
 // sl_effects_tuning's defaults (render.h).
-inline constexpr sl_effects_tuning default_effects_tuning = {.bloom_threshold = 0.82f,
-                                                             .bloom_knee = 0.12f,
+inline constexpr sl_effects_tuning default_effects_tuning = {.bloom_threshold = 0.74f,
+                                                             .bloom_knee = 0.16f,
                                                              .bloom_subtle = 2.6f,
-                                                             .bloom_strong = 4.4f,
+                                                             .bloom_strong = 4.5f,
                                                              .occlusion_radius = 0.04f,
                                                              .occlusion_strength = 1.0f,
                                                              .occlusion_fade = 0.5f,
-                                                             .bloom_faint = 1.8f,
+                                                             .bloom_faint = 1.5f,
                                                              .shadow_prelit = 0.0f,
                                                              .reflection_strength = 1.0f};
 

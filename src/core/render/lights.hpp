@@ -138,9 +138,9 @@ bool same_lens(const sl_view_desc& a, const sl_view_desc& b);
 constexpr uint32_t light_header_rows = 8;
 constexpr uint32_t light_cell_first_bits = 23;
 // The least a receiver's ray toward an added light stops short of it at SL_SHADOWS_RAYS, where the light's own size is
-// less, in meters by sl_render_desc.world_meter (none without it): about the half of a lamp's glass or an actor's body,
-// where the light sits inside what carries it, which would otherwise block its every ray.
-constexpr float ray_light_stop_meters = 1.25f;
+// less, in meters by sl_render_desc.world_meter (none without it): about the radius of a lamp's glass bulb, so the
+// bulb housing does not block its own rays while solid counters, walls, and ceilings block light cleanly.
+constexpr float ray_light_stop_meters = 0.35f;
 
 // The scene's key light for relief direction and specular highlights when added lights are drawn (0 share: none).
 struct SceneKeyLight {

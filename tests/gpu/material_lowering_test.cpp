@@ -1674,32 +1674,33 @@ struct LampLight {
 LampLight lamp_light(uint32_t color, bool fixed) {
     LampLight out{};
     double peak = 0.0;
-    const double intensity = fixed ? 0.72 : 1.35;
+    const double intensity = fixed ? 0.52 : 1.00;
     for (int k = 0; k < 3; ++k) {
         out.color[k] = intensity * std::pow(lamp_glows[color][k] / 255.0, 2.2);
         peak = std::max(peak, out.color[k]);
     }
-    out.reach = fixed ? 10.0 * std::clamp(std::sqrt(peak / 0.72), 0.4, 1.0) : 2.0;
+    out.reach = fixed ? 10.0 * std::clamp(std::sqrt(peak / 0.52), 0.4, 1.0) : 2.0;
     const double cover = 0.2 * out.reach;
     const double area_cov = std::min(1.5 / (cover * cover), 1.0);
     const double coverage =
-        fixed ? std::clamp(std::sqrt(area_cov), 0.35, 1.0) : std::clamp(std::sqrt(area_cov), 0.45, 1.0);
+        fixed ? std::clamp(std::sqrt(area_cov), 0.28, 1.0) : std::clamp(std::sqrt(area_cov), 0.35, 1.0);
     for (double& c : out.color)
         c *= coverage;
     return out;
 }
 
-// A lamp's light at d^2 from it, by its reach r: w^2 / (1 + 4.5 x) where x = d^2 / r^2 and w = 1 - x^2, 0 past r.
+// A lamp's light at d^2 from it, by its reach r: w^2 / (1 + 10 x) where x = d^2 / r^2 and w = 1 - x^2, 0 past r.
 double lamp_falloff(double d2, double reach) {
     const double x = d2 / (reach * reach);
     const double window = std::max(0.0, 1.0 - x * x);
-    return window * window / (1.0 + 4.5 * x);
+    return window * window / (1.0 + 10.0 * x);
 }
 
 // The light the lamps add at the facing quad's pixel (x, y), linear: each lamp's light lamp_falloff by its reach,
-// times the cosine to it, d from the pixel's point to the lamp.
+// times the cosine to it, d from the pixel's point to the lamp, times the surface's diffuse energy share.
 std::array<double, 3> lamps_at(double x, double y, const std::vector<Lamp>& lamps, bool fixed) {
     std::array<double, 3> added{};
+    const double diff_energy = 1.0 - 0.04 * (1.0 - 0.6) * 0.65;
     for (const Lamp& lamp : lamps) {
         const LampLight light = lamp_light(lamp.color, fixed);
         const double d[3] = {lamp.at[0] - x, lamp.at[1] - y, lamp.at[2] + 4.0};
@@ -1707,7 +1708,7 @@ std::array<double, 3> lamps_at(double x, double y, const std::vector<Lamp>& lamp
         const double falloff = lamp_falloff(d2, light.reach);
         const double diffuse = d2 > 0.0 ? std::max(0.0, d[2] / std::sqrt(d2)) : 1.0;
         for (size_t k = 0; k < 3; ++k)
-            added[k] += light.color[k] * falloff * diffuse;
+            added[k] += light.color[k] * falloff * diffuse * diff_energy;
     }
     return added;
 }
@@ -1740,10 +1741,9 @@ std::array<double, 3> lamps_specular(double x, double y, const std::vector<Lamp>
         const double lobe = nh * nh * (sphere2 - 1.0) + 1.0;
         const double visibility = 0.5 / std::max(nl * smith(nv) + nv * smith(nl), 1e-5);
         const double fresnel = 0.04 + 0.96 * std::pow(1.0 - vh, 5.0);
-        const double specular = sphere2 / (lobe * lobe) * visibility * fresnel * nl * 1.50;
-        const double rim = std::pow(1.0 - nv, 3.0) * nl * 0.25;
+        const double specular = sphere2 / (lobe * lobe) * visibility * fresnel * nl * 0.55;
         for (size_t k = 0; k < 3; ++k)
-            added[k] += light.color[k] * lamp_falloff(d2, light.reach) * (specular + rim);
+            added[k] += light.color[k] * lamp_falloff(d2, light.reach) * specular;
     }
     return added;
 }
@@ -1772,9 +1772,9 @@ std::array<int, 4> facing_by_hand(uint32_t px, uint32_t py, const std::vector<La
     const std::array<double, 3> added = lamps_at(x, y, lamps, false);
     const std::array<double, 3> specular = lamps_specular(x, y, lamps, false);
     const double peak = std::max({added[0], added[1], added[2]});
-    const double shoulder = 1.0 / (1.0 + 0.55 * peak);
+    const double shoulder = 1.0 / (1.0 + 0.70 * peak);
     const double spec_peak = std::max({specular[0], specular[1], specular[2]});
-    const double spec_shoulder = 1.0 / (1.0 + 0.45 * spec_peak);
+    const double spec_shoulder = 1.0 / (1.0 + 0.55 * spec_peak);
     std::array<int, 4> out{0, 0, 0, 255};
     for (size_t k = 0; k < 3; ++k) {
         const int lit = (255 * (20 + (20 >> 7))) >> 8;
@@ -1848,12 +1848,12 @@ std::array<int, 4> prelit_by_hand(uint32_t px, uint32_t py, const std::vector<La
     const double dm = decode(m);
     const double visibility =
         baked ? std::clamp(dm / 0.02, 0.0, 1.0) * (0.45 + 0.55 * std::clamp(dm / 0.25, 0.0, 1.0)) : 1.0;
-    const double headroom = 1.0 / (1.0 + 1.35 * dm);
-    const double seen = baked ? 0.68 * visibility * headroom : 1.0;
+    const double headroom = 1.0 / (1.0 + 1.50 * dm);
+    const double seen = baked ? 0.60 * visibility * headroom : 1.0;
     const double peak = std::max({added[0], added[1], added[2]}) * seen;
-    const double shoulder = 1.0 / (1.0 + 0.55 * peak);
+    const double shoulder = 1.0 / (1.0 + 0.70 * peak);
     const double spec_peak = std::max({specular[0], specular[1], specular[2]}) * visibility;
-    const double spec_shoulder = 1.0 / (1.0 + 0.45 * spec_peak);
+    const double spec_shoulder = 1.0 / (1.0 + 0.55 * spec_peak);
     double totals[3];
     for (size_t k = 0; k < 3; ++k)
         totals[k] = encode(decode(m) + added[k] * seen * shoulder);
@@ -2222,7 +2222,7 @@ double prelit_linear_keep(const ShadowScene& s) {
     const double raw = double{prelit_share(s)};
     const double k_lin = std::pow(std::max(raw, 1e-6), 2.2);
     const double a_lin = std::pow(std::max(1.0 - raw, 1e-6), 2.2);
-    const double lin_share = k_lin / std::max(k_lin + a_lin + 0.18 * k_lin, 1e-4);
+    const double lin_share = k_lin / std::max(k_lin + a_lin + 0.24 * k_lin, 1e-4);
     const double key_term = lin_share * ndl;
     const double dir_share = key_term / std::max((1.0 - lin_share) + key_term, 1e-4);
     return 1.0 - dir_share * fade;

@@ -64,8 +64,8 @@ constexpr uint32_t frame_glow_samples = 512; // the same for a frame mesh's, fou
 // a glow wider than that, a flash across the screen, its texture's glow in linear light times its tint as it is (the
 // color it shows over a white texture), as pso-rewritten's particle lights take it. Its coverage is its glow's area
 // against a fifth of its reach squared, so many small sparks light as much as one glow of their area (merge_lights).
-constexpr float fixed_reach_meters = 11.0f, moving_reach_meters = 6.5f;
-constexpr float fixed_intensity = 0.72f, moving_intensity = 1.35f;
+constexpr float fixed_reach_meters = 8.0f, moving_reach_meters = 6.0f;
+constexpr float fixed_intensity = 0.52f, moving_intensity = 1.00f;
 constexpr float fixed_least_peak = 0.01f, fixed_least_reach = 0.4f;
 constexpr float coverage_side = 0.2f;
 // An effect's glow near grey (spray, mist, rain, ripples) shows the light around it rather than giving its own: its
@@ -2392,10 +2392,10 @@ void Classes::classify(Frame& f, Resources& r) {
         for (uint32_t p = 0; p < piece_count; ++p) {
             const float side = std::max(pieces[p].largest * scale, shape.quad);
             const float piece_area = pieces == &whole ? side * side : pieces[p].area * scale * scale;
-            // Skip oversized painted architectural wall/floor slabs from the opaque-fixture heuristic; keep compact
-            // ceiling emitters, console glow strips, walkway floor lamps, and narrow neon bars.
+            // Skip oversized painted architectural wall/floor slabs and long counters from the opaque-fixture
+            // heuristic; keep compact ceiling emitters, walkway floor lamps, and narrow neon bars.
             if (opaque_fixture && world_meter_ > 0.0f &&
-                (side > 9.0f * world_meter_ || piece_area > 36.0f * world_meter_ * world_meter_))
+                (side > 4.5f * world_meter_ || piece_area > 10.0f * world_meter_ * world_meter_))
                 continue;
             float reach = rule_reach           ? rule->reach
                           : meter_reach > 0.0f ? meter_reach
@@ -2454,7 +2454,7 @@ void Classes::classify(Frame& f, Resources& r) {
             // neon strips, wall switches, teleporter rings, and photon bolts cast real, visible colored light instead
             // of getting crushed by area squared.
             const float root_cov = std::sqrt(area_cov);
-            const float coverage = !fixed ? std::clamp(root_cov, 0.45f, 1.0f) : std::clamp(root_cov, 0.35f, 1.0f);
+            const float coverage = !fixed ? std::clamp(root_cov, 0.35f, 1.0f) : std::clamp(root_cov, 0.28f, 1.0f);
             // For elongated single-piece glows (such as laser fence beams or neon light bars), place three lights along
             // the long axis so both ends and the middle illuminate nearby walls, pillars, and ground evenly.
             int long_axis = -1;
@@ -2471,15 +2471,23 @@ void Classes::classify(Frame& f, Resources& r) {
                     long_axis = a0;
             }
             const uint32_t taps = long_axis >= 0 ? 3u : 1u;
-            const float tap_scale = taps > 1u ? 0.72f : 1.0f;
-            const float tap_size =
+            const float tap_scale = taps > 1u ? 0.68f : 1.0f;
+            float tap_size =
                 std::max(pieces[p].half_diagonal * scale / static_cast<float>(taps), shape.quad_half_diagonal);
+            // Bound an emitter's ray-stop radius so wide strips, counters, or signs never skip solid intervening walls
+            // when tracing local-light shadow rays.
+            if (world_meter_ > 0.0f)
+                tap_size = std::min(tap_size, 0.45f * world_meter_);
             for (uint32_t tap = 0; tap < taps; ++tap) {
                 float at[3] = {pieces[p].center[0], pieces[p].center[1], pieces[p].center[2]};
                 if (long_axis >= 0) {
                     const float frac = tap == 0 ? -0.36f : tap == 1 ? 0.0f : 0.36f;
                     at[long_axis] += frac * 2.0f * shape.half[long_axis];
                 }
+                // Lift flat horizontal opaque fixtures slightly above their top face so they illuminate above the
+                // surface and are properly occluded by solid counter walls/floors beneath them.
+                if (opaque_fixture && flat && level && world_meter_ > 0.0f && scale > 1e-4f)
+                    at[shape.axis] += (0.20f * world_meter_) / scale;
                 FrameLight light{i,
                                  xf ? d.xforms[0].id - 1 : UINT32_MAX,
                                  {at[0], at[1], at[2]},

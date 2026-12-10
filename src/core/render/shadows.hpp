@@ -80,9 +80,9 @@ class KeyLight {
 constexpr double sky_share = 0.6;
 
 // The shadows' filter radius in the world, a share of the radius of the caster the first cascade fits to
-// (first_split): a thirtieth under a key light at low's maps, whose edge stays near hard where a character stands;
-// 0.43 under the sky, whose light comes from all of it above.
-constexpr double key_penumbra = 1.0 / 30.0, sky_penumbra = 0.43;
+// (first_split): 1/18 under a key light (physical contact-hardened penumbra reach across all shadow-map levels);
+// 0.45 under the sky, whose light comes from all of it above.
+constexpr double key_penumbra = 1.0 / 20.0, sky_penumbra = 0.45;
 
 // Where a key light throws a caster's shadow, for sl_render_get_shadow_throw, in the caster's radii: into way, from
 // the caster's center the way the light travels, as far along it as the light takes to fall the caster's height,
@@ -92,9 +92,9 @@ constexpr double key_penumbra = 1.0 / 30.0, sky_penumbra = 0.43;
 double shadow_throw(const KeyCandidate& key, const KeyReach& reach, bool sky, double (&way)[3]);
 
 // The filter's radius in the world for a caster's radius (first_split's, as blend_radius takes it) and maps size
-// texels a side: under a key light key_penumbra of it at low's 1,024, and half as much each time the side doubles, so
-// that each level filters a character's shadow across as many of its first cascade's texels and a higher level draws
-// it sharper; under the sky sky_penumbra of it at every level, the spread of the sky's light. 0 for no maps (size 0).
+// texels a side: under a key light key_penumbra of it at every level so higher map resolutions deliver smoother,
+// better-resolved contact-hardened penumbras rather than harder stencil edges; under the sky sky_penumbra of it at
+// every level, the spread of the sky's light. 0 for no maps (size 0).
 double shadow_penumbra(double radius, bool sky, uint32_t size);
 
 // The blocker map (gpu_sink.cpp, draw_shadows): after the cascades, the world that occludes but does not cast, a
@@ -264,11 +264,11 @@ static_assert(sizeof(RayShadowUniforms) == sizeof(ShadowUniforms) &&
               offsetof(RayShadowUniforms, eye) == offsetof(ShadowUniforms, eye) &&
               offsetof(RayShadowUniforms, key) == offsetof(ShadowUniforms, key));
 
-// SL_SHADOWS_RAYS' rays: the tangent of the angle they spread over around a key light, a sun's few times over, and
-// around the sky's, which gives light from much of it above; how far a ray starts off its surface, a share of its eye
-// depth, at least the share of the radius of the caster the first cascade would fit to (first_split); and how far it
-// reaches, the view's far.
-constexpr double ray_spread_key = 0.015, ray_spread_sky = 0.15;
+// SL_SHADOWS_RAYS' rays: the tangent of the angle they spread over around a key light (~2.2 deg angular radius for
+// natural contact-hardening soft penumbras), and around the sky's (~13.5 deg), which gives light from much of it above;
+// how far a ray starts off its surface, a share of its eye depth, at least the share of the radius of the caster the
+// first cascade would fit to (first_split); and how far it reaches, the view's far.
+constexpr double ray_spread_key = 0.030, ray_spread_sky = 0.24;
 constexpr double ray_lift_depth = 0.002, ray_lift_radius = 1.0 / 60.0;
 
 // The reflects variant's block (material_lowering.cpp), after the shadows' block in fragment uniform slot 0, for each

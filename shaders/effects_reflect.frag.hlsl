@@ -88,7 +88,7 @@ float4 surrounding_filtered(float3 lookup, float roughness) {
     const float3 ref = abs(dir.y) < 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
     const float3 t1 = normalize(cross(ref, dir));
     const float3 t2 = cross(dir, t1);
-    const float spread = roughness * roughness * 0.4;
+    const float spread = roughness * roughness * 0.55;
     float3 sum = c_lin * 2.0;
     float weight = 2.0;
     const float4 s0 = surrounding(dir + t1 * spread);
@@ -110,6 +110,29 @@ float4 surrounding_filtered(float3 lookup, float roughness) {
     if (s3.a > 0.0) {
         sum += decode_srgb(s3.rgb);
         weight += 1.0;
+    }
+    if (roughness >= 0.35) {
+        const float dspread = spread * 0.7071;
+        const float4 d0 = surrounding(dir + (t1 + t2) * dspread);
+        if (d0.a > 0.0) {
+            sum += decode_srgb(d0.rgb) * 0.75;
+            weight += 0.75;
+        }
+        const float4 d1 = surrounding(dir + (t1 - t2) * dspread);
+        if (d1.a > 0.0) {
+            sum += decode_srgb(d1.rgb) * 0.75;
+            weight += 0.75;
+        }
+        const float4 d2 = surrounding(dir + (-t1 + t2) * dspread);
+        if (d2.a > 0.0) {
+            sum += decode_srgb(d2.rgb) * 0.75;
+            weight += 0.75;
+        }
+        const float4 d3 = surrounding(dir + (-t1 - t2) * dspread);
+        if (d3.a > 0.0) {
+            sum += decode_srgb(d3.rgb) * 0.75;
+            weight += 0.75;
+        }
     }
     return float4(sum / weight, 1.0);
 }

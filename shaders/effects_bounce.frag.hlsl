@@ -166,8 +166,8 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                         const float spk = max(sky_rad.r, max(sky_rad.g, sky_rad.b));
                         const float slo = min(sky_rad.r, min(sky_rad.g, sky_rad.b));
                         const float sch = spk > 1.0e-4 ? (spk - slo) / spk : 0.0;
-                        const float sky_em = smoothstep(0.50, 0.85, spk) * smoothstep(0.45, 0.78, sch);
-                        emit_sum += sky_rad * (sky_em * (1.0 - s) * 0.28);
+                        const float sky_em = smoothstep(0.30, 0.72, spk) * smoothstep(0.35, 0.68, sch);
+                        emit_sum += sky_rad * (sky_em * (1.0 - s) * 0.42);
                     }
                     continue;
                 }
@@ -211,12 +211,12 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 const float em_peak = max(em_rad.r, max(em_rad.g, em_rad.b));
                 const float em_lo = min(em_rad.r, min(em_rad.g, em_rad.b));
                 const float em_chroma = em_peak > 1.0e-4 ? (em_peak - em_lo) / em_peak : 0.0;
-                const float emit_core = smoothstep(0.62, 0.90, em_peak) * smoothstep(0.42, 0.76, em_chroma);
+                const float emit_core = smoothstep(0.28, 0.72, em_peak) * smoothstep(0.32, 0.68, em_chroma);
                 if (emit_core > 0.0) {
                     const float r_norm = dist * inv_bounce_world;
-                    const float att = smoothstep(1.0, 0.10, r_norm) / (1.0 + 4.5 * r_norm * r_norm);
+                    const float att = smoothstep(1.0, 0.10, r_norm) / (1.0 + 4.0 * r_norm * r_norm);
                     const float above = smoothstep(h_tan + 0.22, h_tan - 0.05, theta_s);
-                    emit_sum += em_rad * (emit_core * att * above * (0.50 + 0.95 * em_chroma));
+                    emit_sum += em_rad * (emit_core * att * above * (0.65 + 1.15 * em_chroma));
                 }
                 if (theta_s >= emit_floor || dw <= 0.005)
                     continue;
@@ -236,10 +236,10 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                     continue;
                 // Prioritize genuine bright chromatic emitters (cyan teleporters, blue spotlights, golden lamps,
                 // orange laser fences, neon signs, green sabers, spells) so saturated lights radiate colored GI bounce
-                // without treating ordinary sunlit foliage or neutral walls as emitters.
-                const float chroma_boost = chroma * (0.35 + 0.75 * chroma);
-                const float emissive = smoothstep(0.54, 0.88, peak) * (0.08 + 1.15 * chroma_boost);
-                const float3 rad = raw_rad * (1.0 + 1.8 * emissive * (1.0 - 0.5 * emit_core));
+                // both standalone and with added lights on, without turning neutral walls into emitters.
+                const float chroma_boost = chroma * (0.45 + 0.85 * chroma);
+                const float emissive = smoothstep(0.26, 0.72, peak) * (0.12 + 1.35 * chroma_boost);
+                const float3 rad = raw_rad * (1.0 + 2.2 * emissive * (1.0 - 0.4 * emit_core));
                 ssgi_sum += rad * (dw * facing);
             }
 
@@ -253,16 +253,15 @@ float4 main(FullscreenVertex v) : SV_Target0 {
 
     const float inv_total = 1.0 / max(total_weight, 1.0e-4);
     const float hemi_vis = saturate(vis_sum * inv_total);
-    const float3 emit_gi = emit_sum * (1.35 / float(slices * 2 * steps));
-    float3 ssgi = ssgi_sum * (2.25 * inv_total) + emit_gi;
+    const float3 emit_gi = emit_sum * (2.25 / float(slices * 2 * steps));
+    float3 ssgi = ssgi_sum * (3.60 * inv_total) + emit_gi;
     const float ssgi_peak = max(ssgi.r, max(ssgi.g, ssgi.b));
-    ssgi = ssgi / (1.0 + 0.65 * ssgi_peak);
+    ssgi = ssgi / (1.0 + 0.90 * ssgi_peak);
     const float ssgi_luma = dot(ssgi, float3(0.2126, 0.7152, 0.0722));
-    ssgi = max(lerp(float3(ssgi_luma, ssgi_luma, ssgi_luma), ssgi, 1.38), 0.0);
+    ssgi = max(lerp(float3(ssgi_luma, ssgi_luma, ssgi_luma), ssgi, 1.42), 0.0);
 
-    // 2. Visibility-occluded 360-degree live probe bounce sampled along the bent normal, kept subtle so crevices and
-    // already-lit outdoor scenes keep deep contrast while open surfaces catch directional color from overhead lights
-    // and surroundings.
+    // 2. Visibility-occluded 360-degree live probe bounce sampled along the bent normal, illuminating shadowed
+    // surfaces and open geometry with true directional color from overhead lights, skies, and surrounding rooms.
     float3 env_bounce = float3(0.0, 0.0, 0.0);
     if (probe_side > 0.5 && hemi_vis > 1.0e-4) {
         const float bent2 = dot(bent_sum, bent_sum);
@@ -271,9 +270,9 @@ float4 main(FullscreenVertex v) : SV_Target0 {
             normalize(float3(dot(world_x.xyz, bent_n), dot(world_y.xyz, bent_n), dot(world_z.xyz, bent_n)));
         float3 hemi = sample_probe_irradiance(bent_nw);
         const float hemi_luma = dot(hemi, float3(0.2126, 0.7152, 0.0722));
-        hemi = hemi / (1.0 + 0.55 * hemi_luma);
+        hemi = hemi / (1.0 + 0.75 * hemi_luma);
         const float comp_luma = dot(hemi, float3(0.2126, 0.7152, 0.0722));
-        env_bounce = max(lerp(float3(comp_luma, comp_luma, comp_luma), hemi, 1.30), 0.0) * (0.09 * hemi_vis);
+        env_bounce = max(lerp(float3(comp_luma, comp_luma, comp_luma), hemi, 1.35), 0.0) * (0.22 * hemi_vis);
     }
 
     const float far_fade = far_w > 0.0 ? smoothstep(far_w, fade * far_w, w) : 1.0;

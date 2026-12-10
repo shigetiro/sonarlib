@@ -117,7 +117,6 @@ static sl_dolphin_sdk_dvd_command_block* queue_tail;
 static sl_dolphin_sdk_dvd_command_block* volatile active_block;
 static int active_open_slot = -1;
 static int active_canceled;
-static uint32_t busy_polls;
 static int warned_range;
 static int warned_read;
 static int warned_busy;
@@ -779,7 +778,6 @@ static void on_async_read_done(void* user, const sl_read_result* res) {
     active_open_slot = -1;
     active_block = NULL;
     active_canceled = 0;
-    busy_polls = 0;
     if (canceled) {
         start_next_async();
         return;
@@ -943,7 +941,6 @@ int DVDReadAsyncPrio(sl_dolphin_sdk_dvd_file_info* file_info, void* addr, int32_
     block->transferred_size = 0;
     block->curr_transfer_size = (uint32_t)length;
     block->callback = read_done;
-    busy_polls = 0;
     if (use_async_io()) {
         block->state = queue_head == NULL ? STATE_BUSY : STATE_WAITING;
         block->prev = queue_tail;
@@ -1087,7 +1084,6 @@ void sl_dsdk_dvd_shutdown(void) {
     active_block = NULL;
     active_open_slot = -1;
     active_canceled = 0;
-    busy_polls = 0;
     for (i = 0; i < OPEN_FILES; i++) {
         if (initialized && open_files[i].entry >= 0)
             sl_fs_close(open_files[i].file);

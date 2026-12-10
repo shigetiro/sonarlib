@@ -66,7 +66,8 @@ bool check_eq(const A& a, const B& b, const char* expr_a, const char* expr_b, co
     char va[96], vb[96], message[512];
     print_value(va, sizeof va, a);
     print_value(vb, sizeof vb, b);
-    std::snprintf(message, sizeof message, "%s == %s\n      left:  %s\n      right: %s", expr_a, expr_b, va, vb);
+    std::snprintf(message, sizeof message, "%.128s == %.128s\n      left:  %.95s\n      right: %.95s", expr_a, expr_b,
+                  va, vb);
     fail(file, line, message);
     return false;
 }

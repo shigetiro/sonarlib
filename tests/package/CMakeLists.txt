@@ -4,7 +4,12 @@
 cmake_minimum_required(VERSION 3.25)
 project(sonarlib_package_test LANGUAGES C CXX)
 
-find_package(sonarlib REQUIRED COMPONENTS Tools)
+option(SONARLIB_EXPECT_TOOLS "Expect the Tools component and sonar::import in the installed package" ON)
+if(SONARLIB_EXPECT_TOOLS)
+    find_package(sonarlib REQUIRED COMPONENTS Tools)
+else()
+    find_package(sonarlib REQUIRED)
+endif()
 # sonar::sonar is libsonar in a shared build's install, and the static libraries' interface target otherwise.
 get_target_property(sl_type sonar::sonar TYPE)
 if(SONARLIB_EXPECT_SHARED AND NOT sl_type STREQUAL "SHARED_LIBRARY")
@@ -16,9 +21,15 @@ endif()
 add_executable(package_test main.c)
 target_link_libraries(package_test PRIVATE sonar::core sonar::fmt_afs sonar::fmt_card sonar::fmt_disc sonar::fmt_gx sonar::fmt_prs
     sonar::kit_avetcp sonar::kit_card sonar::kit_dolphin_os sonar::kit_dolphin_sdk sonar::kit_emu64 sonar::kit_jaudio sonar::kit_jsys
-    sonar::kit_musyx sonar::kit_ninja sonar::kit_pad sonar::kit_vi sonar::import)
-# The converters of a console structure, written by the installed sl-schema.
-sonar_add_schema(package_test package.schema PREFIX pkg INCLUDES package_schema.h)
+    sonar::kit_musyx sonar::kit_ninja sonar::kit_pad sonar::kit_vi)
+if(SONARLIB_EXPECT_TOOLS)
+    target_link_libraries(package_test PRIVATE sonar::import)
+    # The converters of a console structure, written by the installed sl-schema.
+    sonar_add_schema(package_test package.schema PREFIX pkg INCLUDES package_schema.h)
+    target_compile_definitions(package_test PRIVATE PACKAGE_WITH_TOOLS=1)
+else()
+    target_compile_definitions(package_test PRIVATE PACKAGE_WITH_TOOLS=0)
+endif()
 target_include_directories(package_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 # The headers it was built with name the version the package says it is.
 target_compile_definitions(package_test PRIVATE PACKAGE_VERSION_MAJOR=${sonarlib_VERSION_MAJOR}

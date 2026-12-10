@@ -234,7 +234,8 @@ sl_add_test(core_render TIER unit SOURCES unit/core/render_test.cpp unit/core/re
 # The texture pack cases make user directories below the build directory; PNG files are read only through SDL3.
 if(TARGET core_render)
     target_compile_definitions(core_render PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/core_render"
-                                                   SONAR_TEST_PNG=$<BOOL:${SONAR_WITH_SDL3}>)
+                                                   SONAR_TEST_PNG=$<BOOL:${SONAR_WITH_SDL3}>
+                                                   SONAR_TEST_BASISU=$<BOOL:${SONAR_WITH_BASISU}>)
 endif()
 sl_add_test(core_render_capture TIER unit SOURCES unit/core/render_capture_test.cpp LIBRARIES sonar_core_internal)
 sl_add_test(core_material_cache TIER unit SOURCES unit/core/material_cache_test.cpp LIBRARIES sonar_core_internal)
@@ -262,7 +263,9 @@ if(SONAR_WITH_UI)
     sl_add_test(core_ui TIER unit SOURCES unit/core/ui_test.cpp unit/core/ui_c.c
                 LIBRARIES sonar_core_internal sonar_rmlui)
     if(TARGET core_ui)
-        target_compile_definitions(core_ui PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/core_ui")
+        target_compile_definitions(core_ui PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/core_ui"
+                                                   SONAR_TEST_SDL3=$<BOOL:${SONAR_WITH_SDL3}>
+                                                   SONAR_TEST_COMPACT_FONTS=$<BOOL:${SONAR_UI_COMPACT_FONTS}>)
     endif()
 endif()
 if(SONAR_WITH_SDL3)
@@ -592,6 +595,7 @@ if(SONAR_INSTALL)
                 "-DCXX_FLAGS=${CMAKE_CXX_FLAGS}" "-DLINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
                 -DVERSION=${PROJECT_VERSION} -DBINDIR=${CMAKE_INSTALL_BINDIR} -DLIBDIR=${CMAKE_INSTALL_LIBDIR}
                 -DSHARED=${SONAR_BUILD_SHARED} -DSOVERSION=${SONAR_SOVERSION} "-DPKG_CONFIG=${SONAR_PKG_CONFIG}"
+                -DBUILD_TOOLS=${SONAR_BUILD_TOOLS}
                 -P "${PROJECT_SOURCE_DIR}/cmake/scripts/check_package.cmake")
 endif()
 # libsonar's exports against its headers and abi/libsonar.exports (cmake/scripts/check_exports.cmake). ELF hosts.

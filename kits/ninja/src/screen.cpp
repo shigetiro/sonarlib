@@ -1163,7 +1163,7 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
                         } else {
                             for (uint32_t q = 0; q < count; q += 4, out += 6) {
                                 sl_ninja_screen_vertex tv[4];
-                                for (int k = 0; k < 4; ++k)
+                                for (uint32_t k = 0; k < 4; ++k)
                                     xform_v(vertices[q + k], tv[k]);
                                 out[0] = tv[0];
                                 out[1] = tv[1];

@@ -1272,15 +1272,15 @@ class Mpeg1Decoder {
                             bool intra) {
         uint8_t* dst = plane + size_t{oy} * stride + ox;
         if (intra) {
-            for (int r = 0; r < 8; ++r) {
-                for (int c = 0; c < 8; ++c)
-                    dst[r * stride + c] = detail::clamp_u8(block[r * 8 + c]);
+            for (uint32_t r = 0; r < 8u; ++r) {
+                for (uint32_t c = 0; c < 8u; ++c)
+                    dst[size_t{r} * stride + c] = detail::clamp_u8(block[r * 8u + c]);
             }
         } else {
-            for (int r = 0; r < 8; ++r) {
-                for (int c = 0; c < 8; ++c)
-                    dst[r * stride + c] =
-                        detail::clamp_u8(static_cast<int32_t>(dst[r * stride + c]) + block[r * 8 + c]);
+            for (uint32_t r = 0; r < 8u; ++r) {
+                for (uint32_t c = 0; c < 8u; ++c)
+                    dst[size_t{r} * stride + c] =
+                        detail::clamp_u8(static_cast<int32_t>(dst[size_t{r} * stride + c]) + block[r * 8u + c]);
             }
         }
     }

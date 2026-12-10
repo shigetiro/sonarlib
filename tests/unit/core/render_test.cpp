@@ -2344,6 +2344,7 @@ TEST_CASE("a texture's made levels are each texel the rounded mean of the four a
     CHECK_EQ(format, SL_TEXTURE_RGBA8);
 }
 
+#if SONAR_TEST_BASISU
 TEST_CASE("a block texture's made levels are BC7, a BC7 file's first level kept") {
     using sonar::render::bc1_to_rgba8;
     using sonar::render::bc7_to_rgba8;
@@ -2407,6 +2408,7 @@ TEST_CASE("a block texture's made levels are BC7, a BC7 file's first level kept"
         CHECK(std::memcmp(made, red, size_t{side} * side * 4) == 0);
     }
 }
+#endif
 
 TEST_CASE("the textures' detail changes a draw's sampler and bias by its rules") {
     using namespace sonar::render;

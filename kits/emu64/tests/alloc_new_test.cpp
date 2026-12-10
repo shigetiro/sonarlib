@@ -50,7 +50,12 @@ void* aligned_new(std::size_t size, std::align_val_t align) {
     return block;
 }
 
-void plain_delete(void* ptr) { std::free(ptr); }
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((noinline))
+#endif
+void plain_delete(void* ptr) {
+    std::free(ptr);
+}
 
 void aligned_delete(void* ptr) {
     if (!ptr)

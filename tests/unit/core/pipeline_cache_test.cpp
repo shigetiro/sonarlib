@@ -53,10 +53,12 @@ std::string rehashed(std::string bytes) {
 }
 
 void store32(std::string& file, size_t offset, uint32_t value) {
+    REQUIRE(offset + sizeof value <= file.size());
     sl_store_le32(reinterpret_cast<uint8_t*>(file.data()) + offset, value);
 }
 
 void store64(std::string& file, size_t offset, uint64_t value) {
+    REQUIRE(offset + sizeof value <= file.size());
     sl_store_le64(reinterpret_cast<uint8_t*>(file.data()) + offset, value);
 }
 

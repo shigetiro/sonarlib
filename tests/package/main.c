@@ -8,13 +8,15 @@
    down. Converts a console structure with the converters the installed sl-schema wrote, and asks sonar::import to start
    with no desc. On ELF, finds this program's own initialized and zero-initialized data in the ranges mem.h gives, from
    libsonar too. */
+#if PACKAGE_WITH_TOOLS
 #include "package.schema.h"
+#include <sonar/import.h>
+#endif
 
 #include <sonar/fmt/card/card.h>
 #include <sonar/kit/avetcp/avetcp.h>
 #include <sonar/kit/card/card.h>
 #include <sonar/fmt/disc/disc.h>
-#include <sonar/import.h>
 #include <sonar/kit/dolphin_os/dolphin_os.h>
 #include <sonar/kit/dolphin_sdk/layouts.h>
 #include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
@@ -116,6 +118,7 @@ int main(void) {
     sl_jsys_j2d_destroy(j2d);
     failed = failed || sl_vi_retrace_count() != 0; /* the runtime is not running */
     failed = failed || sl_pad_read(NULL) != 0;
+#if PACKAGE_WITH_TOOLS
     static const unsigned char console[PKG_PAIR_CONSOLE_SIZE] = {0, 0, 0, 1, 0, 2, 0xEE, 0xEE};
     unsigned char back[PKG_PAIR_CONSOLE_SIZE];
     memcpy(back, console, sizeof back);
@@ -125,6 +128,7 @@ int main(void) {
     failed = failed || pair.a != 1 || !pkg_Pair_update_console(back, &pair) || back[5] != 3 || back[6] != 0xEE;
     sl_import* import = NULL;
     failed = failed || sl_import_begin(NULL, &import) != SL_ERROR_INVALID_ARGUMENT || import != NULL;
+#endif
 #if defined(__ELF__)
     sl_mem_range data[16], zero_data[16];
     const uint32_t data_count = sl_mem_image_data(data, 16), zero_count = sl_mem_image_zero_data(zero_data, 16);

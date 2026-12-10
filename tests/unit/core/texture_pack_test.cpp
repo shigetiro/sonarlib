@@ -556,8 +556,14 @@ TEST_CASE("texture packs: generated mipmaps give a replacement of one level the 
     CHECK_EQ(stats().pack_mipmapped, 1u);
     settle("tex1_mips_6", (16 * 16 + 8 * 8) * 4, false);
     CHECK_EQ(stats().pack_mipmapped, 1u);
+#if SONAR_TEST_BASISU
     settle("tex1_bc1_6", (4 + 1 + 1 + 1) * 16, true);
-    CHECK_EQ(stats().pack_mipmapped, 2u);
+    const uint64_t expected_mipmapped = 2u;
+#else
+    settle("tex1_bc1_6", 4 * 8, false);
+    const uint64_t expected_mipmapped = 1u;
+#endif
+    CHECK_EQ(stats().pack_mipmapped, expected_mipmapped);
     CHECK_EQ(stats().pack_loads_refused, 0u);
     CHECK_EQ(stats().mipmapped, 0u); // the null sink makes none for the game's own textures
 
@@ -569,7 +575,7 @@ TEST_CASE("texture packs: generated mipmaps give a replacement of one level the 
     const uint64_t loads = stats().pack_loads;
     make("tex1_one_6");
     CHECK(submit_until([&](const sl_render_stats& s) { return s.pack_loads == loads + 1; }));
-    CHECK_EQ(stats().pack_mipmapped, 2u);
+    CHECK_EQ(stats().pack_mipmapped, expected_mipmapped);
 }
 
 TEST_CASE("texture packs: a replacement of one level is handed over at its file's level first, then with the levels "
@@ -612,14 +618,24 @@ TEST_CASE("texture packs: a replacement of one level is handed over at its file'
     CHECK_EQ(stats().pack_levels_replaced, 1u);
     CHECK_EQ(stats().pack_mipmapped, 1u);
 
-    // BC1: its 8 x 8's 32 bytes first, then the BC7 chain's 112.
+    // BC1: its 8 x 8's 32 bytes first, then the BC7 chain's 112 (when basisu is built).
     make("tex1_bc1_6");
     CHECK(submit_until([](const sl_render_stats& s) { return s.pack_textures_replaced == 3; }));
     CHECK_EQ(stats().pack_cached_bytes, chain + 32);
+#if SONAR_TEST_BASISU
+    const uint64_t levels_after_bc1 = 2u;
+    const uint64_t mipmapped_after_bc1 = 2u;
     CHECK(submit_until([](const sl_render_stats& s) { return s.pack_levels_replaced == 2; }));
     CHECK_EQ(stats().pack_cached_bytes, chain + (4 + 1 + 1 + 1) * 16);
     CHECK_EQ(stats().pack_mipmapped, 2u);
     uint64_t cached = chain + (4 + 1 + 1 + 1) * 16;
+#else
+    const uint64_t levels_after_bc1 = 1u;
+    const uint64_t mipmapped_after_bc1 = 1u;
+    for (int i = 0; i < 4; ++i)
+        submit();
+    uint64_t cached = chain + 32;
+#endif
 
     // A file with levels of its own: handed over once.
     make("tex1_mips_6");
@@ -627,17 +643,17 @@ TEST_CASE("texture packs: a replacement of one level is handed over at its file'
     for (int i = 0; i < 4; ++i)
         submit();
     cached += (16 * 16 + 8 * 8) * 4;
-    CHECK_EQ(stats().pack_levels_replaced, 2u);
+    CHECK_EQ(stats().pack_levels_replaced, levels_after_bc1);
     CHECK_EQ(stats().pack_cached_bytes, cached);
 
     // Released between its two hand-overs: its load still gets its levels, and it no second hand-over.
     const sl_texture gone = make("tex1_gone_6");
     CHECK(submit_until([](const sl_render_stats& s) { return s.pack_textures_replaced == 5; }));
     sl_texture_release(gone);
-    CHECK(submit_until([](const sl_render_stats& s) { return s.pack_mipmapped == 3; }));
+    CHECK(submit_until([&](const sl_render_stats& s) { return s.pack_mipmapped == mipmapped_after_bc1 + 1; }));
     for (int i = 0; i < 4; ++i)
         submit();
-    CHECK_EQ(stats().pack_levels_replaced, 2u);
+    CHECK_EQ(stats().pack_levels_replaced, levels_after_bc1);
     CHECK_EQ(stats().pack_cached_bytes, cached + chain);
     CHECK_EQ(stats().pack_loads_refused, 0u);
 }

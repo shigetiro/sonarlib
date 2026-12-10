@@ -63,12 +63,19 @@ void* operator new(size_t size, const std::nothrow_t&) noexcept {
     return std::malloc(size ? size : 1);
 }
 void* operator new[](size_t size, const std::nothrow_t& tag) noexcept { return operator new(size, tag); }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, size_t) noexcept { std::free(p); }
-void operator delete[](void* p, size_t) noexcept { std::free(p); }
-void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
-void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((noinline))
+#endif
+static void release_block(void* p) noexcept {
+    std::free(p);
+}
+
+void operator delete(void* p) noexcept { release_block(p); }
+void operator delete[](void* p) noexcept { release_block(p); }
+void operator delete(void* p, size_t) noexcept { release_block(p); }
+void operator delete[](void* p, size_t) noexcept { release_block(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { release_block(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { release_block(p); }
 
 namespace {
 
@@ -1349,6 +1356,7 @@ TEST_CASE("the Saves page shows its saves as cards with their pictures, released
     sl_save_store_close(store);
 }
 
+#if SONAR_TEST_SDL3
 TEST_CASE("a frame's zero size and scale are its window's") {
     Library library;
     sl_window_init_desc windows{};
@@ -1383,6 +1391,7 @@ TEST_CASE("a frame's zero size and scale are its window's") {
     CHECK_EQ(sonar::ui_draw_data().framebuffer_scale[0], 1.0f);
     sl_window_destroy(window);
 }
+#endif
 
 TEST_CASE("the overlay hands its renderer draw data while shown and nothing while hidden") {
     RecordingRenderer renderer, second; // outlive the overlay, which destroys its textures in them
@@ -2634,6 +2643,7 @@ struct FontProbes {
     }
 };
 
+#if !SONAR_TEST_COMPACT_FONTS
 TEST_CASE("a port's font is drawn by its family, and as a fallback for the characters the sheet's font lacks") {
     const sonar::ui::EmbeddedFile* mono = sonar::ui::find_embedded("JetBrainsMono-Regular.ttf");
     REQUIRE(mono != nullptr);
@@ -2692,6 +2702,7 @@ TEST_CASE("a port's font is drawn by its family, and as a fallback for the chara
     CHECK_EQ(with[1], without[1]); // a family nobody added
     CHECK(with[2] > without[2]);   // the fallback's Cyrillic
 }
+#endif
 
 TEST_CASE("the compact sheet shows the pages it lists, without the rail") {
     Library library;

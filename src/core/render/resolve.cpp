@@ -1251,8 +1251,10 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
         prev_slot = held_[0];
         cur_slot = held_[1];
     }
-    if (cur_slot == none)
+    if (cur_slot == none) {
+        sink_->drain_uploads();
         return SL_ERROR_NOT_FOUND;
+    }
     // Prepared on a worker since their submits, so almost always done.
     if (prev_slot != none)
         wait_prepared(prev_slot, present_waits_, present_wait_ns_);

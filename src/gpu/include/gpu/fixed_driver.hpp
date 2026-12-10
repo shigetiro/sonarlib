@@ -131,6 +131,7 @@ struct FixedCaps {
     bool has_vsync = true;
     bool has_split_translucent_list = false; // hardware separates OP/PT/TR lists (e.g. PowerVR2 TA)
     bool has_framebuffer_copy = false;       // driver implements read_framebuffer_rect() for sl_frame_copy
+    bool software_lighting = false;          // evaluate diffuse lighting in FixedSink instead of GL_LIGHTING
 };
 
 struct FixedDriverDesc {

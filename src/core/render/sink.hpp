@@ -664,6 +664,8 @@ class RenderSink {
     virtual const char* backend_driver() const { return ""; }
     // Any thread: the active backend (SL_GPU_BACKEND_SDLGPU or SL_GPU_BACKEND_GL), or SL_GPU_BACKEND_AUTO on null.
     virtual sl_gpu_backend active_backend() const { return SL_GPU_BACKEND_AUTO; }
+    // Main thread: drain queued device resource uploads while no frame is ready to present yet.
+    virtual void drain_uploads() {}
 };
 
 } // namespace sonar::render

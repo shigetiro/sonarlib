@@ -13,15 +13,22 @@ namespace {
 using package::Index;
 
 #if defined(SL_PLATFORM_CONSOLE)
-// Shared single-block decompression cache on low-RAM consoles so opening many LZ4-compressed files concurrently
-// never allocates 128 KiB of per-file buffers (block_buf_ + comp_buf_) per open handle.
+// Small shared LRU decompression cache on low-RAM consoles so opening many LZ4-compressed files concurrently never
+// allocates per-file buffers, while keeping concurrent streams (music, tiered SFX, foreground loads) from evicting
+// each other on real optical media.
 struct SharedBlockCache {
+    static constexpr uint32_t kSlots = 2;
+    struct Slot {
+        ByteBuffer block_buf;
+        const Index::File* entry = nullptr;
+        uint32_t block = 0;
+        size_t size = 0;
+        uint32_t stamp = 0;
+    };
     std::mutex mutex;
-    ByteBuffer block_buf;
     ByteBuffer comp_buf;
-    const Index::File* cached_entry = nullptr;
-    uint32_t cached_block = 0;
-    size_t cached_size = 0;
+    Slot slots[kSlots];
+    uint32_t clock = 0;
 };
 #endif
 
@@ -51,30 +58,58 @@ class PackageBackendFile final : public BackendFile {
 
 #if defined(SL_PLATFORM_CONSOLE)
         std::lock_guard lock(cache_.mutex);
-        if (cache_.block_buf.size() < blocks_.block_size && !cache_.block_buf.resize(blocks_.block_size))
-            return SL_ERROR_OUT_OF_MEMORY;
         size_t done = 0;
         while (done < take) {
             const uint64_t pos = offset + done;
             const uint32_t blk = static_cast<uint32_t>(pos / blocks_.block_size);
             const size_t in_blk = static_cast<size_t>(pos % blocks_.block_size);
-            if (cache_.cached_entry != &entry_ || cache_.cached_block != blk) {
+            uint32_t slot_idx = SharedBlockCache::kSlots;
+            for (uint32_t i = 0; i < SharedBlockCache::kSlots; ++i) {
+                if (cache_.slots[i].entry == &entry_ && cache_.slots[i].block == blk) {
+                    slot_idx = i;
+                    break;
+                }
+            }
+            if (slot_idx == SharedBlockCache::kSlots) {
+                uint32_t victim = 0;
+                for (uint32_t i = 0; i < SharedBlockCache::kSlots; ++i) {
+                    if (!cache_.slots[i].entry) {
+                        victim = i;
+                        break;
+                    }
+                    if (cache_.slots[i].stamp < cache_.slots[victim].stamp)
+                        victim = i;
+                }
+                SharedBlockCache::Slot& slot = cache_.slots[victim];
+                if (slot.block_buf.size() < blocks_.block_size && !slot.block_buf.resize(blocks_.block_size)) {
+                    if (bytes_read)
+                        *bytes_read = done;
+                    return SL_ERROR_OUT_OF_MEMORY;
+                }
                 sl_result result = package::read_block(file_, entry_, blocks_, blk, cache_.comp_buf,
-                                                       cache_.block_buf.data(), &cache_.cached_size);
+                                                       slot.block_buf.data(), &slot.size);
                 if (result != SL_OK) {
-                    cache_.cached_entry = nullptr;
+                    slot.entry = nullptr;
                     if (bytes_read)
                         *bytes_read = done;
                     return result;
                 }
-                cache_.cached_entry = &entry_;
-                cache_.cached_block = blk;
+                slot.entry = &entry_;
+                slot.block = blk;
+                slot_idx = victim;
             }
-            if (in_blk >= cache_.cached_size)
+            SharedBlockCache::Slot& slot = cache_.slots[slot_idx];
+            if (++cache_.clock == 0) {
+                for (uint32_t i = 0; i < SharedBlockCache::kSlots; ++i)
+                    cache_.slots[i].stamp = 0;
+                cache_.clock = 1;
+            }
+            slot.stamp = cache_.clock;
+            if (in_blk >= slot.size)
                 break;
-            const size_t avail = cache_.cached_size - in_blk;
+            const size_t avail = slot.size - in_blk;
             const size_t copy = std::min(take - done, avail);
-            std::memcpy(static_cast<uint8_t*>(buffer) + done, cache_.block_buf.data() + in_blk, copy);
+            std::memcpy(static_cast<uint8_t*>(buffer) + done, slot.block_buf.data() + in_blk, copy);
             done += copy;
         }
 #else

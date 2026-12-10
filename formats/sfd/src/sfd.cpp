@@ -17,6 +17,8 @@ extern "C" {
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
 }
+#else
+#include "mpeg1_decoder.hpp"
 #endif
 
 struct sl_sfd_player {
@@ -26,9 +28,9 @@ struct sl_sfd_player {
     uint32_t height = 0;
     float fps = 29.97f;
     bool ended = false;
-#if defined(SONAR_SFD_FFMPEG) && SONAR_SFD_FFMPEG
     sl_file file{0};
     uint64_t file_size = 0;
+#if defined(SONAR_SFD_FFMPEG) && SONAR_SFD_FFMPEG
     uint64_t file_pos = 0;
     AVIOContext* avio = nullptr;
     AVFormatContext* fmt = nullptr;
@@ -41,8 +43,12 @@ struct sl_sfd_player {
     int sws_in_fmt = -1;
     uint32_t sws_out_w = 0;
     uint32_t sws_out_h = 0;
+    int sws_out_fmt = -1;
     int video_stream = -1;
     bool draining = false;
+#else
+    sonar::sfd::Mpeg1Decoder mpeg1;
+    bool stream_open = false;
 #endif
 };
 
@@ -100,6 +106,7 @@ void close_stream(sl_sfd_player* p) {
     }
     p->sws_in_w = p->sws_in_h = p->sws_out_w = p->sws_out_h = 0;
     p->sws_in_fmt = -1;
+    p->sws_out_fmt = -1;
     if (p->packet)
         av_packet_free(&p->packet);
     if (p->frame)
@@ -222,45 +229,10 @@ bool ensure_open(sl_sfd_player* p) {
     }
     return true;
 }
-#endif
 
-} // namespace
-
-sl_sfd_player* sl_sfd_open(const char* vfs_path) {
-#if defined(SONAR_SFD_FFMPEG) && SONAR_SFD_FFMPEG
-    auto* p = sonar::mem_new<sl_sfd_player>();
-    if (!p)
-        return nullptr;
-    if (vfs_path && *vfs_path) {
-        if (sl_sfd_queue(p, vfs_path) != SL_OK || !ensure_open(p)) {
-            sl_sfd_close(p);
-            return nullptr;
-        }
-    }
-    return p;
-#else
-    (void)vfs_path;
-    return nullptr;
-#endif
-}
-
-sl_result sl_sfd_queue(sl_sfd_player* player, const char* vfs_path) {
-    if (!player || !vfs_path || !*vfs_path)
-        return SL_ERROR_INVALID_ARGUMENT;
-    sonar::String s;
-    if (!s.assign(vfs_path) || !player->queue.push_back(std::move(s)))
-        return SL_ERROR_OUT_OF_MEMORY;
-    player->ended = false;
-    return SL_OK;
-}
-
-sl_result sl_sfd_next_frame(sl_sfd_player* player, uint8_t* rgba_out, uint32_t out_width, uint32_t out_height,
-                            uint32_t* width_out, uint32_t* height_out, int32_t* ended_out) {
-    if (!player)
-        return SL_ERROR_INVALID_ARGUMENT;
-    if (ended_out)
-        *ended_out = 0;
-#if defined(SONAR_SFD_FFMPEG) && SONAR_SFD_FFMPEG
+sl_result decode_next_ffmpeg(sl_sfd_player* player, void* dst_out, AVPixelFormat out_fmt, uint32_t bpp,
+                             uint32_t out_width, uint32_t out_height, uint32_t* width_out, uint32_t* height_out,
+                             int32_t* ended_out) {
     for (;;) {
         if (!ensure_open(player)) {
             if (width_out)
@@ -283,40 +255,33 @@ sl_result sl_sfd_next_frame(sl_sfd_player* player, uint8_t* rgba_out, uint32_t o
                 *width_out = tw;
             if (height_out)
                 *height_out = th;
-            if (rgba_out && tw > 0 && th > 0) {
+            if (dst_out && tw > 0 && th > 0) {
                 if (!player->sws || player->sws_in_w != fw || player->sws_in_h != fh ||
-                    player->sws_in_fmt != player->frame->format || player->sws_out_w != tw || player->sws_out_h != th) {
+                    player->sws_in_fmt != player->frame->format || player->sws_out_w != tw || player->sws_out_h != th ||
+                    player->sws_out_fmt != static_cast<int>(out_fmt)) {
                     if (player->sws)
                         sws_freeContext(player->sws);
-                    player->sws =
-                        sws_getContext(static_cast<int>(fw), static_cast<int>(fh),
-                                       static_cast<AVPixelFormat>(player->frame->format), static_cast<int>(tw),
-                                       static_cast<int>(th), AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
+                    player->sws = sws_getContext(
+                        static_cast<int>(fw), static_cast<int>(fh), static_cast<AVPixelFormat>(player->frame->format),
+                        static_cast<int>(tw), static_cast<int>(th), out_fmt, SWS_BILINEAR, nullptr, nullptr, nullptr);
                     player->sws_in_w = fw;
                     player->sws_in_h = fh;
                     player->sws_in_fmt = player->frame->format;
                     player->sws_out_w = tw;
                     player->sws_out_h = th;
+                    player->sws_out_fmt = static_cast<int>(out_fmt);
                 }
                 if (!player->sws)
                     return SL_ERROR_OUT_OF_MEMORY;
-                uint8_t* dst_data[4] = {rgba_out, nullptr, nullptr, nullptr};
-                int dst_linesize[4] = {static_cast<int>(tw * 4u), 0, 0, 0};
+                uint8_t* dst_data[4] = {static_cast<uint8_t*>(dst_out), nullptr, nullptr, nullptr};
+                int dst_linesize[4] = {static_cast<int>(tw * bpp), 0, 0, 0};
                 sws_scale(player->sws, player->frame->data, player->frame->linesize, 0, static_cast<int>(fh), dst_data,
                           dst_linesize);
             }
             av_frame_unref(player->frame);
             return SL_OK;
         }
-        if (r == AVERROR_EOF) {
-            close_stream(player);
-            continue;
-        }
-        if (r != AVERROR(EAGAIN)) {
-            close_stream(player);
-            continue;
-        }
-        if (player->draining) {
+        if (r == AVERROR_EOF || r != AVERROR(EAGAIN) || player->draining) {
             close_stream(player);
             continue;
         }
@@ -336,15 +301,148 @@ sl_result sl_sfd_next_frame(sl_sfd_player* player, uint8_t* rgba_out, uint32_t o
             break;
         }
     }
+}
 #else
-    (void)rgba_out;
-    (void)out_width;
-    (void)out_height;
-    (void)width_out;
-    (void)height_out;
+void close_stream(sl_sfd_player* p) {
+    if (!p)
+        return;
+    p->mpeg1.close();
+    p->stream_open = false;
+    if (p->file.id) {
+        sl_fs_close(p->file);
+        p->file = {0};
+    }
+    p->file_size = 0;
+}
+
+bool open_stream(sl_sfd_player* p, const char* vfs_path) {
+    close_stream(p);
+    if (!vfs_path || !*vfs_path)
+        return false;
+    if (sl_fs_open(vfs_path, 0, &p->file) != SL_OK) {
+        SL_WARN("sfd", "cannot open '%s' from package VFS", vfs_path);
+        return false;
+    }
+    if (sl_fs_size(p->file, &p->file_size) != SL_OK || p->file_size == 0) {
+        SL_WARN("sfd", "empty or unreadable size for '%s'", vfs_path);
+        close_stream(p);
+        return false;
+    }
+    if (!p->mpeg1.open_vfs(p->file, p->file_size)) {
+        SL_WARN("sfd", "cannot parse MPEG-1 Sofdec stream '%s'", vfs_path);
+        close_stream(p);
+        return false;
+    }
+    p->width = p->mpeg1.width();
+    p->height = p->mpeg1.height();
+    p->fps = p->mpeg1.fps();
+    p->stream_open = true;
+    return true;
+}
+
+bool ensure_open(sl_sfd_player* p) {
+    while (!p->stream_open) {
+        if (p->next_index >= p->queue.size()) {
+            p->ended = true;
+            return false;
+        }
+        const char* path = p->queue[p->next_index++].c_str();
+        if (open_stream(p, path)) {
+            p->ended = false;
+            return true;
+        }
+    }
+    return true;
+}
+
+sl_result decode_next_builtin(sl_sfd_player* player, uint8_t* rgba_out, uint16_t* rgb565_out, uint32_t out_width,
+                              uint32_t out_height, uint32_t* width_out, uint32_t* height_out, int32_t* ended_out) {
+    for (;;) {
+        if (!ensure_open(player)) {
+            if (width_out)
+                *width_out = player->width;
+            if (height_out)
+                *height_out = player->height;
+            if (ended_out)
+                *ended_out = 1;
+            return SL_OK;
+        }
+        const sonar::sfd::detail::PlaneFrame* frame = player->mpeg1.next_frame();
+        if (!frame) {
+            close_stream(player);
+            continue;
+        }
+        const uint32_t fw = player->mpeg1.width();
+        const uint32_t fh = player->mpeg1.height();
+        player->width = fw;
+        player->height = fh;
+        const uint32_t tw = out_width ? out_width : fw;
+        const uint32_t th = out_height ? out_height : fh;
+        if (width_out)
+            *width_out = tw;
+        if (height_out)
+            *height_out = th;
+        if (tw > 0 && th > 0) {
+            if (rgba_out)
+                sonar::sfd::Mpeg1Decoder::yuv_to_rgba8(*frame, fw, fh, player->mpeg1.mb_width(), rgba_out, tw, th);
+            else if (rgb565_out)
+                sonar::sfd::Mpeg1Decoder::yuv_to_rgb565(*frame, fw, fh, player->mpeg1.mb_width(), rgb565_out, tw, th);
+        }
+        return SL_OK;
+    }
+}
+#endif
+
+} // namespace
+
+sl_sfd_player* sl_sfd_open(const char* vfs_path) {
+    auto* p = sonar::mem_new<sl_sfd_player>();
+    if (!p)
+        return nullptr;
+    if (vfs_path && *vfs_path) {
+        if (sl_sfd_queue(p, vfs_path) != SL_OK || !ensure_open(p)) {
+            sl_sfd_close(p);
+            return nullptr;
+        }
+    }
+    return p;
+}
+
+sl_result sl_sfd_queue(sl_sfd_player* player, const char* vfs_path) {
+    if (!player || !vfs_path || !*vfs_path)
+        return SL_ERROR_INVALID_ARGUMENT;
+    sonar::String s;
+    if (!s.assign(vfs_path) || !player->queue.push_back(std::move(s)))
+        return SL_ERROR_OUT_OF_MEMORY;
+    player->ended = false;
+    return SL_OK;
+}
+
+sl_result sl_sfd_next_frame(sl_sfd_player* player, uint8_t* rgba_out, uint32_t out_width, uint32_t out_height,
+                            uint32_t* width_out, uint32_t* height_out, int32_t* ended_out) {
+    if (!player)
+        return SL_ERROR_INVALID_ARGUMENT;
     if (ended_out)
-        *ended_out = 1;
-    return SL_ERROR_UNSUPPORTED;
+        *ended_out = 0;
+#if defined(SONAR_SFD_FFMPEG) && SONAR_SFD_FFMPEG
+    return decode_next_ffmpeg(player, rgba_out, AV_PIX_FMT_RGBA, 4u, out_width, out_height, width_out, height_out,
+                              ended_out);
+#else
+    return decode_next_builtin(player, rgba_out, nullptr, out_width, out_height, width_out, height_out, ended_out);
+#endif
+}
+
+sl_result sl_sfd_next_frame_rgb565(sl_sfd_player* player, uint16_t* rgb565_out, uint32_t out_width, uint32_t out_height,
+                                   uint32_t* width_out, uint32_t* height_out, int32_t* ended_out) {
+    if (!player)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (ended_out)
+        *ended_out = 0;
+#if defined(SONAR_SFD_FFMPEG) && SONAR_SFD_FFMPEG
+    return decode_next_ffmpeg(player, rgb565_out, AV_PIX_FMT_RGB565LE, 2u, out_width, out_height, width_out, height_out,
+                              ended_out);
+#else
+    return decode_next_builtin(player, nullptr, rgb565_out, out_width, out_height, width_out, height_out, ended_out);
 #endif
 }
 
@@ -362,8 +460,6 @@ void sl_sfd_info(const sl_sfd_player* player, uint32_t* width_out, uint32_t* hei
 void sl_sfd_close(sl_sfd_player* player) {
     if (!player)
         return;
-#if defined(SONAR_SFD_FFMPEG) && SONAR_SFD_FFMPEG
     close_stream(player);
-#endif
     sonar::mem_delete(player);
 }

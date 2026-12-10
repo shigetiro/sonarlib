@@ -612,7 +612,7 @@ class Gl1Driver final : public FixedDriver {
         caps_.max_texture_units = 2;
         caps_.min_texture_size = 8; // PowerVR2 minimum texture dimension is 8x8
         caps_.max_texture_size = 1024;
-        caps_.max_texture_texels = 131072; // 512x256 (256 KiB at 16-bit) cap for 8 MiB VRAM
+        caps_.max_texture_texels = 65536; // 256x256 (128 KiB at 16-bit) matches Gl1Driver's PowerVR2 upload cap
         caps_.prefer_16bit_textures = true;
         caps_.compact_scratch = true;
         caps_.has_scissor = true;
@@ -623,6 +623,7 @@ class Gl1Driver final : public FixedDriver {
         caps_.has_pvr_vq = true;
         caps_.has_vsync = true;
         caps_.has_split_translucent_list = true;
+        caps_.software_lighting = true; // bypass GLdc's slow per-indexed-vertex C software lighting
         samples_ = samples_ >= 2 ? 2 : 1;
 #if defined(GL_NEARZ_CLIPPING_KOS)
         GLdcConfig config;
@@ -1024,9 +1025,11 @@ class Gl1Driver final : public FixedDriver {
 
 #if defined(SL_PLATFORM_DREAMCAST)
         // GLdc glAlphaFunc only accepts GL_GREATER and writes (uint8_t)(ref * 255) directly to PowerVR2's
-        // PVR_PT_ALPHA_REF register, which hardware tests as (alpha >= ref). Any other enum raises GL_INVALID_ENUM
-        // and leaves PVR_PT_ALPHA_REF stuck at 0xFF, discarding every punch-through polygon.
-        bool dc_alpha_on = s.alpha_test;
+        // PVR_PT_ALPHA_REF register, which hardware tests as (alpha >= ref). Furthermore, GLdc checks
+        // GL_ALPHA_TEST before GL_BLEND and routes alpha-tested polygons to the non-blended punch-through list
+        // (_PT_LIST) instead of _TR_LIST; disable GL_ALPHA_TEST when blending is active so smooth alpha-blended
+        // draws (speech bubbles, HUD text, translucent effects) stay in _TR_LIST.
+        bool dc_alpha_on = s.alpha_test && !s.blend;
         float dc_alpha_ref = s.alpha_ref;
         if (dc_alpha_on) {
             switch (s.alpha_compare) {
@@ -1153,6 +1156,12 @@ class Gl1Driver final : public FixedDriver {
         const bool need_mat_update =
             need_cm_update || std::memcmp(last_lighting_.material_diffuse, lighting.material_diffuse,
                                           sizeof lighting.material_diffuse) != 0;
+        const bool need_ambient_update =
+            !lighting_params_valid_ ||
+            std::memcmp(last_lighting_.ambient, lighting.ambient, sizeof lighting.ambient) != 0;
+        const bool need_lights_update =
+            !lighting_params_valid_ || last_lighting_.light_count != lighting.light_count ||
+            std::memcmp(last_lighting_.lights, lighting.lights, sizeof lighting.lights) != 0;
         const FixedColorMaterial prev_cm = last_lighting_.color_material;
         last_lighting_ = lighting;
         lighting_params_valid_ = true;
@@ -1173,7 +1182,13 @@ class Gl1Driver final : public FixedDriver {
         if (need_mat_update && lighting.color_material != FixedColorMaterial::ambient_and_diffuse)
             call_materialfv(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE, lighting.material_diffuse);
 
-        call_light_modelfv(GL_LIGHT_MODEL_AMBIENT, lighting.ambient);
+        if (need_ambient_update)
+            call_light_modelfv(GL_LIGHT_MODEL_AMBIENT, lighting.ambient);
+
+        if (!need_lights_update) {
+            cache_.avoided += 8;
+            return;
+        }
 
         // OpenGL transforms GL_POSITION by the current GL_MODELVIEW matrix; FixedLightingState lights are in eye space,
         // so load identity on GL_MODELVIEW while submitting light positions and restore the cached modelview afterward.
@@ -1301,7 +1316,7 @@ class Gl1Driver final : public FixedDriver {
             glGetIntegerv(GL_FREE_TEXTURE_MEMORY_KOS, &free_total_vram);
             glGetIntegerv(GL_FREE_CONTIGUOUS_TEXTURE_MEMORY_KOS, &free_contig_vram);
             const bool is_dynamic = (data == nullptr);
-            const uint32_t max_texels = is_dynamic ? 65536u : 131072u;
+            const uint32_t max_texels = 65536u;
 
             uint32_t pvr_w = next_pvr_dim(width);
             uint32_t pvr_h = next_pvr_dim(height);
@@ -1313,10 +1328,19 @@ class Gl1Driver final : public FixedDriver {
                 else
                     break;
             }
+            // Under VRAM pressure, step large non-square static textures toward square (e.g. 256x128 -> 128x128)
+            // so PowerVR2 VQ compression can shrink 64 KiB uncompressed surfaces to 6 KiB.
+            if (!is_dynamic && pvr_w != pvr_h && free_total_vram >= 0 && free_total_vram < 1572864 &&
+                pvr_w * pvr_h > 16384u) {
+                if (pvr_w > pvr_h)
+                    pvr_w >>= 1;
+                else
+                    pvr_h >>= 1;
+            }
             const auto vram_bytes_for = [&](uint32_t w, uint32_t h, bool& use_vq) -> size_t {
                 use_vq = !is_dynamic && w == h &&
-                         (w >= 256u || (w == 128u && free_total_vram >= 0 && free_total_vram < 2097152) ||
-                          (w == 64u && free_total_vram >= 0 && free_total_vram < 1048576));
+                         (w >= 256u || (w == 128u && free_total_vram >= 0 && free_total_vram < 3145728) ||
+                          (w == 64u && free_total_vram >= 0 && free_total_vram < 1572864));
                 return use_vq ? pvr_vq_bytes(w) : (size_t{w} * h * 2u);
             };
             bool use_vq = false;
@@ -1341,6 +1365,12 @@ class Gl1Driver final : public FixedDriver {
             const size_t level_bytes = size_t{width} * height * bpp;
             const void* level_ptr = src && level_bytes <= data_bytes ? src : nullptr;
             uint16_t* twiddled = alloc_dc_aligned16(dc_tex16_scratch_, size_t{pvr_w} * pvr_h);
+            while (!twiddled && pvr_w >= 16u && pvr_h >= 16u) {
+                pvr_w >>= 1;
+                pvr_h >>= 1;
+                use_vq = false;
+                twiddled = alloc_dc_aligned16(dc_tex16_scratch_, size_t{pvr_w} * pvr_h);
+            }
             if (!twiddled ||
                 !pack_and_twiddle_dc(format, width, height, pvr_w, pvr_h, level_ptr, twiddled, internal, fmt, type)) {
                 call_delete_textures(1, &id);
@@ -1358,20 +1388,17 @@ class Gl1Driver final : public FixedDriver {
                     pvr_fmt = Pvr16Format::argb1555;
                     vq_internal = GL_COMPRESSED_ARGB_1555_VQ_TWID_KOS;
                 }
-                const size_t block_count = size_t{pvr_w >> 1} * (pvr_h >> 1);
                 const size_t vq_bytes = pvr_vq_bytes(pvr_w);
-                if (dc_vq_order_scratch_.resize(block_count) && dc_vq_out_scratch_.resize(vq_bytes + 32u)) {
+                if (dc_vq_out_scratch_.resize(vq_bytes + 32u)) {
                     const uintptr_t raw = reinterpret_cast<uintptr_t>(dc_vq_out_scratch_.data());
                     auto* vq_out = reinterpret_cast<uint8_t*>((raw + 31u) & ~uintptr_t{31u});
-                    if (encode_pvr_vq_twiddled(twiddled, pvr_w, pvr_fmt, dc_vq_order_scratch_.data(), vq_out)) {
+                    if (encode_pvr_vq_twiddled(twiddled, pvr_w, pvr_fmt, nullptr, vq_out)) {
                         glCompressedTexImage2D(GL_TEXTURE_2D, 0, vq_internal, static_cast<GLsizei>(pvr_w),
                                                static_cast<GLsizei>(pvr_h), 0, static_cast<GLsizei>(vq_bytes), vq_out);
                         internal = static_cast<GLint>(vq_internal);
                         uploaded = true;
                     }
                 }
-                if (dc_vq_order_scratch_.capacity() > 8192u)
-                    Vector<uint16_t>{}.swap(dc_vq_order_scratch_);
                 if (dc_vq_out_scratch_.capacity() > 16384u)
                     Vector<uint8_t>{}.swap(dc_vq_out_scratch_);
             }
@@ -1464,6 +1491,11 @@ class Gl1Driver final : public FixedDriver {
             }
             GLint internal = GL_ARGB4444_TWID_KOS;
             uint16_t* twiddled = alloc_dc_aligned16(dc_tex16_scratch_, size_t{pvr_w} * pvr_h);
+            while (!twiddled && pvr_w >= 16u && pvr_h >= 16u) {
+                pvr_w >>= 1;
+                pvr_h >>= 1;
+                twiddled = alloc_dc_aligned16(dc_tex16_scratch_, size_t{pvr_w} * pvr_h);
+            }
             if (!twiddled ||
                 !pack_and_twiddle_dc(format, width, height, pvr_w, pvr_h, data, twiddled, internal, fmt, type)) {
                 return;
@@ -1478,8 +1510,6 @@ class Gl1Driver final : public FixedDriver {
                 const size_t need_bytes = size_t{pvr_w} * pvr_h * 2u;
                 if ((free_contig_vram >= 0 && need_bytes + 32768u > static_cast<size_t>(free_contig_vram)) ||
                     (free_total_vram >= 0 && need_bytes + 65536u > static_cast<size_t>(free_total_vram))) {
-                    if (dc_tex16_scratch_.capacity() > 16384u)
-                        Vector<uint16_t>{}.swap(dc_tex16_scratch_);
                     return;
                 }
             }
@@ -2050,7 +2080,6 @@ class Gl1Driver final : public FixedDriver {
     uint16_t dc_tex_internal_[1024] = {};
     Vector<uint32_t> dc_const_color_buf_;
     uint32_t dc_const_color_val_ = 0;
-    Vector<uint16_t> dc_vq_order_scratch_;
     Vector<uint8_t> dc_vq_out_scratch_;
 #endif
 #if defined(SL_PLATFORM_DREAMCAST) || defined(SL_PLATFORM_PSP)

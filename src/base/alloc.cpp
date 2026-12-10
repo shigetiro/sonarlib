@@ -28,7 +28,9 @@ void* system_alloc(void*, size_t size, size_t align) {
 #ifdef _WIN32
     return _aligned_malloc(size, align);
 #elif defined(SL_PLATFORM_CONSOLE)
-    return memalign(align, size);
+    // KOS dlmalloc's malloc() is already max_align_t (8-byte) aligned; avoiding memalign() for standard alignments
+    // eliminates front/back chunk splitting and heap fragmentation under tight console RAM.
+    return align <= alignof(std::max_align_t) ? std::malloc(size) : memalign(align, size);
 #else
     void* ptr = nullptr;
     return posix_memalign(&ptr, align, size) == 0 ? ptr : nullptr;

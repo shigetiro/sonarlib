@@ -102,10 +102,10 @@ target_include_directories(sonar_core
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(sonar_core PUBLIC sonar::base PRIVATE sonar_platform sonar_gpu)
 if(SONAR_TARGET_CONSOLE AND NOT MSVC)
-    # Keep hot audio mixing and fixed-function render inner loops compiled at -O2 even when the console toolchain
-    # uses -Os globally for RAM fit.
-    set_source_files_properties(audio/audio_api.cpp audio/voice.cpp render/fixed_sink.cpp PROPERTIES
-        COMPILE_OPTIONS "-O2")
+    # Keep hot audio mixing, LZ4 decompression, and fixed-function render inner loops compiled at -O2 even when the
+    # console toolchain uses -Os globally for RAM fit.
+    set_source_files_properties(audio/audio_api.cpp audio/resampler.cpp audio/voice.cpp fs/package_lz4.cpp
+        render/fixed_sink.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 endif()
 if(SONAR_WITH_BASISU)
     target_link_libraries(sonar_core PRIVATE sonar_basisu)

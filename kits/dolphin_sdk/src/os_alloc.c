@@ -25,6 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #if defined(SL_PLATFORM_CONSOLE)
+#include <sonar/kit/card/card.h>
 #include <stdlib.h>
 #endif
 
@@ -342,6 +343,11 @@ int OSSetCurrentHeap(int heap) {
     return prev;
 }
 
+#if defined(SL_PLATFORM_DREAMCAST)
+static uint32_t dc_unified_live = 0;
+static int dc_memcard_trimmed = 0;
+#endif
+
 CELLS void* OSAllocFromHeap(int heap, uint32_t size) {
     heap_desc* hd = valid_heap(heap, "OSAllocFromHeap");
     if (hd == NULL)
@@ -354,8 +360,18 @@ CELLS void* OSAllocFromHeap(int heap, uint32_t size) {
     int32_t need = (int32_t)((size + HEADER_SIZE + (ALIGNMENT - 1u)) & ~(ALIGNMENT - 1u));
 #if defined(SL_PLATFORM_CONSOLE)
     if (unified_heap) {
+#if defined(SL_PLATFORM_DREAMCAST)
+        if (!dc_memcard_trimmed && dc_unified_live >= (3072u << 10)) {
+            dc_memcard_trimmed = 1;
+            sl_memcard_trim_cache();
+        }
+#endif
         /* Plain malloc + manual 32-byte alignment avoids dlmalloc memalign() front/back fragment splitting. */
         void* raw = malloc((size_t)(uint32_t)need + (ALIGNMENT - 1u));
+        if (raw == NULL) {
+            sl_memcard_trim_cache();
+            raw = malloc((size_t)(uint32_t)need + (ALIGNMENT - 1u));
+        }
         if (raw == NULL) {
             if (first_time(LOGGED_OUT_OF_MEMORY))
                 SL_WARN(CHANNEL, "OSAllocFromHeap: unified heap out of memory for %d bytes", (int)need);
@@ -367,6 +383,9 @@ CELLS void* OSAllocFromHeap(int heap, uint32_t size) {
         h->magic1 = UNIFIED_MAGIC1;
         h->raw = raw;
         h->size = (uint32_t)need;
+#if defined(SL_PLATFORM_DREAMCAST)
+        dc_unified_live += (uint32_t)need;
+#endif
         return (void*)aligned;
     }
 #endif
@@ -413,6 +432,11 @@ void OSFreeToHeap(int heap, void* ptr) {
             return;
         }
         unified_header* h = (unified_header*)((uintptr_t)ptr - HEADER_SIZE);
+#if defined(SL_PLATFORM_DREAMCAST)
+        dc_unified_live = dc_unified_live >= h->size ? (dc_unified_live - h->size) : 0;
+        if (dc_unified_live < (2560u << 10))
+            dc_memcard_trimmed = 0;
+#endif
         void* raw = h->raw;
         h->magic0 = 0;
         h->magic1 = 0;

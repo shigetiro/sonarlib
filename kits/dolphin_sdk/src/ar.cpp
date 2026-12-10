@@ -37,8 +37,8 @@ constexpr uint32_t aram_page_size = 1u << aram_page_shift;
 constexpr uint32_t aram_max_pages = ar_max_size >> aram_page_shift; // 1024 pages = 16 MiB
 constexpr uint32_t aram_max_open_files = 8u;
 constexpr uint32_t aram_max_windows = 512u;
-constexpr uint32_t aram_cache_slots = 8u;
-constexpr uint32_t aram_cache_block = 8192u; // 8 x 8 KiB = 64 KiB shared LRU VFS read cache
+constexpr uint32_t aram_cache_slots = 4u;
+constexpr uint32_t aram_cache_block = 8192u; // 4 x 8 KiB = 32 KiB shared LRU VFS read cache
 constexpr uint32_t aram_aux_max_bytes = 1536u * 1024u;
 constexpr uint32_t aram_aux_reserve_bytes = 384u * 1024u;
 

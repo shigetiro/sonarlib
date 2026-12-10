@@ -1061,3 +1061,244 @@ TEST_CASE("pvr_vq: encodes PowerVR2 twiddled VQ losslessly for small palettes an
     CHECK(max_alpha_err == 0u);
     CHECK(total_abs_err == 0u);
 }
+
+TEST_CASE("fixed_sink: software lighting evaluates diffuse + color_material modes and disables GL lighting") {
+    RecordingFixedDriver driver(/*max_samples=*/1, /*prefer_16bit=*/true);
+    driver.caps_.software_lighting = true;
+    driver.caps_.compact_scratch = true;
+    sl_render_desc rdesc{};
+    rdesc.width = 640;
+    rdesc.height = 480;
+    rdesc.samples = 1;
+    RenderSink* sink = nullptr;
+    REQUIRE(create_fixed_sink_with_driver(rdesc, 16, 16, 16, false, &driver, &sink) == SL_OK);
+    REQUIRE(sink != nullptr);
+
+    struct V {
+        float p[3];
+        float n[3];
+        uint8_t c[4];
+    };
+    const V verts[3] = {
+        {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {128, 255, 64, 200}},
+        {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {128, 255, 64, 200}},
+        {{0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, -1.0f}, {128, 255, 64, 200}},
+    };
+    const uint16_t idx[3] = {0, 1, 2};
+    Mesh mesh{};
+    mesh.vertex_count = 3;
+    mesh.vertex_stride = sizeof(V);
+    mesh.index_count = 3;
+    mesh.index_format = SL_INDEX_U16;
+    mesh.primitive = SL_PRIMITIVE_TRIANGLES;
+    mesh.attribute_count = 3;
+    mesh.attributes[0] = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+    mesh.attributes[1] = {SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12};
+    mesh.attributes[2] = {SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 24};
+    const uint32_t mesh_id = handle_make_id(0, 1);
+    sink->mesh_created(mesh_id, mesh, verts, idx, nullptr, nullptr, nullptr, nullptr);
+
+    // Three lit materials exercising FixedColorMaterial::none, ambient_and_diffuse, and emission.
+    Material mats[3]{};
+    for (int i = 0; i < 3; ++i) {
+        mats[i].blend = SL_BLEND_OPAQUE;
+        mats[i].has_combiner = true;
+        mats[i].combiner.stage_count = 1;
+        mats[i].combiner.channel_count = 1;
+        mats[i].combiner.lighting[0] = {1,     SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                        0x01u, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+        mats[i].combiner.lighting[2] = {0, SL_CHANNEL_FROM_REGISTER, SL_CHANNEL_FROM_REGISTER,
+                                        0, SL_DIFFUSE_CLAMP,         SL_ATTENUATION_NONE};
+    }
+    // 1: material_source=VERTEX -> FixedColorMaterial::ambient_and_diffuse
+    mats[1].combiner.lighting[0].material_source = SL_CHANNEL_FROM_VERTEX;
+    // 2: ambient_source=VERTEX -> FixedColorMaterial::emission
+    mats[2].combiner.lighting[0].ambient_source = SL_CHANNEL_FROM_VERTEX;
+    for (uint32_t i = 0; i < 3; ++i)
+        sink->material_created(handle_make_id(i, 1), mats[i]);
+
+    sl_view_desc vd{};
+    vd.target = SL_TARGET_MAIN;
+    vd.camera.view.m[0][0] = vd.camera.view.m[1][1] = vd.camera.view.m[2][2] = 1.0f;
+    vd.camera.projection.m[0][0] = vd.camera.projection.m[1][1] = vd.camera.projection.m[2][2] =
+        vd.camera.projection.m[3][3] = 1.0f;
+
+    sl_combiner_params cp{};
+    cp.ambient[0][0] = cp.ambient[0][1] = cp.ambient[0][2] = 51; // 0.2
+    cp.ambient[0][3] = 255;
+    cp.material[0][0] = cp.material[0][1] = cp.material[0][2] = cp.material[0][3] = 255;
+
+    // Xform 1: identity model; Xform 2: distant directional light at (0, 0, +100000).
+    sl_mat34 xforms[2]{};
+    xforms[0].m[0][0] = xforms[0].m[1][1] = xforms[0].m[2][2] = 1.0f;
+    xforms[1].m[0][0] = xforms[1].m[1][1] = xforms[1].m[2][2] = 1.0f;
+    xforms[1].m[2][3] = 100000.0f;
+    sl_xform model_xf{1};
+
+    sl_light_desc light_desc{};
+    light_desc.xform = {2};
+    light_desc.color[0] = 255;
+    light_desc.color[1] = 128;
+    light_desc.color[2] = 0;
+    light_desc.color[3] = 255;
+    sl_light draw_light{1};
+
+    sl_resolved_draw rdraws[3]{};
+    for (uint32_t i = 0; i < 3; ++i) {
+        rdraws[i].view = {1};
+        rdraws[i].desc.mesh = {mesh_id};
+        rdraws[i].desc.range = {0, 3};
+        rdraws[i].desc.material = {handle_make_id(i, 1)};
+        rdraws[i].desc.xforms = &model_xf;
+        rdraws[i].desc.xform_count = 1;
+        rdraws[i].desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
+        rdraws[i].desc.combiner_params = &cp;
+        rdraws[i].desc.lights = &draw_light;
+        rdraws[i].desc.light_count = 1;
+    }
+
+    sl_resolved_frame rf{};
+    rf.view_count = 1;
+    rf.views = &vd;
+    rf.draw_count = 3;
+    rf.draws = rdraws;
+    rf.xform_count = 2;
+    rf.xforms = xforms;
+    rf.light_count = 1;
+    rf.lights = &light_desc;
+
+    Frame frame{};
+    REQUIRE(frame.order.resize(3));
+    REQUIRE(frame.draw_ok.resize(3));
+    REQUIRE(frame.view_first.resize(2));
+    for (uint32_t i = 0; i < 3; ++i) {
+        frame.order[i] = i;
+        frame.draw_ok[i] = 1;
+    }
+    frame.view_first[0] = 0;
+    frame.view_first[1] = 3;
+
+    sink->present(rf, frame, nullptr, nullptr);
+    REQUIRE(driver.draws.size() == 3);
+    for (const RecordedDraw& d : driver.draws) {
+        // Software lighting bypasses driver GL lighting entirely.
+        CHECK(!d.lighting.enabled);
+    }
+    // Draw 0 (none, material=white, ambient=0.2, light=(1,0.5,0) along +Z): vertex 0 (n=+Z) -> (1.0, 0.7, 0.2).
+    const uint32_t c0 = driver.draws[0].first_vertex.color;
+    CHECK((c0 & 0xFFu) >= 250u);
+    CHECK(((c0 >> 8) & 0xFFu) >= 170u && ((c0 >> 8) & 0xFFu) <= 185u);
+    CHECK(((c0 >> 16) & 0xFFu) >= 45u && ((c0 >> 16) & 0xFFu) <= 56u);
+    // Draw 1 (ambient_and_diffuse, vertex color=(128,255,64)): R modulated by ~0.5, G stays ~178.
+    const uint32_t c1 = driver.draws[1].first_vertex.color;
+    CHECK((c1 & 0xFFu) >= 120u && (c1 & 0xFFu) <= 135u);
+    CHECK(((c1 >> 8) & 0xFFu) >= 170u && ((c1 >> 8) & 0xFFu) <= 185u);
+    // Draw 2 (emission, vertex color added as ambient): R saturated, G saturated (~1.0), B ~0.25.
+    const uint32_t c2 = driver.draws[2].first_vertex.color;
+    CHECK((c2 & 0xFFu) >= 250u);
+    CHECK(((c2 >> 8) & 0xFFu) >= 250u);
+    CHECK(((c2 >> 16) & 0xFFu) >= 58u && ((c2 >> 16) & 0xFFu) <= 70u);
+
+    sink->destroy();
+}
+
+TEST_CASE("fixed_sink: rigid single-joint morphed mesh keeps local morph and reuses skin cache") {
+    RecordingFixedDriver driver(/*max_samples=*/1, /*prefer_16bit=*/true);
+    driver.caps_.compact_scratch = true;
+    sl_render_desc rdesc{};
+    rdesc.width = 640;
+    rdesc.height = 480;
+    rdesc.samples = 1;
+    RenderSink* sink = nullptr;
+    REQUIRE(create_fixed_sink_with_driver(rdesc, 16, 16, 16, false, &driver, &sink) == SL_OK);
+    REQUIRE(sink != nullptr);
+
+    struct V {
+        float p[3];
+        uint8_t j[4];
+        float w[4];
+    };
+    const V verts[3] = {
+        {{1.0f, 0.0f, 0.0f}, {0, 0, 0, 0}, {1.0f, 0.0f, 0.0f, 0.0f}},
+        {{2.0f, 0.0f, 0.0f}, {0, 0, 0, 0}, {1.0f, 0.0f, 0.0f, 0.0f}},
+        {{1.0f, 1.0f, 0.0f}, {0, 0, 0, 0}, {1.0f, 0.0f, 0.0f, 0.0f}},
+    };
+    const uint16_t idx[3] = {0, 1, 2};
+    const float morph_pos[9] = {
+        3.0f, 4.0f, 0.0f, // v0 delta -> (1 + 0.5*3, 0 + 0.5*4, 0) = (2.5, 2.0, 0.0)
+        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+    };
+    Mesh mesh{};
+    mesh.vertex_count = 3;
+    mesh.vertex_stride = sizeof(V);
+    mesh.index_count = 3;
+    mesh.index_format = SL_INDEX_U16;
+    mesh.primitive = SL_PRIMITIVE_TRIANGLES;
+    mesh.morph_target_count = 1;
+    mesh.attribute_count = 3;
+    mesh.attributes[0] = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+    mesh.attributes[1] = {SL_VERTEX_JOINTS, SL_VERTEX_UINT8X4, 12};
+    mesh.attributes[2] = {SL_VERTEX_WEIGHTS, SL_VERTEX_FLOAT4, 16};
+    const uint32_t mesh_id = handle_make_id(0, 1);
+    sink->mesh_created(mesh_id, mesh, verts, idx, nullptr, nullptr, morph_pos, nullptr);
+
+    Material mat{};
+    mat.blend = SL_BLEND_OPAQUE;
+    const uint32_t mat_id = handle_make_id(0, 1);
+    sink->material_created(mat_id, mat);
+
+    sl_view_desc vd{};
+    vd.target = SL_TARGET_MAIN;
+    vd.camera.view.m[0][0] = vd.camera.view.m[1][1] = vd.camera.view.m[2][2] = 1.0f;
+    vd.camera.projection.m[0][0] = vd.camera.projection.m[1][1] = vd.camera.projection.m[2][2] =
+        vd.camera.projection.m[3][3] = 1.0f;
+
+    // Joint 0 translates by (+10, 0, 0); rigid-joint morphed path passes local morphed verts with modelview=joint0!
+    sl_mat34 xf{};
+    xf.m[0][0] = xf.m[1][1] = xf.m[2][2] = 1.0f;
+    xf.m[0][3] = 10.0f;
+    sl_xform model_xf{1};
+    const float mw = 0.5f;
+
+    sl_resolved_draw rdraws[2]{};
+    for (int i = 0; i < 2; ++i) {
+        rdraws[i].view = {1};
+        rdraws[i].desc.mesh = {mesh_id};
+        rdraws[i].desc.range = {0, 3};
+        rdraws[i].desc.material = {mat_id};
+        rdraws[i].desc.xforms = &model_xf;
+        rdraws[i].desc.xform_count = 1;
+        rdraws[i].desc.morph_weights = &mw;
+        rdraws[i].desc.morph_weight_count = 1;
+        rdraws[i].desc.color = {1.0f, 1.0f, 1.0f, 1.0f};
+    }
+
+    sl_resolved_frame rf{};
+    rf.view_count = 1;
+    rf.views = &vd;
+    rf.draw_count = 2;
+    rf.draws = rdraws;
+    rf.xform_count = 1;
+    rf.xforms = &xf;
+
+    Frame frame{};
+    REQUIRE(frame.order.resize(2));
+    REQUIRE(frame.draw_ok.resize(2));
+    REQUIRE(frame.view_first.resize(2));
+    frame.order[0] = 0;
+    frame.order[1] = 1;
+    frame.draw_ok[0] = frame.draw_ok[1] = 1;
+    frame.view_first[0] = 0;
+    frame.view_first[1] = 2;
+
+    sink->present(rf, frame, nullptr, nullptr);
+    REQUIRE(driver.draws.size() == 2);
+    // Rigid-joint morphed vertices stay in local space (2.5, 2.0, 0.0) while joint translation is in modelview[12].
+    for (const RecordedDraw& d : driver.draws) {
+        CHECK(std::fabs(d.first_vertex.x - 2.5f) < 1e-4f);
+        CHECK(std::fabs(d.first_vertex.y - 2.0f) < 1e-4f);
+        CHECK(std::fabs(d.modelview[12] - 10.0f) < 1e-4f);
+    }
+
+    sink->destroy();
+}

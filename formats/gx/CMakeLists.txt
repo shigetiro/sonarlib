@@ -9,6 +9,9 @@ target_include_directories(sonar_fmt_gx PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURREN
                                               "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_link_libraries(sonar_fmt_gx PUBLIC sonar::base sonar::core)
 sl_target_defaults(sonar_fmt_gx)
+if(SONAR_TARGET_CONSOLE AND NOT MSVC)
+    set_source_files_properties(src/texture.cpp src/texture_cache.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+endif()
 
 if(SONAR_BUILD_TESTS)
     sl_add_test(fmt_gx_copy TIER unit SOURCES tests/copy_test.cpp tests/copy_c.c LIBRARIES sonar::fmt_gx)

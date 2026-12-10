@@ -32,6 +32,13 @@ SL_DEV_API sl_result sl_sfd_next_frame(sl_sfd_player* player, uint8_t* rgba_out,
                                        uint32_t out_height, uint32_t* width_out, uint32_t* height_out,
                                        int32_t* ended_out);
 
+/** Decodes the next video frame directly into `rgb565_out` (`out_width` * `out_height` uint16_t pixels, little-endian
+    RGB565: R in top 5 bits, G in middle 6, B in low 5). Same semantics as sl_sfd_next_frame, avoiding an intermediate
+    32-bit RGBA8 buffer on 16-bit texture targets. Same thread that owns `player`. */
+SL_DEV_API sl_result sl_sfd_next_frame_rgb565(sl_sfd_player* player, uint16_t* rgb565_out, uint32_t out_width,
+                                              uint32_t out_height, uint32_t* width_out, uint32_t* height_out,
+                                              int32_t* ended_out);
+
 /** Reports the current stream's native width, height and frame rate (0 when none is open yet). Any non-NULL output is
     written. Same thread that owns `player`. */
 SL_DEV_API void sl_sfd_info(const sl_sfd_player* player, uint32_t* width_out, uint32_t* height_out, float* fps_out);

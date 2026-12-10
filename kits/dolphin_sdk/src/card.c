@@ -412,7 +412,7 @@ int32_t CARDOpen(int32_t chan, const char* file_name, sl_dolphin_sdk_card_file_i
     return opened(sl_memcard_open((uint32_t)chan, file_name, &file), &file, file_info);
 }
 
-/* Marks the file closed, as the SDK does, while its card is mounted. */
+/* Marks the file closed, as the SDK does, while its card is mounted, flushing any buffered console writes. */
 int32_t CARDClose(sl_dolphin_sdk_card_file_info* file_info) {
     int32_t result;
     if (file_info == NULL)
@@ -420,8 +420,12 @@ int32_t CARDClose(sl_dolphin_sdk_card_file_info* file_info) {
     result = control(file_info->chan);
     if (result != RESULT_READY)
         return result;
+    if (file_info->file_no >= 0) {
+        const sl_memcard_file file = kit_file(file_info);
+        result = sl_memcard_close(&file);
+    }
     file_info->chan = -1;
-    return RESULT_READY;
+    return result;
 }
 
 int32_t CARDCreateAsync(int32_t chan, const char* file_name, uint32_t size, sl_dolphin_sdk_card_file_info* file_info,

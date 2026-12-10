@@ -278,6 +278,13 @@ SL_API sl_memcard_result sl_memcard_open(uint32_t slot, const char* name, sl_mem
     for a file_no past 126, SL_MEMCARD_NO_FILE for a free slot, SL_MEMCARD_NO_PERMISSION for another game's file that is
     not public, and the slot errors. out may be NULL. Game thread or interrupt context. */
 SL_API sl_memcard_result sl_memcard_open_slot(uint32_t slot, uint32_t file_no, sl_memcard_file* out);
+/** Closes a file opened by sl_memcard_open, sl_memcard_open_slot or sl_memcard_create, flushing any buffered writes on
+    slow console storage and releasing its temporary read/write cache. Safe to omit on host targets where every write
+    commits immediately. SL_MEMCARD_FATAL_ERROR for a NULL file or a file_no past 126, SL_MEMCARD_IO_ERROR if a buffered
+    write fails to flush, and the slot errors. Game thread or interrupt context. */
+SL_API sl_memcard_result sl_memcard_close(const sl_memcard_file* file);
+/** Releases any clean cached file buffers held for fast console reads (safe to call anytime; no-op on hosts). */
+SL_API void sl_memcard_trim_cache(void);
 
 /** Creates a file of `size` bytes, a multiple of SL_CARD_BLOCK_SIZE, its blocks filled with 0xFF as a formatted card's
     are, in the first free directory slot: public, dated now, without icons or a comment, as the card library creates

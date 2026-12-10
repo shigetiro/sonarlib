@@ -1075,25 +1075,11 @@ sl_result SaveStore::write(const sl_save_write_desc& desc) {
     if (!save::valid_save_name(desc.name) || (desc.flags & ~uint64_t{SL_SAVE_WRITE_KEEP_BACKUPS}))
         return SL_ERROR_INVALID_ARGUMENT;
     std::lock_guard lock(mutex_);
-    ByteBuffer bytes;
-    save::Decoded decoded;
-    Copy copy;
-    const sl_result found = read_newest(desc.name, bytes, decoded, copy);
-    if (found != SL_OK && found != SL_ERROR_NOT_FOUND && found != SL_ERROR_IO && found != SL_ERROR_VERSION_MISMATCH) {
 #if defined(SL_PLATFORM_DREAMCAST)
-        if (found != SL_ERROR_OUT_OF_MEMORY)
-            return found;
-#else
-        return found;
-#endif
-    }
-    const uint64_t sequence = found == SL_OK ? decoded.sequence + 1 : 1;
-    sl_result result = found == SL_ERROR_OUT_OF_MEMORY ? SL_ERROR_OUT_OF_MEMORY : save::encode(desc, sequence, bytes);
-#if defined(SL_PLATFORM_DREAMCAST)
-    if (result == SL_ERROR_OUT_OF_MEMORY && backups_ == 0 && crash_ == CrashPoint::none && desc.section_count == 1 &&
-        desc.sections && (!desc.metadata || !desc.metadata->image_rgba8)) {
-        // Low-RAM fallback: stream header + caller payload straight to VMU without copying the section into RAM.
-        bytes = ByteBuffer{};
+    if (backups_ == 0 && crash_ == CrashPoint::none && desc.section_count == 1 && desc.sections &&
+        (!desc.metadata || !desc.metadata->image_rgba8)) {
+        // On Dreamcast VMU (no backups), read only the 64-byte save header prefix (1 Maple block instead of the full
+        // 80-90 KiB file) and stream header + payload directly without a 180 KiB temporary heap spike.
         PathBuf current;
         if (!save_file_name(desc.name, 0, current))
             return SL_ERROR_INVALID_ARGUMENT;
@@ -1115,6 +1101,14 @@ sl_result SaveStore::write(const sl_save_write_desc& desc) {
             return wr == SL_OK ? storage_->sync() : wr;
     }
 #endif
+    ByteBuffer bytes;
+    save::Decoded decoded;
+    Copy copy;
+    const sl_result found = read_newest(desc.name, bytes, decoded, copy);
+    if (found != SL_OK && found != SL_ERROR_NOT_FOUND && found != SL_ERROR_IO && found != SL_ERROR_VERSION_MISMATCH)
+        return found;
+    const uint64_t sequence = found == SL_OK ? decoded.sequence + 1 : 1;
+    const sl_result result = save::encode(desc, sequence, bytes);
     if (result != SL_OK)
         return result;
     return commit(desc.name, bytes, desc.flags & SL_SAVE_WRITE_KEEP_BACKUPS);

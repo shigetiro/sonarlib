@@ -1730,3 +1730,25 @@ TEST_CASE("the kit starts once, after core os") {
     CHECK_EQ(sl_memcard_init(&desc), SL_ERROR_ALREADY_INITIALIZED);
     CHECK_EQ(sl_test_card_memcard_c(), 0);
 }
+
+TEST_CASE("sl_memcard_close and sl_memcard_trim_cache preserve written data across remounts") {
+    Boot boot;
+    REQUIRE(boot.kit_ok);
+    REQUIRE(boot.mount());
+    sl_memcard_file file{};
+    REQUIRE_EQ(sl_memcard_create(0, "trimtest", SL_CARD_BLOCK_SIZE, &file, nullptr, nullptr), SL_MEMCARD_READY);
+    std::vector<uint8_t> block(SL_CARD_BLOCK_SIZE, 0x42);
+    REQUIRE_EQ(sl_memcard_write(&file, block.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_close(&file), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_close(nullptr), SL_MEMCARD_FATAL_ERROR);
+    sl_memcard_trim_cache();
+    CHECK_EQ(sl_memcard_unmount(0), SL_MEMCARD_READY);
+    REQUIRE_EQ(sl_memcard_mount(0, nullptr, nullptr, nullptr, nullptr), SL_MEMCARD_READY);
+    sl_memcard_file reopened{};
+    REQUIRE_EQ(sl_memcard_open(0, "trimtest", &reopened), SL_MEMCARD_READY);
+    std::vector<uint8_t> readback(SL_CARD_BLOCK_SIZE, 0);
+    REQUIRE_EQ(sl_memcard_read(&reopened, readback.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(readback[0], 0x42);
+    CHECK_EQ(readback[SL_CARD_BLOCK_SIZE - 1], 0x42);
+    CHECK_EQ(sl_memcard_close(&reopened), SL_MEMCARD_READY);
+}

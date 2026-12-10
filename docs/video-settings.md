@@ -180,7 +180,7 @@ lighting, shadows, reflections and post effects while leaving user preferences f
 | `standard` | Every shared setting at its registered default. |
 | `performance` | `standard` with dynamic resolution on, SMAA, mipmaps on, 4x anisotropy, smooth text, far-plane draw distance, per-pixel lighting and low shadows. |
 | `enhanced` | `standard` with 2x multisampling, smooth cutouts, mipmaps on, 8x anisotropy, smooth text, far-plane draw distance, per-pixel lighting, made normals, added lights, medium shadows, screen reflections, faint bloom and ambient occlusion. |
-| `ultra` | `standard` with 4x multisampling, smooth cutouts, SMAA, mipmaps on, 16x anisotropy, smooth text, far-plane draw distance, per-pixel lighting, made normals, added lights, bounce lighting, high shadows, planar reflections, subtle bloom and ambient occlusion. |
+| `ultra` | `standard` with 2x multisampling, smooth cutouts, SMAA ultra, FSR 1 scaling, RCAS sharpening, mipmaps on, 4x anisotropy, smooth text, far-plane draw distance, per-pixel lighting, made normals, bounce lighting, high shadows, planar reflections and faint bloom. |
 | `rays` | `ultra` with ray-traced shadows and ray-traced reflections (labeled `Ray traced`; marked unavailable without ray queries). |
 | `custom` | Any other mix; choosing it changes nothing. |
 

@@ -3364,8 +3364,8 @@ TEST_CASE("window: the lighting settings") {
     present_frame(window);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL);
-    // Presets tier lighting: original/standard leave it off, performance turns on per-pixel lighting, enhanced/ultra/
-    // rays enable per-pixel lighting, made normals, and added lights.
+    // Presets tier lighting: original/standard leave it off, performance turns on per-pixel lighting, enhanced adds
+    // made normals and added lights, and ultra/rays enable per-pixel lighting and made normals without added lights.
     const sl_setting preset = sl_settings_find("sonar.video.preset");
     REQUIRE(preset.id != 0);
     for (uint32_t level = 0; level < 6; ++level) {
@@ -3373,7 +3373,7 @@ TEST_CASE("window: the lighting settings") {
         present_frame(window);
         CHECK_EQ(sl_settings_get_bool(pixels), level >= 2 ? 1 : 0);
         CHECK_EQ(sl_settings_get_bool(made), level >= 3 ? 1 : 0);
-        CHECK_EQ(sl_settings_get_bool(added), level >= 3 ? 1 : 0);
+        CHECK_EQ(sl_settings_get_bool(added), level == 3 ? 1 : 0);
     }
     sl_shutdown();
 }
@@ -3598,15 +3598,15 @@ TEST_CASE("window: the effect settings") {
     REQUIRE(windows->followed_effects(&bloom_now, &occlusion_now));
     CHECK_EQ(bloom_now, SL_BLOOM_SUBTLE);
     // Presets tier bloom and ambient occlusion: off for original/standard/performance, faint/on for enhanced,
-    // subtle/on for ultra and rays.
+    // faint/off for ultra and rays.
     const sl_setting preset = sl_settings_find("sonar.video.preset");
     REQUIRE(preset.id != 0);
-    const uint32_t want_bloom[] = {0u, 0u, 0u, 1u, 2u, 2u};
+    const uint32_t want_bloom[] = {0u, 0u, 0u, 1u, 1u, 1u};
     for (uint32_t level = 0; level < 6; ++level) {
         REQUIRE_EQ(sl_settings_set_choice(preset, level), SL_OK);
         present_frame(window);
         CHECK_EQ(sl_settings_get_choice(bloom), want_bloom[level]);
-        CHECK_EQ(sl_settings_get_bool(occlusion), level >= 3 ? 1 : 0);
+        CHECK_EQ(sl_settings_get_bool(occlusion), level == 3 ? 1 : 0);
     }
     sl_shutdown();
 
@@ -3803,11 +3803,20 @@ TEST_CASE("window: the preset") {
     enhanced.added_lights = 1;
     enhanced.shadows = "medium";
     enhanced.reflections = "screen";
-    PresetValues ultra = enhanced;
-    ultra.msaa = "4x";
-    ultra.antialiasing = "smaa";
-    ultra.anisotropy = "16x";
-    ultra.bloom = "subtle";
+    PresetValues ultra = preset_standard;
+    ultra.msaa = "2x";
+    ultra.smooth_cutouts = 1;
+    ultra.antialiasing = "smaa_ultra";
+    ultra.upscale = "fsr1";
+    ultra.sharpen = "rcas";
+    ultra.mipmaps = 1;
+    ultra.anisotropy = "4x";
+    ultra.smooth_text = 1;
+    ultra.draw_distance = "far_plane";
+    ultra.bloom = "faint";
+    ultra.bounce_lighting = 1;
+    ultra.pixel_lighting = 1;
+    ultra.made_normals = 1;
     ultra.shadows = "high";
     ultra.reflections = "planar";
     PresetValues rays = ultra;
@@ -3824,10 +3833,10 @@ TEST_CASE("window: the preset") {
         check_preset_values(*values[level]);
         present_frame(window);
         REQUIRE(windows->followed(&followed));
-        CHECK_EQ(followed.samples, level == 3 ? 2u : level >= 4 ? 4u : 1u);
+        CHECK_EQ(followed.samples, level >= 3 ? 2u : 1u);
         CHECK_EQ(followed.supersampling, 1u);
         CHECK_EQ(followed.mipmaps, level >= 2);
-        CHECK_EQ(followed.anisotropy, level == 2 ? 4u : level == 3 ? 8u : level >= 4 ? 16u : 0u);
+        CHECK_EQ(followed.anisotropy, level == 3 ? 8u : level >= 2 ? 4u : 0u);
         CHECK_EQ(followed.dynamic_resolution_ns != 0, level == 2);
     }
     CHECK_EQ(sl_settings_get_choice(preset), 3u); // enhanced
@@ -3872,11 +3881,15 @@ TEST_CASE("window: the preset") {
     REQUIRE_EQ(sl_settings_set_text(anisotropy, "8x"), SL_OK);
     present_frame(window);
     CHECK_EQ(sl_settings_get_choice(preset), 3u);
-    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.msaa"), "4x"), SL_OK);
-    REQUIRE_EQ(sl_settings_set_text(anisotropy, "16x"), SL_OK);
-    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.antialiasing"), "smaa"), SL_OK);
-    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.bloom"), "subtle"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.msaa"), "2x"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(anisotropy, "4x"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.antialiasing"), "smaa_ultra"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.upscale"), "fsr1"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.sharpen"), "rcas"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.bloom"), "faint"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.video.ambient_occlusion"), 0), SL_OK);
     REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.video.bounce_lighting"), 1), SL_OK);
+    REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.video.added_lights"), 0), SL_OK);
     REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.shadows"), "high"), SL_OK);
     REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.reflections"), "planar"), SL_OK);
     present_frame(window);
@@ -3899,13 +3912,13 @@ TEST_CASE("window: the preset") {
     // and then reads custom; nothing it set is saved.
     start();
     REQUIRE_EQ(sl_settings_override("sonar.video.preset=ultra"), SL_OK);
-    REQUIRE_EQ(sl_settings_override("sonar.video.msaa=2x"), SL_OK);
+    REQUIRE_EQ(sl_settings_override("sonar.video.msaa=4x"), SL_OK);
     const sl_window overridden = preset_window();
     REQUIRE(overridden.id != 0);
     REQUIRE_EQ(sl_window_settings_bind(overridden), SL_OK);
     const sl_setting preset_now = sl_settings_find("sonar.video.preset");
     PresetValues ultra_but_msaa = ultra;
-    ultra_but_msaa.msaa = "2x";
+    ultra_but_msaa.msaa = "4x";
     check_preset_values(ultra_but_msaa);
     CHECK(sl_settings_is_overridden(sl_settings_find("sonar.video.shadows")));
     CHECK(sl_settings_is_overridden(sl_settings_find("sonar.video.anisotropy")));
@@ -3915,8 +3928,8 @@ TEST_CASE("window: the preset") {
     present_frame(overridden);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.supersampling, 1u);
-    CHECK_EQ(followed.samples, 2u);
-    CHECK_EQ(followed.anisotropy, 16u);
+    CHECK_EQ(followed.samples, 4u);
+    CHECK_EQ(followed.anisotropy, 4u);
     const std::string session = saved_settings();
     CHECK(session.find("shadows") == std::string::npos);
     CHECK(session.find("anisotropy") == std::string::npos);
@@ -3955,18 +3968,18 @@ TEST_CASE("window: the preset") {
     msaa.label = "Mine";
     msaa.choices = msaa_names;
     msaa.choice_count = 4;
-    msaa.default_int = 1; // 2x
+    msaa.default_int = 2; // 4x
     sl_setting port_msaa{};
     REQUIRE_EQ(sl_settings_register(&msaa, &port_msaa), SL_OK);
     const sl_window ported = preset_window();
     REQUIRE(ported.id != 0);
     REQUIRE_EQ(sl_window_settings_bind(ported), SL_OK);
     const sl_setting port_preset = sl_settings_find("sonar.video.preset");
-    CHECK_EQ(sl_settings_get_choice(port_preset), 1u); // standard, with 2x
+    CHECK_EQ(sl_settings_get_choice(port_preset), 1u); // standard, with 4x
     REQUIRE_EQ(sl_settings_set_choice(port_preset, 4), SL_OK);
-    CHECK_EQ(target_text("sonar.video.msaa"), std::string("4x"));
-    REQUIRE_EQ(sl_settings_set_choice(port_preset, 1), SL_OK);
     CHECK_EQ(target_text("sonar.video.msaa"), std::string("2x"));
+    REQUIRE_EQ(sl_settings_set_choice(port_preset, 1), SL_OK);
+    CHECK_EQ(target_text("sonar.video.msaa"), std::string("4x"));
     REQUIRE_EQ(sl_settings_set_choice(port_preset, 0), SL_OK);
     CHECK_EQ(target_text("sonar.video.msaa"), std::string("off"));
     sl_shutdown();

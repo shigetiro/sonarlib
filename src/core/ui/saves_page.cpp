@@ -62,6 +62,80 @@ void SavesPage::set_store(sl_save_store store) {
     refresh();
 }
 
+void SavesPage::set_card_provider(const sl_ui_card_provider* provider) {
+    if (!provider) {
+        cards_cb_ = sl_ui_card_provider{};
+        has_cards_ = false;
+        card_count_ = 0;
+        selected_card_ = -1;
+        card_file_count_ = 0;
+        return;
+    }
+    cards_cb_ = *provider;
+    has_cards_ = true;
+    refresh_cards();
+}
+
+void SavesPage::set_character_provider(const sl_ui_character_provider* provider) {
+    if (!provider) {
+        chars_cb_ = sl_ui_character_provider{};
+        has_chars_ = false;
+        character_count_ = 0;
+        return;
+    }
+    chars_cb_ = *provider;
+    has_chars_ = true;
+    refresh_characters();
+}
+
+void SavesPage::set_notice(const char* text, bool warn) {
+    copy_text(notice_, text);
+    copy_text(status_, text);
+    notice_warn_ = warn;
+}
+
+void SavesPage::refresh_cards() {
+    card_count_ = 0;
+    card_file_count_ = 0;
+    if (!has_cards_ || !cards_cb_.list_cards)
+        return;
+    char prev_sel[64] = {};
+    if (selected_card_ >= 0 && static_cast<uint32_t>(selected_card_) < max_cards)
+        copy_text(prev_sel, cards_[selected_card_].name);
+    selected_card_ = -1;
+    card_count_ = cards_cb_.list_cards(cards_cb_.user, cards_, max_cards);
+    if (card_count_ > max_cards)
+        card_count_ = max_cards;
+    for (uint32_t i = 0; i < card_count_; ++i)
+        if (prev_sel[0] && std::strcmp(cards_[i].name, prev_sel) == 0)
+            selected_card_ = static_cast<int>(i);
+    if (selected_card_ < 0 && card_count_ > 0)
+        selected_card_ = 0;
+    if (has_chars_ && !char_source_[0] && selected_card_ >= 0 && static_cast<uint32_t>(selected_card_) < card_count_)
+        copy_text(char_source_, cards_[selected_card_].name);
+    refresh_card_files();
+    refresh_characters();
+}
+
+void SavesPage::refresh_card_files() {
+    card_file_count_ = 0;
+    if (!has_cards_ || !cards_cb_.list_files || selected_card_ < 0 ||
+        static_cast<uint32_t>(selected_card_) >= card_count_)
+        return;
+    card_file_count_ = cards_cb_.list_files(cards_cb_.user, cards_[selected_card_].name, card_files_, max_card_files);
+    if (card_file_count_ > max_card_files)
+        card_file_count_ = max_card_files;
+}
+
+void SavesPage::refresh_characters() {
+    character_count_ = 0;
+    if (!has_chars_ || !chars_cb_.list_characters || !char_source_[0])
+        return;
+    character_count_ = chars_cb_.list_characters(chars_cb_.user, char_source_, characters_, max_characters);
+    if (character_count_ > max_characters)
+        character_count_ = max_characters;
+}
+
 int SavesPage::list_one(void* user, const char* name) {
     SavesPage& page = *static_cast<SavesPage*>(user);
     if (page.row_count_ == max_saves) {
@@ -272,6 +346,16 @@ void SavesPage::field(const char* name, const char* text) {
         copy_text(import_name_, text);
     else if (std::strcmp(name, "import-path") == 0)
         copy_text(import_path_, text);
+    else if (std::strcmp(name, "mc-new-name") == 0)
+        copy_text(new_card_name_, text);
+    else if (std::strcmp(name, "mc-imp-name") == 0)
+        copy_text(card_import_name_, text);
+    else if (std::strcmp(name, "mc-imp-path") == 0)
+        copy_text(card_import_path_, text);
+    else if (std::strcmp(name, "mc-exp-path") == 0)
+        copy_text(card_export_path_, text);
+    else if (std::strcmp(name, "ch-source") == 0)
+        copy_text(char_source_, text);
 }
 
 bool SavesPage::act(const char* act, const char* value) {
@@ -305,6 +389,138 @@ bool SavesPage::act(const char* act, const char* value) {
         pending_ = Action::none;
         return true;
     }
+    if (has_cards_) {
+        if (std::strcmp(act, "mc-pick") == 0) {
+            const long idx = std::strtol(value ? value : "-1", nullptr, 10);
+            if (idx >= 0 && static_cast<uint32_t>(idx) < card_count_) {
+                selected_card_ = static_cast<int>(idx);
+                std::snprintf(card_export_path_, sizeof card_export_path_, "user:%s.raw", cards_[selected_card_].name);
+                refresh_card_files();
+            }
+            return true;
+        }
+        if (std::strcmp(act, "mc-slot") == 0 && value && cards_cb_.set_slot) {
+            const char* colon = std::strchr(value, ':');
+            if (!colon)
+                return true;
+            const uint32_t slot = static_cast<uint32_t>(std::strtoul(value, nullptr, 10));
+            const char* card = colon + 1;
+            const sl_result r = cards_cb_.set_slot(cards_cb_.user, slot, card[0] ? card : nullptr);
+            char msg[notice_size];
+            if (r == SL_OK) {
+                if (card[0])
+                    std::snprintf(msg, sizeof msg, "Slot %c: %s", slot == 0 ? 'A' : 'B', card);
+                else
+                    std::snprintf(msg, sizeof msg, "Ejected Slot %c", slot == 0 ? 'A' : 'B');
+            } else {
+                std::snprintf(msg, sizeof msg, "Slot change failed: %s", sl_result_string(r));
+            }
+            set_notice(msg, r != SL_OK);
+            refresh_cards();
+            return true;
+        }
+        if (std::strcmp(act, "mc-create") == 0 && cards_cb_.create_card) {
+            if (!new_card_name_[0]) {
+                set_notice("Enter a new memory card name first", true);
+                return true;
+            }
+            const sl_result r = cards_cb_.create_card(cards_cb_.user, new_card_name_, 16);
+            char msg[notice_size];
+            if (r == SL_OK) {
+                std::snprintf(msg, sizeof msg, "Created card %s", new_card_name_);
+                new_card_name_[0] = '\0';
+            } else {
+                std::snprintf(msg, sizeof msg, "Create failed: %s", sl_result_string(r));
+            }
+            set_notice(msg, r != SL_OK);
+            refresh_cards();
+            return true;
+        }
+        if (std::strcmp(act, "mc-import") == 0 && cards_cb_.import_file) {
+            const char* target = card_import_name_[0] ? card_import_name_
+                                                      : (selected_card_ >= 0 ? cards_[selected_card_].name : "card-a");
+            if (!card_import_path_[0]) {
+                set_notice("Enter a .raw, .gcp, or .gci file path first", true);
+                return true;
+            }
+            const sl_result r = cards_cb_.import_file(cards_cb_.user, target, card_import_path_);
+            char msg[notice_size];
+            if (r == SL_OK)
+                std::snprintf(msg, sizeof msg, "Imported into %s", target);
+            else
+                std::snprintf(msg, sizeof msg, "Import failed: %s", sl_result_string(r));
+            set_notice(msg, r != SL_OK);
+            refresh_cards();
+            return true;
+        }
+        if (std::strcmp(act, "mc-export") == 0 && cards_cb_.export_card && selected_card_ >= 0) {
+            if (!card_export_path_[0]) {
+                set_notice("Enter a destination file path first", true);
+                return true;
+            }
+            const sl_result r = cards_cb_.export_card(cards_cb_.user, cards_[selected_card_].name, card_export_path_);
+            set_notice(r == SL_OK ? "Exported memory card image" : sl_result_string(r), r != SL_OK);
+            return true;
+        }
+        if (std::strcmp(act, "mc-copy") == 0 && value && cards_cb_.copy_file && selected_card_ >= 0) {
+            const char* colon = std::strchr(value, ':');
+            if (!colon)
+                return true;
+            const uint32_t file_no = static_cast<uint32_t>(std::strtoul(value, nullptr, 10));
+            const uint32_t dst_slot = static_cast<uint32_t>(std::strtoul(colon + 1, nullptr, 10));
+            char dst_card[64] = {};
+            if (!cards_cb_.get_slot || !cards_cb_.get_slot(cards_cb_.user, dst_slot, dst_card, sizeof dst_card) ||
+                !dst_card[0]) {
+                set_notice(dst_slot == 0 ? "No card in Slot A" : "No card in Slot B", true);
+                return true;
+            }
+            const sl_result r = cards_cb_.copy_file(cards_cb_.user, cards_[selected_card_].name, file_no, dst_card);
+            char msg[notice_size];
+            if (r == SL_OK)
+                std::snprintf(msg, sizeof msg, "Copied save to %s", dst_card);
+            else
+                std::snprintf(msg, sizeof msg, "Copy failed: %s", sl_result_string(r));
+            set_notice(msg, r != SL_OK);
+            refresh_cards();
+            return true;
+        }
+        if (std::strcmp(act, "mc-del-file") == 0 && value && cards_cb_.remove_file && selected_card_ >= 0) {
+            const uint32_t file_no = static_cast<uint32_t>(std::strtoul(value, nullptr, 10));
+            const sl_result r = cards_cb_.remove_file(cards_cb_.user, cards_[selected_card_].name, file_no);
+            set_notice(r == SL_OK ? "Removed file from card" : sl_result_string(r), r != SL_OK);
+            refresh_cards();
+            return true;
+        }
+    }
+    if (has_chars_) {
+        if (std::strcmp(act, "ch-scan") == 0) {
+            if (!char_source_[0] && selected_card_ >= 0)
+                copy_text(char_source_, cards_[selected_card_].name);
+            refresh_characters();
+            if (character_count_ == 0)
+                set_notice("No characters found in that source", true);
+            return true;
+        }
+        if (std::strcmp(act, "ch-import") == 0 && value && chars_cb_.import_character) {
+            const char* colon = std::strchr(value, ':');
+            if (!colon)
+                return true;
+            const uint32_t src_slot = static_cast<uint32_t>(std::strtoul(value, nullptr, 10));
+            const uint32_t dst_slot = static_cast<uint32_t>(std::strtoul(colon + 1, nullptr, 10));
+            char dst_card[64] = "card-a";
+            if (has_cards_ && cards_cb_.get_slot)
+                (void)cards_cb_.get_slot(cards_cb_.user, 0, dst_card, sizeof dst_card);
+            const sl_result r = chars_cb_.import_character(chars_cb_.user, char_source_, src_slot, dst_card, dst_slot);
+            char msg[notice_size];
+            if (r == SL_OK)
+                std::snprintf(msg, sizeof msg, "Imported character into %s slot %u", dst_card, dst_slot + 1);
+            else
+                std::snprintf(msg, sizeof msg, "Import failed: %s", sl_result_string(r));
+            set_notice(msg, r != SL_OK);
+            refresh_cards();
+            return true;
+        }
+    }
     return false;
 }
 
@@ -325,13 +541,206 @@ void field_row(Markup& m, const char* id, const char* label, const char* field, 
 } // namespace
 
 void SavesPage::write(Markup& m, bool opened) {
-    if (!store_.id) {
+    if (!store_.id && !has_cards_) {
         m.leaf("div", "sv-none", "lines");
         m.raw("<div class=\"line\">No save store.</div>");
         return;
     }
-    if (opened)
+    if (opened) {
         refresh();
+        refresh_cards();
+        refresh_characters();
+    }
+
+    // Memory Card Manager (when kits/card registered a card provider).
+    if (has_cards_) {
+        char slot_a[64] = {}, slot_b[64] = {};
+        const bool has_a = cards_cb_.get_slot && cards_cb_.get_slot(cards_cb_.user, 0, slot_a, sizeof slot_a);
+        const bool has_b = cards_cb_.get_slot && cards_cb_.get_slot(cards_cb_.user, 1, slot_b, sizeof slot_b);
+
+        m.open("div", "mc-slots", "section");
+        m.leaf("h2", nullptr, nullptr);
+        m.raw("Memory card slots");
+        m.open("div", "mc-slots-box", "rows");
+        m.leaf("div", "mc-slot-a", "row first");
+        m.raw("<div class=\"lbl\"><span class=\"name\">Slot A</span>");
+        if (has_a) {
+            m.raw("<span class=\"tag good\">");
+            m.text(slot_a);
+            m.raw("</span>");
+        } else {
+            m.raw("<span class=\"note\">Empty</span>");
+        }
+        m.raw("</div><div class=\"ctl\">");
+        if (has_a)
+            m.raw("<span class=\"btn small\" data-act=\"mc-slot\" data-v=\"0:\">Eject</span>");
+        m.raw("</div>");
+
+        m.leaf("div", "mc-slot-b", "row");
+        m.raw("<div class=\"lbl\"><span class=\"name\">Slot B</span>");
+        if (has_b) {
+            m.raw("<span class=\"tag accent\">");
+            m.text(slot_b);
+            m.raw("</span>");
+        } else {
+            m.raw("<span class=\"note\">Empty</span>");
+        }
+        m.raw("</div><div class=\"ctl\">");
+        if (has_b)
+            m.raw("<span class=\"btn small\" data-act=\"mc-slot\" data-v=\"1:\">Eject</span>");
+        m.raw("</div>");
+        m.close();
+        m.close();
+
+        m.open("div", "mc-list", "section");
+        m.leaf("h2", nullptr, nullptr);
+        m.raw("Memory cards");
+        if (card_count_ == 0) {
+            m.leaf("div", "mc-empty", "lines");
+            m.raw("<div class=\"line\">No memory cards yet. Create one or import a .raw / .gcp / .gci below.</div>");
+        } else {
+            m.open("div", "mc-list-box", "box");
+            m.open("table", "mc-table", "t");
+            m.leaf("tr", "mc-head", nullptr);
+            m.raw("<th>Card</th><th class=\"n\">Files</th><th class=\"n\">Free</th><th>Insert</th>");
+            char id[32], val[80];
+            for (uint32_t i = 0; i < card_count_; ++i) {
+                const sl_ui_card_entry& c = cards_[i];
+                std::snprintf(id, sizeof id, "mc-c%u", i);
+                std::snprintf(val, sizeof val, "%u", i);
+                m.stop("tr", id, static_cast<int>(i) == selected_card_ ? "pick sel" : "pick",
+                       action_stop(StopKind::button, "mc-pick", val));
+                m.raw("<td><b>");
+                m.text(c.name);
+                m.raw("</b>");
+                if (c.inserted_slot == 0)
+                    m.raw(" <span class=\"tag good\">Slot A</span>");
+                else if (c.inserted_slot == 1)
+                    m.raw(" <span class=\"tag accent\">Slot B</span>");
+                m.format("</td><td class=\"n\">%u</td><td class=\"n\">%u/%u</td><td><span class=\"btns\">",
+                         c.file_count, c.free_blocks, c.total_blocks);
+                m.raw("<span class=\"btn small");
+                if (c.inserted_slot == 0)
+                    m.raw(" active");
+                m.raw("\" data-act=\"mc-slot\" data-v=\"0:");
+                m.text(c.name);
+                m.raw("\">Slot A</span><span class=\"btn small");
+                if (c.inserted_slot == 1)
+                    m.raw(" active");
+                m.raw("\" data-act=\"mc-slot\" data-v=\"1:");
+                m.text(c.name);
+                m.raw("\">Slot B</span></span></td>");
+            }
+            m.close();
+            m.close();
+        }
+        m.close();
+
+        // Files on selected card, with single-file copy to Slot A / Slot B.
+        if (selected_card_ >= 0 && static_cast<uint32_t>(selected_card_) < card_count_) {
+            const sl_ui_card_entry& sel = cards_[selected_card_];
+            m.open("div", "mc-files", "section");
+            m.leaf("h2", nullptr, nullptr);
+            m.raw("Files on ");
+            m.text(sel.name);
+            if (card_file_count_ == 0) {
+                m.leaf("div", "mc-files-empty", "lines");
+                m.raw("<div class=\"line\">This card is empty.</div>");
+            } else {
+                m.open("div", "mc-files-box", "box");
+                m.open("table", "mc-files-t", "t");
+                m.leaf("tr", "mc-files-h", nullptr);
+                m.raw("<th>Game</th><th>Save File</th><th class=\"n\">Blocks</th><th>Actions</th>");
+                char id[32];
+                for (uint32_t i = 0; i < card_file_count_; ++i) {
+                    const sl_ui_card_file& f = card_files_[i];
+                    std::snprintf(id, sizeof id, "mc-f%u", i);
+                    m.leaf("tr", id, nullptr);
+                    m.raw("<td class=\"m\">");
+                    m.text(f.game_code);
+                    m.raw("</td><td>");
+                    m.text(f.title[0] ? f.title : f.file_name);
+                    m.format("</td><td class=\"n\">%u</td><td><span class=\"btns\">", f.blocks);
+                    if (has_a && std::strcmp(slot_a, sel.name) != 0)
+                        m.format("<span class=\"btn small\" data-act=\"mc-copy\" data-v=\"%u:0\">Copy &rarr; A</span>",
+                                 f.file_no);
+                    if (has_b && std::strcmp(slot_b, sel.name) != 0)
+                        m.format("<span class=\"btn small\" data-act=\"mc-copy\" data-v=\"%u:1\">Copy &rarr; B</span>",
+                                 f.file_no);
+                    m.format("<span class=\"btn small danger\" data-act=\"mc-del-file\" data-v=\"%u\">Del</span>",
+                             f.file_no);
+                    m.raw("</span></td>");
+                }
+                m.close();
+                m.close();
+            }
+            m.close();
+        }
+
+        // Create / Import .raw, .gcp, or .gci right in the GUI.
+        m.open("div", "mc-tools", "section");
+        m.leaf("h2", nullptr, nullptr);
+        m.raw("Import card / .gci or create card");
+        m.open("div", "mc-tools-box", "rows");
+        field_row(m, "mc-imp-path", "File (.raw/.gci)", "mc-imp-path", card_import_path_);
+        field_row(m, "mc-imp-name", "Target card", "mc-imp-name", card_import_name_);
+        field_row(m, "mc-new-name", "New card name", "mc-new-name", new_card_name_);
+        m.close();
+        m.open("div", "mc-tools-btns", "btns");
+        m.stop("div", "mc-imp-btn", "btn primary", action_stop(StopKind::button, "mc-import", nullptr));
+        m.raw("Import Card / GCI");
+        m.stop("div", "mc-create-btn", "btn", action_stop(StopKind::button, "mc-create", nullptr));
+        m.raw("Create Empty Card");
+        m.close();
+        m.close();
+    }
+
+    // Optional single-character transfer (e.g. pulling one character from another card or file for local co-op).
+    if (has_chars_) {
+        m.open("div", "ch-section", "section");
+        m.leaf("h2", nullptr, nullptr);
+        m.raw("Import single character");
+        m.open("div", "ch-src-box", "rows");
+        field_row(m, "ch-source", "Card or file", "ch-source", char_source_);
+        m.close();
+        m.open("div", "ch-src-btns", "btns");
+        m.stop("div", "ch-scan-btn", "btn primary", action_stop(StopKind::button, "ch-scan", nullptr));
+        m.raw("Load Characters");
+        m.close();
+        if (character_count_ > 0) {
+            m.open("div", "ch-list-box", "box");
+            m.open("table", "ch-table", "t");
+            m.leaf("tr", "ch-head", nullptr);
+            m.raw("<th>Slot</th><th>Character</th><th>Details</th><th>Import to Slot A</th>");
+            char id[32];
+            for (uint32_t i = 0; i < character_count_; ++i) {
+                const sl_ui_character_entry& ch = characters_[i];
+                std::snprintf(id, sizeof id, "ch-r%u", i);
+                m.leaf("tr", id, nullptr);
+                m.format("<td class=\"n\">%u</td><td><b>", ch.slot + 1);
+                m.text(ch.name);
+                m.raw("</b></td><td class=\"dim\">");
+                m.text(ch.summary);
+                m.raw("</td><td><span class=\"btns\">");
+                for (uint32_t dst = 0; dst < 4; ++dst)
+                    m.format("<span class=\"btn small\" id=\"ch-imp-%u-%u\" data-act=\"ch-import\" data-v=\"%u:%u\">"
+                             "Slot %u</span>",
+                             ch.slot, dst, ch.slot, dst, dst + 1);
+                m.raw("</span></td>");
+            }
+            m.close();
+            m.close();
+        }
+        m.close();
+    }
+
+    if (!store_.id) {
+        if (status_[0]) {
+            m.leaf("div", "sv-status", "statusline");
+            m.text(status_);
+        }
+        return;
+    }
 
     // The confirmation, above everything while an action waits for it.
     if (pending_ != Action::none) {

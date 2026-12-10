@@ -2,6 +2,7 @@
 // The input module's state and logic (input.hpp). The C API over the library's instance is input_api.cpp.
 #include "input/input.hpp"
 
+#include "input/presets.hpp"
 #include "input/profile.hpp"
 
 #include <cmath>
@@ -309,6 +310,15 @@ sl_input_device Input::device_add(const sl_input_device_desc* desc, uint64_t tim
     d->order = ++added_;
     copy_name(d->name, desc->name);
     copy_name(d->product, desc->product);
+    if (desc->kind == SL_INPUT_DEVICE_GAMEPAD) {
+        const uint32_t raw_type = static_cast<uint32_t>(desc->controller_type);
+        d->detected_type = (raw_type >= SL_INPUT_CONTROLLER_GENERIC && raw_type <= SL_INPUT_CONTROLLER_GAMECUBE)
+                               ? desc->controller_type
+                               : infer_controller_type(desc->kind, d->name);
+    } else {
+        d->detected_type = SL_INPUT_CONTROLLER_UNKNOWN;
+    }
+    d->override_type = SL_INPUT_CONTROLLER_UNKNOWN;
     const uint8_t p = choose_port(desc->kind, desc->persistent_id);
     if (p != port_none && desc->kind == SL_INPUT_DEVICE_GAMEPAD)
         ports_[p].waiting_for = 0;
@@ -430,13 +440,13 @@ void Input::stop_rumble() {
 // ---- Main side: ports and settings ------------------------------------------------------------------------------
 
 sl_result Input::set_seating(uint32_t seating, uint64_t time_ns) {
-    if (seating != SL_INPUT_SEATING_PLUG && seating != SL_INPUT_SEATING_PRESS)
+    if (seating != SL_INPUT_SEATING_PLUG && seating != SL_INPUT_SEATING_PRESS && seating != SL_INPUT_SEATING_SHARED)
         return SL_ERROR_INVALID_ARGUMENT;
     send_pending();
     seating_ = static_cast<uint8_t>(seating);
-    if (seating != SL_INPUT_SEATING_PLUG)
+    if (seating != SL_INPUT_SEATING_PLUG && seating != SL_INPUT_SEATING_SHARED)
         return SL_OK;
-    // Each device without a port takes one as plug adds it, in the order they were added.
+    // Each device without a port takes one as plug/shared adds it, in the order they were added.
     sl_input_device list[max_devices];
     const uint32_t count = device_list(list, max_devices);
     uint32_t touched = 0;
@@ -534,7 +544,18 @@ bool Input::device_info(sl_input_device device, sl_input_device_info& out) const
     out.persistent_id = d->persistent_id;
     std::memcpy(out.name, d->name, sizeof out.name);
     std::memcpy(out.product, d->product, sizeof out.product);
+    out.detected_type = d->detected_type;
+    out.controller_type = d->override_type != SL_INPUT_CONTROLLER_UNKNOWN ? d->override_type : d->detected_type;
     return true;
+}
+
+sl_result Input::device_set_controller_type(sl_input_device device, sl_input_controller_type type) {
+    Device* d = devices_.get(device);
+    const uint32_t raw_type = static_cast<uint32_t>(type);
+    if (!d || raw_type > SL_INPUT_CONTROLLER_GAMECUBE)
+        return SL_ERROR_INVALID_ARGUMENT;
+    d->override_type = type;
+    return SL_OK;
 }
 
 uint32_t Input::port_device_count(uint32_t port) const {

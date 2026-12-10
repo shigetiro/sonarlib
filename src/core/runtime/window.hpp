@@ -399,8 +399,9 @@ class WindowSystem {
         sl_input_device_kind kind = SL_INPUT_DEVICE_GAMEPAD;
         uint32_t caps = 0;
         uint64_t persistent_id = 0;
-        uint8_t pad_family = 0;      // a gamepad's platform::PadFamily
-        char pad_face[3] = {};       // and its face buttons' letters
+        uint8_t pad_family = 0; // a gamepad's platform::PadFamily
+        char pad_face[3] = {};  // and its face buttons' letters
+        sl_input_controller_type controller_type = SL_INPUT_CONTROLLER_UNKNOWN;
         sl_input_device input = {0}; // 0 while input is not running
         Held held = {};              // as its events said; kept for keyboards and gamepads
         Held told = {};              // as input was told

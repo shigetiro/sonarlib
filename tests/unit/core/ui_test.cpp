@@ -544,6 +544,8 @@ TEST_CASE("the overlay reports its lifecycle errors") {
         CHECK(sl_ui_find_page("Statistics").id != 0);
         CHECK(sl_ui_find_page("Classes").id != 0);
         CHECK(sl_ui_find_page("Saves").id != 0);
+        CHECK(sl_ui_find_page("Texture Packs").id != 0);
+        CHECK(sl_ui_find_page("Mods").id != 0);
         CHECK_EQ(sl_ui_find_page("Nope").id, 0u);
         CHECK_EQ(sl_ui_find_page(nullptr).id, 0u);
         CHECK_EQ(sl_ui_remove_page(picture), SL_ERROR_INVALID_ARGUMENT);
@@ -567,12 +569,12 @@ TEST_CASE("the overlay reports its lifecycle errors") {
         bad_item.items = nullptr;
         CHECK_EQ(sl_ui_add_page(&bad_item, nullptr), SL_ERROR_INVALID_ARGUMENT);
 
-        // Page slots: sonarlib's nine and the port's.
+        // Page slots: sonarlib's eleven and the port's.
         sl_ui_page added{0};
-        for (int i = 9; i < SL_UI_MAX_PAGES; ++i)
+        for (int i = 11; i < SL_UI_MAX_PAGES; ++i)
             REQUIRE_EQ(sl_ui_add_page(&page, &added), SL_OK);
         CHECK_EQ(sl_ui_add_page(&page, nullptr), SL_ERROR_BUSY);
-        CHECK_EQ(sl_ui_find_page("Page").id + SL_UI_MAX_PAGES - 10, added.id);
+        CHECK_EQ(sl_ui_find_page("Page").id + SL_UI_MAX_PAGES - 12, added.id);
         CHECK_EQ(sl_ui_remove_page(added), SL_OK);
         CHECK_EQ(sl_ui_remove_page(added), SL_ERROR_INVALID_ARGUMENT);
         CHECK_EQ(sl_ui_add_page(&page, nullptr), SL_OK);
@@ -1267,7 +1269,8 @@ TEST_CASE("the Players page shows each player's devices, swaps players and moves
     CHECK(Library::has("pl-swap2"));
     CHECK(!Library::has("pl-swap3")); // the last player has none after it
     CHECK(Library::text("pl-d1").find("Pad Two") != std::string::npos);
-    CHECK(Library::text("pl-d1").find("Leave") != std::string::npos);
+    CHECK(Library::text("pl-d1").find("P2") != std::string::npos);
+    CHECK(Library::text("pl-d1").find("Off") != std::string::npos);
 
     // Players 1 and 2 swap: their devices change places.
     library.click("pl-swap0");
@@ -1279,16 +1282,16 @@ TEST_CASE("the Players page shows each player's devices, swaps players and moves
     CHECK(Library::text("pl-p1").find("Pad One, Keyboard") != std::string::npos);
 
     // A device leaves its player, and joins the first player with no device.
-    library.click("pl-d0");
+    library.click("pl-d0", 0.05f);
     CHECK_EQ(sl_input_device_get_port(one), SL_INPUT_PORT_NONE);
     library.frame();
-    CHECK(Library::text("pl-d0").find("Join") != std::string::npos);
+    CHECK(Library::text("pl-d0").find("Off") != std::string::npos);
     CHECK(Library::text("pl-p1").find("Pad One") == std::string::npos);
-    library.click("pl-d0");
+    library.click("pl-d0", 0.05f);
     CHECK_EQ(sl_input_device_get_port(one), 2u);
-    library.click("pl-d2");
+    library.click("pl-d2", 0.05f);
     CHECK_EQ(sl_input_device_get_port(keys), SL_INPUT_PORT_NONE);
-    library.click("pl-d2");
+    library.click("pl-d2", 0.05f);
     CHECK_EQ(sl_input_device_get_port(keys), 1u);
 
     // By press, the page says how to join; with input stopped it leaves the rail.
@@ -1977,7 +1980,8 @@ TEST_CASE("a hidden frame does nothing") {
     REQUIRE(sonar::ui_set_renderer(&renderer));
     REQUIRE_EQ(sl_ui_show(), SL_OK);
     library.frame(3);
-    CHECK(sonar::ui_draw_data().reads_base); // the effects on: the sheet's blur
+    CHECK(!sonar::ui_draw_data().reads_base); // no background gameplay blur
+    CHECK(sonar::ui_draw_data().command_count > 0);
     REQUIRE_EQ(sl_ui_hide(), SL_OK);
     library.frame();
     const uint64_t updates = sonar::ui_update_count();
@@ -2970,7 +2974,7 @@ TEST_CASE("a markup page is refused when it is not one") {
     desc.write = &PortPage::write;
     desc.user = &port;
     sl_ui_page page{0};
-    for (int i = 9; i < SL_UI_MAX_PAGES; ++i)
+    for (int i = 11; i < SL_UI_MAX_PAGES; ++i)
         REQUIRE_EQ(sl_ui_add_markup_page(&desc, &page), SL_OK);
     CHECK_EQ(sl_ui_add_markup_page(&desc, nullptr), SL_ERROR_BUSY);
     CHECK_EQ(sl_ui_remove_page(page), SL_OK);
@@ -3072,7 +3076,7 @@ void set_effects(bool on) {
 
 } // namespace
 
-TEST_CASE("the sheet shown with its effects blurs the game, bakes its shadow, rounds its boxes and opens in motion") {
+TEST_CASE("the sheet shown with its effects skips blur, bakes its shadow, rounds its boxes and opens in motion") {
     RecordingRenderer renderer;
     Library library;
     add_int("sonar.video.render_scale", "Render scale", 100, 50, 200); // a slider: its filled track's gradient
@@ -3085,19 +3089,18 @@ TEST_CASE("the sheet shown with its effects blurs the game, bakes its shadow, ro
     CHECK(ops_of(sonar::ui_draw_data()).transformed > 0);
     CHECK(renderer.textures_known);
 
-    // Open: no transform, and the mock's effects.
+    // Open: no transform, no background blur, and shadows/masks/gradients intact.
     library.settle();
     const sonar::ui::UiDrawData data = sonar::ui_draw_data();
     const Ops open = ops_of(data, renderer.baked);
     CHECK_EQ(open.transformed, 0u);
-    CHECK(data.reads_base);
-    CHECK_EQ(open.from_base, 1u); // backdrop-filter: blur(28dp) saturate(1.3)
-    CHECK(open.blur);
-    CHECK(open.saturate);
+    CHECK(!data.reads_base);
+    CHECK_EQ(open.from_base, 0u); // no backdrop-filter blur over live gameplay
+    CHECK(!open.blur);
     CHECK_EQ(open.pushes, open.pops);
     CHECK(open.masks > 0); // the sheet's and the rows' rounded corners clip what is in them
     CHECK(open.masked > 0);
-    CHECK(open.gradients >= 3);     // the scrim, the brand's mark, the slider's track
+    CHECK(open.gradients >= 2);     // the brand's mark and the slider's track
     CHECK(!renderer.baked.empty()); // the sheet's shadow, baked once
     CHECK(open.baked_drawn);        // and drawn as its texture
     CHECK(renderer.textures_known);
@@ -3141,8 +3144,8 @@ TEST_CASE("with the overlay's effects off its stream holds draws alone") {
     CHECK(sonar::ui_draw_data().command_count > 0);
     CHECK(renderer.baked.empty());
     CHECK(renderer.textures_known);
-    // The flat sheet's --sheet, 0.86, where a port hasn't set it.
-    CHECK_EQ(property("sheet", "background-color"), "#11101cdb");
+    // The flat sheet's --sheet, 0.83 deep navy blue, where a port hasn't set it.
+    CHECK_EQ(property("sheet", "background-color"), "#071326d4");
     // A page clicked opens flat too.
     library.click(nav(sl_ui_find_page("Display")));
     CHECK(draws_alone(sonar::ui_draw_data()));
@@ -3150,8 +3153,8 @@ TEST_CASE("with the overlay's effects off its stream holds draws alone") {
     // On at the next frame, and off again.
     set_effects(true);
     library.settle();
-    CHECK(sonar::ui_draw_data().reads_base);
-    CHECK_EQ(property("sheet", "background-color"), "#11101cb8");
+    CHECK(!sonar::ui_draw_data().reads_base);
+    CHECK_EQ(property("sheet", "background-color"), "#071326a8");
     set_effects(false);
     library.settle();
     CHECK(draws_alone(sonar::ui_draw_data()));
@@ -3464,7 +3467,7 @@ TEST_CASE("the HUD shows the records' averages while the sheet is closed, drawn 
     CHECK(text.find("60 fps · 16.67 ms") != std::string::npos);
     CHECK(text.find("GPU –") != std::string::npos); // the records' gpu_ns is 0
     CHECK(text.find("1280×960 · 1.50× · No AA") != std::string::npos);
-    CHECK(sonar::ui_draw_data().reads_base); // its glass
+    CHECK(!sonar::ui_draw_data().reads_base); // no background blur
 
     // Between changes, the same stream again, and RmlUi not called.
     const uint64_t updates = sonar::ui_update_count();
@@ -3942,6 +3945,168 @@ TEST_CASE("overlay clipboard API, focused-row copy/paste, and controller on-scre
     library.pad(SL_INPUT_GAMEPAD_EAST);
     CHECK(Library::has_class("osk", "hidden"));
     CHECK_EQ(form.value, "schthack.QW");
+}
+
+TEST_CASE("the overlay sheet drags by its top bar, remembers its position across close/reopen, and centers") {
+    Library library;
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.settle();
+    const View initial = Library::find("sheet");
+    const View bar = Library::find("topbar-drag");
+    REQUIRE(initial.width > 0);
+    REQUIRE(bar.width > 0);
+
+    // Drag the top bar left by 120px and up by 40px.
+    const float sx = bar.x + 20.0f, sy = bar.y + bar.height * 0.5f;
+    library.move(sx, sy);
+    library.event(SL_UI_EVENT_MOUSE_BUTTON, 0, true);
+    library.move(sx - 120.0f, sy - 40.0f);
+    library.frame();
+    library.event(SL_UI_EVENT_MOUSE_BUTTON, 0, false);
+    library.frame();
+    const View dragged = Library::find("sheet");
+    CHECK(dragged.x < initial.x - 80.0f);
+    CHECK(dragged.y < initial.y - 20.0f);
+
+    // Hide and show again: position is remembered.
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    library.frame();
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.settle();
+    const View reopened = Library::find("sheet");
+    CHECK_NEAR(reopened.x, dragged.x, 2.0f);
+    CHECK_NEAR(reopened.y, dragged.y, 2.0f);
+
+    // Click Center: sheet returns to centered position.
+    library.click("sheet-center");
+    library.settle();
+    const View centered = Library::find("sheet");
+    CHECK_NEAR(centered.x, initial.x, 2.0f);
+    CHECK_NEAR(centered.y, initial.y, 2.0f);
+
+    // Click Close (x): hides the overlay.
+    library.click("sheet-close");
+    CHECK_EQ(sl_ui_is_visible(), 0);
+}
+
+TEST_CASE("the Players page supports controller type overrides, presets, and live interactive rebind capture") {
+    Library library;
+    sl_input_desc idesc{};
+    idesc.port_count = 4;
+    REQUIRE_EQ(sl_input_init(&idesc), SL_OK);
+    sl_input_device_desc pad_desc{};
+    pad_desc.kind = SL_INPUT_DEVICE_GAMEPAD;
+    pad_desc.backend_id = 1;
+    pad_desc.persistent_id = 1;
+    pad_desc.name = "Xbox Wireless Controller";
+    const sl_input_device pad = sl_input_device_add(&pad_desc, 0);
+    REQUIRE(pad.id != 0);
+
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Players")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+    CHECK(Library::text("page-body").find("Xbox") != std::string::npos);
+
+    // Click Bind on the first control (A) to start capture, then press GAMEPAD_NORTH to bind it.
+    library.click("pl-b0");
+    CHECK(Library::has("pl-listening"));
+    library.pad(SL_INPUT_GAMEPAD_NORTH);
+    CHECK(!Library::has("pl-listening"));
+    sl_input_binding bindings[SL_INPUT_MAX_BINDINGS];
+    sl_input_profile prof = SL_INPUT_PROFILE_NONE;
+    const uint32_t n = sl_input_device_get_bindings(pad, &prof, bindings, SL_INPUT_MAX_BINDINGS);
+    CHECK_EQ(prof, SL_INPUT_PROFILE_GAMECUBE);
+    bool found_a_north = false;
+    for (uint32_t i = 0; i < n; ++i)
+        if (bindings[i].control == SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_A) &&
+            bindings[i].sources[0].kind == SL_INPUT_SOURCE_GAMEPAD_BUTTON &&
+            bindings[i].sources[0].code == SL_INPUT_GAMEPAD_NORTH)
+            found_a_north = true;
+    CHECK(found_a_north);
+    sl_input_shutdown();
+}
+
+TEST_CASE("Saves page integrates memory card and single-character providers") {
+    struct MockProviders {
+        int slot_a_switches = 0;
+        int char_imports = 0;
+        static uint32_t list_cards(void*, sl_ui_card_entry* out, uint32_t cap) {
+            if (out && cap >= 1) {
+                sl_ui_card_entry e{};
+                std::snprintf(e.name, sizeof e.name, "PSO_Main");
+                e.free_blocks = 200;
+                e.total_blocks = 251;
+                e.file_count = 1;
+                e.inserted_slot = 0;
+                out[0] = e;
+            }
+            return 1;
+        }
+        static int get_slot(void*, uint32_t slot, char* name, size_t cap) {
+            if (slot == 0) {
+                std::snprintf(name, cap, "PSO_Main");
+                return 1;
+            }
+            return 0;
+        }
+        static sl_result set_slot(void* u, uint32_t slot, const char*) {
+            if (slot == 0)
+                ++static_cast<MockProviders*>(u)->slot_a_switches;
+            return SL_OK;
+        }
+        static uint32_t list_files(void*, const char*, sl_ui_card_file* out, uint32_t cap) {
+            if (out && cap >= 1) {
+                sl_ui_card_file f{};
+                f.file_no = 0;
+                std::snprintf(f.file_name, sizeof f.file_name, "PSO_SYSTEM");
+                std::snprintf(f.title, sizeof f.title, "PSO Episode I&II");
+                f.blocks = 3;
+                out[0] = f;
+            }
+            return 1;
+        }
+        static uint32_t list_chars(void*, const char*, sl_ui_character_entry* out, uint32_t cap) {
+            if (out && cap >= 1) {
+                sl_ui_character_entry c{};
+                c.slot = 0;
+                std::snprintf(c.name, sizeof c.name, "HUmar");
+                std::snprintf(c.summary, sizeof c.summary, "Lv 42 - Viridia");
+                out[0] = c;
+            }
+            return 1;
+        }
+        static sl_result import_char(void* u, const char*, uint32_t, const char*, uint32_t) {
+            ++static_cast<MockProviders*>(u)->char_imports;
+            return SL_OK;
+        }
+    } mock;
+
+    Library library;
+    sl_ui_card_provider cp{};
+    cp.user = &mock;
+    cp.list_cards = &MockProviders::list_cards;
+    cp.get_slot = &MockProviders::get_slot;
+    cp.set_slot = &MockProviders::set_slot;
+    cp.list_files = &MockProviders::list_files;
+    REQUIRE_EQ(sl_ui_set_card_provider(&cp), SL_OK);
+
+    sl_ui_character_provider chp{};
+    chp.user = &mock;
+    chp.list_characters = &MockProviders::list_chars;
+    chp.import_character = &MockProviders::import_char;
+    REQUIRE_EQ(sl_ui_set_character_provider(&chp), SL_OK);
+
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Saves")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+    CHECK(Library::text("mc-slot-a").find("PSO_Main") != std::string::npos);
+    CHECK(Library::text("mc-files").find("PSO Episode I&II") != std::string::npos);
+    CHECK(Library::text("ch-r0").find("HUmar") != std::string::npos);
+    library.click("ch-imp-0-0");
+    CHECK_EQ(mock.char_imports, 1);
+
+    REQUIRE_EQ(sl_ui_set_card_provider(nullptr), SL_OK);
+    REQUIRE_EQ(sl_ui_set_character_provider(nullptr), SL_OK);
 }
 
 TEST_CASE("ui.h is valid C") { CHECK_EQ(sl_test_ui_c(), 0); }

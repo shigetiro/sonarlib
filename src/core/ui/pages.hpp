@@ -32,6 +32,8 @@
 #include <sonar/dev/render.h>
 #include <sonar/fs.h>
 #include <sonar/input.h>
+#include <sonar/mods.h>
+#include <sonar/render/resources.h>
 #include <sonar/save.h>
 #include <sonar/settings.h>
 #include <sonar/ui.h>
@@ -317,16 +319,22 @@ class ClassesPage {
     char flags_[96];
 };
 
-// The save manager: lists the store's saves with their metadata; exports a save to a file, imports a file as a
-// save and removes a save, each after a confirmation in the page. Files are virtual paths through the file system
-// (fs.h).
+// The save manager: lists memory cards (when a card provider is registered), individual card files and single-character
+// transfer (when a character provider is registered), plus the store's raw .slsave entries.
 class SavesPage {
   public:
+    static constexpr uint32_t max_cards = 32;
+    static constexpr uint32_t max_card_files = 64;
+    static constexpr uint32_t max_characters = 16;
+
     void set_store(sl_save_store store);
+    void set_card_provider(const sl_ui_card_provider* provider);
+    void set_character_provider(const sl_ui_character_provider* provider);
+    bool has_card_provider() const { return has_cards_; }
     // opened: the page did not show the frame before, so its list is refreshed.
     void write(Markup& markup, bool opened);
     bool act(const char* act, const char* value);
-    // A text field's text: "export", "import-name" or "import-path".
+    // A text field's text.
     void field(const char* name, const char* text);
     // Escape: closes the confirmation; false when there is none.
     bool cancel();
@@ -334,9 +342,6 @@ class SavesPage {
     // What the last action did, for its toast, once: false when nothing is new. warn: it failed.
     static constexpr size_t notice_size = SL_SAVE_NAME_MAX_LEN + 96;
     bool take_notice(char (&out)[notice_size], bool& warn);
-    // The saves' pictures: each card's <img> has the source "sl-save:<list>/<row>", made into a texture by the renderer
-    // from picture(). release is how a picture's texture is let go (Rml::ReleaseTexture): drop_pictures() lets go of
-    // those of the list shown, as the page closes and before the list is read again.
     using Release = void (*)(const char* source);
     void set_release(Release release) { release_ = release; }
     bool picture(const char* source, const uint8_t*& rgba, uint32_t& width, uint32_t& height) const;
@@ -358,13 +363,36 @@ class SavesPage {
 
     static int list_one(void* user, const char* name);
     void refresh();
+    void refresh_cards();
+    void refresh_card_files();
+    void refresh_characters();
     void select(int row);
     void ask(Action action);
     void perform();
+    void set_notice(const char* text, bool warn = false);
     sl_result export_save(const char* name, const char* path);
     sl_result import_save(const char* name, const char* path);
 
     sl_save_store store_{0};
+    sl_ui_card_provider cards_cb_{};
+    bool has_cards_ = false;
+    sl_ui_character_provider chars_cb_{};
+    bool has_chars_ = false;
+
+    sl_ui_card_entry cards_[max_cards]{};
+    uint32_t card_count_ = 0;
+    int selected_card_ = -1;
+    sl_ui_card_file card_files_[max_card_files]{};
+    uint32_t card_file_count_ = 0;
+    char new_card_name_[64] = {};
+    char card_import_name_[64] = {};
+    char card_import_path_[SL_FS_PATH_SIZE] = {};
+    char card_export_path_[SL_FS_PATH_SIZE] = {};
+
+    char char_source_[SL_FS_PATH_SIZE] = {};
+    sl_ui_character_entry characters_[max_characters]{};
+    uint32_t character_count_ = 0;
+
     Row rows_[max_saves];
     Vector<uint8_t> pictures_[max_saves]; // each row's image_rgba8, copied when the list is read
     uint32_t list_ = 0;                   // the list's number, in its pictures' sources
@@ -384,23 +412,87 @@ class SavesPage {
     bool notice_warn_ = false;
 };
 
-// The players: each of input's ports with its devices, and Swap between neighbouring ports; then each device with
-// its player, Leave for one with a port and Join for one without, which takes the lowest port with no device. A
-// keyboard or mouse that joins brings the others without a port, as a press of Enter does. The devices are read each
-// frame the page shows.
+// The Players & Controllers page: seating mode, rumble, player slot assignment (single-player shared + co-op),
+// auto-detected controller family with manual override, interactive live button/key remapping, and built-in +
+// user-saved presets.
 class PlayersPage {
   public:
-    void write(Markup& markup);
-    // An action of the page's; false when it is not one.
+    static constexpr size_t notice_size = 160;
+    static constexpr uint32_t max_presets = 32;
+
+    void write(Markup& markup, Snapshot& snapshot, const SettingRules& rules);
     bool act(const char* act, const char* value);
+    void field(const char* name, const char* text);
+    bool capturing() const { return capture_active_; }
+    void cancel_capture() { capture_active_ = false; }
+    // Captures a raw input source while listening for a rebind. Returns true if consumed.
+    bool capture_source(sl_input_source source);
+    bool take_notice(char (&out)[notice_size], bool& warn);
 
   private:
     void read();
+    int find_selected_device() const;
+    void load_effective_bindings(int dev_idx, sl_input_binding* out, uint32_t& count) const;
+    void set_notice(const char* text, bool warn = false);
 
     sl_input_device devices_[max_players_devices];
     sl_input_device_info infos_[max_players_devices];
     uint32_t device_count_ = 0; // listed
     uint32_t total_ = 0;        // input's, listed or not
+    uint32_t selected_id_ = 0;  // selected sl_input_device.id for remapping/presets
+    bool capture_active_ = false;
+    uint16_t capture_control_ = 0;
+    char preset_name_[SL_INPUT_PRESET_NAME_SIZE] = {};
+    sl_input_preset_info presets_[max_presets]{};
+    uint32_t preset_count_ = 0;
+    char notice_[notice_size] = {};
+    bool notice_warn_ = false;
+};
+
+// Dynamic multi-pack Texture Pack Manager: master toggle, stacked pack list with priority Up/Down and On/Off,
+// external folder loading and live reload.
+class TexturePacksPage {
+  public:
+    static constexpr size_t notice_size = 160;
+    static constexpr uint32_t max_packs = 64;
+
+    void write(Markup& markup, bool opened, Snapshot& snapshot, const SettingRules& rules);
+    bool act(const char* act, const char* value);
+    void field(const char* name, const char* text);
+    bool take_notice(char (&out)[notice_size], bool& warn);
+
+  private:
+    void refresh();
+    void set_notice(const char* text, bool warn = false);
+
+    sl_texture_pack_info packs_[max_packs]{};
+    uint32_t pack_count_ = 0;
+    char add_path_[SL_TEXTURE_PACK_PATH_SIZE] = {};
+    char notice_[notice_size] = {};
+    bool notice_warn_ = false;
+};
+
+// Foundational Mod Manager: lists mods under user:mods and external paths, enable/disable, load order priority,
+// add from path and rescan.
+class ModsPage {
+  public:
+    static constexpr size_t notice_size = 160;
+    static constexpr uint32_t max_mods = 64;
+
+    void write(Markup& markup, bool opened);
+    bool act(const char* act, const char* value);
+    void field(const char* name, const char* text);
+    bool take_notice(char (&out)[notice_size], bool& warn);
+
+  private:
+    void refresh(bool rescan);
+    void set_notice(const char* text, bool warn = false);
+
+    sl_mod_info mods_[max_mods]{};
+    uint32_t mod_count_ = 0;
+    char add_path_[SL_MOD_TEXT_SIZE] = {};
+    char notice_[notice_size] = {};
+    bool notice_warn_ = false;
 };
 
 } // namespace sonar::ui

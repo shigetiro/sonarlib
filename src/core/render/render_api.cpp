@@ -921,6 +921,36 @@ void sl_texture_set_pack(sl_texture texture, uint64_t pack) {
 
 uint32_t sl_texture_get_pack_generation(void) { return render::texture_pack_generation(); }
 
+uint32_t sl_texture_pack_list(sl_texture_pack_info* out, uint32_t capacity) {
+    Use r;
+    return r ? r->texture_pack_list(out, capacity) : 0;
+}
+
+sl_result sl_texture_pack_add(const char* path) {
+    Use r;
+    return r ? r->texture_pack_add(path) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_texture_pack_remove(const char* name) {
+    Use r;
+    return r ? r->texture_pack_remove(name) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_texture_pack_set_enabled(const char* name, int enabled) {
+    Use r;
+    return r ? r->texture_pack_set_enabled(name, enabled != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_texture_pack_move(const char* name, int32_t delta) {
+    Use r;
+    return r ? r->texture_pack_move(name, delta) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_texture_pack_reload(void) {
+    Use r;
+    return r ? r->texture_pack_reload() : SL_ERROR_NOT_INITIALIZED;
+}
+
 void sl_texture_set_names(sl_texture texture, const char* const* names, uint32_t count) {
     if (!names || render::classes_names_generation() == 0)
         return;

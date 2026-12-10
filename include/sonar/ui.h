@@ -204,6 +204,79 @@ SL_API sl_result sl_ui_select_page(sl_ui_page page);
     Main thread. */
 SL_API sl_result sl_ui_set_save_store(sl_save_store store);
 
+/* ---- Memory card and character transfer providers ---- */
+
+/** Summary of one virtual memory card shown in the Saves page (sl_ui_card_provider). */
+typedef struct sl_ui_card_entry {
+    char name[64];         /**< card name in the store, NUL-terminated */
+    uint32_t total_blocks; /**< card capacity in blocks */
+    uint32_t free_blocks;  /**< free blocks remaining */
+    uint32_t file_count;   /**< number of save files on the card */
+    int32_t inserted_slot; /**< -1 when not inserted, 0 for Slot A, 1 for Slot B */
+} sl_ui_card_entry;
+
+/** Summary of one file on a virtual memory card (sl_ui_card_provider). */
+typedef struct sl_ui_card_file {
+    uint32_t file_no;   /**< directory slot index on the card */
+    char game_code[8];  /**< 4-char game code + 2-char maker code, NUL-terminated */
+    char file_name[40]; /**< raw file name on the card, NUL-terminated */
+    char title[96];     /**< human-readable comment/title, NUL-terminated */
+    uint32_t blocks;    /**< size in blocks */
+} sl_ui_card_file;
+
+/** Callbacks connecting a console memory card kit (such as kits/card) to the overlay's Saves page. */
+typedef struct sl_ui_card_provider {
+    uint32_t struct_size SL_SIZE_INIT(sl_ui_card_provider); /**< in C: SL_SIZE(sl_ui_card_provider) */
+    void* user;                                             /**< passed as first argument to every callback */
+    /** Lists available cards into `out` (up to `capacity`), returning total count. */
+    uint32_t (*list_cards)(void* user, sl_ui_card_entry* out, uint32_t capacity);
+    /** Writes the name of the card inserted in `slot` (0 = A, 1 = B) into `name`; returns nonzero when inserted. */
+    int (*get_slot)(void* user, uint32_t slot, char* name, size_t capacity);
+    /** Inserts `card_name` into `slot`, or ejects when `card_name` is NULL or empty. */
+    sl_result (*set_slot)(void* user, uint32_t slot, const char* card_name);
+    /** Creates a new formatted card named `card_name` (`size_mbits` 0 for default 16 Mbit / 251 blocks). */
+    sl_result (*create_card)(void* user, const char* card_name, uint32_t size_mbits);
+    /** Imports a card image (.raw/.gcp) as `card_name` or adds a single save (.gci) into `card_name` from `path`. */
+    sl_result (*import_file)(void* user, const char* card_name, const char* path);
+    /** Exports `card_name` as a card image (.raw) to `path`. */
+    sl_result (*export_card)(void* user, const char* card_name, const char* path);
+    /** Lists files on `card_name` into `out` (up to `capacity`), returning total count. */
+    uint32_t (*list_files)(void* user, const char* card_name, sl_ui_card_file* out, uint32_t capacity);
+    /** Copies directory slot `file_no` from `src_card` onto `dst_card` (replacing same-name file if present). */
+    sl_result (*copy_file)(void* user, const char* src_card, uint32_t file_no, const char* dst_card);
+    /** Exports directory slot `file_no` of `card_name` as a standalone save (.gci) to `path`. */
+    sl_result (*export_file)(void* user, const char* card_name, uint32_t file_no, const char* path);
+    /** Removes directory slot `file_no` from `card_name`. */
+    sl_result (*remove_file)(void* user, const char* card_name, uint32_t file_no);
+} sl_ui_card_provider;
+
+/** Registers a memory card provider for the overlay's Saves page; NULL clears it. SL_ERROR_NOT_INITIALIZED while
+    stopped; SL_ERROR_INVALID_ARGUMENT for an invalid struct_size. Main thread. */
+SL_API sl_result sl_ui_set_card_provider(const sl_ui_card_provider* provider);
+
+/** Summary of one character slot inside a save file or memory card (sl_ui_character_provider). */
+typedef struct sl_ui_character_entry {
+    uint32_t slot;     /**< character slot index (0-based) */
+    char name[64];     /**< character name, NUL-terminated */
+    char summary[128]; /**< class, level, section ID, or status summary, NUL-terminated */
+} sl_ui_character_entry;
+
+/** Optional game-provided callbacks for browsing and importing individual characters from another memory card or
+    external save file into the active card (for example, bringing a friend's character into local co-op). */
+typedef struct sl_ui_character_provider {
+    uint32_t struct_size SL_SIZE_INIT(sl_ui_character_provider); /**< in C: SL_SIZE(sl_ui_character_provider) */
+    void* user;                                                  /**< passed as first argument to callbacks */
+    /** Lists characters found in `source` (a card name or external .raw/.gcp/.gci file path). */
+    uint32_t (*list_characters)(void* user, const char* source, sl_ui_character_entry* out, uint32_t capacity);
+    /** Imports character `src_slot` from `src_source` into slot `dst_slot` of `dst_card`. */
+    sl_result (*import_character)(void* user, const char* src_source, uint32_t src_slot, const char* dst_card,
+                                  uint32_t dst_slot);
+} sl_ui_character_provider;
+
+/** Registers a single-character transfer provider for the overlay's Saves page; NULL clears it.
+    SL_ERROR_NOT_INITIALIZED while stopped; SL_ERROR_INVALID_ARGUMENT for an invalid struct_size. Main thread. */
+SL_API sl_result sl_ui_set_character_provider(const sl_ui_character_provider* provider);
+
 /* ---- A port's control of the overlay ----
 
    Each call below needs sl_ui_init (SL_ERROR_NOT_INITIALIZED otherwise), copies what it is given and is forgotten

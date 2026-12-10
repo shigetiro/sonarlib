@@ -91,6 +91,7 @@ class Input {
     // sl_input_device_list and sl_input_device_get_info.
     uint32_t device_list(sl_input_device* out, uint32_t capacity) const;
     bool device_info(sl_input_device device, sl_input_device_info& out) const;
+    sl_result device_set_controller_type(sl_input_device device, sl_input_controller_type type);
     uint32_t port_device_count(uint32_t port) const;
     sl_result port_set_profile(uint32_t port, sl_input_profile profile, uint64_t time_ns);
     sl_result port_set_bindings(uint32_t port, const sl_input_binding* bindings, uint32_t count, uint64_t time_ns);
@@ -193,6 +194,8 @@ class Input {
         uint64_t order = 0; // when it was added, counting devices
         char name[SL_INPUT_DEVICE_NAME_SIZE] = {};
         char product[SL_INPUT_DEVICE_NAME_SIZE] = {};
+        sl_input_controller_type detected_type = SL_INPUT_CONTROLLER_UNKNOWN;
+        sl_input_controller_type override_type = SL_INPUT_CONTROLLER_UNKNOWN;
         DeviceRaw raw;
         ToggleState toggles;
         Contribution contribution;

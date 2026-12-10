@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- The overlay's sheet: the rail, the page, the details and the footer; and the
+<!-- The overlay's sheet: draggable top bar, rail, page, details and footer; and the
      HUD and the toast, which show over the game with the sheet closed too. Built into
      the library (src/core/ui/embedded.hpp); the overlay puts overlay.rcss in the head and fills the elements by
      their ids each frame it shows. -->
@@ -9,24 +9,37 @@
 </head>
 <body>
 <div id="sheet">
-  <div id="rail">
-    <div id="brand"><div class="mark" id="brand-mark"></div><div><div class="name" id="brand-name"></div><div class="sub">Overlay</div></div></div>
-    <div id="rail-pages"></div>
-    <div id="version"></div>
-  </div>
-  <div id="main">
-    <div id="cols">
-      <div id="page">
-        <div id="page-head"><div id="page-title"></div><div id="page-lede"></div></div>
-        <div id="page-body"></div>
-      </div>
-      <div id="details"></div>
+  <div id="topbar">
+    <div id="topbar-drag">
+      <span class="grip">&#x22EE;&#x22EE;</span>
+      <span class="top-title" id="topbar-title">sonarlib</span>
+      <span class="top-hint">Drag to move</span>
     </div>
-    <div id="foot">
-      <div id="undo" class="btn" data-act="undo"></div>
-      <div id="reset" class="btn" data-act="reset"></div>
-      <div id="status"></div>
-      <div id="hints"></div>
+    <div id="topbar-actions">
+      <div id="sheet-center" class="top-btn" data-act="center-sheet">Center</div>
+      <div id="sheet-close" class="top-btn close" data-act="close-sheet">&#x00D7;</div>
+    </div>
+  </div>
+  <div id="sheet-body">
+    <div id="rail">
+      <div id="brand"><div class="mark" id="brand-mark"></div><div><div class="name" id="brand-name"></div><div class="sub">Overlay</div></div></div>
+      <div id="rail-pages"></div>
+      <div id="version"></div>
+    </div>
+    <div id="main">
+      <div id="cols">
+        <div id="page">
+          <div id="page-head"><div id="page-title"></div><div id="page-lede"></div></div>
+          <div id="page-body"></div>
+        </div>
+        <div id="details"></div>
+      </div>
+      <div id="foot">
+        <div id="undo" class="btn" data-act="undo"></div>
+        <div id="reset" class="btn" data-act="reset"></div>
+        <div id="status"></div>
+        <div id="hints"></div>
+      </div>
     </div>
   </div>
 </div>

@@ -9,6 +9,7 @@
 #include "fs/file_system.hpp"
 #include "input/input.hpp"
 #include "input/layout.hpp"
+#include "input/presets.hpp"
 #include "input/profile.hpp"
 #include "input/script.hpp"
 #include "input/synthetic_backend.hpp"
@@ -83,9 +84,10 @@ void apply_rumble(sl_setting rumble) {
 
 // The seating setting: its choices in the overlay's order, and the seating each names.
 constexpr const char* seats_key = "sonar.input.seats";
-constexpr const char* seats_names[] = {"press", "plug"};
-constexpr const char* seats_labels[] = {"First to press Start or Enter", "As plugged in"};
-constexpr sl_input_seating seats_values[] = {SL_INPUT_SEATING_PRESS, SL_INPUT_SEATING_PLUG};
+constexpr const char* seats_names[] = {"shared", "press", "plug"};
+constexpr const char* seats_labels[] = {"Auto (Keyboard + P1 share, co-op ready)", "Local co-op (press Start / Enter)",
+                                        "As plugged in"};
+constexpr sl_input_seating seats_values[] = {SL_INPUT_SEATING_SHARED, SL_INPUT_SEATING_PRESS, SL_INPUT_SEATING_PLUG};
 
 // Asks for the setting's seating, which the next sl_input_update sets, as a watch may run on any thread; on the main
 // thread, `now` sets it at once. A loaded script keeps its own.
@@ -106,9 +108,79 @@ void apply_seats(sl_setting seats, bool now) {
 // from the file or the command line reaches the devices at the next sl_input_update, as a watch may run on any thread.
 // A device script's devices take none and write none, so a script plays the same whatever the file holds.
 constexpr const char* layout_prefix = "sonar.input.layout.";
+constexpr const char* type_prefix = "sonar.input.type.";
 std::atomic<bool> layouts_changed{false};
 
 bool layouts_on(const Input& input) { return !input.script_loaded() && sl_settings_find(seats_key).id != 0; }
+
+// Builds `sonar.input.type.<device>` for persisting controller type overrides per model.
+bool type_key(Input& input, sl_input_device device, char (&key)[SL_SETTINGS_KEY_SIZE]) {
+    sl_input_device_info info{};
+    info.struct_size = sizeof info;
+    if (!input.device_info(device, info))
+        return false;
+    const char* id = info.product[0] ? info.product : info.name;
+    if (!id[0])
+        id = info.kind == SL_INPUT_DEVICE_GAMEPAD ? "gamepad" : "device";
+    size_t n = 0;
+    for (const char* c = type_prefix; *c && n + 1 < sizeof key; ++c)
+        key[n++] = *c;
+    for (const char* c = id; *c && n + 1 < sizeof key; ++c) {
+        const char ch = *c;
+        const bool ok =
+            (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+        key[n++] = ok ? ch : '-';
+    }
+    key[n] = '\0';
+    return true;
+}
+
+sl_setting type_setting(const char* key) {
+    sl_setting setting = sl_settings_find(key);
+    if (setting.id)
+        return setting;
+    sl_setting_desc desc{};
+    desc.key = key;
+    desc.type = SL_SETTING_INT;
+    desc.apply = SL_SETTING_APPLY_NOW;
+    desc.flags = SL_SETTING_HIDDEN;
+    desc.label = "Controller type";
+    desc.default_int = 0;
+    desc.min_int = 0;
+    desc.max_int = SL_INPUT_CONTROLLER_GAMECUBE;
+    if (sl_settings_register(&desc, &setting) != SL_OK)
+        return sl_setting{0};
+    return setting;
+}
+
+void load_controller_type(Input& input, sl_input_device device) {
+    sl_input_device_info info{};
+    info.struct_size = sizeof info;
+    if (!input.device_info(device, info) || info.kind != SL_INPUT_DEVICE_GAMEPAD)
+        return;
+    char key[SL_SETTINGS_KEY_SIZE];
+    if (!type_key(input, device, key))
+        return;
+    const sl_setting setting = type_setting(key);
+    if (!setting.id)
+        return;
+    const int64_t val = sl_settings_get_int(setting);
+    if (val >= 0 && val <= SL_INPUT_CONTROLLER_GAMECUBE)
+        (void)input.device_set_controller_type(device, static_cast<sl_input_controller_type>(val));
+}
+
+void save_controller_type(Input& input, sl_input_device device, sl_input_controller_type type) {
+    char key[SL_SETTINGS_KEY_SIZE];
+    if (!type_key(input, device, key))
+        return;
+    const sl_setting setting = type_setting(key);
+    if (!setting.id)
+        return;
+    if (type == SL_INPUT_CONTROLLER_UNKNOWN)
+        (void)sl_settings_reset(setting);
+    else
+        (void)sl_settings_set_int(setting, static_cast<int64_t>(type));
+}
 
 // The device's layout key for a profile; false when the device is gone.
 bool layout_key(Input& input, sl_input_device device, const input::ProfileDesc& profile,
@@ -615,8 +687,10 @@ sl_input_device sl_input_device_add(const sl_input_device_desc* desc, uint64_t t
     if (!input || !desc || !(desc = SL_SIZED_READ_GROWN(sl_input_device_desc, name, desc, &scratch)))
         return sl_input_device{0};
     const sl_input_device device = input->device_add(desc, time_ns);
-    if (device.id && layouts_on(*input))
+    if (device.id && layouts_on(*input)) {
+        load_controller_type(*input, device);
         load_layout(*input, device, true, time_ns);
+    }
     return device;
 }
 
@@ -693,12 +767,12 @@ sl_result sl_input_device_get_info(sl_input_device device, sl_input_device_info*
     Use input;
     if (!input)
         return SL_ERROR_NOT_INITIALIZED;
-    if (!out || !SL_SIZED_CHECK(sl_input_device_info, out))
+    if (!out || !SL_SIZED_CHECK_GROWN(sl_input_device_info, controller_type, out))
         return SL_ERROR_INVALID_ARGUMENT;
     sl_input_device_info info{};
     if (!input->device_info(device, info))
         return SL_ERROR_INVALID_ARGUMENT;
-    return SL_SIZED_WRITE(sl_input_device_info, out, info) ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
+    return SL_SIZED_WRITE_GROWN(sl_input_device_info, controller_type, out, info) ? SL_OK : SL_ERROR_INVALID_ARGUMENT;
 }
 
 uint32_t sl_input_default_bindings(sl_input_profile profile, sl_input_binding* out, uint32_t capacity) {
@@ -708,6 +782,92 @@ uint32_t sl_input_default_bindings(sl_input_profile profile, sl_input_binding* o
     for (uint32_t i = 0; out && i < capacity && i < desc->default_binding_count; ++i)
         out[i] = desc->default_bindings[i];
     return desc->default_binding_count;
+}
+
+uint32_t sl_input_default_bindings_for_type(sl_input_profile profile, sl_input_controller_type type,
+                                            sl_input_device_kind kind, sl_input_binding* out, uint32_t capacity) {
+    return input::default_bindings_for_type(profile, type, kind, out, capacity);
+}
+
+const char* sl_input_controller_type_name(sl_input_controller_type type) { return input::controller_type_name(type); }
+
+const char* sl_input_button_label(sl_input_controller_type type, sl_input_gamepad_button button) {
+    return input::button_label(type, button);
+}
+
+const char* sl_input_axis_label(sl_input_controller_type type, sl_input_gamepad_axis axis) {
+    return input::axis_label(type, axis);
+}
+
+const char* sl_input_source_label(sl_input_controller_type type, sl_input_source source, char* buffer,
+                                  size_t capacity) {
+    return input::source_label(type, source, buffer, capacity);
+}
+
+sl_result sl_input_device_set_controller_type(sl_input_device device, sl_input_controller_type type) {
+    Use input;
+    if (!input)
+        return SL_ERROR_NOT_INITIALIZED;
+    const sl_result result = input->device_set_controller_type(device, type);
+    if (result == SL_OK && layouts_on(*input))
+        save_controller_type(*input, device, type);
+    return result;
+}
+
+sl_result sl_input_device_reset_bindings(sl_input_device device, uint64_t time_ns) {
+    Use input;
+    if (!input)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_input_device_info info{};
+    info.struct_size = sizeof info;
+    if (!input->device_info(device, info))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const sl_input_profile profile = SL_INPUT_PROFILE_GAMECUBE;
+    sl_input_binding bindings[SL_INPUT_MAX_BINDINGS];
+    const uint32_t count =
+        input::default_bindings_for_type(profile, info.controller_type, info.kind, bindings, SL_INPUT_MAX_BINDINGS);
+    if (count == 0)
+        return SL_ERROR_INVALID_ARGUMENT;
+    const sl_result result = input->device_set_bindings(device, profile, bindings, count, time_ns);
+    if (result == SL_OK && layouts_on(*input))
+        save_layout(*input, device, profile);
+    return result;
+}
+
+uint32_t sl_input_preset_list(sl_input_profile profile, sl_input_preset_info* out, uint32_t capacity) {
+    return input::preset_list(profile, out, capacity);
+}
+
+sl_result sl_input_preset_save(const char* name, sl_input_profile profile, const sl_input_binding* bindings,
+                               uint32_t count) {
+    return input::preset_save(name, profile, bindings, count);
+}
+
+sl_result sl_input_preset_load(const char* name, sl_input_profile profile, sl_input_binding* out, uint32_t capacity,
+                               uint32_t* count) {
+    return input::preset_load(name, profile, out, capacity, count);
+}
+
+sl_result sl_input_preset_delete(const char* name) { return input::preset_delete(name); }
+
+sl_result sl_input_device_apply_preset(sl_input_device device, const char* name, uint64_t time_ns) {
+    Use input;
+    if (!input)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_input_device_info info{};
+    info.struct_size = sizeof info;
+    if (!input->device_info(device, info))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const sl_input_profile profile = SL_INPUT_PROFILE_GAMECUBE;
+    sl_input_binding bindings[SL_INPUT_MAX_BINDINGS];
+    uint32_t count = 0;
+    const sl_result loaded = input::preset_load(name, profile, bindings, SL_INPUT_MAX_BINDINGS, &count);
+    if (loaded != SL_OK)
+        return loaded;
+    const sl_result result = input->device_set_bindings(device, profile, bindings, count, time_ns);
+    if (result == SL_OK && layouts_on(*input))
+        save_layout(*input, device, profile);
+    return result;
 }
 
 sl_result sl_input_port_set_bindings(uint32_t port, const sl_input_binding* bindings, uint32_t count,
@@ -873,14 +1033,14 @@ sl_result sl_input_settings_bind(void) {
         desc.type = SL_SETTING_CHOICE;
         desc.apply = SL_SETTING_APPLY_NOW;
         desc.label = "Players join";
-        desc.help = "Which controller is which player: the first to press Start, or Enter on a keyboard, or as each is "
-                    "plugged in";
+        desc.help = "How controllers and keyboard join players: Auto lets keyboard and controller 1 share Player 1 "
+                    "while extra controllers join local co-op; Press waits for Start/Enter; Plug seats as plugged in";
         desc.choices = seats_names;
         desc.choice_count = static_cast<uint32_t>(std::size(seats_names));
         desc.choice_labels = seats_labels;
 #if defined(SL_PLATFORM_CONSOLE)
         // Consoles have fixed physical controller ports: seat controllers as plugged in so port 0 is ready at boot.
-        desc.default_int = 1;
+        desc.default_int = 2;
 #else
         desc.default_int = 0;
 #endif

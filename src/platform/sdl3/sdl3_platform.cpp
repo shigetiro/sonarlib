@@ -200,6 +200,68 @@ bool close_stick(SDL_JoystickID id) {
     return true;
 }
 
+bool has_word_ci(const char* haystack, const char* needle) {
+    if (!haystack || !needle || !*needle)
+        return false;
+    const size_t nlen = std::strlen(needle);
+    for (const char* p = haystack; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i]) {
+            char a = p[i];
+            char b = needle[i];
+            if (a >= 'A' && a <= 'Z')
+                a = static_cast<char>(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z')
+                b = static_cast<char>(b - 'A' + 'a');
+            if (a != b)
+                break;
+            ++i;
+        }
+        if (i == nlen)
+            return true;
+    }
+    return false;
+}
+
+sl_input_controller_type detect_controller_type(SDL_Gamepad* pad, const PadGlyphs& glyphs) {
+    const SDL_GamepadType type = SDL_GetGamepadType(pad);
+    switch (type) {
+    case SDL_GAMEPAD_TYPE_GAMECUBE: return SL_INPUT_CONTROLLER_GAMECUBE;
+    case SDL_GAMEPAD_TYPE_PS3:
+    case SDL_GAMEPAD_TYPE_PS4:
+    case SDL_GAMEPAD_TYPE_PS5: return SL_INPUT_CONTROLLER_PLAYSTATION;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return SL_INPUT_CONTROLLER_NINTENDO_SWITCH;
+    case SDL_GAMEPAD_TYPE_XBOX360:
+    case SDL_GAMEPAD_TYPE_XBOXONE: return SL_INPUT_CONTROLLER_XBOX;
+    default: break;
+    }
+    const uint16_t vendor = SDL_GetGamepadVendor(pad);
+    const uint16_t product = SDL_GetGamepadProduct(pad);
+    // Nintendo Official GameCube USB Adapter (WUP-028) & common GameCube adapters.
+    if (vendor == 0x057Eu && product == 0x0337u)
+        return SL_INPUT_CONTROLLER_GAMECUBE;
+    const char* name = SDL_GetGamepadName(pad);
+    if (has_word_ci(name, "gamecube") || has_word_ci(name, "wup-028") || has_word_ci(name, "mayflash gc"))
+        return SL_INPUT_CONTROLLER_GAMECUBE;
+    if (vendor == 0x054Cu || has_word_ci(name, "dualsense") || has_word_ci(name, "dualshock") ||
+        has_word_ci(name, "playstation") || has_word_ci(name, "ps4") || has_word_ci(name, "ps5"))
+        return SL_INPUT_CONTROLLER_PLAYSTATION;
+    if (vendor == 0x057Eu || has_word_ci(name, "switch") || has_word_ci(name, "joy-con") ||
+        has_word_ci(name, "pro controller"))
+        return SL_INPUT_CONTROLLER_NINTENDO_SWITCH;
+    if (vendor == 0x045Eu || has_word_ci(name, "xbox") || has_word_ci(name, "xinput") || has_word_ci(name, "x-box"))
+        return SL_INPUT_CONTROLLER_XBOX;
+    switch (glyphs.family) {
+    case PadFamily::playstation: return SL_INPUT_CONTROLLER_PLAYSTATION;
+    case PadFamily::nintendo: return SL_INPUT_CONTROLLER_NINTENDO_SWITCH;
+    case PadFamily::xbox: return SL_INPUT_CONTROLLER_XBOX;
+    default: return SL_INPUT_CONTROLLER_GENERIC;
+    }
+}
+
 void open_pad(SDL_JoystickID id, Event& out, bool& emitted) {
     emitted = false;
     if (find_pad(id))
@@ -233,10 +295,12 @@ void open_pad(SDL_JoystickID id, Event& out, bool& emitted) {
     out.pad = pad_glyphs(SDL_GetGamepadType(pad), SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_SOUTH),
                          SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_EAST),
                          SDL_GetGamepadButtonLabel(pad, SDL_GAMEPAD_BUTTON_NORTH));
+    out.controller_type = detect_controller_type(pad, out.pad);
     copy_utf8(out.name, SDL_GetGamepadName(pad));
     SDL_GUIDToString(SDL_GetGamepadGUIDForID(id), out.product, sizeof out.product);
     emitted = true;
-    SL_INFO(log_module, "gamepad %u: %s (%s)", static_cast<unsigned>(id), out.name, out.product);
+    SL_INFO(log_module, "gamepad %u: %s (%s, type=%d)", static_cast<unsigned>(id), out.name, out.product,
+            static_cast<int>(out.controller_type));
 }
 
 // A joystick that is no gamepad, and none SDL is told to leave out: opened and listed, unmapped.

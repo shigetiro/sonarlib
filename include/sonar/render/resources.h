@@ -408,6 +408,44 @@ SL_API void sl_texture_set_pack(sl_texture texture, uint64_t pack);
     it made before (sl_texture_set_pack). One atomic read. Any thread. */
 SL_API uint32_t sl_texture_get_pack_generation(void);
 
+/** Longest texture pack display name, including the terminating NUL. */
+#define SL_TEXTURE_PACK_NAME_SIZE 128
+/** Longest texture pack path, including the terminating NUL. */
+#define SL_TEXTURE_PACK_PATH_SIZE 256
+
+/** Information about one texture pack in the dynamic stack (sl_texture_pack_list). */
+typedef struct sl_texture_pack_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_texture_pack_info); /**< in C: SL_SIZE(sl_texture_pack_info) */
+    char name[SL_TEXTURE_PACK_NAME_SIZE];                    /**< pack folder or identifier, NUL-terminated */
+    char path[SL_TEXTURE_PACK_PATH_SIZE];                    /**< virtual or host directory path */
+    int32_t enabled;                                         /**< nonzero while enabled in the stack */
+    int32_t external;                                        /**< nonzero when added from an external path */
+    uint32_t priority;                                       /**< stack position (0 is highest priority) */
+    uint32_t file_count;                                     /**< replacement textures indexed from this pack */
+} sl_texture_pack_info;
+
+/** Lists discovered and user-added texture packs in stacking priority order (0 = highest priority, overriding lower
+    packs) into `out` (up to `capacity`) and returns the total count; `out` may be NULL to count them. Main thread. */
+SL_API uint32_t sl_texture_pack_list(sl_texture_pack_info* out, uint32_t capacity);
+/** Adds an external texture pack directory (host path or `user:...` virtual path) to the stack, persists it, turns
+    `sonar.video.texture_packs` on if registered, and triggers a live reload. SL_ERROR_INVALID_ARGUMENT for NULL/empty
+    path; SL_ERROR_NOT_FOUND when the directory does not exist; SL_ERROR_NOT_INITIALIZED while render is stopped.
+    Main thread. */
+SL_API sl_result sl_texture_pack_add(const char* path);
+/** Removes an external texture pack named `name` from the stack and reloads. Packs discovered under `user:textures`
+    cannot be removed (disable them instead). SL_ERROR_NOT_FOUND if no such external pack exists. Main thread. */
+SL_API sl_result sl_texture_pack_remove(const char* name);
+/** Enables (nonzero) or disables (zero) the texture pack named `name`, persists the state, and triggers a live
+    re-index. SL_ERROR_NOT_FOUND if no pack has that name. Main thread. */
+SL_API sl_result sl_texture_pack_set_enabled(const char* name, int enabled);
+/** Moves the texture pack named `name` in stacking priority (`delta < 0` moves higher toward 0, `delta > 0` moves
+    lower), persists the order, and triggers a live re-index. SL_ERROR_NOT_FOUND if no pack has that name.
+    Main thread. */
+SL_API sl_result sl_texture_pack_move(const char* name, int32_t delta);
+/** Rescans `user:textures`, external pack paths, and active mod texture folders and re-indexes live when packs are
+    on. Main thread. */
+SL_API sl_result sl_texture_pack_reload(void);
+
 /* ---- Scene classes ------------------------------------------------------------------------------------------ */
 
 /** Gives a texture its names for the scene's classes: count names as sl_texture_pack_find takes them, Dolphin's, which

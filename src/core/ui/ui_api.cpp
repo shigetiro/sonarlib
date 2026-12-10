@@ -293,6 +293,28 @@ sl_result sl_ui_set_save_store(sl_save_store store) {
     return SL_OK;
 }
 
+sl_result sl_ui_set_card_provider(const sl_ui_card_provider* provider) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_ui_card_provider scratch;
+    if (provider && !(provider = SL_SIZED_READ(sl_ui_card_provider, provider, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    u->set_card_provider(provider);
+    return SL_OK;
+}
+
+sl_result sl_ui_set_character_provider(const sl_ui_character_provider* provider) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_ui_character_provider scratch;
+    if (provider && !(provider = SL_SIZED_READ(sl_ui_character_provider, provider, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    u->set_character_provider(provider);
+    return SL_OK;
+}
+
 sl_result sl_ui_set_page_hidden(sl_ui_page page, int hidden) {
     Use u;
     return u ? u->set_page_hidden(page, hidden != 0) : SL_ERROR_NOT_INITIALIZED;

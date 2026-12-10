@@ -42,6 +42,20 @@ library, generic for any game that uses the same SDK modules and middleware. Eac
 - `sl_ui_set_hud` for native-resolution port HUD layers, `sl_ui_set_clipboard` / `sl_ui_get_clipboard` for overlay
   clipboard access, focused-row `Ctrl+C`/`Ctrl+V` on text fields, and a controller on-screen keyboard (`#osk`) when
   editing overlay fields with a gamepad.
+- Input seating and controller architecture: `SL_INPUT_SEATING_SHARED` (desktop default so keyboard and the first
+  controller share Player 1 without lockout while extra controllers auto-join co-op), automatic controller-family
+  detection (Xbox, PlayStation, Nintendo Switch, GameCube, Generic) with manual override
+  (`sl_input_device_set_controller_type`) and native labels (`sl_input_button_label`, `sl_input_axis_label`,
+  `sl_input_source_label`), built-in and saved input presets (`sl_input_preset_*`, `sl_input_device_apply_preset`,
+  `sl_input_device_reset_bindings`), and interactive live rebinding in the overlay's Players hub.
+- Dynamic multi-pack texture pack stacking (`sl_texture_pack_list`, `sl_texture_pack_add`, `sl_texture_pack_remove`,
+  `sl_texture_pack_set_enabled`, `sl_texture_pack_move`, `sl_texture_pack_reload`) and a foundational Mod Manager
+  (`sonar/mods.h`, `sl_mods_*`) with live VFS overlay layering and texture-pack integration, managed from the
+  overlay's Texture Packs and Mods pages.
+- Memory card management and optional single-character transfer hooks in the overlay's Saves page
+  (`sl_ui_set_card_provider`, `sl_ui_set_character_provider`, `sl_memcard_ui_register` / `sl_memcard_ui_unregister`),
+  plus a compact deep-blue, translucent, no-blur overlay sheet that drags by its top bar and remembers its position
+  across open/close (`sonar.ui.pos_x`, `sonar.ui.pos_y`).
 - `sl_render_save_pipelines`, so a game's pipelines are compiled once and not at every start.
 - `sl_render_get_reach` and `sl_render_get_shadow_throw`, how far outside the view a thing's light may reach it and
   where its shadow may fall, for a culling hook.

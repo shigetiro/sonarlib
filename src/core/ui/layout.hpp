@@ -37,12 +37,14 @@ struct PageLook {
     const char* icon;
     const char* lede;
 };
-extern const PageLook look_players; // Players
-extern const PageLook look_other;   // Other
-extern const PageLook look_port;    // a port's declarative page; the lede names the port
-extern const PageLook look_saves;   // Saves
-extern const PageLook look_stats;   // Statistics
-extern const PageLook look_classes; // Classes
+extern const PageLook look_players;       // Players & controllers
+extern const PageLook look_texture_packs; // Texture Packs
+extern const PageLook look_mods;          // Mods
+extern const PageLook look_other;         // Other
+extern const PageLook look_port;          // a port's declarative page; the lede names the port
+extern const PageLook look_saves;         // Saves & memory cards
+extern const PageLook look_stats;         // Statistics
+extern const PageLook look_classes;       // Classes
 
 // Icons the sheet draws beside its pages'.
 namespace icon {

@@ -5,6 +5,7 @@
 #include "fs/user_dirs.hpp"
 
 #include <sonar/fs.h>
+#include <sonar/mods.h>
 #include <sonar/base/config.h>
 #include <sonar/runtime.h>
 #include <sonar/sonar.h>
@@ -1067,4 +1068,79 @@ TEST_CASE("a writable backend takes writes, and the file system checks what a po
 TEST_CASE("fs.h compiles and works as C") {
     TempDir tmp("c_api");
     CHECK_EQ(sl_test_fs_c(tmp.str().c_str()), 0);
+}
+
+TEST_CASE("mods: discover user:mods and external folders, parse mod.toml, and layer files by priority") {
+    TempDir user_root("mods_user");
+    TempDir base_game("mods_base");
+    TempDir ext_mod("mods_ext");
+
+    write_host_file(base_game / "stage.txt", "base");
+    write_host_file(user_root / "mods/mod_a/mod.toml",
+                    "name = \"Mod Alpha\"\nversion = \"1.2.0\"\nauthor = \"Hero\"\n");
+    write_host_file(user_root / "mods/mod_a/files/stage.txt", "from_alpha");
+    write_host_file(user_root / "mods/mod_a/textures/tex1_a.png", "png");
+    write_host_file(ext_mod / "mod.toml", "name = \"Ext Beta\"\nversion = \"2.0\"\n");
+    write_host_file(ext_mod / "files/stage.txt", "from_beta");
+
+    sl_init_desc init{};
+    init.log_level = SL_LOG_WARN;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    const std::string user_root_path = user_root.str();
+    sl_fs_desc fsd{};
+    fsd.user_root = user_root_path.c_str();
+    REQUIRE_EQ(sl_fs_init(&fsd), SL_OK);
+
+    const std::string base_path = base_game.str();
+    sl_mount_desc gm{};
+    gm.name = "game";
+    gm.host_path = base_path.c_str();
+    sl_mount gm_handle{0};
+    REQUIRE_EQ(sl_fs_mount(&gm, &gm_handle), SL_OK);
+
+    auto read_game_stage = []() -> std::string {
+        sl_file f{0};
+        if (sl_fs_open("game:stage.txt", 0, &f) != SL_OK)
+            return "";
+        char buf[64] = {};
+        size_t got = 0;
+        (void)sl_fs_read(f, 0, buf, sizeof buf - 1, &got);
+        (void)sl_fs_close(f);
+        return std::string(buf, got);
+    };
+
+    REQUIRE_EQ(sl_mods_scan(), SL_OK);
+    sl_mod_info mods[8]{};
+    REQUIRE_EQ(sl_mods_list(mods, 8), 1u);
+    CHECK_EQ(std::string(mods[0].id), "mod_a");
+    CHECK_EQ(std::string(mods[0].name), "Mod Alpha");
+    CHECK_EQ(std::string(mods[0].version), "1.2.0");
+    CHECK_EQ(std::string(mods[0].author), "Hero");
+    CHECK_EQ(mods[0].has_files, 1);
+    CHECK_EQ(mods[0].has_textures, 1);
+    CHECK_EQ(read_game_stage(), "from_alpha");
+
+    // Add external mod at top priority (index 0): it overrides mod_a on game:stage.txt.
+    REQUIRE_EQ(sl_mods_add(ext_mod.str().c_str()), SL_OK);
+    REQUIRE_EQ(sl_mods_list(mods, 8), 2u);
+    CHECK_EQ(std::string(mods[0].name), "Ext Beta");
+    CHECK_EQ(read_game_stage(), "from_beta");
+
+    // Move external mod down below mod_a: mod_a now wins.
+    const std::string beta_id = mods[0].id;
+    REQUIRE_EQ(sl_mods_move(beta_id.c_str(), 1), SL_OK);
+    CHECK_EQ(read_game_stage(), "from_alpha");
+
+    // Disable mod_a: beta wins again; disable beta too: falls back to base game.
+    REQUIRE_EQ(sl_mods_set_enabled("mod_a", 0), SL_OK);
+    CHECK_EQ(read_game_stage(), "from_beta");
+    REQUIRE_EQ(sl_mods_set_enabled(beta_id.c_str(), 0), SL_OK);
+    CHECK_EQ(read_game_stage(), "base");
+
+    // Remove external mod.
+    REQUIRE_EQ(sl_mods_remove(beta_id.c_str()), SL_OK);
+    CHECK_EQ(sl_mods_list(mods, 8), 1u);
+
+    sl_shutdown();
 }

@@ -89,6 +89,10 @@ class Overlay {
     sl_result open(const sl_ui_open_desc* desc);
     sl_result add_markup_page(const sl_ui_markup_page_desc& desc, sl_ui_page* out);
     void set_save_store(sl_save_store store) { saves_page_.set_store(store); }
+    void set_card_provider(const sl_ui_card_provider* provider) { saves_page_.set_card_provider(provider); }
+    void set_character_provider(const sl_ui_character_provider* provider) {
+        saves_page_.set_character_provider(provider);
+    }
 
     void set_renderer(Renderer* renderer) { render_.set_renderer(renderer); }
     Renderer* renderer() const { return render_.renderer(); }
@@ -107,9 +111,9 @@ class Overlay {
     bool element_property(const char* id, const char* name, char* out, size_t size);
 
   private:
-    // The rail's groups' order: the Game group (layout, players, other), the port's (items and markup in the order
-    // added, then saves), Developer (stats, classes).
-    enum class Kind : uint8_t { layout, players, other, items, markup, saves, stats, classes };
+    // The rail's groups' order: the Game group (layout, players, other), the port's & content (items and markup in
+    // the order added, saves, texture packs, mods), Developer (stats, classes).
+    enum class Kind : uint8_t { layout, players, other, items, markup, saves, texture_packs, mods, stats, classes };
     enum class Nav : uint8_t { up, down, left, right, accept, back, prev_page, next_page, undo };
     enum class Device : uint8_t { keyboard, gamepad };
 
@@ -180,6 +184,11 @@ class Overlay {
     void flush_mouse();
     void update_want_mouse();
     void drag_to();
+    void sync_sheet_position();
+    void clamp_sheet_position();
+    void apply_sheet_position();
+    void save_sheet_position();
+    void reset_sheet_position();
     int modifiers() const;
     void gamepad_axis(uint32_t axis, float value);
 
@@ -296,6 +305,8 @@ class Overlay {
     ClassesPage classes_page_;
     PlayersPage players_page_;
     SavesPage saves_page_;
+    TexturePacksPage texture_packs_page_;
+    ModsPage mods_page_;
     bool saves_shown_ = false; // the Saves page showed in the frame built
     bool flush_ = false;       // textures released while hidden, destroyed at the next frame
     StatsSource* stats_ = &live_stats();
@@ -323,18 +334,29 @@ class Overlay {
     sl_setting effects_{}; // sonar.ui.effects
     sl_setting hud_{};     // sonar.ui.hud
     sl_setting toasts_{};  // sonar.ui.toasts
+    sl_setting pos_x_{};   // sonar.ui.pos_x (-1: centered)
+    sl_setting pos_y_{};   // sonar.ui.pos_y (-1: centered)
     Rml::Element* body_element_ = nullptr;
     Rml::Element* rail_element_ = nullptr;
     Rml::Element* popup_element_ = nullptr;
     Rml::Element* osk_element_ = nullptr;
     Rml::Element* sheet_element_ = nullptr;
+    Rml::Element* topbar_element_ = nullptr;
+    Rml::Element* topbar_title_element_ = nullptr;
     Rml::Element* page_element_ = nullptr;
     Rml::Element* undo_element_ = nullptr;
     Rml::Element* reset_element_ = nullptr;
     Rml::Element* details_element_ = nullptr;
     bool details_shown_ = true;
     uint32_t width_px_ = 0, height_px_ = 0;
+    float viewport_w_ = 0, viewport_h_ = 0;
     float dp_ = 0;
+    bool sheet_placed_ = false;
+    bool sheet_dragging_ = false;
+    float sheet_x_ = 0, sheet_y_ = 0;
+    float sheet_drag_dx_ = 0, sheet_drag_dy_ = 0;
+    bool applied_placed_ = false;
+    float applied_x_ = 0, applied_y_ = 0;
 
     Markup body_;
     sl_ui_writer writer_;

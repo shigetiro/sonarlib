@@ -2,6 +2,7 @@
 // The overlay: RmlUi's context and sheet, its pages, input, Undo and frames (ui/overlay.hpp).
 #include "ui/overlay.hpp"
 
+#include "fs/file_system.hpp"
 #include "render/render.hpp"
 #include "runtime/runtime.hpp"
 #include "ui/embedded.hpp"
@@ -9,8 +10,12 @@
 #include "ui/layout.hpp"
 
 #include <sonar/base/memory.hpp>
+#include <sonar/fs.h>
 #include <sonar/input.h>
+#include <sonar/render.h>
 #include <sonar/sonar.h>
+
+#include <cmath>
 
 #include <RmlUi/Core/Context.h>
 #include <RmlUi/Core/Core.h>
@@ -81,6 +86,8 @@ constexpr float stick_press = 0.5f, stick_release = 0.25f;
 constexpr const char* effects_key = "sonar.ui.effects";
 constexpr const char* hud_key = "sonar.ui.hud";
 constexpr const char* toasts_key = "sonar.ui.toasts";
+constexpr const char* pos_x_key = "sonar.ui.pos_x";
+constexpr const char* pos_y_key = "sonar.ui.pos_y";
 // A toast's time from its start to its end: its animation's (overlay.rcss).
 constexpr double toast_seconds = 2.1;
 
@@ -205,7 +212,7 @@ bool valid_length(const char* value) {
     return digit;
 }
 
-// The rail's groups and their order: Game, the port's, Developer.
+// The rail's groups and their order: Game, the port's & content, Developer.
 int group_of(int kind) {
     switch (kind) {
     case 0:
@@ -213,7 +220,9 @@ int group_of(int kind) {
     case 2: return 0; // layout, players, other
     case 3:
     case 4:
-    case 5: return 1; // items, markup, saves
+    case 5:
+    case 6:
+    case 7: return 1; // items, markup, saves, texture_packs, mods
     default: return 2;
     }
 }
@@ -286,10 +295,10 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
         setting.type = SL_SETTING_BOOL;
         setting.apply = SL_SETTING_APPLY_FRAME;
         setting.label = "Overlay effects";
-        setting.help = "Blurs the game behind the overlay and gives it shadows, gradients and motion. Off draws it "
+        setting.help = "Gives the overlay shadows, gradients, rounded clipping and motion. Off draws it "
                        "flat, which costs the GPU less.";
         setting.default_int = 1;
-        // Heavy: while the sheet shows, its effects can take more of the GPU's time than the game's frame does.
+        // Heavy: shadows, rounded masks and gradients cost more GPU time than flat draws.
         setting.gpu_cost = SL_SETTING_COST_HEAVY;
         const sl_result registered = sl_settings_register(&setting, &effects_);
         if (registered != SL_OK)
@@ -322,6 +331,34 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
         setting.default_int = 1;
         setting.gpu_cost = SL_SETTING_COST_FREE; // only while one shows
         const sl_result registered = sl_settings_register(&setting, &toasts_);
+        if (registered != SL_OK)
+            return registered;
+    }
+    pos_x_ = sl_settings_find(pos_x_key);
+    if (!pos_x_.id) {
+        sl_setting_desc setting{};
+        setting.key = pos_x_key;
+        setting.type = SL_SETTING_INT;
+        setting.apply = SL_SETTING_APPLY_NOW;
+        setting.flags = SL_SETTING_HIDDEN;
+        setting.default_int = -1;
+        setting.min_int = -1;
+        setting.max_int = 32768;
+        const sl_result registered = sl_settings_register(&setting, &pos_x_);
+        if (registered != SL_OK)
+            return registered;
+    }
+    pos_y_ = sl_settings_find(pos_y_key);
+    if (!pos_y_.id) {
+        sl_setting_desc setting{};
+        setting.key = pos_y_key;
+        setting.type = SL_SETTING_INT;
+        setting.apply = SL_SETTING_APPLY_NOW;
+        setting.flags = SL_SETTING_HIDDEN;
+        setting.default_int = -1;
+        setting.min_int = -1;
+        setting.max_int = 32768;
+        const sl_result registered = sl_settings_register(&setting, &pos_y_);
         if (registered != SL_OK)
             return registered;
     }
@@ -364,6 +401,8 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
     popup_element_ = by_id("popup");
     osk_element_ = by_id("osk");
     sheet_element_ = by_id("sheet");
+    topbar_element_ = by_id("topbar");
+    topbar_title_element_ = by_id("topbar-title");
     page_element_ = by_id("page");
     details_element_ = by_id("details");
     undo_element_ = by_id("undo");
@@ -400,6 +439,8 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
         if (!scratch_.assign("") || !append_escaped(scratch_, app[0] ? app : "sonarlib"))
             return SL_ERROR_OUT_OF_MEMORY;
         name->SetInnerRML(Rml::String(scratch_.view()));
+        if (topbar_title_element_)
+            topbar_title_element_->SetInnerRML(Rml::String(scratch_.view()));
     }
     if (Rml::Element* version = by_id("version")) {
         std::snprintf(text, sizeof text, "sonarlib %s", SL_VERSION_STRING);
@@ -424,6 +465,10 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
     if (result == SL_OK)
         result = add(Kind::saves, "Saves", &page);
     if (result == SL_OK)
+        result = add(Kind::texture_packs, "Texture Packs", &page);
+    if (result == SL_OK)
+        result = add(Kind::mods, "Mods", &page);
+    if (result == SL_OK)
         result = add(Kind::stats, "Statistics", &page);
     if (result == SL_OK)
         result = add(Kind::classes, "Classes", &page);
@@ -442,6 +487,8 @@ void Overlay::set_visible(bool visible) {
         close_osk();
         close_popup();
         end_drag();
+        sheet_dragging_ = false;
+        players_page_.cancel_capture();
         visible_ = false;
         compact_ = false; // the toggle key next opens the whole sheet
         want_mouse_ = false;
@@ -453,6 +500,7 @@ void Overlay::set_visible(bool visible) {
     visible_ = true;
     want_mouse_ = false;
     stick_held_ = 0;
+    sync_sheet_position();
     // The sheet opens anew (overlay.rcss): another animation's name restarts it.
     if (sheet_element_) {
         sheet_element_->SetClass("again", !sheet_element_->IsClassSet("again"));
@@ -502,6 +550,19 @@ int Overlay::handle_event(const sl_ui_event& event) {
         }
         if (!visible_)
             return 0;
+        if (players_page_.capturing()) {
+            if (!down)
+                return 1;
+            sl_input_source src{};
+            src.kind = SL_INPUT_SOURCE_KEY;
+            src.code = static_cast<uint16_t>(event.code);
+            (void)players_page_.capture_source(src);
+            char notice[PlayersPage::notice_size];
+            bool warn = false;
+            if (players_page_.take_notice(notice, warn))
+                toast(notice, warn);
+            return 1;
+        }
         return key(event.code, down);
     }
     case SL_UI_EVENT_TEXT: {
@@ -522,6 +583,14 @@ int Overlay::handle_event(const sl_ui_event& event) {
             return 0;
         mouse_moved_ = true;
         device_ = Device::keyboard;
+        if (sheet_dragging_) {
+            sheet_x_ = mouse_x_ - sheet_drag_dx_;
+            sheet_y_ = mouse_y_ - sheet_drag_dy_;
+            clamp_sheet_position();
+            apply_sheet_position();
+            update_want_mouse();
+            return 1;
+        }
         if (drag_row_[0])
             flush_mouse(); // the slider follows the pointer between frames
         update_want_mouse();
@@ -542,8 +611,13 @@ int Overlay::handle_event(const sl_ui_event& event) {
         } else {
             flush_mouse();
             context_->ProcessMouseButtonUp(static_cast<int>(event.code), modifiers());
-            if (event.code == 0)
+            if (event.code == 0) {
                 end_drag();
+                if (sheet_dragging_) {
+                    sheet_dragging_ = false;
+                    save_sheet_position();
+                }
+            }
         }
         update_want_mouse();
         return down && wanted ? 1 : 0;
@@ -560,6 +634,19 @@ int Overlay::handle_event(const sl_ui_event& event) {
     case SL_UI_EVENT_GAMEPAD_BUTTON: {
         if (!visible_)
             return 0;
+        if (players_page_.capturing()) {
+            if (!down)
+                return 1;
+            sl_input_source src{};
+            src.kind = SL_INPUT_SOURCE_GAMEPAD_BUTTON;
+            src.code = static_cast<uint16_t>(event.code);
+            (void)players_page_.capture_source(src);
+            char notice[PlayersPage::notice_size];
+            bool warn = false;
+            if (players_page_.take_notice(notice, warn))
+                toast(notice, warn);
+            return 1;
+        }
         if (!down)
             return 0;
         device_ = Device::gamepad;
@@ -617,6 +704,20 @@ int Overlay::handle_event(const sl_ui_event& event) {
     case SL_UI_EVENT_GAMEPAD_AXIS: {
         if (!visible_)
             return 0;
+        if (players_page_.capturing()) {
+            if (std::fabs(event.x) >= 0.65f) {
+                sl_input_source src{};
+                src.kind = SL_INPUT_SOURCE_GAMEPAD_AXIS;
+                src.direction = event.x < 0.0f ? -1 : 1;
+                src.code = static_cast<uint16_t>(event.code);
+                (void)players_page_.capture_source(src);
+                char notice[PlayersPage::notice_size];
+                bool warn = false;
+                if (players_page_.take_notice(notice, warn))
+                    toast(notice, warn);
+            }
+            return 1;
+        }
         gamepad_axis(event.code, event.x);
         return 1;
     }
@@ -886,6 +987,10 @@ void Overlay::act(const char* what, const char* value) {
                 drag_before_[0] = '\0';
             drag_to();
         }
+    } else if (std::strcmp(what, "center-sheet") == 0) {
+        reset_sheet_position();
+    } else if (std::strcmp(what, "close-sheet") == 0) {
+        set_visible(false);
     } else if (std::strcmp(what, "port") == 0) {
         port_act(value);
     } else {
@@ -914,8 +1019,30 @@ bool Overlay::page_act(const char* what, const char* value) {
         return false;
     if (page->kind == Kind::classes)
         return classes_page_.act(what, value, *classes_, system_);
-    if (page->kind == Kind::players)
-        return players_page_.act(what, value);
+    if (page->kind == Kind::players) {
+        const bool done = players_page_.act(what, value);
+        char notice[PlayersPage::notice_size];
+        bool warn = false;
+        if (players_page_.take_notice(notice, warn))
+            toast(notice, warn);
+        return done;
+    }
+    if (page->kind == Kind::texture_packs) {
+        const bool done = texture_packs_page_.act(what, value);
+        char notice[TexturePacksPage::notice_size];
+        bool warn = false;
+        if (texture_packs_page_.take_notice(notice, warn))
+            toast(notice, warn);
+        return done;
+    }
+    if (page->kind == Kind::mods) {
+        const bool done = mods_page_.act(what, value);
+        char notice[ModsPage::notice_size];
+        bool warn = false;
+        if (mods_page_.take_notice(notice, warn))
+            toast(notice, warn);
+        return done;
+    }
     if (page->kind == Kind::stats && std::strcmp(what, "hud") == 0) {
         changing(hud_, [&] { (void)sl_settings_set_bool(hud_, sl_settings_get_bool(hud_) ? 0 : 1); });
         return true;
@@ -960,7 +1087,84 @@ void Overlay::drag_to() {
 void Overlay::update_want_mouse() {
     const bool over = mouse_known_ && mouse_x_ >= sheet_box_[0] && mouse_y_ >= sheet_box_[1] &&
                       mouse_x_ < sheet_box_[0] + sheet_box_[2] && mouse_y_ < sheet_box_[1] + sheet_box_[3];
-    want_mouse_ = visible_ && (over || popup_row_[0] || drag_row_[0] || osk_open_);
+    want_mouse_ = visible_ && (over || popup_row_[0] || drag_row_[0] || sheet_dragging_ || osk_open_);
+}
+
+void Overlay::sync_sheet_position() {
+    if (sheet_dragging_ || !pos_x_.id || !pos_y_.id)
+        return;
+    const int64_t px = sl_settings_get_int(pos_x_);
+    const int64_t py = sl_settings_get_int(pos_y_);
+    if (px < 0 && py < 0) {
+        sheet_placed_ = false;
+        apply_sheet_position();
+        return;
+    }
+    sheet_placed_ = true;
+    sheet_x_ = px >= 0 ? static_cast<float>(px) : 0.0f;
+    sheet_y_ = py >= 0 ? static_cast<float>(py) : 0.0f;
+    clamp_sheet_position();
+    apply_sheet_position();
+}
+
+void Overlay::clamp_sheet_position() {
+    if (viewport_w_ <= 0.0f || viewport_h_ <= 0.0f)
+        return;
+    const float dp_vp = scale_ > 0.0f && dp_ > 0.0f ? dp_ / scale_ : 1.0f;
+    const float fallback_w = std::min(viewport_w_ * (compact_ ? 0.60f : 0.80f), (compact_ ? 720.0f : 1000.0f) * dp_vp);
+    const float fallback_h = viewport_h_ * (compact_ ? 0.60f : 0.70f);
+    const float w = sheet_box_[2] > 0.0f ? sheet_box_[2] : fallback_w;
+    const float h = sheet_box_[3] > 0.0f ? sheet_box_[3] : fallback_h;
+    const float max_x = std::max(0.0f, viewport_w_ - w);
+    const float max_y = std::max(0.0f, viewport_h_ - h);
+    sheet_x_ = std::clamp(sheet_x_, 0.0f, max_x);
+    sheet_y_ = std::clamp(sheet_y_, 0.0f, max_y);
+}
+
+void Overlay::apply_sheet_position() {
+    if (!sheet_element_)
+        return;
+    if (!sheet_placed_) {
+        if (applied_placed_) {
+            sheet_element_->RemoveProperty("position");
+            sheet_element_->RemoveProperty("left");
+            sheet_element_->RemoveProperty("top");
+            applied_placed_ = false;
+        }
+        return;
+    }
+    const float sx = sheet_x_ * scale_;
+    const float sy = sheet_y_ * scale_;
+    if (applied_placed_ && std::fabs(applied_x_ - sx) < 0.25f && std::fabs(applied_y_ - sy) < 0.25f)
+        return;
+    char px[32];
+    sheet_element_->SetProperty("position", "absolute");
+    std::snprintf(px, sizeof px, "%.1fpx", static_cast<double>(sx));
+    sheet_element_->SetProperty("left", px);
+    std::snprintf(px, sizeof px, "%.1fpx", static_cast<double>(sy));
+    sheet_element_->SetProperty("top", px);
+    applied_placed_ = true;
+    applied_x_ = sx;
+    applied_y_ = sy;
+}
+
+void Overlay::save_sheet_position() {
+    if (!pos_x_.id || !pos_y_.id)
+        return;
+    if (sheet_placed_) {
+        (void)sl_settings_set_int(pos_x_, std::max<int64_t>(0, static_cast<int64_t>(sheet_x_ + 0.5f)));
+        (void)sl_settings_set_int(pos_y_, std::max<int64_t>(0, static_cast<int64_t>(sheet_y_ + 0.5f)));
+    } else {
+        (void)sl_settings_set_int(pos_x_, -1);
+        (void)sl_settings_set_int(pos_y_, -1);
+    }
+}
+
+void Overlay::reset_sheet_position() {
+    sheet_dragging_ = false;
+    sheet_placed_ = false;
+    apply_sheet_position();
+    save_sheet_position();
 }
 
 // The left button down: RmlUi's click, then the overlay's: the stop clicked takes the focus, and the nearest
@@ -1015,6 +1219,7 @@ void Overlay::click() {
 
     char what[sizeof Stop::act] = {}, value[sizeof Stop::value] = {};
     int stop = -1;
+    bool hit_topbar = false;
     for (Rml::Element* e = context_->GetHoverElement(); e && e != document_; e = e->GetParentNode()) {
         const Rml::String& id = e->GetId();
         if (id.compare(0, 4, "nav-") == 0) {
@@ -1028,11 +1233,24 @@ void Overlay::click() {
                 std::snprintf(value, sizeof value, "%s", v ? v : "");
             }
         }
+        if (e == topbar_element_)
+            hit_topbar = true;
         if (stop < 0 && !id.empty())
             stop = body_.find_stop(id.c_str());
         if (e == body_element_ || e == sheet_element_)
             if (stop >= 0 || e == sheet_element_)
                 break;
+    }
+    if (hit_topbar && !what[0]) {
+        sheet_dragging_ = true;
+        sheet_placed_ = true;
+        sheet_x_ = sheet_box_[0];
+        sheet_y_ = sheet_box_[1];
+        sheet_drag_dx_ = mouse_x_ - sheet_x_;
+        sheet_drag_dy_ = mouse_y_ - sheet_y_;
+        apply_sheet_position();
+        update_want_mouse();
+        return;
     }
     if (stop >= 0) {
         focus_index_ = stop;
@@ -1099,7 +1317,14 @@ void Overlay::end_edit(bool commit) {
             // As last written until the next write, which shows what the port keeps, the same text included.
             kept = true;
         } else if (name) {
-            saves_page_.field(name, text.c_str());
+            if (std::strncmp(name, "pl-", 3) == 0)
+                players_page_.field(name, text.c_str());
+            else if (std::strncmp(name, "tp-", 3) == 0)
+                texture_packs_page_.field(name, text.c_str());
+            else if (std::strncmp(name, "md-", 3) == 0)
+                mods_page_.field(name, text.c_str());
+            else
+                saves_page_.field(name, text.c_str());
         }
     }
     if (kept)
@@ -1412,6 +1637,7 @@ sl_result Overlay::frame(const sl_ui_frame_desc& desc) {
         kept_ = false;
         pending_ = 0;
         (void)fit(desc);
+        sync_sheet_position();
         system_.advance(delta);
         flush_mouse();
 
@@ -1463,6 +1689,8 @@ bool Overlay::fit(const sl_ui_frame_desc& desc) {
     bool changed = false;
     scale_ = desc.framebuffer_scale > 0 ? desc.framebuffer_scale : 1.0f;
     const float width = static_cast<float>(desc.width), height = static_cast<float>(desc.height);
+    viewport_w_ = width;
+    viewport_h_ = height;
     const auto width_px = static_cast<uint32_t>(width * scale_ + 0.5f);
     const auto height_px = static_cast<uint32_t>(height * scale_ + 0.5f);
     if (width_px != width_px_ || height_px != height_px_) {
@@ -1670,8 +1898,23 @@ void Overlay::for_each_setting(Page& page, Fn&& fn) {
             if (shown(setting))
                 fn(setting);
         break;
-    case Kind::players:
+    case Kind::players: {
+        const sl_setting seats = sl_settings_find("sonar.input.seats");
+        const sl_setting rumble = sl_settings_find("sonar.input.rumble");
+        if (shown(seats))
+            fn(seats);
+        if (shown(rumble))
+            fn(rumble);
+        break;
+    }
+    case Kind::texture_packs: {
+        const sl_setting tp = sl_settings_find("sonar.video.texture_packs");
+        if (shown(tp))
+            fn(tp);
+        break;
+    }
     case Kind::saves:
+    case Kind::mods:
     case Kind::stats:
     case Kind::classes: break;
     }
@@ -1684,6 +1927,10 @@ bool Overlay::page_shown(Page& page) {
         return !other_.empty();
     if (page.kind == Kind::players)
         return sl_input_is_initialized() != 0;
+    if (page.kind == Kind::texture_packs)
+        return sl_render_is_initialized() != 0 || sl_settings_find("sonar.video.texture_packs").id != 0;
+    if (page.kind == Kind::mods)
+        return sonar::fs::global_file_system().running();
     if (page.kind != Kind::layout)
         return true;
     bool any = false;
@@ -1795,13 +2042,15 @@ bool Overlay::write_body(Page& page, bool opened) {
             close_section(body_);
         break;
     }
-    case Kind::players: players_page_.write(body_); break;
+    case Kind::players: players_page_.write(body_, snapshot_, rules_); break;
     case Kind::items: write_items(page); break;
     case Kind::markup: write_markup(page); break;
     case Kind::saves:
         saves_shown_ = true;
         saves_page_.write(body_, opened);
         break;
+    case Kind::texture_packs: texture_packs_page_.write(body_, opened, snapshot_, rules_); break;
+    case Kind::mods: mods_page_.write(body_, opened); break;
     case Kind::stats:
         stats_page_.write(body_, *stats_, window_, has_snaps_ ? snap_counts_ : nullptr, system_.GetElapsedTime(),
                           opened, sl_settings_get_bool(hud_) != 0);
@@ -1933,6 +2182,8 @@ bool Overlay::write_rail() {
                             : page.kind == Kind::other                              ? look_other.icon
                             : page.kind == Kind::items || page.kind == Kind::markup ? look_port.icon
                             : page.kind == Kind::saves                              ? look_saves.icon
+                            : page.kind == Kind::texture_packs                      ? look_texture_packs.icon
+                            : page.kind == Kind::mods                               ? look_mods.icon
                             : page.kind == Kind::stats                              ? look_stats.icon
                                                                                     : look_classes.icon;
         std::snprintf(id, sizeof id, "nav-%u", page.id);
@@ -1967,6 +2218,8 @@ bool Overlay::write_sheet(Page& page) {
         }
         case Kind::markup: break; // none but the port's
         case Kind::saves: ok = scratch_.append(look_saves.lede) && ok; break;
+        case Kind::texture_packs: ok = scratch_.append(look_texture_packs.lede) && ok; break;
+        case Kind::mods: ok = scratch_.append(look_mods.lede) && ok; break;
         case Kind::stats: ok = scratch_.append(look_stats.lede) && ok; break;
         case Kind::classes: ok = scratch_.append(look_classes.lede) && ok; break;
         }

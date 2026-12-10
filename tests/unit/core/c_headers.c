@@ -5,6 +5,7 @@
 #include <sonar/dev/goldens.h>
 #include <sonar/log.h>
 #include <sonar/dev/measure.h>
+#include <sonar/mods.h>
 #include <sonar/net.h>
 #include <sonar/render.h>
 #include <sonar/runtime.h>

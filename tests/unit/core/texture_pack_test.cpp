@@ -801,4 +801,69 @@ TEST_CASE("texture packs: a released texture's replacement is dropped, and the c
     CHECK_EQ(stats().pack_loads, 2u);
 }
 
+TEST_CASE("texture packs: dynamic stacking, external packs, priority reordering, and enable/disable") {
+    sonar::test::TempDir ext_a("tp_ext_a");
+    sonar::test::TempDir ext_b("tp_ext_b");
+    sonar::test::write_host_file(ext_a / "tex1_shared_6.dds", rgba_dds(8, 8));
+    sonar::test::write_host_file(ext_a / "tex1_onlya_6.dds", rgba_dds(8, 8));
+    sonar::test::write_host_file(ext_b / "tex1_shared_6.dds", rgba_dds(16, 16));
+    sonar::test::write_host_file(ext_b / "tex1_onlyb_6.dds", rgba_dds(16, 16));
+
+    Packs packs("texture_pack_stack", "GAFE01");
+    packs.file("GAFE01/tex1_base_6.dds", rgba_dds(4, 4));
+    REQUIRE(packs.on());
+
+    const auto wait_gen_change = [](uint32_t before) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (sl_texture_get_pack_generation() == before && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return sl_texture_get_pack_generation() != before;
+    };
+
+    // Add external packs A then B (most recently added is placed at top priority 0).
+    uint32_t gen = sl_texture_get_pack_generation();
+    REQUIRE_EQ(sl_texture_pack_add(ext_a.str().c_str()), SL_OK);
+    REQUIRE(wait_gen_change(gen));
+    gen = sl_texture_get_pack_generation();
+    REQUIRE_EQ(sl_texture_pack_add(ext_b.str().c_str()), SL_OK);
+    REQUIRE(wait_gen_change(gen));
+
+    sl_texture_pack_info list[8]{};
+    const uint32_t count = sl_texture_pack_list(list, 8);
+    REQUIRE_EQ(count, 3u);
+    CHECK_EQ(list[0].external, 1);
+    CHECK_EQ(list[0].enabled, 1);
+    CHECK(find("tex1_base_6") != 0u);
+    CHECK(find("tex1_onlya_6") != 0u);
+    CHECK(find("tex1_onlyb_6") != 0u);
+
+    // Disable top pack (ext_b): its exclusive texture disappears while ext_a and base stay.
+    const std::string top_name = list[0].name;
+    gen = sl_texture_get_pack_generation();
+    REQUIRE_EQ(sl_texture_pack_set_enabled(top_name.c_str(), 0), SL_OK);
+    REQUIRE(wait_gen_change(gen));
+    CHECK_EQ(find("tex1_onlyb_6"), 0u);
+    CHECK(find("tex1_onlya_6") != 0u);
+    CHECK(find("tex1_base_6") != 0u);
+
+    // Re-enable and move down in priority.
+    gen = sl_texture_get_pack_generation();
+    REQUIRE_EQ(sl_texture_pack_set_enabled(top_name.c_str(), 1), SL_OK);
+    REQUIRE(wait_gen_change(gen));
+    CHECK(find("tex1_onlyb_6") != 0u);
+
+    gen = sl_texture_get_pack_generation();
+    REQUIRE_EQ(sl_texture_pack_move(top_name.c_str(), 1), SL_OK);
+    REQUIRE(wait_gen_change(gen));
+    REQUIRE_EQ(sl_texture_pack_list(list, 8), 3u);
+    CHECK_EQ(std::string(list[1].name), top_name);
+
+    // Remove external pack cleanly.
+    gen = sl_texture_get_pack_generation();
+    REQUIRE_EQ(sl_texture_pack_remove(top_name.c_str()), SL_OK);
+    REQUIRE(wait_gen_change(gen));
+    CHECK_EQ(sl_texture_pack_list(list, 8), 2u);
+    CHECK_EQ(find("tex1_onlyb_6"), 0u);
+}
+
 } // namespace

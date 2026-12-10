@@ -402,6 +402,16 @@ typedef enum sl_input_key {
 /** The device can rumble. */
 #define SL_INPUT_DEVICE_CAN_RUMBLE 0x1u
 
+/** The physical controller family detected for a gamepad, used for button labels and default layouts. */
+typedef enum sl_input_controller_type {
+    SL_INPUT_CONTROLLER_UNKNOWN = 0,         /**< not detected or not a gamepad */
+    SL_INPUT_CONTROLLER_GENERIC = 1,         /**< generic or unbranded gamepad */
+    SL_INPUT_CONTROLLER_XBOX = 2,            /**< Xbox 360, Xbox One, Series X|S or XInput layout */
+    SL_INPUT_CONTROLLER_PLAYSTATION = 3,     /**< DualShock / DualSense (Cross, Circle, Square, Triangle) */
+    SL_INPUT_CONTROLLER_NINTENDO_SWITCH = 4, /**< Nintendo Switch Pro or Joy-Con (East=A, South=B) */
+    SL_INPUT_CONTROLLER_GAMECUBE = 5         /**< GameCube controller or adapter */
+} sl_input_controller_type;
+
 /** A device for sl_input_device_add. */
 typedef struct sl_input_device_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_input_device_desc); /**< in C: SL_SIZE(sl_input_device_desc) */
@@ -414,6 +424,7 @@ typedef struct sl_input_device_desc {
                                  copied, cut to SL_INPUT_DEVICE_NAME_SIZE - 1 bytes; NULL: none */
     const char* product;    /**< UTF-8, the same for every device of its model and different between models, such
                                  as SDL's GUID in hex, for settings kept by model; copied and cut as name; NULL: none */
+    sl_input_controller_type controller_type; /**< detected controller family; 0: auto-detect from name/kind */
 } sl_input_device_desc;
 
 /** sl_input_device_info's name and product: their size with the terminator. */
@@ -429,6 +440,8 @@ typedef struct sl_input_device_info {
     uint64_t persistent_id;                                  /**< as added */
     char name[SL_INPUT_DEVICE_NAME_SIZE];                    /**< as added, terminated; empty for none */
     char product[SL_INPUT_DEVICE_NAME_SIZE];                 /**< as added, terminated; empty for none */
+    sl_input_controller_type controller_type; /**< active controller family (override if set, else detected) */
+    sl_input_controller_type detected_type;   /**< auto-detected controller family */
 } sl_input_device_info;
 
 /** What an sl_input_event reports; each kind of device reports its own. */
@@ -526,7 +539,12 @@ typedef enum sl_input_seating {
         first; with none left, a waiting port is given away. Every keyboard and mouse without a port joins the one a
         keyboard claims, and a gamepad that comes back returns to its port while it waits. With desc.keyboard_port
         SL_INPUT_PORT_NONE, keyboards claim none. */
-    SL_INPUT_SEATING_PRESS = 1
+    SL_INPUT_SEATING_PRESS = 1,
+    /** Single-player friendly with automatic local co-op: keyboards and mice always drive desc.keyboard_port (player
+        1 by default), and the first gamepad shares that port so the player can switch seamlessly between controller
+        and keyboard at any time; each additional gamepad automatically takes the lowest port with no gamepad (player
+        2, 3, 4), and removed gamepads reclaim their port on reconnect. */
+    SL_INPUT_SEATING_SHARED = 2
 } sl_input_seating;
 
 /** Sets how devices take ports from now on. Devices with ports keep them; going to plug, each device without one
@@ -557,6 +575,68 @@ SL_API sl_result sl_input_device_get_info(sl_input_device device, sl_input_devic
 /** Writes up to `capacity` of a profile's default bindings and returns how many it has; `out` may be NULL to
     count them. 0 for SL_INPUT_PROFILE_NONE and unknown profiles. Any thread, started or not. */
 SL_API uint32_t sl_input_default_bindings(sl_input_profile profile, sl_input_binding* out, uint32_t capacity);
+/** Writes up to `capacity` of the recommended default bindings for a specific controller family and device kind
+    (for example, Xbox/PlayStation modern layout, Nintendo Switch layout, GameCube layout, or ergonomic keyboard)
+    and returns how many it has; `out` may be NULL to count them. Any thread, started or not. */
+SL_API uint32_t sl_input_default_bindings_for_type(sl_input_profile profile, sl_input_controller_type type,
+                                                   sl_input_device_kind kind, sl_input_binding* out, uint32_t capacity);
+/** Human-readable name for a controller family ("Xbox", "PlayStation", "Nintendo Switch", "GameCube", "Generic",
+    or "Unknown"). Any thread. */
+SL_API const char* sl_input_controller_type_name(sl_input_controller_type type);
+/** Human-readable label for a gamepad button in the given controller family's notation (such as "Cross" on
+    PlayStation or "A" on Xbox). Any thread. */
+SL_API const char* sl_input_button_label(sl_input_controller_type type, sl_input_gamepad_button button);
+/** Human-readable label for a gamepad axis in the given controller family's notation (such as "L2" on PlayStation
+    or "LT" on Xbox). Any thread. */
+SL_API const char* sl_input_axis_label(sl_input_controller_type type, sl_input_gamepad_axis axis);
+/** Formats a binding source as a human-readable label for display in the UI (using the controller family's button
+    and axis names for gamepad sources, and key/mouse names for keyboard and mouse sources). Writes NUL-terminated
+    text into `buffer` and returns `buffer` (or "" when buffer is NULL or capacity is 0). Any thread. */
+SL_API const char* sl_input_source_label(sl_input_controller_type type, sl_input_source source, char* buffer,
+                                         size_t capacity);
+/** Overrides a gamepad's detected controller family (`SL_INPUT_CONTROLLER_UNKNOWN` restores auto-detection).
+    SL_ERROR_INVALID_ARGUMENT for a stale device or unknown controller type; SL_ERROR_NOT_INITIALIZED while input is
+    stopped. Main thread. */
+SL_API sl_result sl_input_device_set_controller_type(sl_input_device device, sl_input_controller_type type);
+/** Resets a device's bindings to the recommended defaults for its controller type and device kind, effective at
+    `time_ns`, and updates its persisted layout when settings are bound. SL_ERROR_INVALID_ARGUMENT for a stale
+    device; SL_ERROR_NOT_INITIALIZED while input is stopped. Main thread. */
+SL_API sl_result sl_input_device_reset_bindings(sl_input_device device, uint64_t time_ns);
+
+/** Longest preset name, including the terminating NUL. */
+#define SL_INPUT_PRESET_NAME_SIZE 64
+
+/** Describes a built-in or user-saved input binding preset (sl_input_preset_list). */
+typedef struct sl_input_preset_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_input_preset_info); /**< in C: SL_SIZE(sl_input_preset_info) */
+    char name[SL_INPUT_PRESET_NAME_SIZE];                    /**< preset name, NUL-terminated */
+    sl_input_profile profile;                                /**< profile the preset targets */
+    sl_input_device_kind device_kind;                        /**< gamepad, keyboard, or 0 for any */
+    sl_input_controller_type controller_type;                /**< preferred controller family, or 0 for any */
+    int32_t builtin;                                         /**< nonzero for a read-only built-in preset */
+} sl_input_preset_info;
+
+/** Lists built-in and user-saved presets for `profile` into `out` (up to `capacity`) and returns the total count;
+    `out` may be NULL to count them. User presets are read from `config:input_presets`. Main thread. */
+SL_API uint32_t sl_input_preset_list(sl_input_profile profile, sl_input_preset_info* out, uint32_t capacity);
+/** Saves `count` bindings under a user preset named `name` (letters, digits, spaces, '-', '_') to
+    `config:input_presets`. Built-in preset names cannot be overwritten (SL_ERROR_INVALID_ARGUMENT).
+    SL_ERROR_INVALID_ARGUMENT for an invalid name, profile, or bindings; SL_ERROR_IO on write failure. Main thread. */
+SL_API sl_result sl_input_preset_save(const char* name, sl_input_profile profile, const sl_input_binding* bindings,
+                                      uint32_t count);
+/** Loads the built-in or user-saved preset `name` for `profile` into `out` (up to `capacity`), writing the loaded
+    count to `*count`. SL_ERROR_NOT_FOUND if no such preset exists; SL_ERROR_INVALID_ARGUMENT for bad arguments.
+    Main thread. */
+SL_API sl_result sl_input_preset_load(const char* name, sl_input_profile profile, sl_input_binding* out,
+                                      uint32_t capacity, uint32_t* count);
+/** Deletes a user-saved preset named `name` from `config:input_presets`. Built-in presets cannot be deleted
+    (SL_ERROR_INVALID_ARGUMENT). SL_ERROR_NOT_FOUND if no such user preset exists. Main thread. */
+SL_API sl_result sl_input_preset_delete(const char* name);
+/** Loads preset `name` for the device's active port profile (or GameCube when unseated) and applies it to `device`
+    at `time_ns`, persisting the layout when settings are bound. SL_ERROR_NOT_INITIALIZED while input is stopped;
+    SL_ERROR_INVALID_ARGUMENT for a stale device or invalid name; SL_ERROR_NOT_FOUND when the preset does not exist.
+    Main thread. */
+SL_API sl_result sl_input_device_apply_preset(sl_input_device device, const char* name, uint64_t time_ns);
 /** Replaces the port's bindings with a copy of `count` (at most SL_INPUT_MAX_BINDINGS), effective at time_ns;
     toggles start released. SL_ERROR_INVALID_ARGUMENT, the bindings before kept, for a port out of range, too many
     bindings, NULL bindings with a nonzero count, or a binding with no source, a source of an unknown kind or a code

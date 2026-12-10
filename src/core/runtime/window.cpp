@@ -1843,6 +1843,7 @@ void WindowSystem::attach(Device& d, uint64_t time_ns) {
     desc.persistent_id = d.persistent_id;
     desc.name = d.name;
     desc.product = d.product;
+    desc.controller_type = d.controller_type;
     // What the device holds starts again from what it joins input with.
     d.held = d.told = Held{};
     d.input = sl_input_device_add(&desc, time_ns);
@@ -2113,6 +2114,7 @@ void WindowSystem::device_added(const platform::Event& e, uint64_t time_ns) {
     *d = Device{e.device, e.device_kind, e.caps, e.persistent_id};
     d->pad_family = static_cast<uint8_t>(e.pad.family);
     std::memcpy(d->pad_face, e.pad.face, sizeof d->pad_face);
+    d->controller_type = e.controller_type;
     std::memcpy(d->name, e.name, sizeof d->name);
     d->name[sizeof d->name - 1] = '\0';
     std::memcpy(d->product, e.product, sizeof d->product);

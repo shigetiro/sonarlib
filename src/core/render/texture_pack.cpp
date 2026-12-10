@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/texture_pack.hpp"
 
+#include "fs/host_io.hpp"
+#include "fs/file_system.hpp"
+#include "fs/mods.hpp"
 #include "render/dds.hpp"
 #include "render/texture_levels.hpp"
 #include "render/user_files.hpp"
 
 #include "platform/platform.hpp"
 
-#include <sonar/log.h>
 #include <sonar/base/memory.hpp>
-#include <sonar/time.h>
 #include <sonar/fs.h>
+#include <sonar/log.h>
+#include <sonar/settings.h>
+#include <sonar/sonar.h>
+#include <sonar/time.h>
 
 #include <algorithm>
 #include <cinttypes>
@@ -26,6 +31,84 @@ std::atomic<uint32_t> g_generations{0}; // the last generation given
 
 constexpr char root[] = "user:textures";
 constexpr uint32_t max_loaders = 2;
+constexpr const char* key_pack_order = "sonar.video.texture_pack_order";
+constexpr const char* key_pack_disabled = "sonar.video.texture_pack_disabled";
+constexpr const char* key_pack_paths = "sonar.video.texture_pack_paths";
+
+sl_setting ensure_pack_setting(const char* key, const char* label) {
+    sl_setting s = sl_settings_find(key);
+    if (s.id)
+        return s;
+    sl_setting_desc desc{};
+    desc.key = key;
+    desc.type = SL_SETTING_STRING;
+    desc.apply = SL_SETTING_APPLY_NOW;
+    desc.flags = SL_SETTING_HIDDEN;
+    desc.label = label;
+    (void)sl_settings_register(&desc, &s);
+    return s;
+}
+
+void split_pack_lines(std::string_view text, Vector<String>& out) {
+    out.clear();
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t end = text.find('\n', pos);
+        if (end == std::string_view::npos)
+            end = text.size();
+        std::string_view line = text.substr(pos, end - pos);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+            line.remove_suffix(1);
+        while (!line.empty() && line.front() == ' ')
+            line.remove_prefix(1);
+        if (!line.empty()) {
+            String item;
+            if (item.assign(line))
+                (void)out.push_back(std::move(item));
+        }
+        pos = end + 1;
+    }
+}
+
+void join_pack_lines(const Vector<String>& items, String& out) {
+    (void)out.assign("");
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i > 0)
+            (void)out.append("\n");
+        (void)out.append(items[i].view());
+    }
+}
+
+bool list_has(const Vector<String>& items, std::string_view value) {
+    for (const String& s : items)
+        if (s.view() == value)
+            return true;
+    return false;
+}
+
+size_t list_index(const Vector<String>& items, std::string_view value) {
+    for (size_t i = 0; i < items.size(); ++i)
+        if (items[i].view() == value)
+            return i;
+    return items.size();
+}
+
+bool is_vfs_root(std::string_view path) {
+    const size_t colon = path.find(':');
+    return colon != std::string_view::npos && colon > 1;
+}
+
+std::string_view pack_base_name(std::string_view path) {
+    while (!path.empty() && (path.back() == '/' || path.back() == '\\'))
+        path.remove_suffix(1);
+    const size_t slash = path.find_last_of("/\\");
+    if (slash != std::string_view::npos)
+        return path.substr(slash + 1);
+    const size_t colon = path.rfind(':');
+    if (colon != std::string_view::npos)
+        return path.substr(colon + 1);
+    return path;
+}
 
 // The GX format a pack name ends in (`_<format>`), 0 to 14; 255 for another ending.
 uint8_t name_gx_format(std::string_view name) {
@@ -120,87 +203,250 @@ void TexturePacks::set_levels(bool on) {
     }
 }
 
+void TexturePacks::load_stack_settings_locked() {
+    if (stack_settings_loaded_ || !sl_is_initialized())
+        return;
+    stack_settings_loaded_ = true;
+    char buf[4096];
+    size_t len = 0;
+    if (const sl_setting s = ensure_pack_setting(key_pack_order, "Texture pack order");
+        s.id && sl_settings_get_string(s, buf, sizeof buf, &len) == SL_OK && len > 0)
+        split_pack_lines({buf, len}, pack_order_);
+    if (const sl_setting s = ensure_pack_setting(key_pack_disabled, "Disabled texture packs");
+        s.id && sl_settings_get_string(s, buf, sizeof buf, &len) == SL_OK && len > 0)
+        split_pack_lines({buf, len}, pack_disabled_);
+    if (const sl_setting s = ensure_pack_setting(key_pack_paths, "External texture pack paths");
+        s.id && sl_settings_get_string(s, buf, sizeof buf, &len) == SL_OK && len > 0)
+        split_pack_lines({buf, len}, pack_external_paths_);
+}
+
+void TexturePacks::save_stack_settings_locked() const {
+    if (!sl_is_initialized())
+        return;
+    String text;
+    if (const sl_setting s = ensure_pack_setting(key_pack_order, "Texture pack order"); s.id) {
+        join_pack_lines(pack_order_, text);
+        (void)sl_settings_set_string(s, text.c_str());
+    }
+    if (const sl_setting s = ensure_pack_setting(key_pack_disabled, "Disabled texture packs"); s.id) {
+        join_pack_lines(pack_disabled_, text);
+        (void)sl_settings_set_string(s, text.c_str());
+    }
+    if (const sl_setting s = ensure_pack_setting(key_pack_paths, "External texture pack paths"); s.id) {
+        join_pack_lines(pack_external_paths_, text);
+        (void)sl_settings_set_string(s, text.c_str());
+    }
+}
+
+void TexturePacks::clear_external_mounts_locked() {
+    for (PackEntry& p : packs_) {
+        if (p.mount.id && sonar::fs::global_file_system().running())
+            (void)sl_fs_unmount(p.mount);
+        p.mount = sl_mount{0};
+    }
+}
+
+void TexturePacks::discover_packs_locked(const char* id, Vector<PackEntry>& out) {
+    out.clear();
+    load_stack_settings_locked();
+    if (!sonar::fs::global_file_system().running())
+        return;
+
+    // 1. Built-in Dolphin user:textures folders matching game ID or marker files.
+    if (id && id[0]) {
+        const std::string_view game(id), game3 = game.substr(0, 3);
+        static constexpr std::string_view marker_suffix[] = {".txt"};
+        UserWalk walk;
+        walk.suffixes = marker_suffix;
+        walk.suffix_count = 1;
+        if (walk.walk(root)) {
+            Vector<String> folders;
+            const auto exists = [&](std::string_view folder) {
+                char p[SL_FS_PATH_SIZE];
+                std::snprintf(p, sizeof p, "%s/%.*s", root, static_cast<int>(folder.size()), folder.data());
+                sl_file_info info{};
+                return sl_fs_stat(p, &info) == SL_OK;
+            };
+            auto add_folder = [&](std::string_view folder) {
+                if (folder.empty() || list_has(folders, folder))
+                    return;
+                String s;
+                if (s.assign(folder))
+                    (void)folders.push_back(std::move(s));
+            };
+            if (exists(game))
+                add_folder(game);
+            else if (exists(game3))
+                add_folder(game3);
+            for (uint32_t i = 0; i < walk.files.size(); ++i) {
+                const std::string_view file = walk.file(i);
+                if (!ends_with_folded(file, ".txt"))
+                    continue;
+                const size_t slash = file.rfind('/');
+                if (slash == std::string_view::npos)
+                    continue;
+                const std::string_view stem = file.substr(slash + 1, file.size() - (slash + 1) - 4);
+                if (stem == game || stem == game3 || stem == "all")
+                    add_folder(file.substr(0, file.find('/')));
+            }
+            std::sort(folders.begin(), folders.end(),
+                      [](const String& a, const String& b) { return a.view() < b.view(); });
+            for (const String& folder : folders) {
+                PackEntry e;
+                char p[SL_FS_PATH_SIZE];
+                std::snprintf(p, sizeof p, "%s/%s", root, folder.c_str());
+                if (e.name.assign(folder.view()) && e.path.assign(p) && e.vfs_root.assign(p)) {
+                    e.enabled = !list_has(pack_disabled_, e.name.view());
+                    (void)out.push_back(std::move(e));
+                }
+            }
+        }
+    }
+
+    // 2. External user-added pack directories.
+    for (const String& raw : pack_external_paths_) {
+        const std::string_view base = pack_base_name(raw.view());
+        if (base.empty())
+            continue;
+        bool dup = false;
+        for (const PackEntry& existing : out)
+            if (existing.name.view() == base) {
+                dup = true;
+                break;
+            }
+        if (dup)
+            continue;
+        PackEntry e;
+        if (!e.name.assign(base) || !e.path.assign(raw.view()))
+            continue;
+        e.external = true;
+        e.enabled = !list_has(pack_disabled_, e.name.view());
+        if (is_vfs_root(raw.view())) {
+            sl_file_info info{};
+            if (sl_fs_stat(raw.c_str(), &info) != SL_OK || !info.is_directory)
+                continue;
+            (void)e.vfs_root.assign(raw.view());
+        } else {
+            if (fs::host_stat(raw.c_str()).kind != fs::HostKind::directory)
+                continue;
+            char mname[32];
+            std::snprintf(mname, sizeof mname, "texpack%u", next_ext_mount_++);
+            sl_mount_desc mdesc{};
+            mdesc.name = mname;
+            mdesc.host_path = raw.c_str();
+            sl_mount handle{0};
+            if (sl_fs_mount(&mdesc, &handle) != SL_OK || !handle.id)
+                continue;
+            e.mount = handle;
+            char vroot[40];
+            std::snprintf(vroot, sizeof vroot, "%s:", mname);
+            (void)e.vfs_root.assign(vroot);
+        }
+        (void)out.push_back(std::move(e));
+    }
+
+    // 3. Enabled mods that provide a textures/ folder.
+    Vector<ModTextureSource> mod_sources;
+    mods_texture_sources(mod_sources);
+    for (const ModTextureSource& ms : mod_sources) {
+        PackEntry e;
+        if (e.name.assign(ms.id.view()) && e.path.assign(ms.vfs_root.view()) && e.vfs_root.assign(ms.vfs_root.view())) {
+            e.from_mod = true;
+            e.enabled = !list_has(pack_disabled_, e.name.view());
+            (void)out.push_back(std::move(e));
+        }
+    }
+
+    // Order by persisted stack priority, preserving discovery order for newly seen packs.
+    std::stable_sort(out.begin(), out.end(), [&](const PackEntry& a, const PackEntry& b) {
+        const size_t ia = list_index(pack_order_, a.name.view());
+        const size_t ib = list_index(pack_order_, b.name.view());
+        return ia < ib;
+    });
+}
+
+void TexturePacks::trigger_reindex_locked() {
+    index_serial_.fetch_add(1, std::memory_order_relaxed);
+    if (!on_)
+        return;
+    user_files_game_id(game_id_);
+}
+
 void TexturePacks::build_index() {
     char id[16];
     uint64_t serial = 0;
+    Vector<String> pack_names;
+    Vector<String> pack_roots;
+    Vector<uint8_t> pack_enabled;
     {
         std::lock_guard lock(mutex_);
         if (stopping_)
             return;
         serial = index_serial_.load(std::memory_order_relaxed);
         std::memcpy(id, game_id_, sizeof id);
+        clear_external_mounts_locked();
+        discover_packs_locked(id, packs_);
+        for (const PackEntry& p : packs_) {
+            String n, r;
+            if (n.assign(p.name.view()) && r.assign(p.vfs_root.view())) {
+                (void)pack_names.push_back(std::move(n));
+                (void)pack_roots.push_back(std::move(r));
+                (void)pack_enabled.push_back(p.enabled ? 1 : 0);
+            }
+        }
     }
-    if (id[0] == '\0') {
-        SL_INFO("render", "texture packs: the game gave no ID, so no pack is in use");
-        return;
-    }
-    const std::string_view game(id), game3 = game.substr(0, 3);
-
-    // Every pack file and marker under the root.
-    static constexpr std::string_view suffixes[] = {".dds", ".png", ".txt"};
-    UserWalk walk;
-    walk.suffixes = suffixes;
-    walk.suffix_count = 3;
-    walk.serial = &index_serial_;
-    walk.wanted = serial;
-    if (!walk.walk(root)) {
-        if (!walk.stopped())
-            SL_WARN("render", "texture packs: memory ran out while indexing %s", root);
-        return;
-    }
-
-    // The folders in use, by Dolphin's GetTextureDirectoriesWithGameId: the ID's, or the three characters', and each
-    // folder holding <ID>.txt, <first three>.txt or all.txt at any depth. Sorted, each once, as Dolphin's set.
-    Vector<std::string_view> folders;
-    const auto exists = [&](std::string_view folder) {
-        char p[SL_FS_PATH_SIZE];
-        std::snprintf(p, sizeof p, "%s/%.*s", root, static_cast<int>(folder.size()), folder.data());
-        sl_file_info info{};
-        return sl_fs_stat(p, &info) == SL_OK;
-    };
-    bool ok = true;
-    if (exists(game))
-        ok = folders.push_back(game);
-    else if (exists(game3))
-        ok = folders.push_back(game3);
-    for (uint32_t i = 0; ok && i < walk.files.size(); ++i) {
-        const std::string_view file = walk.file(i);
-        if (!ends_with_folded(file, ".txt"))
-            continue;
-        const size_t slash = file.rfind('/');
-        const std::string_view stem = file.substr(slash + 1, file.size() - (slash + 1) - 4);
-        // A marker directly in the root names itself: Dolphin then searches the file, which holds nothing.
-        if ((stem == game || stem == game3 || stem == "all") && slash != std::string_view::npos)
-            ok = folders.push_back(file.substr(0, file.find('/')));
-    }
-    if (!ok) {
-        SL_WARN("render", "texture packs: memory ran out while indexing %s", root);
-        return;
-    }
-    std::sort(folders.begin(), folders.end());
-    const auto* last_folder = std::unique(folders.begin(), folders.end());
-    (void)folders.resize(static_cast<size_t>(last_folder - folders.begin()));
-    if (folders.empty()) {
-        SL_INFO("render", "texture packs: %s holds no pack of %s", root, id);
+    if (pack_names.empty()) {
+        if (id[0] == '\0')
+            SL_INFO("render", "texture packs: the game gave no ID, so no pack is in use");
+        else
+            SL_INFO("render", "texture packs: %s holds no pack of %s", root, id);
+        Index* old = nullptr;
+        {
+            std::lock_guard lock(mutex_);
+            if (!stopping_ && index_serial_.load(std::memory_order_relaxed) == serial) {
+                old = index_;
+                index_ = nullptr;
+                files_.store(0, std::memory_order_relaxed);
+                g_generation.store(0, std::memory_order_release);
+            }
+        }
+        mem_delete(old);
         return;
     }
 
-    // Each folder's pack files, in the byte order of their paths: tex1_ names, without the extension and without
-    // their last _arb, which marks them.
-    walk.sort();
+    static constexpr std::string_view tex_suffixes[] = {".dds", ".png"};
     Index* index = mem_new<Index>();
     if (!index)
         return;
-    for (uint32_t f = 0; ok && f < folders.size(); ++f) {
-        const std::string_view folder = folders[f];
+    bool ok = true;
+    Vector<uint32_t> pack_file_counts;
+    ok = pack_file_counts.resize(pack_names.size(), 0);
+    for (uint32_t f = 0; ok && f < pack_names.size(); ++f) {
+        if (!pack_enabled[f])
+            continue;
+        UserWalk walk;
+        walk.suffixes = tex_suffixes;
+        walk.suffix_count = 2;
+        walk.serial = &index_serial_;
+        walk.wanted = serial;
+        if (!walk.walk(pack_roots[f].c_str())) {
+            if (walk.stopped()) {
+                mem_delete(index);
+                return;
+            }
+            continue;
+        }
+        walk.sort();
+        const std::string_view root_str = pack_roots[f].view();
+        const bool ends_colon = !root_str.empty() && root_str.back() == ':';
         for (uint32_t i = 0; ok && i < walk.files.size(); ++i) {
             const std::string_view file = walk.file(i);
-            if (file.size() <= folder.size() || file.substr(0, folder.size()) != folder || file[folder.size()] != '/' ||
-                !(ends_with_folded(file, ".dds") || ends_with_folded(file, ".png")))
-                continue;
             const size_t slash = file.rfind('/');
-            const std::string_view base = file.substr(slash + 1);
-            const std::string_view stem = base.substr(0, base.rfind('.'));
+            const std::string_view base = slash == std::string_view::npos ? file : file.substr(slash + 1);
+            const size_t dot = base.rfind('.');
+            if (dot == std::string_view::npos)
+                continue;
+            const std::string_view stem = base.substr(0, dot);
             if (stem.substr(0, 5) != "tex1_")
                 continue;
             if (index->files.size() >= max_files) {
@@ -213,7 +459,7 @@ void TexturePacks::build_index() {
             entry.arb = arb != std::string_view::npos;
             const size_t at = index->chars.size();
             const size_t name_size = stem.size() - (entry.arb ? 4 : 0);
-            const size_t path_size = sizeof root + file.size() + 1; // root and its NUL's place, '/', the file, NUL
+            const size_t path_size = root_str.size() + (ends_colon ? 0 : 1) + file.size() + 1;
             ok = index->chars.resize(at + name_size + path_size);
             if (!ok)
                 break;
@@ -224,18 +470,23 @@ void TexturePacks::build_index() {
             } else {
                 std::memcpy(name, stem.data(), stem.size());
             }
-            std::snprintf(name + name_size, path_size, "%s/%.*s", root, static_cast<int>(file.size()), file.data());
+            if (ends_colon)
+                std::snprintf(name + name_size, path_size, "%.*s%.*s", static_cast<int>(root_str.size()),
+                              root_str.data(), static_cast<int>(file.size()), file.data());
+            else
+                std::snprintf(name + name_size, path_size, "%.*s/%.*s", static_cast<int>(root_str.size()),
+                              root_str.data(), static_cast<int>(file.size()), file.data());
             entry.name = static_cast<uint32_t>(at);
             entry.name_size = static_cast<uint32_t>(name_size);
             entry.path = static_cast<uint32_t>(at + name_size);
             entry.gx_format = name_gx_format(std::string_view(name, name_size));
             ok = index->files.push_back(entry);
+            ++pack_file_counts[f];
         }
     }
-    // The names, once chars holds them all: the first file of a name is kept, and each folder's repeats are logged
-    // once.
+
     Vector<uint8_t> repeated;
-    ok = ok && index->names.reserve(index->files.size()) && repeated.resize(folders.size(), 0);
+    ok = ok && index->names.reserve(index->files.size()) && repeated.resize(pack_names.size(), 0);
     for (uint32_t i = 0; ok && i < index->files.size(); ++i) {
         const Index::File& entry = index->files[i];
         const auto inserted =
@@ -249,30 +500,272 @@ void TexturePacks::build_index() {
         mem_delete(index);
         return;
     }
-    for (uint32_t f = 0; f < folders.size(); ++f) {
-        SL_INFO("render", "texture packs: %s/%.*s is in use", root, static_cast<int>(folders[f].size()),
-                folders[f].data());
+    for (uint32_t f = 0; f < pack_names.size(); ++f) {
+        if (!pack_enabled[f])
+            continue;
+        SL_INFO("render", "texture packs: %s is in use (#%u, %u files)", pack_roots[f].c_str(), f + 1,
+                pack_file_counts[f]);
         if (repeated[f])
-            SL_WARN("render", "texture packs: %s/%.*s repeats names already indexed: the first file of each is used",
-                    root, static_cast<int>(folders[f].size()), folders[f].data());
+            SL_WARN("render", "texture packs: %s repeats names already indexed: higher-priority pack wins",
+                    pack_names[f].c_str());
     }
 
     const auto count = static_cast<uint32_t>(index->names.size());
+    Index* old = nullptr;
     {
         std::lock_guard lock(mutex_);
-        if (!stopping_ && index_serial_.load(std::memory_order_relaxed) == serial && count > 0) {
-            index->generation = next_generation();
-            index_ = index;
-            index = nullptr;
-            files_.store(count, std::memory_order_relaxed);
-            g_generation.store(index_->generation, std::memory_order_release);
+        if (!stopping_ && index_serial_.load(std::memory_order_relaxed) == serial) {
+            for (uint32_t f = 0; f < packs_.size() && f < pack_file_counts.size(); ++f)
+                packs_[f].file_count = pack_file_counts[f];
+            old = index_;
+            if (count > 0) {
+                index->generation = next_generation();
+                index_ = index;
+                index = nullptr;
+                files_.store(count, std::memory_order_relaxed);
+                g_generation.store(index_->generation, std::memory_order_release);
+            } else {
+                index_ = nullptr;
+                files_.store(0, std::memory_order_relaxed);
+                g_generation.store(0, std::memory_order_release);
+            }
         }
     }
+    mem_delete(old);
     if (index && count == 0)
-        SL_INFO("render", "texture packs: the packs of %s hold no texture", id);
+        SL_INFO("render", "texture packs: the enabled packs hold no texture");
     else if (!index)
-        SL_INFO("render", "texture packs: %u texture%s indexed for %s", count, count == 1 ? "" : "s", id);
+        SL_INFO("render", "texture packs: %u texture%s indexed for %s", count, count == 1 ? "" : "s",
+                id[0] ? id : "packs");
     mem_delete(index);
+}
+
+uint32_t TexturePacks::list_packs(sl_texture_pack_info* out, uint32_t capacity) {
+    std::lock_guard lock(mutex_);
+    if (packs_.empty() && sonar::fs::global_file_system().running()) {
+        char id[16] = {};
+        user_files_game_id(id);
+        discover_packs_locked(id, packs_);
+    }
+    const auto count = static_cast<uint32_t>(packs_.size());
+    for (uint32_t i = 0; out && i < capacity && i < count; ++i) {
+        const PackEntry& p = packs_[i];
+        sl_texture_pack_info info{};
+        std::snprintf(info.name, sizeof info.name, "%s", p.name.c_str());
+        std::snprintf(info.path, sizeof info.path, "%s", p.path.c_str());
+        info.enabled = p.enabled ? 1 : 0;
+        info.external = p.external ? 1 : 0;
+        info.priority = i;
+        info.file_count = p.file_count;
+        out[i] = info;
+    }
+    return count;
+}
+
+sl_result TexturePacks::add_pack(const char* path) {
+    if (!path || !path[0])
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!sonar::fs::global_file_system().running())
+        return SL_ERROR_NOT_INITIALIZED;
+    const std::string_view sv(path);
+    if (is_vfs_root(sv)) {
+        sl_file_info info{};
+        if (sl_fs_stat(path, &info) != SL_OK || !info.is_directory)
+            return SL_ERROR_NOT_FOUND;
+    } else {
+        if (fs::host_stat(path).kind != fs::HostKind::directory)
+            return SL_ERROR_NOT_FOUND;
+    }
+    const std::string_view name = pack_base_name(sv);
+    if (name.empty())
+        return SL_ERROR_INVALID_ARGUMENT;
+    {
+        std::lock_guard lock(mutex_);
+        load_stack_settings_locked();
+        if (!list_has(pack_external_paths_, sv)) {
+            String s;
+            if (!s.assign(sv) || !pack_external_paths_.push_back(std::move(s)))
+                return SL_ERROR_OUT_OF_MEMORY;
+        }
+        // Ensure enabled and placed at highest priority (0).
+        for (size_t i = 0; i < pack_disabled_.size(); ++i)
+            if (pack_disabled_[i].view() == name) {
+                pack_disabled_.erase(i);
+                break;
+            }
+        for (size_t i = 0; i < pack_order_.size(); ++i)
+            if (pack_order_[i].view() == name) {
+                pack_order_.erase(i);
+                break;
+            }
+        String top;
+        if (top.assign(name) && pack_order_.push_back(std::move(top))) {
+            for (size_t i = pack_order_.size() - 1; i > 0; --i)
+                std::swap(pack_order_[i], pack_order_[i - 1]);
+        }
+        save_stack_settings_locked();
+        char id[16] = {};
+        user_files_game_id(id);
+        clear_external_mounts_locked();
+        discover_packs_locked(id, packs_);
+        trigger_reindex_locked();
+    }
+    if (const sl_setting s = sl_settings_find("sonar.video.texture_packs"); s.id && !sl_settings_get_bool(s))
+        (void)sl_settings_set_bool(s, 1);
+    if (on_) {
+        (void)start_jobs();
+        jobs_.submit(group_, &index_job, this);
+    }
+    return SL_OK;
+}
+
+sl_result TexturePacks::remove_pack(const char* name) {
+    if (!name || !name[0])
+        return SL_ERROR_INVALID_ARGUMENT;
+    bool rescan = false;
+    {
+        std::lock_guard lock(mutex_);
+        load_stack_settings_locked();
+        bool removed = false;
+        for (size_t i = 0; i < pack_external_paths_.size(); ++i) {
+            if (pack_base_name(pack_external_paths_[i].view()) == name) {
+                pack_external_paths_.erase(i);
+                removed = true;
+                break;
+            }
+        }
+        if (!removed)
+            return SL_ERROR_NOT_FOUND;
+        for (size_t i = 0; i < pack_order_.size(); ++i)
+            if (pack_order_[i].view() == name) {
+                pack_order_.erase(i);
+                break;
+            }
+        for (size_t i = 0; i < pack_disabled_.size(); ++i)
+            if (pack_disabled_[i].view() == name) {
+                pack_disabled_.erase(i);
+                break;
+            }
+        save_stack_settings_locked();
+        char id[16] = {};
+        user_files_game_id(id);
+        clear_external_mounts_locked();
+        discover_packs_locked(id, packs_);
+        trigger_reindex_locked();
+        rescan = on_;
+    }
+    if (rescan) {
+        (void)start_jobs();
+        jobs_.submit(group_, &index_job, this);
+    }
+    return SL_OK;
+}
+
+sl_result TexturePacks::set_pack_enabled(const char* name, bool enabled) {
+    if (!name || !name[0])
+        return SL_ERROR_INVALID_ARGUMENT;
+    bool rescan = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (packs_.empty() && sonar::fs::global_file_system().running()) {
+            char id[16] = {};
+            user_files_game_id(id);
+            discover_packs_locked(id, packs_);
+        }
+        bool found = false;
+        for (PackEntry& p : packs_) {
+            if (p.name.view() == name) {
+                p.enabled = enabled;
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+            return SL_ERROR_NOT_FOUND;
+        pack_disabled_.clear();
+        for (const PackEntry& p : packs_) {
+            if (!p.enabled) {
+                String s;
+                if (s.assign(p.name.view()))
+                    (void)pack_disabled_.push_back(std::move(s));
+            }
+        }
+        save_stack_settings_locked();
+        trigger_reindex_locked();
+        rescan = on_;
+    }
+    if (rescan) {
+        (void)start_jobs();
+        jobs_.submit(group_, &index_job, this);
+    }
+    return SL_OK;
+}
+
+sl_result TexturePacks::move_pack(const char* name, int32_t delta) {
+    if (!name || !name[0])
+        return SL_ERROR_INVALID_ARGUMENT;
+    bool rescan = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (packs_.empty() && sonar::fs::global_file_system().running()) {
+            char id[16] = {};
+            user_files_game_id(id);
+            discover_packs_locked(id, packs_);
+        }
+        size_t pos = packs_.size();
+        for (size_t i = 0; i < packs_.size(); ++i)
+            if (packs_[i].name.view() == name) {
+                pos = i;
+                break;
+            }
+        if (pos == packs_.size())
+            return SL_ERROR_NOT_FOUND;
+        if (delta == 0)
+            return SL_OK;
+        const int64_t dst_i =
+            std::clamp<int64_t>(static_cast<int64_t>(pos) + delta, 0, static_cast<int64_t>(packs_.size()) - 1);
+        const auto dst = static_cast<size_t>(dst_i);
+        if (dst == pos)
+            return SL_OK;
+        PackEntry moved = std::move(packs_[pos]);
+        packs_.erase(pos);
+        if (!packs_.push_back(std::move(moved)))
+            return SL_ERROR_OUT_OF_MEMORY;
+        for (size_t i = packs_.size() - 1; i > dst; --i)
+            std::swap(packs_[i], packs_[i - 1]);
+        pack_order_.clear();
+        for (const PackEntry& p : packs_) {
+            String s;
+            if (s.assign(p.name.view()))
+                (void)pack_order_.push_back(std::move(s));
+        }
+        save_stack_settings_locked();
+        trigger_reindex_locked();
+        rescan = on_;
+    }
+    if (rescan) {
+        (void)start_jobs();
+        jobs_.submit(group_, &index_job, this);
+    }
+    return SL_OK;
+}
+
+sl_result TexturePacks::reload_packs() {
+    bool rescan = false;
+    {
+        std::lock_guard lock(mutex_);
+        char id[16] = {};
+        user_files_game_id(id);
+        clear_external_mounts_locked();
+        discover_packs_locked(id, packs_);
+        trigger_reindex_locked();
+        rescan = on_;
+    }
+    if (rescan) {
+        (void)start_jobs();
+        jobs_.submit(group_, &index_job, this);
+    }
+    return SL_OK;
 }
 
 uint64_t TexturePacks::find(const char* const* names, uint32_t count) {
@@ -835,6 +1328,13 @@ void TexturePacks::shutdown() {
         loaders_ = 0;
         stopping_ = false;
         levels_ = false;
+        clear_external_mounts_locked();
+        packs_.clear();
+        pack_order_.clear();
+        pack_disabled_.clear();
+        pack_external_paths_.clear();
+        stack_settings_loaded_ = false;
+        next_ext_mount_ = 1;
     }
     mem_delete(old);
     g_generation.store(0, std::memory_order_release);

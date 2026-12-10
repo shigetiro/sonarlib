@@ -336,6 +336,16 @@ class Renderer {
     sl_result set_smooth_motion(bool on);
     void settle_texture_packs(); // render_settle_texture_packs
     uint64_t texture_pack_find(const char* const* names, uint32_t count) { return packs_.find(names, count); }
+    uint32_t texture_pack_list(sl_texture_pack_info* out, uint32_t capacity) {
+        return packs_.list_packs(out, capacity);
+    }
+    sl_result texture_pack_add(const char* path) { return packs_.add_pack(path); }
+    sl_result texture_pack_remove(const char* name) { return packs_.remove_pack(name); }
+    sl_result texture_pack_set_enabled(const char* name, bool enabled) {
+        return packs_.set_pack_enabled(name, enabled);
+    }
+    sl_result texture_pack_move(const char* name, int32_t delta) { return packs_.move_pack(name, delta); }
+    sl_result texture_pack_reload() { return packs_.reload_packs(); }
     void texture_set_pack(sl_texture texture, uint64_t pack); // sl_texture_set_pack
     // sl_texture_set_names: ignored while the scene's classes are not wanted.
     void texture_set_names(sl_texture texture, const char* const* names, uint32_t count);

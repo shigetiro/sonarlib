@@ -4,6 +4,9 @@
 // the build directory.
 #include <sonar/endian.h>
 #include <sonar/kit/card/store.h>
+#ifdef SONAR_WITH_UI
+#include <sonar/ui.h>
+#endif
 #include <sonar/os.h>
 #include <sonar/runtime.h>
 #include <sonar/settings.h>
@@ -871,3 +874,37 @@ TEST_CASE("a file's banner, C8 or RGB5A3, becomes its save's picture; a file wit
     picture("card-f002", image);
     CHECK(image.empty());
 }
+
+#ifdef SONAR_WITH_UI
+TEST_CASE("memcard UI registration connects the overlay card provider to slot switching and file copy") {
+    sl_init_desc init{};
+    init.log_level = SL_LOG_WARN;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    {
+        Store s("memcard_ui");
+        sl_card_format_desc format{};
+        format.size_mbits = 16;
+        REQUIRE_EQ(sl_memcard_store_create(s.store, "card_a", &format, 0), SL_MEMCARD_READY);
+        REQUIRE_EQ(sl_memcard_store_create(s.store, "card_b", &format, 0), SL_MEMCARD_READY);
+        const std::vector<uint8_t> gci = make_gci("CHAR_SAVE", 2, 0x5A);
+        REQUIRE_EQ(sl_memcard_store_add_gci(s.store, "card_b", gci.data(), gci.size(), 0, nullptr), SL_MEMCARD_READY);
+
+        sl_ui_desc udesc{};
+        REQUIRE_EQ(sl_ui_init(&udesc), SL_OK);
+        REQUIRE_EQ(sl_memcard_ui_register(s.store), SL_OK);
+        REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Saves")), SL_OK);
+        REQUIRE_EQ(sl_ui_show(), SL_OK);
+
+        sl_ui_frame_desc fdesc{};
+        fdesc.width = 1280;
+        fdesc.height = 720;
+        fdesc.delta_seconds = 1.0f / 60.0f;
+        REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
+
+        sl_memcard_ui_unregister();
+        sl_ui_shutdown();
+    }
+    sl_shutdown();
+}
+#endif

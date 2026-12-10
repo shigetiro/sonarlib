@@ -3,6 +3,7 @@
 // retrace deadlines, display-rate independence, bindings, ports, rumble, recording and replay, the main-to-game
 // handoff across threads, and steady-state allocation, on Input directly; and the C API over the library's instance:
 // its lifetime, and the runtime's hooks.
+#include "fs_test_util.hpp"
 #include "input/synthetic_backend.hpp"
 #include "os/retrace_clock.hpp"
 #include "runtime/tick_clock.hpp"
@@ -249,7 +250,8 @@ TEST_CASE("the library's input starts after sl_init and stops with sl_shutdown")
                                        .backend_id = 77,
                                        .persistent_id = 0,
                                        .name = nullptr,
-                                       .product = nullptr};
+                                       .product = nullptr,
+                                       .controller_type = SL_INPUT_CONTROLLER_UNKNOWN};
     CHECK_EQ(sl_input_device_add(&gamepad, 0).id, 0u);
     CHECK_EQ(sl_input_device_get_port(sl_input_device{1}), SL_INPUT_PORT_NONE);
     CHECK_EQ(sl_input_port_count(), 0u);
@@ -398,23 +400,26 @@ TEST_CASE("sonar.input.seats sets the seating, and a device script keeps its own
     std::memcpy(&bad, &unknown, sizeof bad);
     CHECK_EQ(sl_input_set_seating(bad, 0), SL_ERROR_INVALID_ARGUMENT);
 
-    // Bound, the setting's press holds at once, before any device joins.
+    // Bound, the setting's shared holds at once on desktop, before any device joins.
     REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
     const sl_setting seats = sl_settings_find("sonar.input.seats");
     REQUIRE(seats.id != 0);
     CHECK_EQ(sl_settings_get_choice(seats), 0u);
-    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PRESS);
+    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_SHARED);
     // A change on another thread holds from the next update.
     sl_result changed = SL_ERROR_BUSY;
     std::thread other([&] { changed = sl_settings_set_text(seats, "plug"); });
     other.join();
     CHECK_EQ(changed, SL_OK);
-    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PRESS);
+    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_SHARED);
     sl_input_update();
     CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PLUG);
     REQUIRE_EQ(sl_settings_set_text(seats, "press"), SL_OK);
     sl_input_update();
     CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_PRESS);
+    REQUIRE_EQ(sl_settings_set_text(seats, "shared"), SL_OK);
+    sl_input_update();
+    CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_SHARED);
 
     // A script without a seats line seats by plug, whatever the setting says, before and after a bind.
     sl_input_shutdown();
@@ -486,7 +491,8 @@ TEST_CASE("a port's stick and trigger settings, through the library's calls") {
                                        .backend_id = 1,
                                        .persistent_id = 1,
                                        .name = nullptr,
-                                       .product = nullptr};
+                                       .product = nullptr,
+                                       .controller_type = SL_INPUT_CONTROLLER_UNKNOWN};
     const sl_input_device pad = sl_input_device_add(&gamepad, 0);
     REQUIRE_EQ(sl_input_device_get_port(pad), 0u);
     const sl_input_event tilt{1, SL_INPUT_EVENT_GAMEPAD_AXIS, SL_INPUT_GAMEPAD_LEFT_X, 16384};
@@ -561,9 +567,9 @@ TEST_CASE("bindings as text: the defaults come back as they were, and words a pr
     CHECK_EQ(written.size(), length);
     CHECK_EQ(written.rfind("a=pad:south b=pad:west x=pad:east y=pad:north start=pad:start z=pad:right-shoulder", 0),
              size_t{0});
-    for (const char* word :
-         {" stick=axis:left-x+axis:left-y ", " substick=axis:right-x+axis:right-y ", " trigger-l=axis:left-trigger ",
-          " stick-up=key:w ", " substick-left=key:j ", " a=key:space ", " start=key:kp-enter ", " trigger-r=key:3"})
+    for (const char* word : {" stick=axis:left-x+axis:left-y ", " substick=axis:right-x+axis:right-y ",
+                             " trigger-l=axis:left-trigger ", " stick-up=key:w ", " substick-left=key:j ",
+                             " a=key:space ", " start=key:kp-enter ", " trigger-r=key:lshift"})
         CHECK_AT(written.find(word) != std::string::npos, word);
     sl_input_binding back[SL_INPUT_MAX_BINDINGS];
     uint32_t count = 0;
@@ -867,7 +873,8 @@ TEST_CASE("shutdown waits for calls on other threads") {
                                         .backend_id = 1,
                                         .persistent_id = 0,
                                         .name = nullptr,
-                                        .product = nullptr};
+                                        .product = nullptr,
+                                        .controller_type = SL_INPUT_CONTROLLER_UNKNOWN};
     const sl_input_device kb = sl_input_device_add(&keyboard, 0);
     REQUIRE(kb.id != 0);
     std::atomic<uint64_t> reads{0};
@@ -1138,7 +1145,8 @@ TEST_CASE("a script refuses what it can't place") {
                                         .backend_id = 1,
                                         .persistent_id = 0,
                                         .name = nullptr,
-                                        .product = nullptr};
+                                        .product = nullptr,
+                                        .controller_type = SL_INPUT_CONTROLLER_UNKNOWN};
     const sl_input_device pad = sl_input_device_add(&pad_desc, 0);
     REQUIRE(pad.id != 0);
     CHECK_EQ(load("0 0 add gamepad\n"), SL_ERROR_BUSY);
@@ -1382,7 +1390,7 @@ TEST_CASE("default keyboard bindings drive the pad on the keyboard port") {
     rig.key(kb, 1, SL_INPUT_KEY_W, true);
     rig.key(kb, 2, SL_INPUT_KEY_D, true);
     rig.key(kb, 3, SL_INPUT_KEY_SPACE, true);
-    rig.key(kb, 4, SL_INPUT_KEY_1, true);
+    rig.key(kb, 4, SL_INPUT_KEY_TAB, true);
     rig.in.begin_tick(10);
     sl_input_gc_pad p = rig.pad();
     CHECK_EQ(p.stick_x, int8_t{71});
@@ -1553,7 +1561,7 @@ TEST_CASE("ports: automatic assignment, removal, reconnection and reassignment")
 TEST_CASE("seats by press: the first Start or Enter takes the lowest free port") {
     Rig rig;
     CHECK_EQ(rig.in.seating(), SL_INPUT_SEATING_PLUG);
-    CHECK_EQ(rig.in.set_seating(2, 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(rig.in.set_seating(3, 0), SL_ERROR_INVALID_ARGUMENT);
     REQUIRE_EQ(rig.in.set_seating(SL_INPUT_SEATING_PRESS, 0), SL_OK);
     CHECK_EQ(rig.in.seating(), SL_INPUT_SEATING_PRESS);
     const sl_input_device kb = rig.add(1, SL_INPUT_DEVICE_KEYBOARD);
@@ -2632,4 +2640,100 @@ TEST_CASE("steady state does not allocate") {
         rig.in.begin_tick(0);
     }
     CHECK_EQ(sl_mem_thread_allocations(), uint64_t{0});
+}
+
+TEST_CASE("shared seating: keyboard and first gamepad share player 1 while extra controllers join co-op") {
+    Rig rig;
+    REQUIRE_EQ(rig.in.set_seating(SL_INPUT_SEATING_SHARED, 0), SL_OK);
+    CHECK_EQ(rig.in.seating(), SL_INPUT_SEATING_SHARED);
+
+    // Gamepad 1 arrives first, then keyboard arrives: keyboard ALSO joins Port 0 (no single-player lockout!).
+    const sl_input_device pad1 = rig.add(1, SL_INPUT_DEVICE_GAMEPAD, 1001);
+    const sl_input_device kb = rig.add(2, SL_INPUT_DEVICE_KEYBOARD, 2001);
+    const sl_input_device pad2 = rig.add(3, SL_INPUT_DEVICE_GAMEPAD, 1002);
+    CHECK_EQ(rig.in.device_port(pad1), 0u);
+    CHECK_EQ(rig.in.device_port(kb), 0u);
+    CHECK_EQ(rig.in.device_port(pad2), 1u);
+    CHECK_EQ(rig.in.port_device_count(0), 2u);
+    CHECK_EQ(rig.in.port_device_count(1), 1u);
+
+    // Both keyboard and Gamepad 1 drive Player 1 simultaneously; Gamepad 2 drives Player 2.
+    rig.key(kb, 4, SL_INPUT_KEY_SPACE, true);
+    rig.button(pad1, 4, SL_INPUT_GAMEPAD_WEST, true);
+    rig.button(pad2, 4, SL_INPUT_GAMEPAD_SOUTH, true);
+    rig.in.begin_tick(10);
+    CHECK_EQ(rig.pad(0).buttons, uint16_t{SL_INPUT_GC_BUTTON_A | SL_INPUT_GC_BUTTON_B});
+    CHECK_EQ(rig.pad(1).buttons, uint16_t{SL_INPUT_GC_BUTTON_A});
+}
+
+TEST_CASE("controller type detection, manual override, native labels, and presets round-trip") {
+    sonar::test::TempDir tmp("input_presets");
+    sl_init_desc init{};
+    init.log_level = SL_LOG_WARN;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    const std::string tmp_path = tmp.str();
+    sl_fs_desc fs{};
+    fs.user_root = tmp_path.c_str();
+    REQUIRE_EQ(sl_fs_init(&fs), SL_OK);
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+
+    // Name heuristics auto-detect PlayStation & Switch when controller_type is UNKNOWN.
+    sl_input_device_desc ps_desc{};
+    ps_desc.kind = SL_INPUT_DEVICE_GAMEPAD;
+    ps_desc.backend_id = 10;
+    ps_desc.persistent_id = 10;
+    ps_desc.name = "Sony DualSense Wireless Controller";
+    const sl_input_device ps = sl_input_device_add(&ps_desc, 0);
+    REQUIRE(ps.id != 0);
+
+    sl_input_device_info info{};
+    REQUIRE_EQ(sl_input_device_get_info(ps, &info), SL_OK);
+    CHECK_EQ(info.detected_type, SL_INPUT_CONTROLLER_PLAYSTATION);
+    CHECK_EQ(info.controller_type, SL_INPUT_CONTROLLER_PLAYSTATION);
+    CHECK_EQ(std::string(sl_input_controller_type_name(info.controller_type)), "PlayStation");
+    CHECK_EQ(std::string(sl_input_button_label(SL_INPUT_CONTROLLER_PLAYSTATION, SL_INPUT_GAMEPAD_SOUTH)), "Cross");
+    CHECK_EQ(std::string(sl_input_button_label(SL_INPUT_CONTROLLER_XBOX, SL_INPUT_GAMEPAD_SOUTH)), "A");
+    CHECK_EQ(std::string(sl_input_button_label(SL_INPUT_CONTROLLER_NINTENDO_SWITCH, SL_INPUT_GAMEPAD_SOUTH)), "B");
+    CHECK_EQ(std::string(sl_input_axis_label(SL_INPUT_CONTROLLER_PLAYSTATION, SL_INPUT_GAMEPAD_LEFT_TRIGGER)), "L2");
+
+    // Manual override changes effective controller_type while preserving detected_type.
+    REQUIRE_EQ(sl_input_device_set_controller_type(ps, SL_INPUT_CONTROLLER_GAMECUBE), SL_OK);
+    REQUIRE_EQ(sl_input_device_get_info(ps, &info), SL_OK);
+    CHECK_EQ(info.detected_type, SL_INPUT_CONTROLLER_PLAYSTATION);
+    CHECK_EQ(info.controller_type, SL_INPUT_CONTROLLER_GAMECUBE);
+    // Reset to auto with UNKNOWN.
+    REQUIRE_EQ(sl_input_device_set_controller_type(ps, SL_INPUT_CONTROLLER_UNKNOWN), SL_OK);
+    REQUIRE_EQ(sl_input_device_get_info(ps, &info), SL_OK);
+    CHECK_EQ(info.controller_type, SL_INPUT_CONTROLLER_PLAYSTATION);
+
+    // Built-in presets list and apply.
+    sl_input_preset_info presets[16]{};
+    const uint32_t builtin_count = sl_input_preset_list(SL_INPUT_PROFILE_GAMECUBE, presets, 16);
+    CHECK(builtin_count >= 5u);
+    REQUIRE_EQ(sl_input_device_apply_preset(ps, "GameCube Positional", 0), SL_OK);
+    sl_input_binding got[SL_INPUT_MAX_BINDINGS];
+    sl_input_profile prof = SL_INPUT_PROFILE_NONE;
+    const uint32_t bound = sl_input_device_get_bindings(ps, &prof, got, SL_INPUT_MAX_BINDINGS);
+    CHECK_EQ(prof, SL_INPUT_PROFILE_GAMECUBE);
+    CHECK(bound > 0u);
+
+    // Save custom user preset, verify it lists, loads, applies, and deletes.
+    REQUIRE_EQ(sl_input_preset_save("My PSO Layout", SL_INPUT_PROFILE_GAMECUBE, got, bound), SL_OK);
+    const uint32_t after_save = sl_input_preset_list(SL_INPUT_PROFILE_GAMECUBE, presets, 16);
+    CHECK_EQ(after_save, builtin_count + 1);
+    sl_input_binding loaded[SL_INPUT_MAX_BINDINGS];
+    uint32_t loaded_count = 0;
+    REQUIRE_EQ(
+        sl_input_preset_load("My PSO Layout", SL_INPUT_PROFILE_GAMECUBE, loaded, SL_INPUT_MAX_BINDINGS, &loaded_count),
+        SL_OK);
+    CHECK_EQ(loaded_count, bound);
+    const uint32_t expected_defaults = sl_input_default_bindings_for_type(
+        SL_INPUT_PROFILE_GAMECUBE, SL_INPUT_CONTROLLER_PLAYSTATION, SL_INPUT_DEVICE_GAMEPAD, nullptr, 0);
+    REQUIRE_EQ(sl_input_device_reset_bindings(ps, 0), SL_OK);
+    CHECK_EQ(sl_input_device_get_bindings(ps, &prof, got, SL_INPUT_MAX_BINDINGS), expected_defaults);
+    REQUIRE_EQ(sl_input_preset_delete("My PSO Layout"), SL_OK);
+    CHECK_EQ(sl_input_preset_list(SL_INPUT_PROFILE_GAMECUBE, presets, 16), builtin_count);
+
+    sl_shutdown();
 }

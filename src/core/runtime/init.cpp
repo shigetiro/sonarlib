@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "audio/audio.hpp"
 #include "dump/dump.hpp"
+#include "fs/mods.hpp"
 #include "input/input.hpp"
 #include "log/log.hpp"
 #include "net/net.hpp"
@@ -137,6 +138,7 @@ void sl_shutdown(void) {
     sonar::net::net_shutdown(); // before the CPU model: its call backs raise a kit's interrupts
     sl_os_stop();
     (void)sonar::settings_autosave_stop(); // after the last change, before the file system it writes through
+    sonar::mods_shutdown();                // unmount mod overlays before the file system stops
     sl_fs_shutdown();                      // after the game threads that read through it
     (void)render::user_files_set_game_id(nullptr);
     sonar::settings_shutdown();

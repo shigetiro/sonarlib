@@ -161,11 +161,12 @@ struct Event {
     sl_input_device_kind device_kind;
     uint32_t caps;
     uint64_t persistent_id;
-    PadGlyphs pad;         // device_added, for a gamepad
-    sl_input_event input;  // time_ns on the host clock
-    float x, y;            // pointer, wheel
-    char text[64];         // text: at most 63 bytes, cut at the last whole character, and terminated
-    bool focused;          // window_focus
+    PadGlyphs pad;                            // device_added, for a gamepad
+    sl_input_controller_type controller_type; // device_added, for a gamepad
+    sl_input_event input;                     // time_ns on the host clock
+    float x, y;                               // pointer, wheel
+    char text[64];                            // text: at most 63 bytes, cut at the last whole character, and terminated
+    bool focused;                             // window_focus
     char name[64];         // device_added and joystick_added: the device's name as the platform gives it, cut
     char product[33];      // and its model's id, the same for every device of the model: SDL's GUID as hex
     JoystickInfo joystick; // joystick_added

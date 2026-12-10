@@ -14,6 +14,7 @@
 #include <sonar/base/jobs.hpp>
 #include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
+#include <sonar/fs.h>
 #include <sonar/render.h>
 
 #include <atomic>
@@ -88,6 +89,14 @@ class TexturePacks {
     // Any thread: the pack_* fields of sl_render_stats.
     void stats(sl_render_stats& out) const;
 
+    // Main thread: dynamic multi-pack stack management (resources.h).
+    uint32_t list_packs(sl_texture_pack_info* out, uint32_t capacity);
+    sl_result add_pack(const char* path);
+    sl_result remove_pack(const char* name);
+    sl_result set_pack_enabled(const char* name, bool enabled);
+    sl_result move_pack(const char* name, int32_t delta);
+    sl_result reload_packs();
+
   private:
     struct Index;
     struct Request {
@@ -137,9 +146,25 @@ class TexturePacks {
         uint32_t found = 0, loaded = 0, refused = 0, replaced = 0;
     };
 
+    struct PackEntry {
+        String name;     // display / lookup name (folder name or "mod:<id>")
+        String path;     // original host or VFS path
+        String vfs_root; // mounted VFS root to walk
+        sl_mount mount{0};
+        bool enabled = true;
+        bool external = false;
+        bool from_mod = false;
+        uint32_t file_count = 0;
+    };
+
     static void index_job(void* self) { static_cast<TexturePacks*>(self)->build_index(); }
     static void load_job(void* self) { static_cast<TexturePacks*>(self)->run_loads(); }
     void build_index();
+    void load_stack_settings_locked();
+    void save_stack_settings_locked() const;
+    void discover_packs_locked(const char* game_id, Vector<PackEntry>& out);
+    void clear_external_mounts_locked();
+    void trigger_reindex_locked();
     // A worker: the loads asked for, then the levels jobs released, until neither waits.
     void run_loads();
     // On a worker: reads and checks the replacement at path, its levels into *out. When make_levels is set and it has
@@ -174,6 +199,12 @@ class TexturePacks {
     uint32_t loaders_ = 0;        // load jobs running
     Vector<LevelJob> level_jobs_; // released, in the order their loads were taken
     Vector<Completion> completions_;
+    Vector<PackEntry> packs_;
+    Vector<String> pack_order_;
+    Vector<String> pack_disabled_;
+    Vector<String> pack_external_paths_;
+    uint32_t next_ext_mount_ = 1;
+    bool stack_settings_loaded_ = false;
     JobSystem jobs_;
     JobGroup group_;
     bool jobs_started_ = false; // main thread

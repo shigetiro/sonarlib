@@ -19,6 +19,7 @@ add_library(sonar_core STATIC
     fs/fs_api.cpp
     fs/host_io.cpp
     fs/host_mount.cpp
+    fs/mods.cpp
     fs/package_format.cpp
     fs/package_lz4.cpp
     fs/package_mount.cpp
@@ -33,6 +34,7 @@ add_library(sonar_core STATIC
     input/input_api.cpp
     input/layout.cpp
     input/names.cpp
+    input/presets.cpp
     input/profile.cpp
     input/replay.cpp
     input/script.cpp
@@ -168,6 +170,7 @@ if(SONAR_WITH_UI)
         ui/layout.cpp
         ui/markup.cpp
         ui/markup_page.cpp
+        ui/mods_page.cpp
         ui/overlay.cpp
         ui/players_page.cpp
         ui/rml_render.cpp
@@ -175,6 +178,7 @@ if(SONAR_WITH_UI)
         ui/saves_page.cpp
         ui/settings_page.cpp
         ui/stats_page.cpp
+        ui/texture_packs_page.cpp
         ui/ui_api.cpp)
     target_link_libraries(sonar_core PRIVATE sonar_rmlui)
     target_compile_definitions(sonar_core PUBLIC SONAR_WITH_UI=1)

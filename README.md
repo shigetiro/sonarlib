@@ -1,6 +1,6 @@
 # sonarlib
 
-> **Early development.** sonarlib is at 0.x and under active development. The API and ABI are not stable and change as
+> **Early development.** sonarlib is at 0.x and under active development. HIGHLY EXPERIMENTAL for now. The API and ABI are not stable and change as
 > needed, with no compatibility promise before 1.0.
 
 sonarlib is a native C11 runtime library for ports of decompiled games. A port compiles the game's own decompiled code
@@ -54,19 +54,6 @@ Every recorded frame goes to a sink:
 | **Formats** | `gx`, `disc`, `card`, `prs`, `afs`, `sfd` |
 | **Tools** | `sl_port.py` (host64/layout/convert rewrites, census, pun & symbol checks), `sl-capture` (Dolphin reference capture & trace diffing), `sl-seam-audit`, `sl-symbols`, `sl-dump-compare` |
 
-## Measured on Animal Crossing
-
-The modern renderer's speed work was measured on an Animal Crossing port on Linux (RTX 3090, offscreen 2560 × 1369):
-
-| Metric | Before | After |
-|---|---|---|
-| Uncapped title demo | 3,012 fps | 5,745 – 5,921 fps |
-| At 1,000 fps (all threads) | 34% of one core | 15 – 16% of one core |
-| At 1,000 fps (GPU frame) | 166 µs | 109 – 113 µs |
-
-Switching TEV evaluation from 8-bit integer steps to floats cut GPU instructions by 64% in a town walk (5,336 -> 6,436
-fps uncapped; 163 -> 315 fps on two-thread CPU lavapipe at 640 × 480). After optimization, a town walk uses ~7% of one
-core at 120 fps and ~13% at 1,000 fps (~80 µs GPU frame).
 
 ## Try it
 

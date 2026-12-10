@@ -394,7 +394,7 @@ void update_voice_pitch(Engine& e, Voice& v, uint32_t delta_time) {
     }
     if ((v.flags & VF_PORTAMENTO) && static_cast<int32_t>((v.port_duration - v.port_time) >> 8) > 0) {
         const uint32_t old_p = v.port_cur_pitch;
-        const auto target_c = static_cast<uint32_t>(std::max(ccents, 0));
+        const auto target_c = static_cast<uint32_t>(std::max<int32_t>(ccents, 0));
         v.port_cur_pitch += static_cast<uint32_t>(static_cast<int32_t>(delta_time) *
                                                   (static_cast<int32_t>(target_c - v.port_cur_pitch) >> 8) /
                                                   static_cast<int32_t>((v.port_duration - v.port_time) >> 8));

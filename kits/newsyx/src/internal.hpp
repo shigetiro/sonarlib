@@ -670,6 +670,7 @@ int32_t pitch_up_one(int32_t current);
 void note_voice_error(Engine& e, sl_result r, const char* what);
 
 // Bank & Sample Store (bank.cpp):
+void bank_acquire_aux_ram(Engine& e);
 void bank_init(Engine& e);
 void bank_shutdown(Engine& e);
 uint32_t bank_push_group(Engine& e, const void* project, size_t project_size, uint16_t group_id, const void* samples,

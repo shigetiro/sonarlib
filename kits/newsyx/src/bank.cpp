@@ -259,6 +259,8 @@ void ensure_aux_ram(Engine& e) {
     e.aux_ram = sl_mem_aux_alloc(max_b, res_b, &got);
     e.aux_ram_size = got;
     e.aux_ram_used = 0;
+    if (got > 0)
+        SL_INFO(kLogModule, "acquired %u KiB of hardware aux RAM", static_cast<unsigned>(got >> 10));
 }
 
 // Find or insert a SampleEntry slot in the engine's sorted sample table.
@@ -386,8 +388,12 @@ uint32_t sample_byte_length(uint32_t length_word) {
     }
 }
 
+void bank_acquire_aux_ram(Engine& e) { ensure_aux_ram(e); }
+
 void bank_init(Engine& e) {
-    e.group_depth = 0;
+    while (e.group_depth > 0)
+        bank_pop_group(e);
+    free_ptr(e.samples);
     e.samples = nullptr;
     e.sample_count = 0;
     e.sample_cap = 0;
@@ -395,19 +401,21 @@ void bank_init(Engine& e) {
     e.bound_vfs_path[0] = '\0';
     e.bound_vfs_offset = 0;
     e.bound_vfs_size = 0;
-    e.aux_ram = {};
-    e.aux_ram_size = 0;
+    ensure_aux_ram(e);
     e.aux_ram_used = 0;
     for (auto& f : e.vfs_files) {
+        if (f.refs > 0)
+            (void)sl_fs_close(f.file);
         f.file = {};
         f.refs = 0;
         f.path[0] = '\0';
     }
-    for (auto& c : e.vfs_cache) {
-        c.file_idx = 0xFF;
-        c.valid_len = 0;
-        c.stamp = 0;
-        c.data = nullptr;
+    for (uint32_t i = 0; i < e.vfs_cache_slot_count; ++i) {
+        free_ptr(e.vfs_cache[i].data);
+        e.vfs_cache[i].data = nullptr;
+        e.vfs_cache[i].file_idx = 0xFF;
+        e.vfs_cache[i].valid_len = 0;
+        e.vfs_cache[i].stamp = 0;
     }
     e.vfs_cache_slot_count = 0;
     e.vfs_cache_clock = 0;

@@ -123,6 +123,7 @@ sl_result sl_newsyx_init(const sl_newsyx_desc* desc) {
     e.stats = sl_newsyx_stats{};
     e.voice_err_logged = false;
     e.aux_err_logged = false;
+    bank_acquire_aux_ram(e);
     e.configured = true;
     return SL_OK;
 }

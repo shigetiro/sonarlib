@@ -37,8 +37,8 @@ class PostChain {
   public:
     // The fragment shaders, by Stage; with fullscreen.vert.
     static constexpr const char* fragment_names[] = {
-        "upscale.frag",      "fsr_easu.frag",   "fsr_rcas.frag",         "smaa_edges.frag",
-        "smaa_weights.frag", "smaa_blend.frag", "smaa_edges_ultra.frag", "smaa_weights_ultra.frag"};
+        "upscale.frag",    "fsr_easu.frag",         "fsr_rcas.frag",           "smaa_edges.frag", "smaa_weights.frag",
+        "smaa_blend.frag", "smaa_edges_ultra.frag", "smaa_weights_ultra.frag", "post_hdr.frag"};
 
     explicit PostChain(gpu::Device& device) : device_(device) {}
     PostChain(const PostChain&) = delete;
@@ -56,11 +56,11 @@ class PostChain {
     // its render scale, the target's. False when it draws nothing, leaving it to the swapchain or the sink: draws() is
     // false, or the device cannot make what it needs.
     bool draw(gpu::CommandBuffer* cmd, gpu::Texture* image, uint32_t box_width, uint32_t box_height,
-              gpu::Texture* target, uint32_t width, uint32_t height);
+              gpu::Texture* target, uint32_t width, uint32_t height, gpu::HdrMode hdr = gpu::HdrMode::none);
     // Whether draw() would draw an image of image_width x image_height so: the chain antialiases, sharpens,
-    // averages a supersampled target or upscales other than bilinearly, and the letterbox is not empty.
+    // outputs HDR, averages a supersampled target or upscales other than bilinearly, and the letterbox is not empty.
     bool draws(uint32_t image_width, uint32_t image_height, uint32_t box_width, uint32_t box_height, uint32_t width,
-               uint32_t height) const;
+               uint32_t height, gpu::HdrMode hdr = gpu::HdrMode::none) const;
 
   private:
     enum Stage : uint32_t {
@@ -72,6 +72,7 @@ class PostChain {
         stage_smaa_blend,
         stage_smaa_edges_ultra,
         stage_smaa_weights_ultra,
+        stage_hdr,
         stage_count
     };
     static constexpr uint32_t format_count = static_cast<uint32_t>(gpu::Format::count);
@@ -108,8 +109,8 @@ class PostChain {
     sl_upscale upscale_into(uint32_t image_width, uint32_t image_height, const Letterbox& box) const;
     // The stage's pipeline for a target of the format, made on first use; null when it cannot be made.
     gpu::GraphicsPipeline* pipeline(Stage stage, gpu::Format format);
-    // A texture of width x height to upscale into before sharpening; null when it cannot be made.
-    gpu::Texture* intermediate(uint32_t width, uint32_t height);
+    // A texture of width x height to upscale or sharpen into (different from avoid when set); null on failure.
+    gpu::Texture* intermediate(uint32_t width, uint32_t height, gpu::Texture* avoid = nullptr);
     void release_intermediates();
     // SMAA's textures for an image of width x height, made or remade as needed; false when they cannot be made.
     bool smaa_textures(uint32_t width, uint32_t height);

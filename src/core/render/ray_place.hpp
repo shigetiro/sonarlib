@@ -25,10 +25,11 @@ inline bool ray_cutout(RayCover c) {
 }
 
 // The ray mask of a draw of class cls whose material covers so (SL_RAY_MASK_*): its kind's bit, so a query names the
-// kinds it hits by their union. 0 for the classes rays never see: the sky, effects, blob shadows and the HUD. An
-// opaque or cut-out draw whose class casts shadows is given SL_RAY_MASK_CASTS_SHADOWS too, and one that occludes
-// (DrawClass::occludes) or casts SL_RAY_MASK_OCCLUDES, unless it is an unseen cut-out or a layer (DrawClass::layer,
-// place_ray_draws).
+// kinds it hits by their union. Blended SL_DRAW_CLASS_EFFECT draws (searchlights, holograms, glowing beams, spells)
+// take SL_RAY_MASK_BLENDED so reflections see them without casting or occluding shadows; 0 for opaque/cutout effects
+// and the classes rays never see (the sky, blob shadows and the HUD). An opaque or cut-out draw whose class casts
+// shadows is given SL_RAY_MASK_CASTS_SHADOWS too, and one that occludes (DrawClass::occludes) or casts
+// SL_RAY_MASK_OCCLUDES, unless it is an unseen cut-out or a layer (DrawClass::layer, place_ray_draws).
 uint8_t ray_mask(uint32_t cls, RayCover cover);
 
 // A traceable mesh's positions as builds read them: vertex_count of three floats, then with indices index_count of

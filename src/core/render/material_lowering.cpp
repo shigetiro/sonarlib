@@ -2092,12 +2092,12 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, bool
                 both_mask = g.cu(SL_RAY_MASK_CASTS_SHADOWS | SL_RAY_MASK_OCCLUDES), chars = g.cu(SL_RAY_MASK_CHARACTER);
     const Value cast_bit = g.cu(1u << 23);
     const auto [cs, sn] = disc_turn(g, frag);
-    // Tap direction k of the Poisson disc.
-    const auto tap_dir = [&](Value k) {
+    // Tap direction k of the Poisson disc, with its angular spread scaled by spread_scale.
+    const auto tap_dir_scaled = [&](Value k, Value spread_scale) {
         const Value r = g.cast(g.uniform_load(0, g.add(g.cu(shadow_disc_row), g.shr(k, g.cu(1)))), f32);
         const Value odd = g.ne(g.band(k, g.cu(1)), g.cu(0));
-        const Value ox = g.sel(odd, g.extract(r, 2), g.extract(r, 0));
-        const Value oy = g.sel(odd, g.extract(r, 3), g.extract(r, 1));
+        const Value ox = g.mul(g.sel(odd, g.extract(r, 2), g.extract(r, 0)), spread_scale);
+        const Value oy = g.mul(g.sel(odd, g.extract(r, 3), g.extract(r, 1)), spread_scale);
         const Value du = g.sub(g.mul(ox, cs), g.mul(oy, sn)), dv = g.add(g.mul(ox, sn), g.mul(oy, cs));
         std::array<Value, 4> d{};
         for (uint32_t c = 0; c < 3; ++c) {
@@ -2106,6 +2106,7 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, bool
         d[3] = reach;
         return d;
     };
+    const auto tap_dir = [&](Value k) { return tap_dir_scaled(k, one); };
     // Fast TerminateOnFirstHitKHR tap against mask: returns boolean hit (1 BVH traversal, stops on first opaque hit).
     const auto trace_any = [&](Value k, Value mask) {
         const std::array<Value, 4> d = tap_dir(k);
@@ -2118,76 +2119,78 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, bool
     const Value first_hits = g.loop_carry(zero);
     g.loop_next(first_hits, g.add(first_hits, g.sel(trace_any(first, casts), one, zero)));
     g.loop_end();
-    // 2. Once-per-pixel central occluder + indoor-roof checks, executed ONLY when at least one probe tap hit a caster
-    // and the scene has non-caster prelit occluders (info[3] == 0). Each ray query sits in its own flat 0/1 loop so
-    // sunlit pixels, scenes without prelit blockers, and direct caster hits execute zero extra rayQueryEXT traversals
-    // and keep live register ranges minimal.
+    // 2. Smooth cone-filtered prelit-blocker and indoor-roof evaluation, executed ONLY when at least one probe tap hit
+    // a caster and the scene has non-caster prelit occluders (info[3] == 0). Rotating stratified taps across the key
+    // cone and a wider architectural overhang cone eliminates razor-sharp 1-pixel binary shadow cutoffs and intensity
+    // splits across doorways, overhangs, roofs, and floor trims.
     const Value any_first = g.land(has_key, g.gt(first_hits, zero));
     const Value has_prelit = g.eq(g.extract(row(shadow_info_row), 3), zero);
     const Value check_blockers = g.land(any_first, has_prelit);
-    const Value neg_one = g.cf(-1.0f);
     const Value no = g.cb(false);
-    // 2a-1. Central ray from receiver toward key against casts | occludes, starting past a small receiver-surface
-    // self-clearance so coplanar floor trims, beveled metal tile seams, and double-layered slabs never self-block
-    // shadows into hard rectangular cutouts.
     const Value lift_dist = g.max(g.mul(g.abs(eye[2]), g.extract(lift, 0)), g.extract(lift, 1));
     const Value self_gap = g.max(g.mul(lift_dist, g.cf(3.0f)), g.cf(0.05f));
-    g.loop_begin(g.sel(check_blockers, g.cu(1), g.cu(0)));
-    const Value occ_t = g.loop_carry(neg_one);
-    const Value has_occ = g.loop_carry(no);
-    const Value occ_need_coplanar = g.loop_carry(no);
-    {
+    const Value shell_rel = g.cf(static_cast<float>(ray_blocker_margin * 4.0));
+    const Value shell_abs = g.mul(lift_dist, g.cf(1.5f));
+    const auto occ_tap_unblocked = [&](Value k, Value& out_t) {
         std::array<Value, 4> occ_from = {g.extract(from, 0), g.extract(from, 1), g.extract(from, 2), self_gap};
-        std::array<Value, 4> center_dir{};
-        for (uint32_t c = 0; c < 3; ++c) {
-            center_dir[c] = g.extract(toward, c);
-        }
-        center_dir[3] = reach;
-        const Value occ_cand =
-            g.ray_candidates(ray_scene_slot, g.construct(occ_from), g.construct(center_dir), both_mask);
+        const std::array<Value, 4> dir = tap_dir_scaled(k, one);
+        const Value occ_cand = g.ray_candidates(ray_scene_slot, g.construct(occ_from), g.construct(dir), both_mask);
         const Value occ_pair = g.ray_nearest_hit_end(occ_cand, cutout_candidate_passes(g, occ_cand));
         const Value t = g.cast(g.extract(occ_pair, 0), f32);
         const Value cid = g.extract(occ_pair, 1);
         const Value hit = g.ge(t, zero);
         const Value direct_cast = g.land(hit, g.ne(g.band(cid, cast_bit), none));
-        g.loop_next(occ_t, t);
-        g.loop_next(has_occ, hit);
-        g.loop_next(occ_need_coplanar, g.land(hit, g.lnot(direct_cast)));
-    }
-    g.loop_end();
-    // 2a-2. Coplanar caster check around the prelit occluder hit.
-    g.loop_begin(g.sel(occ_need_coplanar, g.cu(1), g.cu(0)));
-    const Value occ_coplanar_cast = g.loop_carry(no);
-    {
-        std::array<Value, 4> shell_from = {
-            g.extract(from, 0), g.extract(from, 1), g.extract(from, 2),
-            g.max(g.extract(from, 3), g.mul(occ_t, g.cf(static_cast<float>(1.0 - ray_blocker_margin))))};
-        std::array<Value, 4> shell_dir{};
-        for (uint32_t c = 0; c < 3; ++c) {
-            shell_dir[c] = g.extract(toward, c);
-        }
-        shell_dir[3] = g.min(g.mul(occ_t, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), reach);
+        const Value need_shell = g.land(hit, g.lnot(direct_cast));
+        g.if_begin(need_shell);
+        const Value margin = g.max(g.mul(t, shell_rel), shell_abs);
+        std::array<Value, 4> shell_from = {g.extract(from, 0), g.extract(from, 1), g.extract(from, 2),
+                                           g.max(g.extract(from, 3), g.sub(t, margin))};
+        std::array<Value, 4> shell_dir = dir;
+        shell_dir[3] = g.min(g.add(t, margin), reach);
         const Value sc = g.ray_candidates(ray_scene_slot, g.construct(shell_from), g.construct(shell_dir), casts);
-        g.loop_next(occ_coplanar_cast, g.ray_candidates_end(sc, cutout_candidate_passes(g, sc)));
+        const Value sc_hit = g.ray_candidates_end(sc, cutout_candidate_passes(g, sc));
+        g.if_end();
+        const Value coplanar = g.if_merge(no, sc_hit);
+        const Value ok = g.lor(g.lnot(need_shell), coplanar);
+        out_t = g.sel(g.land(hit, ok), t, zero);
+        return ok;
+    };
+    // 2a-1. 4 rotated probe taps against casts | occludes to filter prelit walls cleanly.
+    const Value bk = g.loop_begin(g.sel(check_blockers, g.cu(4), g.cu(0)));
+    const Value occ_ok4 = g.loop_carry(zero);
+    const Value cast_t = g.loop_carry(zero);
+    {
+        Value tap_t{};
+        const Value ok = occ_tap_unblocked(bk, tap_t);
+        g.loop_next(occ_ok4, g.add(occ_ok4, g.sel(ok, one, zero)));
+        g.loop_next(cast_t, g.max(cast_t, tap_t));
     }
     g.loop_end();
-    const Value blocked_by_prelit = g.land(occ_need_coplanar, g.lnot(occ_coplanar_cast));
-    const Value hit_ok = g.land(any_first, g.lnot(blocked_by_prelit));
-    // 2b-1. Central ray inward from sun toward receiver to detect an enclosing prelit roof/ceiling above the caster.
-    const Value cast_t = g.sel(has_occ, occ_t, zero);
-    const Value step = g.add(cast_t, g.max(g.mul(cast_t, g.cf(static_cast<float>(ray_blocker_margin * 2.0))),
-                                           g.mul(g.extract(lift, 1), g.cf(0.25f))));
+    // 2a-2. Adaptive 4-tap refinement right on prelit-wall shadow edges (0 < occ_ok4 < 4).
+    const Value refine_occ = g.land(check_blockers, g.land(g.gt(occ_ok4, g.cf(0.5f)), g.lt(occ_ok4, g.cf(3.5f))));
+    const Value bk2 = g.loop_begin(g.sel(refine_occ, g.cu(4), g.cu(0)));
+    const Value occ_ok_extra = g.loop_carry(zero);
+    {
+        Value tap_t{};
+        const Value ok = occ_tap_unblocked(g.add(bk2, g.cu(4)), tap_t);
+        g.loop_next(occ_ok_extra, g.add(occ_ok_extra, g.sel(ok, one, zero)));
+    }
+    g.loop_end();
+    const Value raw_unblocked =
+        g.sel(refine_occ, g.mul(g.add(occ_ok4, occ_ok_extra), g.cf(0.125f)), g.mul(occ_ok4, g.cf(0.25f)));
+    const Value unblocked_share = g.sel(check_blockers, raw_unblocked, g.sel(any_first, one, zero));
+    const Value hit_ok = g.land(any_first, g.gt(unblocked_share, zero));
+    // 2b. Smooth cone-filtered inward sun rays to detect enclosing prelit roofs/overhangs above the caster.
+    const Value step = g.add(cast_t, g.max(g.mul(cast_t, shell_rel), g.mul(g.extract(lift, 1), g.cf(0.25f))));
     const Value rem = g.max(g.sub(reach, step), zero);
     const Value trace_sun = g.land(g.land(hit_ok, has_prelit), g.gt(rem, zero));
-    g.loop_begin(g.sel(trace_sun, g.cu(1), g.cu(0)));
-    const Value sun_t = g.loop_carry(neg_one);
-    const Value sun_check_coplanar = g.loop_carry(no);
-    {
+    const Value roof_spread = g.cf(2.5f);
+    const auto roof_tap_open = [&](Value k) {
+        const std::array<Value, 4> rd = tap_dir_scaled(k, roof_spread);
         std::array<Value, 4> sun_origin{}, sun_dir{};
         for (uint32_t c = 0; c < 3; ++c) {
-            const Value tc = g.extract(toward, c);
-            sun_origin[c] = g.add(g.extract(from, c), g.mul(tc, reach));
-            sun_dir[c] = g.neg(tc);
+            sun_origin[c] = g.add(g.extract(from, c), g.mul(rd[c], reach));
+            sun_dir[c] = g.neg(rd[c]);
         }
         sun_origin[3] = zero;
         sun_dir[3] = rem;
@@ -2198,45 +2201,65 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, bool
         const Value cid = g.extract(sun_pair, 1);
         const Value hit = g.ge(t, zero);
         const Value direct_caster = g.land(hit, g.ne(g.band(cid, cast_bit), none));
-        g.loop_next(sun_t, t);
-        g.loop_next(sun_check_coplanar, g.land(hit, g.lnot(direct_caster)));
-    }
+        const Value need_shell = g.land(hit, g.lnot(direct_caster));
+        g.if_begin(need_shell);
+        const Value margin = g.max(g.mul(t, shell_rel), shell_abs);
+        std::array<Value, 4> s_orig = sun_origin, s_dir = sun_dir;
+        s_orig[3] = g.max(zero, g.sub(t, margin));
+        s_dir[3] = g.min(g.add(t, margin), rem);
+        const Value sc = g.ray_candidates(ray_scene_slot, g.construct(s_orig), g.construct(s_dir), casts);
+        const Value sc_hit = g.ray_candidates_end(sc, cutout_candidate_passes(g, sc));
+        g.if_end();
+        const Value coplanar = g.if_merge(no, sc_hit);
+        return g.lor(g.lnot(need_shell), coplanar);
+    };
+    const Value rk = g.loop_begin(g.sel(trace_sun, g.cu(4), g.cu(0)));
+    const Value roof_open4 = g.loop_carry(zero);
+    g.loop_next(roof_open4, g.add(roof_open4, g.sel(roof_tap_open(rk), one, zero)));
     g.loop_end();
-    // 2b-2. Coplanar caster check around the prelit roof hit.
-    g.loop_begin(g.sel(sun_check_coplanar, g.cu(1), g.cu(0)));
-    const Value sun_coplanar_caster = g.loop_carry(no);
-    {
-        std::array<Value, 4> sun_origin{}, sun_dir{};
-        for (uint32_t c = 0; c < 3; ++c) {
-            const Value tc = g.extract(toward, c);
-            sun_origin[c] = g.add(g.extract(from, c), g.mul(tc, reach));
-            sun_dir[c] = g.neg(tc);
-        }
-        sun_origin[3] = g.max(zero, g.mul(sun_t, g.cf(static_cast<float>(1.0 - ray_blocker_margin))));
-        sun_dir[3] = g.min(g.mul(sun_t, g.cf(static_cast<float>(1.0 + ray_blocker_margin))), rem);
-        const Value sc = g.ray_candidates(ray_scene_slot, g.construct(sun_origin), g.construct(sun_dir), casts);
-        g.loop_next(sun_coplanar_caster, g.ray_candidates_end(sc, cutout_candidate_passes(g, sc)));
-    }
+    const Value refine_roof = g.land(trace_sun, g.land(g.gt(roof_open4, g.cf(0.5f)), g.lt(roof_open4, g.cf(3.5f))));
+    const Value rk2 = g.loop_begin(g.sel(refine_roof, g.cu(4), g.cu(0)));
+    const Value roof_open_extra = g.loop_carry(zero);
+    g.loop_next(roof_open_extra, g.add(roof_open_extra, g.sel(roof_tap_open(g.add(rk2, g.cu(4))), one, zero)));
     g.loop_end();
-    const Value sun_blocked = g.land(sun_check_coplanar, g.lnot(sun_coplanar_caster));
-    // 2c. Indoor character re-probe: only when sun_blocked (indoors under a prelit roof), re-test the 4 probe taps
-    // against character casters using fast TerminateOnFirstHitKHR so characters keep a softer 0.45x ambient shadow.
-    const Value ci = g.loop_begin(g.sel(sun_blocked, g.cu(4), g.cu(0)));
+    const Value raw_roof_open =
+        g.sel(refine_roof, g.mul(g.add(roof_open4, roof_open_extra), g.cf(0.125f)), g.mul(roof_open4, g.cf(0.25f)));
+    const Value roof_open = g.sel(trace_sun, raw_roof_open, one);
+    // 2c. Character shadow probe & refinement: executed ONLY when indoors or in a roof/overhang transition
+    // (roof_open < 1), keeping outdoor pixels at zero extra character queries while smoothly cross-fading character
+    // shadows from 0.45x indoors to 1.0x outdoors with zero intensity splits.
+    const Value need_char = g.land(hit_ok, g.lt(roof_open, g.cf(0.999f)));
+    const Value ci = g.loop_begin(g.sel(need_char, g.cu(4), g.cu(0)));
     const Value char_first = g.loop_carry(zero);
     g.loop_next(char_first, g.add(char_first, g.sel(trace_any(ci, chars), one, zero)));
     g.loop_end();
-    // 3. Penumbra refinement: trace the remaining 12 taps using fast TerminateOnFirstHitKHR only when the 4 probe taps
-    // disagreed (1, 2, or 3 hits).
-    const Value base_hits = g.sel(hit_ok, g.sel(sun_blocked, char_first, first_hits), zero);
-    const Value need_inner = g.land(hit_ok, g.land(g.gt(base_hits, g.cf(0.5f)), g.lt(base_hits, g.cf(3.5f))));
-    const Value inner_mask = g.sel(sun_blocked, chars, casts);
+    const Value need_char_inner = g.land(need_char, g.land(g.gt(char_first, g.cf(0.5f)), g.lt(char_first, g.cf(3.5f))));
+    const Value ci2 = g.loop_begin(g.sel(need_char_inner, g.cu(shadow_disc_taps - 4), g.cu(0)));
+    const Value char_inner = g.loop_carry(zero);
+    g.loop_next(char_inner, g.add(char_inner, g.sel(trace_any(g.add(ci2, g.cu(4)), chars), one, zero)));
+    g.loop_end();
+    const Value char_share =
+        g.sel(need_char,
+              g.sel(need_char_inner, g.mul(g.add(char_first, char_inner), g.cf(1.0f / shadow_disc_taps)),
+                    g.mul(char_first, g.cf(0.25f))),
+              zero);
+    // 3. Penumbra refinement for full casters when outdoors or in a roof transition (roof_open > 0).
+    const Value need_casts = g.land(hit_ok, g.gt(roof_open, g.cf(0.001f)));
+    const Value need_inner = g.land(need_casts, g.land(g.gt(first_hits, g.cf(0.5f)), g.lt(first_hits, g.cf(3.5f))));
     const Value i = g.loop_begin(g.sel(need_inner, g.cu(shadow_disc_taps - 4), g.cu(0)));
     const Value inner = g.loop_carry(zero);
-    g.loop_next(inner, g.add(inner, g.sel(trace_any(g.add(i, g.cu(4)), inner_mask), one, zero)));
+    g.loop_next(inner, g.add(inner, g.sel(trace_any(g.add(i, g.cu(4)), casts), one, zero)));
     g.loop_end();
-    const Value raw_share =
-        g.sel(need_inner, g.mul(g.add(base_hits, inner), g.cf(1.0f / shadow_disc_taps)), g.mul(base_hits, g.cf(0.25f)));
-    const Value blocked_share = g.sel(sun_blocked, g.mul(raw_share, g.cf(0.45f)), raw_share);
+    const Value casts_share = g.sel(need_casts,
+                                    g.sel(need_inner, g.mul(g.add(first_hits, inner), g.cf(1.0f / shadow_disc_taps)),
+                                          g.mul(first_hits, g.cf(0.25f))),
+                                    zero);
+    // Smooth outdoor/indoor combine: world casters fade continuously with roof_open while characters smoothly ramp
+    // from 0.45x ambient indoor shadow to 1.0x direct outdoor shadow across the overhang's soft penumbra.
+    const Value outdoor_share = g.mul(casts_share, roof_open);
+    const Value indoor_scale = g.add(g.cf(0.45f), g.mul(g.cf(0.55f), roof_open));
+    const Value indoor_share = g.mul(char_share, indoor_scale);
+    const Value blocked_share = g.mul(g.max(outdoor_share, indoor_share), unblocked_share);
     return g.sel(has_key, g.sub(one, blocked_share), one);
 }
 
@@ -2383,7 +2406,7 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     // each shadowed tap checks the full-resolution blocker map on the receiver's own tangent plane without half-res
     // bleed, binary curb cutouts, or grazing-angle ceiling leaks.
     struct MapPoint {
-        Value u, v, depth, layer, radius, dz_du, dz_dv, max_dd, slope_trust, margin, texel_depth;
+        Value u, v, depth, layer, radius, dz_du, dz_dv, max_dd, slope_trust, roof_slope_trust, margin, texel_depth;
     };
     const auto map_point = [&](Value c) {
         const Value texel = pick(texels, c);
@@ -2415,11 +2438,12 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         // vertical walls/cornices so steep open-air ramps (up to 70 deg) never self-block while vertical walls never
         // punch up through an overhang. Lit receivers (doors, characters, props) are not in the prelit blocker map and
         // only need the base seam margin with zero tangent-plane extrapolation.
+        const Value cos_l = g.div(nd_abs, depth_per_eye);
+        const Value roof_slope_trust = g.clamp(g.mul(g.sub(cos_l, g.cf(0.15f)), g.cf(1.0f / 0.15f)), zero, one);
         Value slope_trust = zero;
         Value margin = base_margin;
         if (self_blocks) {
-            const Value cos_l = g.div(nd_abs, depth_per_eye);
-            slope_trust = g.clamp(g.mul(g.sub(cos_l, g.cf(0.15f)), g.cf(1.0f / 0.15f)), zero, one);
+            slope_trust = roof_slope_trust;
             const Value u_texel = g.mul(texel, g.sqrt(u_len2));
             const Value v_texel = g.mul(texel, g.sqrt(v_len2));
             const Value bilinear_slope =
@@ -2436,6 +2460,7 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
                         dz_dv,
                         max_dd,
                         slope_trust,
+                        roof_slope_trust,
                         margin,
                         texel_depth};
     };
@@ -2604,30 +2629,42 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     g.loop_end();
     const Value toward = g.sel(is_last, one, next);
     visibility = g.add(visibility, g.mul(g.sub(toward, visibility), t));
-    // Indoor/under-roof shadow attenuation: sample Pass 0's prelit roof depth with a 4-tap rotated filter matching the
-    // outer shadow probe whenever the pixel is in shadow (visibility < 1) so overhang/roof shadow edges transition
-    // smoothly instead of snapping along hard texel boundaries.
+    // Indoor/under-roof shadow attenuation: sample Pass 0's prelit roof depth with a wider rotated filter (1.8x outer
+    // radius) and adaptive 12-tap refinement along overhang/roof boundaries so roof shadow edges transition smoothly
+    // with zero hard cutoffs or 4-step banding.
     const Value has_roof = g.gt(g.extract(info, 2), g.cf(0.5f));
     const Value inside_here =
         g.land(g.land(g.ge(here.u, zero), g.le(here.u, one)), g.land(g.ge(here.v, zero), g.le(here.v, one)));
     const Value need_roof = g.land(has_cascades, g.land(g.land(has_roof, inside_here), g.lt(visibility, one)));
-    g.loop_begin(g.sel(need_roof, g.cu(1), g.cu(0)));
-    const Value roof_open = g.loop_carry(one);
-    {
-        const Value roof_margin = self_blocks ? g.add(here.margin, g.mul(here.texel_depth, g.cf(0.5f))) : here.margin;
-        const Value roof_layer = g.add(here.layer, g.to(count, f32));
-        Value rsum = zero;
-        for (uint32_t k = 0; k < 4; ++k) {
-            const Value r_dd = self_blocks ? g.mul(outer_tc[k].dd, here.slope_trust)
-                                           : g.min(g.mul(outer_tc[k].dd, here.slope_trust), zero);
-            const Value r_depth = g.sub(g.add(here.depth, r_dd), roof_margin);
-            rsum =
-                g.add(rsum, g.sample_compare(blocker_texture_slot,
-                                             g.construct({outer_tc[k].u_tap, outer_tc[k].v_tap, roof_layer}), r_depth));
-        }
-        g.loop_next(roof_open, g.mul(rsum, quarter));
-    }
+    const Value roof_margin = self_blocks ? g.add(here.margin, g.mul(here.texel_depth, g.cf(0.5f)))
+                                          : g.add(here.margin, g.mul(here.texel_depth, g.cf(0.35f)));
+    const Value roof_layer = g.add(here.layer, g.to(count, f32));
+    const Value roof_radius = g.mul(outer_radius, g.cf(1.8f));
+    const Value roof_max_dd = g.mul(here.texel_depth, g.cf(8.0f));
+    const auto roof_tap = [&](Value k) {
+        const Value r = row(g.add(g.cu(shadow_disc_row), g.shr(k, g.cu(1))));
+        const Value odd = g.ne(g.band(k, g.cu(1)), g.cu(0));
+        const Value ox = g.mul(g.sel(odd, g.extract(r, 2), g.extract(r, 0)), roof_radius);
+        const Value oy = g.mul(g.sel(odd, g.extract(r, 3), g.extract(r, 1)), roof_radius);
+        const Value du = g.sub(g.mul(ox, cs), g.mul(oy, sn)), dv = g.add(g.mul(ox, sn), g.mul(oy, cs));
+        const Value u_tap = g.add(here.u, du), v_tap = g.add(here.v, dv);
+        const Value dd = g.clamp(g.add(g.mul(here.dz_du, du), g.mul(here.dz_dv, dv)), g.neg(roof_max_dd), roof_max_dd);
+        const Value r_dd =
+            self_blocks ? g.mul(dd, here.roof_slope_trust) : g.min(g.mul(dd, here.roof_slope_trust), zero);
+        const Value r_depth = g.sub(g.add(here.depth, r_dd), roof_margin);
+        return g.sample_compare(blocker_texture_slot, g.construct({u_tap, v_tap, roof_layer}), r_depth);
+    };
+    const Value rk4 = g.loop_begin(g.sel(need_roof, g.cu(4), g.cu(0)));
+    const Value rsum4 = g.loop_carry(zero);
+    g.loop_next(rsum4, g.add(rsum4, roof_tap(rk4)));
     g.loop_end();
+    const Value refine_roof = g.land(need_roof, g.land(g.gt(rsum4, g.cf(0.01f)), g.lt(rsum4, g.cf(3.99f))));
+    const Value rk8 = g.loop_begin(g.sel(refine_roof, g.cu(8), g.cu(0)));
+    const Value rsum8 = g.loop_carry(zero);
+    g.loop_next(rsum8, g.add(rsum8, roof_tap(g.add(rk8, g.cu(4)))));
+    g.loop_end();
+    const Value roof_open = g.sel(
+        need_roof, g.sel(refine_roof, g.mul(g.add(rsum4, rsum8), g.cf(1.0f / 12.0f)), g.mul(rsum4, quarter)), one);
     const Value roof_scale = g.add(g.cf(0.45f), g.mul(g.cf(0.55f), roof_open));
     visibility = g.sub(one, g.mul(g.sub(one, visibility), roof_scale));
     return g.sel(has_cascades, visibility, one);
@@ -3004,7 +3041,8 @@ void FragmentLowering::read_prelit(const F3& eye) {
     const bool is_cutout =
         (constant(special_alpha_test) >> 24) != 0 || (constant(special_flags) & 2) != 0 || variant_.coverage != 0;
     const Value eff_cos = is_cutout ? g_.max(cosine, g_.mul(g_.abs(cosine), g_.cf(0.65f))) : cosine;
-    const Value fade = g_.clamp(g_.mul(g_.sub(eff_cos, g_.cf(0.03f)), g_.cf(1.0f / 0.17f)), zero, one);
+    const Value fade_t = g_.clamp(g_.mul(g_.sub(eff_cos, g_.cf(0.03f)), g_.cf(1.0f / 0.17f)), zero, one);
+    const Value fade = g_.mul(g_.mul(fade_t, fade_t), g_.sub(g_.cf(3.0f), g_.mul(fade_t, g_.cf(2.0f))));
     const Value ndl = g_.clamp(eff_cos, zero, one);
     const Value raw_share = g_.extract(key, 3);
     // Convert GX's sRGB key/ambient share to physical linear energy ratio with indirect sky/ground bounce fill
@@ -4856,13 +4894,18 @@ Value FragmentLowering::reflected(Value color) {
     }
     // Each draw gives its strength of that share, the share its own data gives it, a polished level one its polish
     // of it (DrawClass::strength). Metallic surfaces with their own RGB Fresnel (DrawClass::shine) use per-channel
-    // metallic f0 so metal walls, rails, and armor reflect with physical metallic strength and tint.
+    // metallic f0 with Turquin (2019) analytic multi-scattering GGX energy compensation so rough metals and brushed
+    // surfaces preserve physical specular bounce instead of losing energy as roughness increases.
     const Value strength = fword(reflect_strength_word);
     const bool metallic = lighting_ && lighting_->has_shine_f0();
+    const Value ess = rough ? g_.clamp(g_.add(scale, bias), g_.cf(0.05f), one) : one;
+    const Value ems = g_.sub(one, ess);
     F3 fresnel_rgb{};
     for (uint32_t k = 0; k < 3; ++k) {
         const Value fk = metallic ? g_.max(f0, lighting_->shine_f0()[k]) : f0;
-        fresnel_rgb[k] = g_.mul(g_.clamp(g_.add(g_.mul(fk, scale), bias), zero, one), strength);
+        const Value ms_comp = rough ? g_.add(one, g_.mul(g_.mul(fk, ems), g_.cf(0.85f))) : one;
+        const Value single = g_.clamp(g_.add(g_.mul(fk, scale), bias), zero, one);
+        fresnel_rgb[k] = g_.mul(g_.clamp(g_.mul(single, ms_comp), zero, one), strength);
     }
     const Value fresnel = g_.max(fresnel_rgb[0], g_.max(fresnel_rgb[1], fresnel_rgb[2]));
     // The mirror at the pixel over the main target's size; a rough surface's blurred, at its roughness squared times

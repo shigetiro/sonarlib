@@ -782,6 +782,13 @@ class SdlDevice final : public Device {
             slot->modes |= present_mailbox;
         if (SDL_WindowSupportsGPUPresentMode(gpu_, window, SDL_GPU_PRESENTMODE_IMMEDIATE))
             slot->modes |= present_immediate;
+        slot->supports_hdr_ext =
+            SDL_WindowSupportsGPUSwapchainComposition(gpu_, window, SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR);
+        slot->supports_hdr10 =
+            SDL_WindowSupportsGPUSwapchainComposition(gpu_, window, SDL_GPU_SWAPCHAINCOMPOSITION_HDR10_ST2084);
+        slot->composition = SDL_GPU_SWAPCHAINCOMPOSITION_SDR;
+        slot->present = SDL_GPU_PRESENTMODE_VSYNC;
+        slot->hdr = HdrMode::none;
         slot->image.swapchain = true;
         slot->image.desc.type = TextureType::tex2d;
         slot->image.desc.format = from_sdl(SDL_GetGPUSwapchainTextureFormat(gpu_, window));
@@ -808,10 +815,49 @@ class SdlDevice final : public Device {
         const SDL_GPUPresentMode present = mode == present_mailbox     ? SDL_GPU_PRESENTMODE_MAILBOX
                                            : mode == present_immediate ? SDL_GPU_PRESENTMODE_IMMEDIATE
                                                                        : SDL_GPU_PRESENTMODE_VSYNC;
-        if (SDL_SetGPUSwapchainParameters(gpu_, w->window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, present))
+        if (SDL_SetGPUSwapchainParameters(gpu_, w->window, w->composition, present)) {
+            w->present = present;
+            w->image.desc.format = from_sdl(SDL_GetGPUSwapchainTextureFormat(gpu_, w->window));
             return true;
+        }
         SL_ERROR(log_module, "set_present_mode: %s", SDL_GetError());
         return false;
+    }
+    bool supports_hdr(void* native) const override {
+        const Window* w = find(static_cast<SDL_Window*>(native));
+        return w && (w->supports_hdr_ext || w->supports_hdr10);
+    }
+    bool set_hdr(void* native, bool on) override {
+        Window* w = find(static_cast<SDL_Window*>(native));
+        if (!w)
+            return false;
+        SDL_GPUSwapchainComposition comp = SDL_GPU_SWAPCHAINCOMPOSITION_SDR;
+        HdrMode mode = HdrMode::none;
+        if (on) {
+            if (w->supports_hdr_ext) {
+                comp = SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR;
+                mode = HdrMode::extended_linear;
+            } else if (w->supports_hdr10) {
+                comp = SDL_GPU_SWAPCHAINCOMPOSITION_HDR10_ST2084;
+                mode = HdrMode::hdr10_st2084;
+            } else {
+                return false;
+            }
+        }
+        if (w->composition == comp && w->hdr == mode)
+            return true;
+        if (SDL_SetGPUSwapchainParameters(gpu_, w->window, comp, w->present)) {
+            w->composition = comp;
+            w->hdr = mode;
+            w->image.desc.format = from_sdl(SDL_GetGPUSwapchainTextureFormat(gpu_, w->window));
+            return true;
+        }
+        SL_ERROR(log_module, "set_hdr: %s", SDL_GetError());
+        return false;
+    }
+    HdrMode hdr_mode(void* native) const override {
+        const Window* w = find(static_cast<SDL_Window*>(native));
+        return w ? w->hdr : HdrMode::none;
     }
     Format swapchain_format(void* native) const override {
         const Window* w = find(static_cast<SDL_Window*>(native));
@@ -1371,6 +1417,11 @@ class SdlDevice final : public Device {
     struct Window {
         SDL_Window* window = nullptr; // null: a free slot
         uint32_t modes = 0;
+        SDL_GPUSwapchainComposition composition = SDL_GPU_SWAPCHAINCOMPOSITION_SDR;
+        SDL_GPUPresentMode present = SDL_GPU_PRESENTMODE_VSYNC;
+        HdrMode hdr = HdrMode::none;
+        bool supports_hdr_ext = false;
+        bool supports_hdr10 = false;
         SdlTexture image = {}; // the image acquired last
         uint32_t failures = 0; // swapchain calls failed in a row, ended by an acquire
     };

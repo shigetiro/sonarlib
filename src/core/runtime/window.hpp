@@ -208,6 +208,7 @@ class WindowSystem {
         sl_bloom bloom;           // sonar.video.bloom, read by its chosen name
         bool occlusion;           // sonar.video.ambient_occlusion
         bool bounce;              // sonar.video.bounce_lighting
+        bool vibrancy;            // sonar.video.vibrancy
         // SL_LIGHTING_* flags: SL_LIGHTING_PER_PIXEL from sonar.video.pixel_lighting, SL_LIGHTING_ADDED from
         // sonar.video.added_lights, SL_LIGHTING_MADE_NORMALS from sonar.video.made_normals
         uint32_t lighting;
@@ -253,23 +254,27 @@ class WindowSystem {
         }
         return bound_.id != 0;
     }
-    // followed() for sonar.video.bloom, ambient_occlusion and bounce_lighting alone, read the same way.
-    bool followed_effects(sl_bloom* bloom, bool* occlusion, bool* bounce = nullptr) const {
+    // followed() for sonar.video.bloom, ambient_occlusion, bounce_lighting and vibrancy alone, read the same way.
+    bool followed_effects(sl_bloom* bloom, bool* occlusion, bool* bounce = nullptr, bool* vibrancy = nullptr) const {
         if (following_) {
             *bloom = followed_.bloom;
             *occlusion = followed_.occlusion;
             if (bounce)
                 *bounce = followed_.bounce;
+            if (vibrancy)
+                *vibrancy = followed_.vibrancy;
         }
         return following_;
     }
-    // The bound window's sonar.video.bloom, ambient_occlusion and bounce_lighting as its bind read them.
-    bool bound_effects(sl_bloom* bloom, bool* occlusion, bool* bounce = nullptr) const {
+    // The bound window's sonar.video.bloom, ambient_occlusion, bounce_lighting and vibrancy as its bind read them.
+    bool bound_effects(sl_bloom* bloom, bool* occlusion, bool* bounce = nullptr, bool* vibrancy = nullptr) const {
         if (bound_.id) {
             *bloom = bloom_;
             *occlusion = occlusion_;
             if (bounce)
                 *bounce = bounce_;
+            if (vibrancy)
+                *vibrancy = vibrancy_;
         }
         return bound_.id != 0;
     }
@@ -527,6 +532,8 @@ class WindowSystem {
     sl_bloom bloom_ = SL_BLOOM_OFF;                    // sonar.video.bloom
     bool occlusion_ = false;                           // sonar.video.ambient_occlusion
     bool bounce_ = false;                              // sonar.video.bounce_lighting
+    bool vibrancy_ = false;                            // sonar.video.vibrancy
+    bool hdr_ = false;                                 // sonar.video.hdr
     uint32_t lighting_ = 0;                            // the lighting settings, as Followed has them
     sl_shadows shadows_ = SL_SHADOWS_OFF;              // sonar.video.shadows
     sl_reflections reflections_ = SL_REFLECTIONS_OFF;  // sonar.video.reflections
@@ -545,6 +552,9 @@ class WindowSystem {
     sl_result move_to(Window& w, gpu::Device* device);
     // Attaches the window's swapchain to the device: claims its platform window, or makes a virtual window's image.
     sl_result attach_swapchain(Window& w, gpu::Device& device);
+    // Applies sonar.video.hdr to the bound window's swapchain and updates setting availability.
+    void apply_video_hdr();
+    void refresh_hdr_availability();
     // Recreates a non-virtual window's underlying platform window preserving position, size, mode, title, and icon.
     bool recreate_platform_window(Window& w, bool opengl);
 

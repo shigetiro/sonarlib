@@ -228,6 +228,22 @@ class Device {
     virtual uint32_t present_modes(void* window) const = 0;
     // One present_* bit of present_modes(). False when refused.
     virtual bool set_present_mode(void* window, uint32_t mode) = 0;
+    // Whether the window's swapchain supports HDR output (scRGB extended linear or HDR10 ST.2084).
+    virtual bool supports_hdr(void* window) const {
+        (void)window;
+        return false;
+    }
+    // Switches the window's swapchain between HDR and SDR, keeping its present mode. False when unsupported or
+    // refused.
+    virtual bool set_hdr(void* window, bool on) {
+        (void)window;
+        return !on;
+    }
+    // The HDR output encoding currently active on the window's swapchain (HdrMode::none for SDR).
+    virtual HdrMode hdr_mode(void* window) const {
+        (void)window;
+        return HdrMode::none;
+    }
     virtual Format swapchain_format(void* window) const = 0;
     // Blocks while the window's swapchain has no free image (frames in flight), so a later acquire without wait
     // finds one. False on failure, or for a window not claimed.

@@ -260,6 +260,12 @@ SL_DEV_API sl_result sl_render_set_ambient_occlusion(int on);
    window, whose sonar.video.bounce_lighting sets it; SL_ERROR_UNSUPPORTED on the null sink; SL_ERROR_NOT_INITIALIZED
    while stopped. Main thread. */
 SL_DEV_API sl_result sl_render_set_bounce_lighting(int on);
+/* 3D scene vibrancy and filmic finish, on or off: subtle filmic contrast, saturation-protected adaptive vibrance,
+   Khronos PBR Neutral hue-preserving highlight roll-off, and anti-banding dither applied to the 3D scene before the
+   game's 2D HUD. Off at sl_render_init; goldens hold it off while they run. SL_ERROR_BUSY while the target follows a
+   window, whose sonar.video.vibrancy sets it; SL_ERROR_UNSUPPORTED on the null sink; SL_ERROR_NOT_INITIALIZED while
+   stopped. Main thread. */
+SL_DEV_API sl_result sl_render_set_vibrancy(int on);
 
 /* sl_render_set_lighting's flags. */
 #define SL_LIGHTING_PER_PIXEL 0x1u    /* the game's lights summed at each pixel */

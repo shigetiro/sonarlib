@@ -77,6 +77,8 @@ bool finite_ray(const sl_ray& r) {
 uint8_t ray_mask(uint32_t cls, RayCover cover) {
     if (cls == SL_DRAW_CLASS_WATER)
         return SL_RAY_MASK_WATER;
+    if (cls == SL_DRAW_CLASS_EFFECT)
+        return cover == RayCover::blended ? SL_RAY_MASK_BLENDED : 0;
     if (cls != SL_DRAW_CLASS_WORLD && cls != SL_DRAW_CLASS_CHARACTER && cls != SL_DRAW_CLASS_UNKNOWN)
         return 0;
     if (cover == RayCover::blended)

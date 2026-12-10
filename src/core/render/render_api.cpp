@@ -185,6 +185,7 @@ constexpr FeatureSetting feature_settings[] = {
      "This GPU backend cannot draw the effects or read the depth they need"},
     {"sonar.video.bounce_lighting", SL_RENDER_FEATURE_AMBIENT_OCCLUSION,
      "This GPU backend cannot draw the effects or read the depth they need"},
+    {"sonar.video.vibrancy", SL_RENDER_FEATURE_BLOOM, "This GPU backend cannot draw the effects"},
     {"sonar.video.dynamic_resolution", SL_RENDER_FEATURE_DYNAMIC_RESOLUTION,
      "This GPU backend cannot time its frames beside its submits"},
 };
@@ -891,6 +892,11 @@ sl_result sl_render_set_ambient_occlusion(int on) {
 sl_result sl_render_set_bounce_lighting(int on) {
     Use r;
     return r ? r->set_bounce_lighting(on != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_render_set_vibrancy(int on) {
+    Use r;
+    return r ? r->set_vibrancy(on != 0) : SL_ERROR_NOT_INITIALIZED;
 }
 
 sl_result sl_render_set_effects_tuning(const sl_effects_tuning* tuning) {

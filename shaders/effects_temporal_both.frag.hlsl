@@ -102,6 +102,8 @@ TemporalOut main(FullscreenVertex v) {
     }
     float ao_least = co.x, ao_most = co.x;
     float3 b_least = cb.rgb, b_most = cb.rgb;
+    float3 b_m1 = cb.rgb, b_m2 = cb.rgb * cb.rgb;
+    float b_count = 1.0;
     const float inv_cy = 1.0 / co.y;
     [unroll] for (int j = 0; j < 4; ++j) {
         const int2 d = int2(j % 3 - 1, j / 3 - 1);
@@ -116,6 +118,9 @@ TemporalOut main(FullscreenVertex v) {
             const float3 sb = bounce_texture.Load(int3(qp, 0)).rgb;
             b_least = min(b_least, sb);
             b_most = max(b_most, sb);
+            b_m1 += sb;
+            b_m2 += sb * sb;
+            b_count += 1.0;
         }
         if (to.y > 0.0 && (even || abs(to.y - co.y) <= 0.1 * co.y)) {
             ao_least = min(ao_least, to.x);
@@ -123,11 +128,19 @@ TemporalOut main(FullscreenVertex v) {
             const float3 tb = bounce_texture.Load(int3(qm, 0)).rgb;
             b_least = min(b_least, tb);
             b_most = max(b_most, tb);
+            b_m1 += tb;
+            b_m2 += tb * tb;
+            b_count += 1.0;
         }
     }
     const float inv_total = 1.0 / total;
     const float kept_ao = clamp(ao_sum * inv_total, ao_least, ao_most);
-    const float3 kept_b = clamp(b_sum * inv_total, b_least, b_most);
+    const float b_inv_n = 1.0 / b_count;
+    const float3 b_mean = b_m1 * b_inv_n;
+    const float3 b_sigma = sqrt(max(b_m2 * b_inv_n - b_mean * b_mean, 0.0));
+    const float3 b_lo = max(b_least, b_mean - 1.5 * b_sigma);
+    const float3 b_hi = min(b_most, b_mean + 1.5 * b_sigma);
+    const float3 kept_b = clamp(b_sum * inv_total, b_lo, b_hi);
     const float share = saturate(2.0 * total);
     o.occlusion = float4(lerp(co.x, kept_ao, keep * share), co.y, 0.0, 0.0);
     o.bounce = float4(lerp(cb.rgb, kept_b, keep_bounce * share), cb.a);

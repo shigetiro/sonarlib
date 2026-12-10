@@ -109,6 +109,18 @@ struct BounceUniforms {
 };
 static_assert(sizeof(BounceUniforms) == 144);
 
+// effects_vibrancy.frag's Vibrancy.
+struct VibrancyUniforms {
+    float origin[2];
+    float bloom_ratio[2];
+    float bloom_high[2];
+    float bloom_texel[2];
+    float bloom_strength;
+    uint32_t flags;
+    float pad[2];
+};
+static_assert(sizeof(VibrancyUniforms) == 48);
+
 // effects_composite.frag's Composite.
 struct CompositeUniforms {
     float origin[2];
@@ -146,7 +158,7 @@ uint32_t pyramid_mips(uint32_t width, uint32_t height) {
     const uint32_t largest = std::max({width, height, 1u});
     uint32_t mips = 1;
     uint32_t s = largest;
-    while (mips < 3u && s > 1u) {
+    while (mips < 5u && s > 1u) {
         s >>= 1;
         ++mips;
     }
@@ -248,17 +260,21 @@ EffectChain::~EffectChain() {
                                      blur_both_,
                                      temporal_both_,
                                      upsample_both_,
+                                     vibrancy_,
                                      composites_[0].pipeline,
                                      composites_[1].pipeline,
                                      composites_[2].pipeline,
+                                     composites_[3].pipeline,
                                      march_,
                                      rays_,
+                                     reflect_filter_,
                                      surround_pipeline_,
                                      probe_pack_pipeline_,
                                      irradiance_pipeline_})
         device_.release(p);
     device_.release(march_shader_);
     device_.release(rays_shader_);
+    device_.release(reflect_filter_shader_);
     device_.release(surround_shader_);
     device_.release(probe_pack_shader_);
     device_.release(irradiance_shader_);
@@ -286,10 +302,12 @@ bool EffectChain::init() {
         SL_WARN("render", "the GPU sink's ambient occlusion cannot gather the depth: it reads one pixel a texel");
     gpu::SamplerDesc sampler{};
     sampler.min_filter = sampler.mag_filter = gpu::Filter::linear;
+    sampler.mipmap_mode = gpu::MipmapMode::linear;
     sampler.address_u = sampler.address_v = sampler.address_w = gpu::AddressMode::clamp_to_edge;
     sampler.debug_name = "effects linear";
     linear_ = device_.create_sampler(sampler);
     sampler.min_filter = sampler.mag_filter = gpu::Filter::nearest;
+    sampler.mipmap_mode = gpu::MipmapMode::nearest;
     sampler.debug_name = "effects point";
     point_ = device_.create_sampler(sampler);
     ready_ = made && linear_ && point_;
@@ -314,6 +332,7 @@ gpu::GraphicsPipeline* EffectChain::pipeline(Stage stage, gpu::Format format, bo
                                             "effects bounce blur",     "effects bounce temporal",
                                             "effects bounce upsample", "effects blur both",
                                             "effects temporal both",   "effects upsample both",
+                                            "effects vibrancy",        "effects vibrancy composite",
                                             "effects composite",       "effects occlusion composite",
                                             "effects bounce composite"};
     static_assert(std::size(names) == stage_count);
@@ -390,10 +409,18 @@ void EffectChain::release_bounce() {
     bounce_failed_ = false;
 }
 
+void EffectChain::release_vibrancy() {
+    device_.release(vibrancy_full_);
+    vibrancy_full_ = nullptr;
+    vibrancy_width_ = vibrancy_height_ = 0;
+    vibrancy_failed_ = false;
+}
+
 void EffectChain::release_textures() {
     release_bloom();
     release_occlusion();
     release_bounce();
+    release_vibrancy();
     release_w_half();
 }
 
@@ -528,6 +555,22 @@ bool EffectChain::convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* aro
     irradiance_dirty_ = false;
     irradiance_valid_ = true;
     return true;
+}
+
+bool EffectChain::vibrancy_textures(uint32_t width, uint32_t height) {
+    if (vibrancy_width_ == width && vibrancy_height_ == height)
+        return !vibrancy_failed_;
+    release_vibrancy();
+    vibrancy_width_ = width;
+    vibrancy_height_ = height;
+    const bool made = (vibrancy_ || (vibrancy_ = pipeline(stage_vibrancy, full_format, false))) &&
+                      (vibrancy_full_ = create_target(device_, full_format, width, height, "effects vibrancy full"));
+    if (made)
+        return true;
+    device_.release(vibrancy_full_);
+    vibrancy_full_ = nullptr;
+    vibrancy_failed_ = true;
+    return false;
 }
 
 bool EffectChain::history_textures(uint32_t width, uint32_t height) {
@@ -715,6 +758,50 @@ bool EffectChain::march_rays(gpu::CommandBuffer* cmd, const sl_shader_blob_set* 
     return true;
 }
 
+bool EffectChain::filter_reflections(gpu::CommandBuffer* cmd, gpu::Texture* result, gpu::Texture* scratch,
+                                     gpu::Texture* eye, gpu::Texture* face, uint32_t width, uint32_t height) {
+    if (!ready_ || !result || !scratch || !eye || !face || width == 0 || height == 0 || reflect_filter_failed_)
+        return false;
+    if (!reflect_filter_) {
+        const sl_shader_blob_set* fs = sl_shader_blob_library_find(&builtin_shaders, "effects_reflect_filter.frag");
+        reflect_filter_shader_ = fs ? gpu::create_shader(device_, *fs) : nullptr;
+        gpu::GraphicsPipelineDesc d{};
+        d.vertex = vertex_shader_;
+        d.fragment = reflect_filter_shader_;
+        d.rasterizer.cull = gpu::CullMode::none;
+        d.color_targets[0].format = bloom_format;
+        d.color_target_count = 1;
+        d.debug_name = "effects reflect filter";
+        reflect_filter_ = reflect_filter_shader_ ? device_.create_pipeline(d) : nullptr;
+        reflect_filter_failed_ = reflect_filter_ == nullptr;
+    }
+    if (!reflect_filter_)
+        return false;
+    gpu::DebugGroup group(device_, cmd, "effects_reflect_filter");
+    struct ReflectFilterUniforms {
+        int32_t step_dir[2];
+        int32_t high[2];
+    };
+    static_assert(sizeof(ReflectFilterUniforms) == 16);
+    const gpu::Rect rect{0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
+    const int32_t hx = static_cast<int32_t>(width) - 1, hy = static_cast<int32_t>(height) - 1;
+    // Pass 1: horizontal result -> scratch
+    {
+        const ReflectFilterUniforms u{{1, 0}, {hx, hy}};
+        const gpu::TextureSamplerBinding in[] = {{result, point_}, {eye, point_}, {face, point_}};
+        if (!record(cmd, {scratch, rect, false, reflect_filter_, in, 3, &u, sizeof u}))
+            return false;
+    }
+    // Pass 2: vertical scratch -> result
+    {
+        const ReflectFilterUniforms u{{0, 1}, {hx, hy}};
+        const gpu::TextureSamplerBinding in[] = {{scratch, point_}, {eye, point_}, {face, point_}};
+        if (!record(cmd, {result, rect, false, reflect_filter_, in, 3, &u, sizeof u}))
+            return false;
+    }
+    return true;
+}
+
 bool EffectChain::bloom_textures(uint32_t width, uint32_t height) {
     if (bloom_width_ == width && bloom_height_ == height)
         return !bloom_failed_;
@@ -888,6 +975,8 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         release_occlusion();
     if (!effects.bounce)
         release_bounce();
+    if (!effects.vibrancy)
+        release_vibrancy();
     if (!effects.occlusion && !effects.bounce)
         release_w_half();
     if (!effects.history && !effects.bounce)
@@ -905,6 +994,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
                            occlusion_textures(target.width, target.height);
     const bool bounce = effects.bounce && target.depth && to.valid && scene.viewport.height != 0.0f &&
                         bounce_textures(target.width, target.height);
+    const bool vibrancy = effects.vibrancy && vibrancy_textures(target.width, target.height);
     if (!occlusion)
         kept_.valid = false;
     if (!bounce)
@@ -915,7 +1005,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
              depth_logged_);
     const bool history = effects.history && target.depth && to.valid && scene.viewport.width != 0.0f &&
                          scene.viewport.height != 0.0f && history_textures(target.width, target.height);
-    if (!bloom && !occlusion && !bounce && !history)
+    if (!bloom && !occlusion && !bounce && !vibrancy && !history)
         return false;
 
     // The first level's part: half the region, at most most_level on its longer side.
@@ -1205,7 +1295,8 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
                 if (!record(cmd, {bounce_half_[0], top_left(lw, lh), false, bounce_, est_in, 4, &bu, sizeof bu}))
                     return false;
             }
-            // Separable bilateral depth-plane blur across and down (fused MRT when occlusion is also active).
+            // Separable joint depth-plane + normal-aware bilateral blur (stride 1, plus a wider stride-2 À-Trous pass
+            // for bounce) so indirect GI is silky-smooth on broad surfaces while staying razor-clean across corners.
             OcclusionUniforms ub = u_base;
             ub.low[0] = ub.low[1] = 0;
             ub.high[0] = static_cast<int32_t>(lw) - 1;
@@ -1215,21 +1306,32 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
                 for (uint32_t pass = 0; pass < 2; ++pass) {
                     ub.step[0] = pass == 0 ? 1 : 0;
                     ub.step[1] = pass == 0 ? 0 : 1;
-                    const gpu::TextureSamplerBinding blur_in[] = {{occlusion_half_[pass], point_},
-                                                                  {bounce_half_[pass], point_}};
-                    if (!record(cmd, {occlusion_half_[pass ^ 1], top_left(lw, lh), false, blur_both_, blur_in, 2, &ub,
+                    const gpu::TextureSamplerBinding blur_in[] = {
+                        {occlusion_half_[pass], point_}, {bounce_half_[pass], point_}, {normal_half_, point_}};
+                    if (!record(cmd, {occlusion_half_[pass ^ 1], top_left(lw, lh), false, blur_both_, blur_in, 3, &ub,
                                       sizeof ub, bounce_half_[pass ^ 1]}))
+                        return false;
+                }
+                for (uint32_t pass = 0; pass < 2; ++pass) {
+                    ub.step[0] = pass == 0 ? 2 : 0;
+                    ub.step[1] = pass == 0 ? 0 : 2;
+                    const gpu::TextureSamplerBinding blur_in[] = {{bounce_half_[pass], point_}, {normal_half_, point_}};
+                    if (!record(cmd, {bounce_half_[pass ^ 1], top_left(lw, lh), false, bounce_blur_, blur_in, 2, &ub,
+                                      sizeof ub}))
                         return false;
                 }
             } else {
                 gpu::DebugGroup blur_group(device_, cmd, "effects_bounce_blur");
-                for (uint32_t pass = 0; pass < 2; ++pass) {
-                    ub.step[0] = pass == 0 ? 1 : 0;
-                    ub.step[1] = pass == 0 ? 0 : 1;
-                    const gpu::TextureSamplerBinding blur_in[] = {{bounce_half_[pass], point_}};
-                    if (!record(cmd, {bounce_half_[pass ^ 1], top_left(lw, lh), false, bounce_blur_, blur_in, 1, &ub,
-                                      sizeof ub}))
-                        return false;
+                for (int32_t stride : {1, 2}) {
+                    for (uint32_t pass = 0; pass < 2; ++pass) {
+                        ub.step[0] = pass == 0 ? stride : 0;
+                        ub.step[1] = pass == 0 ? 0 : stride;
+                        const gpu::TextureSamplerBinding blur_in[] = {{bounce_half_[pass], point_},
+                                                                      {normal_half_, point_}};
+                        if (!record(cmd, {bounce_half_[pass ^ 1], top_left(lw, lh), false, bounce_blur_, blur_in, 2,
+                                          &ub, sizeof ub}))
+                            return false;
+                    }
                 }
             }
             // Temporal accumulation (fused MRT when both histories match).
@@ -1344,11 +1446,36 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
     drawn_.region = region;
     drawn_.level_width = lw;
     drawn_.level_height = lh;
+    if (vibrancy) {
+        gpu::DebugGroup group(device_, cmd, "effects_vibrancy");
+        VibrancyUniforms vu{};
+        vu.origin[0] = fx;
+        vu.origin[1] = fy;
+        vu.bloom_ratio[0] = static_cast<float>(lw) / static_cast<float>(rw);
+        vu.bloom_ratio[1] = static_cast<float>(lh) / static_cast<float>(rh);
+        vu.bloom_high[0] = static_cast<float>(lw) - 0.5f;
+        vu.bloom_high[1] = static_cast<float>(lh) - 0.5f;
+        if (drawn_.bloom && bloom_[0]) {
+            const gpu::TextureDesc& bdesc = device_.texture_desc(bloom_[0]);
+            vu.bloom_texel[0] = 1.0f / static_cast<float>(std::max(bdesc.width, 1u));
+            vu.bloom_texel[1] = 1.0f / static_cast<float>(std::max(bdesc.height, 1u));
+        }
+        vu.bloom_strength = drawn_.strength;
+        vu.flags = (drawn_.occlusion ? 1u : 0u) | (drawn_.bounce ? 2u : 0u) | (drawn_.bloom ? 4u : 0u);
+        const gpu::TextureSamplerBinding vib_in[] = {
+            {target.color, point_},
+            {drawn_.occlusion ? occlusion_full_ : target.color, point_},
+            {drawn_.bounce ? bounce_full_ : target.color, point_},
+            {drawn_.bloom ? bloom_[0] : target.color, linear_},
+        };
+        if (record(cmd, {vibrancy_full_, region, false, vibrancy_, vib_in, 4, &vu, sizeof vu}))
+            drawn_.vibrancy = true;
+    }
     return true;
 }
 
 bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const Attachments& a) {
-    if (!drawn_.bloom && !drawn_.occlusion && !drawn_.bounce)
+    if (!drawn_.bloom && !drawn_.occlusion && !drawn_.bounce && !drawn_.vibrancy)
         return false; // nothing to composite, the kept scene alone or nothing
     const auto ensure = [&](uint32_t which) -> gpu::GraphicsPipeline* {
         Composite& made = composites_[which];
@@ -1358,19 +1485,27 @@ bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, cons
             device_.release(made.pipeline);
             const bool is_occlusion = which == 1;
             const bool is_bounce = which == 2;
+            const bool is_vibrancy = which == 3;
             gpu::GraphicsPipelineDesc d{};
             d.vertex = vertex_shader_;
-            d.fragment = fragment_shaders_[is_occlusion ? stage_occlusion_composite
-                                                        : (is_bounce ? stage_bounce_composite : stage_composite)];
+            d.fragment =
+                fragment_shaders_[is_occlusion
+                                      ? stage_occlusion_composite
+                                      : (is_bounce ? stage_bounce_composite
+                                                   : (is_vibrancy ? stage_vibrancy_composite : stage_composite))];
             d.rasterizer.cull = gpu::CullMode::none;
             // Occlusion multiplies per-channel (dst * ao_rgb); bounce adds the linear-space delta (dst + delta_rgb);
-            // bloom uses soft screen add (dst + glow * (1 - dst)); alpha kept.
+            // bloom uses soft screen add (dst + glow * (1 - dst)); vibrancy applies the MSAA-preserving affine finish
+            // (offset + dst * scale); alpha kept.
             gpu::ColorTarget& c = d.color_targets[0];
             c.format = a.color;
             c.blend = true;
             c.src_color = is_occlusion ? gpu::BlendFactor::zero
-                                       : (is_bounce ? gpu::BlendFactor::one : gpu::BlendFactor::one_minus_dst_color);
-            c.dst_color = is_occlusion ? gpu::BlendFactor::src_color : gpu::BlendFactor::one;
+                                       : ((is_bounce || is_vibrancy) ? gpu::BlendFactor::one
+                                                                     : gpu::BlendFactor::one_minus_dst_color);
+            c.dst_color = is_occlusion  ? gpu::BlendFactor::src_color
+                          : is_vibrancy ? gpu::BlendFactor::src_alpha
+                                        : gpu::BlendFactor::one;
             c.color_op = gpu::BlendOp::add;
             c.src_alpha = gpu::BlendFactor::zero;
             c.dst_alpha = gpu::BlendFactor::one;
@@ -1383,8 +1518,10 @@ bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, cons
                 }
             d.depth_format = a.depth;
             d.samples = a.samples;
-            d.debug_name = is_occlusion ? "effects occlusion composite"
-                                        : (is_bounce ? "effects bounce composite" : "effects composite");
+            d.debug_name = is_occlusion  ? "effects occlusion composite"
+                           : is_bounce   ? "effects bounce composite"
+                           : is_vibrancy ? "effects vibrancy composite"
+                                         : "effects composite";
             made.pipeline = device_.create_pipeline(d);
             made.made_for = a;
             made.failed = made.pipeline == nullptr;
@@ -1442,6 +1579,18 @@ bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, cons
             device_.set_scissor(pass, r);
             device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, bloom_in, 1);
             device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &u, sizeof u);
+            device_.draw(pass, 3, 1, 0, 0);
+            drew = true;
+        }
+    }
+    if (drawn_.vibrancy) {
+        if (gpu::GraphicsPipeline* p = ensure(3)) {
+            const gpu::TextureSamplerBinding vibrancy_in[] = {{vibrancy_full_, point_}};
+            device_.bind_pipeline(pass, p);
+            device_.set_viewport(pass, {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.width),
+                                        static_cast<float>(r.height), 0.0f, 1.0f});
+            device_.set_scissor(pass, r);
+            device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, vibrancy_in, 1);
             device_.draw(pass, 3, 1, 0, 0);
             drew = true;
         }

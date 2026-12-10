@@ -2913,6 +2913,15 @@ sl_result Renderer::set_bounce_lighting(bool on) {
     return SL_OK;
 }
 
+sl_result Renderer::set_vibrancy(bool on) {
+    if (!sink_->draws_effects())
+        return SL_ERROR_UNSUPPORTED;
+    if (detail_follows())
+        return SL_ERROR_BUSY;
+    effects_asked_.vibrancy = on;
+    return SL_OK;
+}
+
 namespace {
 
 // sl_effects_tuning's fields and their ranges (render.h).
@@ -2949,10 +2958,13 @@ void Renderer::take_display_effects() {
     sl_bloom bloom = SL_BLOOM_OFF;
     bool occlusion = false;
     bool bounce = false;
-    if (const WindowSystem* windows = window_system(); windows && windows->bound_effects(&bloom, &occlusion, &bounce)) {
+    bool vibrancy = false;
+    if (const WindowSystem* windows = window_system();
+        windows && windows->bound_effects(&bloom, &occlusion, &bounce, &vibrancy)) {
         effects_asked_.bloom = bloom;
         effects_asked_.occlusion = occlusion;
         effects_asked_.bounce = bounce;
+        effects_asked_.vibrancy = vibrancy;
     }
 }
 
@@ -2965,11 +2977,12 @@ void Renderer::follow_display() {
 void Renderer::apply_effects() {
     Effects effects = effects_asked_;
     if (const WindowSystem* windows = window_system(); windows)
-        (void)windows->followed_effects(&effects.bloom, &effects.occlusion, &effects.bounce);
+        (void)windows->followed_effects(&effects.bloom, &effects.occlusion, &effects.bounce, &effects.vibrancy);
     if (effects_held_off_.load(std::memory_order_relaxed)) {
         effects.bloom = SL_BLOOM_OFF;
         effects.occlusion = false;
         effects.bounce = false;
+        effects.vibrancy = false;
     }
     if (effects == effects_applied_)
         return;

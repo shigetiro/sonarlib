@@ -185,6 +185,9 @@ enum class Format : uint8_t {
     count
 };
 
+// Active HDR swapchain output encoding for a claimed window (Device::hdr_mode).
+enum class HdrMode : uint8_t { none = 0, extended_linear = 1, hdr10_st2084 = 2 };
+
 struct FormatInfo {
     uint8_t block_bytes; // bytes per texel, or per block for a compressed format; 0 for invalid
     uint8_t block_size;  // texels on a block's side: 1, or 4 for BC

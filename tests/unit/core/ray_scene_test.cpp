@@ -77,17 +77,21 @@ uint32_t read_u32(const Vector<uint8_t>& bytes, size_t at) {
 
 TEST_CASE("the ray masks") {
     // The world's, the characters' and the unknown's solid draws have a bit of their own; their cut-outs and blended
-    // draws share one each, whatever their class; water has its own; the rest are never seen.
+    // draws (plus blended effects, which reflect without casting shadows) share one each; water has its own; the rest
+    // are never seen.
     CHECK(ray_mask(SL_DRAW_CLASS_WORLD, RayCover::opaque) == SL_RAY_MASK_WORLD);
     CHECK(ray_mask(SL_DRAW_CLASS_CHARACTER, RayCover::opaque) == SL_RAY_MASK_CHARACTER);
     CHECK(ray_mask(SL_DRAW_CLASS_UNKNOWN, RayCover::opaque) == SL_RAY_MASK_UNKNOWN);
     for (const RayCover cover : {RayCover::cutout, RayCover::cutout_whole, RayCover::cutout_unseen})
         CHECK(ray_mask(SL_DRAW_CLASS_WORLD, cover) == SL_RAY_MASK_CUTOUT);
     CHECK(ray_mask(SL_DRAW_CLASS_CHARACTER, RayCover::blended) == SL_RAY_MASK_BLENDED);
+    CHECK(ray_mask(SL_DRAW_CLASS_EFFECT, RayCover::blended) == SL_RAY_MASK_BLENDED);
+    CHECK(ray_mask(SL_DRAW_CLASS_EFFECT, RayCover::opaque) == 0);
+    CHECK(ray_mask(SL_DRAW_CLASS_EFFECT, RayCover::cutout) == 0);
     CHECK(ray_mask(SL_DRAW_CLASS_WATER, RayCover::blended) == SL_RAY_MASK_WATER);
     CHECK(ray_mask(SL_DRAW_CLASS_WATER, RayCover::opaque) == SL_RAY_MASK_WATER);
-    for (const uint32_t cls : {uint32_t{SL_DRAW_CLASS_SKY}, uint32_t{SL_DRAW_CLASS_EFFECT},
-                               uint32_t{SL_DRAW_CLASS_BLOB_SHADOW}, uint32_t{SL_DRAW_CLASS_HUD}})
+    for (const uint32_t cls :
+         {uint32_t{SL_DRAW_CLASS_SKY}, uint32_t{SL_DRAW_CLASS_BLOB_SHADOW}, uint32_t{SL_DRAW_CLASS_HUD}})
         for (const RayCover cover : {RayCover::opaque, RayCover::cutout, RayCover::blended})
             CHECK(ray_mask(cls, cover) == 0);
     // One bit each, so a query names the kinds it hits by their union, within the instance mask's 8 bits.

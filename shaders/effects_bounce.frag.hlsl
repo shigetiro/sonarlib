@@ -38,7 +38,7 @@ Texture2D<float4> normal_texture : register(t3, space2);
 SamplerState normal_sampler : register(s3, space2);
 
 static const int slices = 4;
-static const int steps = 4;
+static const int steps = 5;
 static const float pi = 3.14159265;
 
 float2 pixel_of(int2 q) { return clamp(origin + (float2(q) + 0.5) * ratio, float2(low) + 0.5, float2(high) + 0.5); }
@@ -90,13 +90,15 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float4 ns = normal_texture.Load(int3(q, 0));
     const float3 n = ns.a > 0.5 ? normalize(ns.xyz * 2.0 - 1.0) : view_dir;
     const int mip_limit = int(max_mip);
-    const int2 mip_high1 = max(((half_high + 1) >> 1) - 1, int2(0, 0));
-    const int2 mip_high2 = max(((half_high + 1) >> 2) - 1, int2(0, 0));
+    const float mip_limit_f = float(mip_limit);
+    const float2 half_max_uv = float2(half_high) + 0.5;
+    const float2 half_min_uv = float2(0.5, 0.5);
 
-    // 1. Horizon-occluded screen-space diffuse bounce (SSGI): march strictly outward along 8 slices x 2 sides, tracking
+    // 1. Horizon-occluded screen-space diffuse bounce (SSGI): march strictly outward along 4 slices x 2 sides, tracking
     // the horizon elevation in each slice plane so intervening walls, pillars, and ledges block indirect light behind
-    // them instead of leaking through. The same horizon angles yield hemispherical visibility and a bent normal for the
-    // 360-degree probe bounce.
+    // them instead of leaking through. Color radiance is read trilinearly from a 5-level prefiltered pyramid so distant
+    // thin emitters (counters, neon strips, signs) integrate smoothly without sub-pixel strobing. The same horizon
+    // angles yield hemispherical visibility and a bent normal for the 360-degree probe bounce.
     const float bounce_screen = min(radius * 7.5, float(high.y - low.y + 1) * 0.42);
     const float half_radius = max(bounce_screen / max(ratio.y, 1.0e-4), 4.0);
     const float bounce_world = bounce_screen * w / max(abs(focal.y), 1.0e-4);
@@ -154,15 +156,23 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 s = max(s * s, min_s);
                 const float2 step_off = sdir * s;
                 const float step_len = half_radius * s;
-                const int mip = min(step_len >= 16.0 ? 2 : step_len >= 8.0 ? 1 : 0, mip_limit);
-                const int2 mip_high = mip == 0 ? half_high : (mip == 1 ? mip_high1 : mip_high2);
-                const int2 sq = clamp(int2(round(float2(q) + step_off)) >> mip, int2(0, 0), mip_high);
+                // Continuous trilinear mip level proportional to step spacing so thin distant emitters are smoothly
+                // pre-integrated across their footprint instead of aliasing/strobing on point taps.
+                const float mip_f = clamp(log2(max(step_len * 0.45, 1.0)), 0.0, mip_limit_f);
+                const int mip = clamp(int(floor(mip_f)), 0, mip_limit);
+                const int2 mip_high = max(((half_high + 1) >> mip) - 1, int2(0, 0));
+                const float2 sample_q = float2(q) + step_off;
+                const int2 sq = clamp(int2(round(sample_q)) >> mip, int2(0, 0), mip_high);
+                const float pad = 0.5 * exp2(mip_f);
+                const float2 color_uv =
+                    clamp(sample_q + 0.5, min(half_min_uv + pad, half_max_uv), max(half_max_uv - pad, half_min_uv)) *
+                    color_texel;
                 const float ws = depth_w_texture.Load(int3(sq, mip)).r;
                 if (ws <= 0.0) {
                     // Sky-backed vivid emissives near a pillar or archway (laser fences, overhead spotlights) still
                     // radiate close-range screen-proximal glow when the sky is unoccluded along this slice.
                     if (step <= 1 && horizon > 0.30 * pi) {
-                        const float3 sky_rad = decode_srgb(color_texture.Load(int3(sq, mip)).rgb);
+                        const float3 sky_rad = decode_srgb(color_texture.SampleLevel(color_sampler, color_uv, mip_f).rgb);
                         const float spk = max(sky_rad.r, max(sky_rad.g, sky_rad.b));
                         const float slo = min(sky_rad.r, min(sky_rad.g, sky_rad.b));
                         const float sch = spk > 1.0e-4 ? (spk - slo) / spk : 0.0;
@@ -197,17 +207,19 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 // non-depth-writing emissives (wall/floor lamps, teleporter rings, photon sabers, Rico cones) visible.
                 if (theta_s > prev_horizon + 0.14)
                     continue;
-                const float3 raw_rad = decode_srgb(color_texture.Load(int3(sq, mip)).rgb);
+                const float3 raw_rad = decode_srgb(color_texture.SampleLevel(color_sampler, color_uv, mip_f).rgb);
                 const float peak = max(raw_rad.r, max(raw_rad.g, raw_rad.b));
                 const float lo = min(raw_rad.r, min(raw_rad.g, raw_rad.b));
                 const float chroma = peak > 1.0e-4 ? (peak - lo) / peak : 0.0;
                 // 1a. Direct horizon-occluded radiance from vivid chromatic emitters using one coarser prefiltered mip
-                // so small specular rivets and sparse taps stay silky-smooth while lamps, teleporters, neon strips,
-                // sabers, switches, and spells visibly paint nearby geometry even with added_lights off.
-                const int em_mip = min(mip + 1, mip_limit);
-                const int2 em_high = em_mip == 0 ? half_high : (em_mip == 1 ? mip_high1 : mip_high2);
-                const int2 em_sq = clamp(int2(round(float2(q) + step_off)) >> em_mip, int2(0, 0), em_high);
-                const float3 em_rad = decode_srgb(color_texture.Load(int3(em_sq, em_mip)).rgb);
+                // sampled trilinearly so thin distant counters, lamps, teleporters, and neon strips radiate silky,
+                // flicker-free colored GI even with added_lights off.
+                const float em_mip_f = min(mip_f + 1.0, mip_limit_f);
+                const float em_pad = 0.5 * exp2(em_mip_f);
+                const float2 em_uv = clamp(sample_q + 0.5, min(half_min_uv + em_pad, half_max_uv),
+                                           max(half_max_uv - em_pad, half_min_uv)) *
+                                     color_texel;
+                const float3 em_rad = decode_srgb(color_texture.SampleLevel(color_sampler, em_uv, em_mip_f).rgb);
                 const float em_peak = max(em_rad.r, max(em_rad.g, em_rad.b));
                 const float em_lo = min(em_rad.r, min(em_rad.g, em_rad.b));
                 const float em_chroma = em_peak > 1.0e-4 ? (em_peak - em_lo) / em_peak : 0.0;
@@ -216,7 +228,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                     const float r_norm = dist * inv_bounce_world;
                     const float att = smoothstep(1.0, 0.10, r_norm) / (1.0 + 4.0 * r_norm * r_norm);
                     const float above = smoothstep(h_tan + 0.22, h_tan - 0.05, theta_s);
-                    emit_sum += em_rad * (emit_core * att * above * (0.65 + 1.15 * em_chroma));
+                    emit_sum += em_rad * (emit_core * att * above * (0.72 + 1.25 * em_chroma));
                 }
                 if (theta_s >= emit_floor || dw <= 0.005)
                     continue;
@@ -253,12 +265,12 @@ float4 main(FullscreenVertex v) : SV_Target0 {
 
     const float inv_total = 1.0 / max(total_weight, 1.0e-4);
     const float hemi_vis = saturate(vis_sum * inv_total);
-    const float3 emit_gi = emit_sum * (2.25 / float(slices * 2 * steps));
-    float3 ssgi = ssgi_sum * (3.60 * inv_total) + emit_gi;
+    const float3 emit_gi = emit_sum * (2.50 / float(slices * 2 * steps));
+    float3 ssgi = ssgi_sum * (4.10 * inv_total) + emit_gi;
     const float ssgi_peak = max(ssgi.r, max(ssgi.g, ssgi.b));
-    ssgi = ssgi / (1.0 + 0.90 * ssgi_peak);
+    ssgi = ssgi / (1.0 + 0.85 * ssgi_peak);
     const float ssgi_luma = dot(ssgi, float3(0.2126, 0.7152, 0.0722));
-    ssgi = max(lerp(float3(ssgi_luma, ssgi_luma, ssgi_luma), ssgi, 1.42), 0.0);
+    ssgi = max(lerp(float3(ssgi_luma, ssgi_luma, ssgi_luma), ssgi, 1.44), 0.0);
 
     // 2. Visibility-occluded 360-degree live probe bounce sampled along the bent normal, illuminating shadowed
     // surfaces and open geometry with true directional color from overhead lights, skies, and surrounding rooms.
@@ -270,9 +282,9 @@ float4 main(FullscreenVertex v) : SV_Target0 {
             normalize(float3(dot(world_x.xyz, bent_n), dot(world_y.xyz, bent_n), dot(world_z.xyz, bent_n)));
         float3 hemi = sample_probe_irradiance(bent_nw);
         const float hemi_luma = dot(hemi, float3(0.2126, 0.7152, 0.0722));
-        hemi = hemi / (1.0 + 0.75 * hemi_luma);
+        hemi = hemi / (1.0 + 0.70 * hemi_luma);
         const float comp_luma = dot(hemi, float3(0.2126, 0.7152, 0.0722));
-        env_bounce = max(lerp(float3(comp_luma, comp_luma, comp_luma), hemi, 1.35), 0.0) * (0.22 * hemi_vis);
+        env_bounce = max(lerp(float3(comp_luma, comp_luma, comp_luma), hemi, 1.38), 0.0) * (0.27 * hemi_vis);
     }
 
     const float far_fade = far_w > 0.0 ? smoothstep(far_w, fade * far_w, w) : 1.0;

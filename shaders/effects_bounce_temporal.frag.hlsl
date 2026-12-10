@@ -76,6 +76,8 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     if (total < 0.01)
         return c;
     float3 least = c.rgb, most = c.rgb;
+    float3 m1 = c.rgb, m2 = c.rgb * c.rgb;
+    float count = 1.0;
     [unroll] for (int j = 0; j < 4; ++j) {
         const int2 d = int2(j % 3 - 1, j / 3 - 1);
         const float4 s = bounce_texture.Load(int3(clamp(q + d, int2(0, 0), half_high), 0));
@@ -84,12 +86,25 @@ float4 main(FullscreenVertex v) : SV_Target0 {
         if (s.a > 0.0 && (even || abs(s.a - c.a) <= 0.1 * c.a)) {
             least = min(least, s.rgb);
             most = max(most, s.rgb);
+            m1 += s.rgb;
+            m2 += s.rgb * s.rgb;
+            count += 1.0;
         }
         if (u.a > 0.0 && (even || abs(u.a - c.a) <= 0.1 * c.a)) {
             least = min(least, u.rgb);
             most = max(most, u.rgb);
+            m1 += u.rgb;
+            m2 += u.rgb * u.rgb;
+            count += 1.0;
         }
     }
-    const float3 kept = clamp(sum / total, least, most);
+    // Variance-guided AABB clamping (Salvi 2016) intersected with the same-surface min/max suppresses single-tap
+    // firefly spikes and distant counter strobing while staying responsive to moving lights and doors.
+    const float inv_n = 1.0 / count;
+    const float3 mean = m1 * inv_n;
+    const float3 sigma = sqrt(max(m2 * inv_n - mean * mean, 0.0));
+    const float3 v_lo = max(least, mean - 1.5 * sigma);
+    const float3 v_hi = min(most, mean + 1.5 * sigma);
+    const float3 kept = clamp(sum / total, v_lo, v_hi);
     return float4(lerp(c.rgb, kept, keep * saturate(2.0 * total)), c.a);
 }

@@ -1948,6 +1948,9 @@ TEST_CASE("window: sonarlib's settings carry the table's labels, units and costs
     const sl_setting bloom = find("sonar.video.bloom");
     CHECK_EQ(sl_settings_get_cost(bloom, 0), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_cost(bloom, 3), SL_SETTING_COST_HEAVY);
+    CHECK_EQ(sl_settings_get_cost(find("sonar.video.vibrancy"), 0), SL_SETTING_COST_FREE);
+    CHECK_EQ(sl_settings_get_bool(find("sonar.video.vibrancy")), 0);
+    CHECK_EQ(sl_settings_get_bool(find("sonar.video.hdr")), 0);
     const sl_setting shadows = find("sonar.video.shadows");
     CHECK_EQ(sl_settings_get_cost(shadows, 0), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_cost(shadows, 1), SL_SETTING_COST_HEAVY);
@@ -3652,15 +3655,15 @@ struct PresetValues {
     int64_t lod_bias, widescreen, interpolation, smooth_motion, smooth_text;
     const char* draw_distance;
     const char* bloom;
-    int64_t ambient_occlusion, bounce_lighting, pixel_lighting, made_normals, added_lights;
+    int64_t ambient_occlusion, bounce_lighting, vibrancy, pixel_lighting, made_normals, added_lights;
     const char* shadows;
     const char* reflections;
 };
-constexpr PresetValues preset_standard{0, 0, 1, "off",  1,     "off", "bilinear", "off", 87, 0, "off", 0,    1,
-                                       1, 1, 0, "game", "off", 0,     0,          0,     0,  0, "off", "off"};
+constexpr PresetValues preset_standard{0, 0, 1, "off",  1,     "off", "bilinear", "off", 87, 0, "off", 0,     1,
+                                       1, 1, 0, "game", "off", 0,     0,          0,     0,  0, 0,     "off", "off"};
 // The console's: its resolution, 4:3, no frames blended, all effects off.
-constexpr PresetValues preset_original{1, 0, 1, "off",  0,     "off", "bilinear", "off", 87, 0, "off", 0,    0,
-                                       0, 0, 0, "game", "off", 0,     0,          0,     0,  0, "off", "off"};
+constexpr PresetValues preset_original{1, 0, 1, "off",  0,     "off", "bilinear", "off", 87, 0, "off", 0,     0,
+                                       0, 0, 0, "game", "off", 0,     0,          0,     0,  0, 0,     "off", "off"};
 // The settings original alone sets, and the text of each one's console value.
 constexpr const char* original_alone[][2] = {
     {"sonar.video.ui_scale", "100"},
@@ -3710,6 +3713,7 @@ void check_preset_values(const PresetValues& v) {
     CHECK_EQ(target_text("sonar.video.bloom"), std::string(v.bloom));
     CHECK_EQ(target_text("sonar.video.ambient_occlusion"), std::to_string(v.ambient_occlusion));
     CHECK_EQ(target_text("sonar.video.bounce_lighting"), std::to_string(v.bounce_lighting));
+    CHECK_EQ(target_text("sonar.video.vibrancy"), std::to_string(v.vibrancy));
     CHECK_EQ(target_text("sonar.video.pixel_lighting"), std::to_string(v.pixel_lighting));
     CHECK_EQ(target_text("sonar.video.made_normals"), std::to_string(v.made_normals));
     CHECK_EQ(target_text("sonar.video.added_lights"), std::to_string(v.added_lights));
@@ -3798,6 +3802,7 @@ TEST_CASE("window: the preset") {
     enhanced.bloom = "faint";
     enhanced.ambient_occlusion = 1;
     enhanced.bounce_lighting = 1;
+    enhanced.vibrancy = 1;
     enhanced.pixel_lighting = 1;
     enhanced.made_normals = 1;
     enhanced.added_lights = 1;
@@ -3815,6 +3820,7 @@ TEST_CASE("window: the preset") {
     ultra.draw_distance = "far_plane";
     ultra.bloom = "faint";
     ultra.bounce_lighting = 1;
+    ultra.vibrancy = 1;
     ultra.pixel_lighting = 1;
     ultra.made_normals = 1;
     ultra.shadows = "high";
@@ -3838,6 +3844,7 @@ TEST_CASE("window: the preset") {
         CHECK_EQ(followed.mipmaps, level >= 2);
         CHECK_EQ(followed.anisotropy, level == 3 ? 8u : level >= 2 ? 4u : 0u);
         CHECK_EQ(followed.dynamic_resolution_ns != 0, level == 2);
+        CHECK_EQ(followed.vibrancy, level >= 3);
     }
     CHECK_EQ(sl_settings_get_choice(preset), 3u); // enhanced
 

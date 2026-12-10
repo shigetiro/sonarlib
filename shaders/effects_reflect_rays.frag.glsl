@@ -216,25 +216,27 @@ float key_visibility_at(vec3 hit, vec3 normal, vec3 L_key, float key_dist, float
         return 1.0;
     bool is_char = (occ_cid & char_bit) != 0u;
     if ((occ_cid & cast_bit) == 0u) {
-        // Nearest hit was a non-caster occluder: check razor-thin coplanar shell for a caster.
-        const float lo = max(0.0, occ_t * (1.0 - blocker_margin));
-        const float hi = min(occ_t * (1.0 + blocker_margin), max_d);
+        // Nearest hit was a non-caster occluder: check thin coplanar shell for a caster.
+        const float margin = max(occ_t * (4.0 * blocker_margin), lift * 1.5);
+        const float lo = max(0.0, occ_t - margin);
+        const float hi = min(occ_t + margin, max_d);
         if (!trace_any_hit(s_orig + L_key * lo, L_key, hi - lo, shadow_casts_mask))
             return 1.0;
         is_char = trace_any_hit(s_orig + L_key * lo, L_key, hi - lo, shadow_char_mask);
     }
     // Check whether an enclosing non-caster roof blocks the sun from reaching the caster.
-    const float step_out = occ_t + max(occ_t * (2.0 * blocker_margin), lift * 0.25);
+    const float step_out = occ_t + max(occ_t * (4.0 * blocker_margin), lift * 0.25);
     const float rem = max_d - step_out;
     if (rem > 0.0) {
         const vec3 sun_orig = s_orig + L_key * max_d;
         uint sun_cid;
         const float sun_t = trace_nearest_hit(sun_orig, -L_key, rem, both_mask, sun_cid);
         if (sun_t >= 0.0 && (sun_cid & cast_bit) == 0u) {
-            const float slo = max(0.0, sun_t * (1.0 - blocker_margin));
-            const float shi = min(sun_t * (1.0 + blocker_margin), rem);
+            const float smargin = max(sun_t * (4.0 * blocker_margin), lift * 1.5);
+            const float slo = max(0.0, sun_t - smargin);
+            const float shi = min(sun_t + smargin, rem);
             if (!trace_any_hit(sun_orig - L_key * slo, -L_key, shi - slo, shadow_casts_mask))
-                return is_char ? 0.55 : 1.0;
+                return is_char ? 0.65 : 1.0;
         }
     }
     return 0.0;
@@ -297,24 +299,11 @@ void main() {
     const vec3 view_dir = eye.xyz / distance;
     const float roughness = clamp(faced.w, 0.0, 1.0);
     // Clamp the view angle against relief-tilted normals so steep bumps at grazing angles never bounce rays into the
-    // surface itself.
+    // surface itself. Trace the exact specular direction without un-denoised 1-spp stochastic jitter: distance-scaled
+    // texture cone widening plus the joint depth/normal bilateral reflection filter and mip chain produce smooth,
+    // noise-free rough reflections while preserving crisp neon signs and contact detail.
     const float ndv = min(dot(view_dir, face), -0.05);
-    vec3 ray = normalize(view_dir - 2.0 * ndv * face);
-    // Surface-type reflection scattering: smooth surfaces (water, glass, mirrors) trace an exact mirror ray, while
-    // rough painted/brushed surfaces scatter stochastically within their GGX microfacet lobe (filtered smoothly by the
-    // half-res mip chain) so contact reflections stay crisp while distant reflections soften naturally with roughness.
-    if (roughness > 0.08) {
-        const float n1 = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        const float n2 = fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(17.0, 31.0), vec2(0.06711056, 0.00583715))));
-        const float angle = n1 * 6.2831853;
-        const float spread = roughness * roughness * 0.20 * sqrt(n2);
-        const vec3 ref_axis = abs(ray.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-        const vec3 rt1 = normalize(cross(ref_axis, ray));
-        const vec3 rt2 = cross(ray, rt1);
-        vec3 jittered = normalize(ray + (rt1 * cos(angle) + rt2 * sin(angle)) * spread);
-        if (dot(jittered, face) > 0.05)
-            ray = jittered;
-    }
+    const vec3 ray = normalize(view_dir - 2.0 * ndv * face);
     const vec4 start = vec4(eye.xyz + face * max(distance * 0.004, 0.02), 1.0);
     const vec3 origin = vec3(dot(world_x, start), dot(world_y, start), dot(world_z, start));
     const vec3 direction = normalize(vec3(dot(world_x.xyz, ray), dot(world_y.xyz, ray), dot(world_z.xyz, ray)));
@@ -380,7 +369,7 @@ void main() {
             const vec2 at = weights[0] * uv[0] + weights[1] * uv[1] + weights[2] * uv[2];
             const vec2 d1 = uv[1] - uv[0], d2 = uv[2] - uv[0];
             const float texels = abs(d1.x * d2.y - d1.y * d2.x) * cone.z * cone.z;
-            const float rough_cone = max(cone.x, roughness * roughness * 0.45);
+            const float rough_cone = max(cone.x, roughness * roughness * 0.16);
             const float width = (cone.x * distance + rough_cone * t) / max(abs(dot(normal, direction)), 0.15);
             const float level = 0.5 * log2(max(texels, 1e-20) / max(twice_area, 1e-20)) + log2(max(width, 1e-20));
             const vec2 wrapped_at =
@@ -498,8 +487,12 @@ void main() {
     float trans_a = 0.0;
     float trans_keep = 1.0;
     if (t_opaque > t_min) {
+        // Include a small coplanar tolerance past t_opaque so wall-mounted blended/emissive signs and decals sitting
+        // flush with opaque geometry are never clipped by floating-point depth ties.
+        const float t_blended_max = min(cone.y, t_opaque + max(t_opaque * 0.002, 0.02));
         rayQueryEXT qb;
-        rayQueryInitializeEXT(qb, scene, gl_RayFlagsNoneEXT, reflect_blended_mask, origin, t_min, direction, t_opaque);
+        rayQueryInitializeEXT(qb, scene, gl_RayFlagsNoneEXT, reflect_blended_mask, origin, t_min, direction,
+                              t_blended_max);
         uint visits = 0u;
         while (rayQueryProceedEXT(qb)) {
             if (rayQueryGetIntersectionTypeEXT(qb, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
@@ -575,12 +568,14 @@ void main() {
             }
         }
     }
-    // Softly compress stacked additive layers and bound linear radiance so multi-layered holograms/teleporter rings
-    // keep vivid hue without blowing out reflections or injecting fireflies into rough reflection mipmaps.
+    // Preserve full 1:1 linear luminance for single emissive signs and searchlight beams while softly rolling off
+    // stacked multi-layer additive holograms above 0.90 so reflections keep vivid neon punch without fireflies.
     const float em_peak = max(emissive_add.r, max(emissive_add.g, emissive_add.b));
-    if (em_peak > 0.0)
-        emissive_add *= 1.0 / (1.0 + 0.55 * em_peak);
+    if (em_peak > 0.90) {
+        const float over = em_peak - 0.90;
+        emissive_add *= (0.90 + over / (1.0 + 0.45 * over)) / em_peak;
+    }
     const vec3 trans_contrib = trans_a > 1e-4 ? (trans_rgb / trans_a) * (1.0 - trans_keep) : vec3(0.0);
-    const vec3 combined = min(max(bg_lin * trans_keep + trans_contrib + emissive_add, vec3(0.0)), vec3(2.5));
+    const vec3 combined = min(max(bg_lin * trans_keep + trans_contrib + emissive_add, vec3(0.0)), vec3(4.0));
     result = vec4(combined, 1.0);
 }

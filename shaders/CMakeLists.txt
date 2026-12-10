@@ -24,14 +24,18 @@ sonar_add_shaders(sonar_shaders LIBRARY builtin_shaders SOURCES
     effects_probe_irradiance.frag.hlsl
     effects_probe_pack.frag.hlsl
     effects_reflect.frag.hlsl
+    effects_reflect_filter.frag.hlsl
     effects_surround.frag.hlsl
     effects_temporal_both.frag.hlsl
     effects_tent.frag.hlsl
     effects_upsample.frag.hlsl
     effects_upsample_both.frag.hlsl
+    effects_vibrancy.frag.hlsl
+    effects_vibrancy_composite.frag.hlsl
     fsr_easu.frag.hlsl
     fsr_rcas.frag.hlsl
     fullscreen.vert.hlsl
+    post_hdr.frag.hlsl
     smaa_blend.frag.hlsl
     smaa_edges.frag.hlsl
     smaa_edges_ultra.frag.hlsl

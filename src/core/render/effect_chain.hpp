@@ -71,6 +71,7 @@ class EffectChain {
                                                      "effects_bounce_blur.frag",     "effects_bounce_temporal.frag",
                                                      "effects_bounce_upsample.frag", "effects_blur_both.frag",
                                                      "effects_temporal_both.frag",   "effects_upsample_both.frag",
+                                                     "effects_vibrancy.frag",        "effects_vibrancy_composite.frag",
                                                      "effects_composite.frag",       "effects_occlusion_composite.frag",
                                                      "effects_bounce_composite.frag"};
 
@@ -171,6 +172,11 @@ class EffectChain {
     bool march_rays(gpu::CommandBuffer* cmd, const sl_shader_blob_set* ray_shader, gpu::Texture* into,
                     gpu::Texture* depth, gpu::Format depth_format, gpu::Texture* eye, gpu::Texture* face,
                     uint32_t width, uint32_t height, const ReflectRays& rays, const RayReflectUniforms& uniforms);
+    // Runs a 2-pass separable roughness-adaptive joint depth/normal bilateral filter on half-res reflections
+    // (effects_reflect_filter.frag) using scratch as intermediate, leaving smooth, edge-respecting reflections in
+    // result before mipmap generation.
+    bool filter_reflections(gpu::CommandBuffer* cmd, gpu::Texture* result, gpu::Texture* scratch, gpu::Texture* eye,
+                            gpu::Texture* face, uint32_t width, uint32_t height);
 
   private:
     enum Stage : uint32_t {
@@ -190,6 +196,8 @@ class EffectChain {
         stage_blur_both,
         stage_temporal_both,
         stage_upsample_both,
+        stage_vibrancy,
+        stage_vibrancy_composite,
         stage_composite,
         stage_occlusion_composite,
         stage_bounce_composite,
@@ -211,7 +219,7 @@ class EffectChain {
     };
     // What the composite draws, as draw() left it.
     struct Drawn {
-        bool bloom = false, occlusion = false, bounce = false, history = false;
+        bool bloom = false, occlusion = false, bounce = false, vibrancy = false, history = false;
         float strength = 0.0f;
         gpu::Rect region{};
         uint32_t level_width = 0, level_height = 0; // the first level's part drawn
@@ -224,11 +232,13 @@ class EffectChain {
     bool w_half_textures(uint32_t width, uint32_t height);
     bool occlusion_textures(uint32_t width, uint32_t height);
     bool bounce_textures(uint32_t width, uint32_t height);
+    bool vibrancy_textures(uint32_t width, uint32_t height);
     bool history_textures(uint32_t width, uint32_t height);
     void release_bloom();
     void release_w_half();
     void release_occlusion();
     void release_bounce();
+    void release_vibrancy();
     bool convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* around);
     bool record(gpu::CommandBuffer* cmd, const Pass& pass);
     void fail(const char* message, bool& logged);
@@ -259,13 +269,15 @@ class EffectChain {
     gpu::GraphicsPipeline* blur_both_ = nullptr;
     gpu::GraphicsPipeline* temporal_both_ = nullptr;
     gpu::GraphicsPipeline* upsample_both_ = nullptr;
-    // The composites, for made_for's attachments: bloom alone's (0), occlusion's multiply (1), bounce's add (2).
+    gpu::GraphicsPipeline* vibrancy_ = nullptr;
+    // The composites, for made_for's attachments: bloom alone's (0), occlusion's multiply (1), bounce's add (2),
+    // vibrancy's affine blend (3).
     struct Composite {
         gpu::GraphicsPipeline* pipeline = nullptr;
         Attachments made_for{};
         bool failed = false; // for made_for
     };
-    Composite composites_[3];
+    Composite composites_[4];
     // The textures, for a target of width_ x height_.
     gpu::Texture* bloom_[levels] = {};
     uint32_t bloom_width_ = 0, bloom_height_ = 0;
@@ -285,6 +297,9 @@ class EffectChain {
     gpu::Texture* bounce_full_ = nullptr;
     uint32_t bounce_width_ = 0, bounce_height_ = 0;
     bool bounce_failed_ = false;
+    gpu::Texture* vibrancy_full_ = nullptr;
+    uint32_t vibrancy_width_ = 0, vibrancy_height_ = 0;
+    bool vibrancy_failed_ = false;
     // What the last present kept in occlusion_kept_[kept_.index], and where it was drawn from: its scene view's clip
     // from the world, its clip's x / w and y / w to its texels (x = to_texel[0] x/w + to_texel[1], y likewise), its
     // part's last texel and the unit its w is kept in.
@@ -313,6 +328,10 @@ class EffectChain {
     gpu::GraphicsPipeline* rays_ = nullptr;
     gpu::Format rays_depth_ = gpu::Format::invalid;
     bool rays_failed_ = false; // for rays_depth_
+    // Roughness-adaptive joint bilateral reflection filter (effects_reflect_filter.frag).
+    gpu::Shader* reflect_filter_shader_ = nullptr;
+    gpu::GraphicsPipeline* reflect_filter_ = nullptr;
+    bool reflect_filter_failed_ = false;
     gpu::Sampler* repeat_ = nullptr;
     gpu::Buffer* none_ = nullptr;
     // The surroundings' two textures, the last update's at surround_at_, and their update's shader and pipeline.

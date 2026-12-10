@@ -27,7 +27,8 @@ namespace sonar::gpu {
 class Device;
 struct CommandBuffer;
 struct Texture;
-enum class Format : uint8_t; // gpu/types.hpp
+enum class Format : uint8_t;  // gpu/types.hpp
+enum class HdrMode : uint8_t; // gpu/types.hpp
 } // namespace sonar::gpu
 
 namespace sonar {
@@ -49,15 +50,17 @@ class SwapchainOverlay {
     }
     // Records drawing image letterboxed into target, a swapchain image of width x height pixels, with the bars
     // black, in cmd, which presents it. follows: the window's size is what image follows (window.h, Following).
+    // hdr: active HDR output encoding for the swapchain (HdrMode::none for SDR).
     // False to leave it to the swapchain, which blits it with linear filtering.
     virtual bool draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
-                            uint32_t height, bool follows) {
+                            uint32_t height, bool follows, gpu::HdrMode hdr) {
         (void)cmd;
         (void)image;
         (void)target;
         (void)width;
         (void)height;
         (void)follows;
+        (void)hdr;
         return false;
     }
     // A texture of target's size and format to draw the letterboxed image into in place of target, a swapchain
@@ -116,6 +119,12 @@ class SwapchainTarget final : public PresentTarget {
     void set_follows(bool follows) { follows_ = follows; }
     // The format the window's images have: its swapchain's, or the offscreen image's. Invalid when not attached.
     gpu::Format format() const;
+    // Whether the attached window's swapchain supports HDR output.
+    bool supports_hdr() const;
+    // Switches the attached window's swapchain between HDR and SDR. False when unsupported or not attached.
+    bool set_hdr(bool on);
+    // The active HDR output encoding (HdrMode::none for SDR or offscreen).
+    gpu::HdrMode hdr_mode() const;
 
     uint32_t swap_modes() const override { return modes_; }
     bool set_swap(uint32_t swap) override;

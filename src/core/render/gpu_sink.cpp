@@ -2081,7 +2081,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // drawn region into the same letterbox. In the held command buffer, the present's main pass first, straight into
     // the bound window's image where it may be. Main thread.
     bool draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width, uint32_t height,
-                    bool follows) override;
+                    bool follows, gpu::HdrMode hdr) override;
     // The overlay's canvas for this present, when its stream reads what is under it: draw_image and the 2D layer draw
     // into it, and the overlay copies it into target. Main thread.
     gpu::Texture* canvas(gpu::Texture* target, uint32_t width, uint32_t height) override;
@@ -2944,7 +2944,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // Whether the held pass may draw straight into image, a window's image of width x height pixels: the target at its
     // ceiling, one sample a pixel, in the image's format, shown through no post effect at the image's top left, and
     // with a larger image no motion vectors and a depth of its size made.
-    bool draws_straight(gpu::Texture* image, uint32_t width, uint32_t height);
+    bool draws_straight(gpu::Texture* image, uint32_t width, uint32_t height, gpu::HdrMode hdr);
     // Submits the held command buffer, its main pass recorded into the main target first if still to be, as the
     // present's own submit, and completes the present's bookkeeping. False when the submit failed. Holding
     // draw_mutex_.
@@ -4233,7 +4233,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Texture* eye = nullptr;
         gpu::Texture* face = nullptr;
         gpu::Texture* depth = nullptr;
-        gpu::Texture* result = nullptr; // rgba16_float: the color met times its share, then the share
+        gpu::Texture* result = nullptr;  // rgba16_float: the color met times its share, then the share
+        gpu::Texture* scratch = nullptr; // rgba16_float: ping-pong target for bilateral reflection filtering
         uint32_t width = 0, height = 0;
         // The result's levels, as the mirror's: a full chain's count, which a rough surface reads it blurred by, of
         // which those it reads are made after the march; 1 where the device cannot make them.
@@ -6850,9 +6851,9 @@ bool GpuSink::mirror_targets() {
 }
 
 void GpuSink::release_surfaces() {
-    for (gpu::Texture* t : {surfaces_.eye, surfaces_.face, surfaces_.depth, surfaces_.result})
+    for (gpu::Texture* t : {surfaces_.eye, surfaces_.face, surfaces_.depth, surfaces_.result, surfaces_.scratch})
         device_->release(t);
-    surfaces_.eye = surfaces_.face = surfaces_.depth = surfaces_.result = nullptr;
+    surfaces_.eye = surfaces_.face = surfaces_.depth = surfaces_.result = surfaces_.scratch = nullptr;
     surfaces_.width = surfaces_.height = 0;
     surfaces_.levels = 1;
     surfaces_.marched = false;
@@ -6882,9 +6883,11 @@ bool GpuSink::surface_targets() {
     desc.mip_levels = reflect_levels_made(levels);
     surfaces_.result = make(gpu::Format::rgba16_float, "march");
     desc.mip_levels = 1;
+    surfaces_.scratch = make(gpu::Format::rgba16_float, "march filter");
     desc.usage = gpu::texture_depth_target;
     surfaces_.depth = make(depth_format_, "surface depth");
-    if (!surfaces_.eye || !surfaces_.face || !surfaces_.result || !surfaces_.depth || !reflect_sampler()) {
+    if (!surfaces_.eye || !surfaces_.face || !surfaces_.result || !surfaces_.scratch || !surfaces_.depth ||
+        !reflect_sampler()) {
         release_surfaces();
         if (!surfaces_.logged)
             SL_WARN("render", "the GPU sink draws no screen-space reflections: could not make the surface pass's "
@@ -7101,6 +7104,11 @@ void GpuSink::draw_surfaces(gpu::CommandBuffer* cmd, const sl_resolved_frame& fr
         drawn = effects_chain_->march(cmd, surfaces_.result, surfaces_.depth, depth_format_, surfaces_.eye,
                                       surfaces_.face, surfaces_.width, surfaces_.height, march);
     surfaces_.marched = drawn;
+    // Joint depth/normal/roughness bilateral prefilter before mip generation so rough surfaces get smooth,
+    // edge-preserving GGX reflections without bright counters or signs bleeding across perpendicular walls.
+    if (surfaces_.marched && surfaces_.scratch)
+        (void)effects_chain_->filter_reflections(cmd, surfaces_.result, surfaces_.scratch, surfaces_.eye,
+                                                 surfaces_.face, surfaces_.width, surfaces_.height);
     // Its levels, which rough surfaces read: where the device cannot make them, the first stands in for them.
     if (surfaces_.marched && surfaces_.levels > 1 && !device_->generate_mipmaps(cmd, surfaces_.result))
         surfaces_.levels = 1;
@@ -8648,11 +8656,17 @@ void GpuSink::reflect_block(const sl_view_desc& view, uint32_t v, const Mapping&
         apply_columns(projection, column_place(SL_ANCHOR_CENTER));
     // The mirror and the march are read at half the target's size, rounded up.
     const bool seen = mirror_.eyed && same_eye(view, mirror_.eye);
+    const float reflect_strength = reflections_ == SL_REFLECTIONS_RAYS
+                                       ? std::min(effects_.tuning.reflection_strength * 1.18f, 2.0f)
+                                       : effects_.tuning.reflection_strength;
     reflect_uniforms(seen && mirror_.drawn ? &mirror_.plane : nullptr, seen && surfaces_.marched, view.camera.view,
                      projection, 2 * std::max(1u, (target_width_ + 1) / 2), 2 * std::max(1u, (target_height_ + 1) / 2),
-                     effects_.tuning.reflection_strength, out.reflect, static_cast<float>(mirror_.wave_seconds),
+                     reflect_strength, out.reflect, static_cast<float>(mirror_.wave_seconds),
                      world_meter_ > 0.0f ? 1.0f / world_meter_ : 0.0f);
-    out.reflect.trace[1] = surfaces_.levels > 1 ? static_cast<float>(surfaces_.levels) : 0.0f;
+    // Ray-traced reflections already apply distance-scaled texture cone filtering plus the joint bilateral filter, so
+    // scale their mip reach to avoid double-blurring while keeping distant rough reflections silky.
+    const float march_mip_scale = reflections_ == SL_REFLECTIONS_RAYS ? 0.65f : 1.0f;
+    out.reflect.trace[1] = surfaces_.levels > 1 ? static_cast<float>(surfaces_.levels) * march_mip_scale : 0.0f;
     out.reflect.trace[3] = mirror_.levels > 1 ? static_cast<float>(mirror_.levels) : 0.0f;
 }
 
@@ -12110,12 +12124,12 @@ gpu::Texture* GpuSink::crop_texture(uint32_t width, uint32_t height) {
 }
 
 bool GpuSink::draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width,
-                         uint32_t height, bool follows) {
+                         uint32_t height, bool follows, gpu::HdrMode hdr) {
     // The present's main pass, held for this: straight into the bound window's image, which then shows it whole,
     // where it can, else into the main target. A target such a pass left unwritten is drawn first when shown.
     if (held_.pass && cmd == held_.cmd) {
         held_.pass = false;
-        if (follows && draws_straight(target, width, height) && record_main_pass(cmd, target, width, height)) {
+        if (follows && draws_straight(target, width, height, hdr) && record_main_pass(cmd, target, width, height)) {
             main_stale_ = true;
             passes_straight.fetch_add(1, std::memory_order_relaxed);
             return true;
@@ -12127,7 +12141,7 @@ bool GpuSink::draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Text
     }
     // At the ceiling the whole target: at a followed window's box it is the box's size, so drawn 1:1.
     if (drawn_scale_ >= ceiling_)
-        return post_ && post_->draw(cmd, image, target_width_, target_height_, target, width, height);
+        return post_ && post_->draw(cmd, image, target_width_, target_height_, target, width, height, hdr);
     // Below the ceiling the drawn region, at the top-left, goes where the whole target's letterbox is, so the box
     // and the 2D layer stay put. It is copied to a texture of its size first, so filters clamp at its edges rather
     // than reading the black past them: then drawn through the post chain, or linearly here when the chain has
@@ -12143,8 +12157,8 @@ bool GpuSink::draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Text
             device_->end_copy_pass(pass);
             source = copied ? crop : image;
         }
-    if (source != image && post_ && post_->draws(w, h, target_width_, target_height_, width, height) &&
-        post_->draw(cmd, source, target_width_, target_height_, target, width, height))
+    if (source != image && post_ && post_->draws(w, h, target_width_, target_height_, width, height, hdr) &&
+        post_->draw(cmd, source, target_width_, target_height_, target, width, height, hdr))
         return true;
     gpu::BlitDesc blit{};
     blit.source = {source, 0, 0, 0, 0, 0, w, h, 1};
@@ -12600,10 +12614,10 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
     return pass;
 }
 
-bool GpuSink::draws_straight(gpu::Texture* image, uint32_t width, uint32_t height) {
+bool GpuSink::draws_straight(gpu::Texture* image, uint32_t width, uint32_t height, gpu::HdrMode hdr) {
     const uint32_t tw = target_width_, th = target_height_;
-    if (!straight_ || main_pass_.keep || color_ms_ || main_pass_.draw_scale < ceiling_ || width < tw || height < th ||
-        device_->texture_desc(image).format != color_format_)
+    if (hdr != gpu::HdrMode::none || !straight_ || main_pass_.keep || color_ms_ || main_pass_.draw_scale < ceiling_ ||
+        width < tw || height < th || device_->texture_desc(image).format != color_format_)
         return false;
     // Motion vectors are drawn at the target's size, which a larger image's attachments cannot mix with.
     const bool larger = width != tw || height != th;
@@ -12611,7 +12625,7 @@ bool GpuSink::draws_straight(gpu::Texture* image, uint32_t width, uint32_t heigh
         return false;
     const Letterbox box = letterbox(tw, th, width, height);
     if (box.x != 0 || box.y != 0 || box.width != tw || box.height != th ||
-        (post_ && post_->draws(tw, th, tw, th, width, height)))
+        (post_ && post_->draws(tw, th, tw, th, width, height, hdr)))
         return false;
     if (larger && (width != image_depth_width_ || height != image_depth_height_)) {
         device_->release(image_depth_);

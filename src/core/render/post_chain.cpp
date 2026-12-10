@@ -56,6 +56,17 @@ struct SmaaUniforms {
 };
 static_assert(sizeof(SmaaUniforms) == 16);
 
+// post_hdr.frag's Hdr.
+struct HdrUniforms {
+    uint32_t mode;
+    float paper_white;
+    float peak_nits;
+    float pad0;
+    float source[2];
+    float pad1[2];
+};
+static_assert(sizeof(HdrUniforms) == 32);
+
 constexpr const char* pipeline_names[] = {"post upscale",
                                           "post fsr1",
                                           "post rcas",
@@ -63,7 +74,8 @@ constexpr const char* pipeline_names[] = {"post upscale",
                                           "post smaa weights",
                                           "post smaa blend",
                                           "post smaa edges ultra",
-                                          "post smaa weights ultra"};
+                                          "post smaa weights ultra",
+                                          "post hdr"};
 static_assert(std::size(pipeline_names) == std::size(PostChain::fragment_names));
 constexpr gpu::Format intermediate_format = gpu::Format::rgba8_unorm;
 constexpr gpu::Format smaa_edges_format = gpu::Format::rg8_unorm;
@@ -165,16 +177,20 @@ gpu::GraphicsPipeline* PostChain::pipeline(Stage stage, gpu::Format format) {
     return pipelines_[stage][f];
 }
 
-gpu::Texture* PostChain::intermediate(uint32_t width, uint32_t height) {
-    Intermediate* oldest = &intermediates_[0];
+gpu::Texture* PostChain::intermediate(uint32_t width, uint32_t height, gpu::Texture* avoid) {
+    Intermediate* oldest = nullptr;
     for (Intermediate& i : intermediates_) {
+        if (i.texture && i.texture == avoid)
+            continue;
         if (i.texture && i.width == width && i.height == height) {
             i.used = draws_;
             return i.texture;
         }
-        if (!i.texture || (oldest->texture && i.used < oldest->used))
+        if (!oldest || !i.texture || (oldest->texture && i.used < oldest->used))
             oldest = &i;
     }
+    if (!oldest)
+        return nullptr;
     // The device defers the release until the GPU is done with it.
     device_.release(oldest->texture);
     *oldest = {create_target(device_, intermediate_format, width, height, "post upscale"), width, height, draws_};
@@ -311,38 +327,52 @@ sl_upscale PostChain::upscale_into(uint32_t image_width, uint32_t image_height, 
 }
 
 bool PostChain::draws(uint32_t image_width, uint32_t image_height, uint32_t box_width, uint32_t box_height,
-                      uint32_t width, uint32_t height) const {
+                      uint32_t width, uint32_t height, gpu::HdrMode hdr) const {
     const Letterbox box = letterbox(box_width, box_height, width, height);
     if (!ready_ || !image_width || !image_height || !box.width || !box.height)
         return false;
-    return post_.antialias != SL_ANTIALIAS_NONE || post_.sharpen == SL_SHARPEN_RCAS ||
+    return hdr != gpu::HdrMode::none || post_.antialias != SL_ANTIALIAS_NONE || post_.sharpen == SL_SHARPEN_RCAS ||
            upscale_into(image_width, image_height, box) != SL_UPSCALE_BILINEAR;
 }
 
 bool PostChain::draw(gpu::CommandBuffer* cmd, gpu::Texture* image, uint32_t box_width, uint32_t box_height,
-                     gpu::Texture* target, uint32_t width, uint32_t height) {
+                     gpu::Texture* target, uint32_t width, uint32_t height, gpu::HdrMode hdr) {
+    const bool hdr_on = hdr != gpu::HdrMode::none;
     const bool antialias = post_.antialias != SL_ANTIALIAS_NONE;
     const bool ultra = post_.antialias == SL_ANTIALIAS_SMAA_ULTRA;
     const bool sharpen = post_.sharpen == SL_SHARPEN_RCAS;
     const gpu::TextureDesc& source = device_.texture_desc(image);
     const uint32_t sw = source.width, sh = source.height;
-    if (!draws(sw, sh, box_width, box_height, width, height))
+    if (!draws(sw, sh, box_width, box_height, width, height, hdr))
         return false;
     const Letterbox box = letterbox(box_width, box_height, width, height);
     const sl_upscale upscale = upscale_into(sw, sh, box);
     ++draws_;
     const Stage stage = upscale == SL_UPSCALE_FSR1 ? stage_easu : stage_upscale;
     const gpu::Format target_format = device_.texture_desc(target).format;
-    // At 1:1 with SMAA and no sharpening, blend directly into the target to skip smaa_.output and the 1:1 copy pass.
+    // Fast direct HDR encode when 1:1 with no SMAA, no upscale filter, and no RCAS.
+    const bool hdr_only =
+        hdr_on && !antialias && !sharpen && upscale == SL_UPSCALE_BILINEAR && box.width == sw && box.height == sh;
+    // At 1:1 with SMAA and no sharpening (and SDR), blend directly into the target to skip smaa_.output and copy.
     const bool smaa_direct =
-        antialias && !sharpen && upscale == SL_UPSCALE_BILINEAR && box.width == sw && box.height == sh;
+        antialias && !sharpen && !hdr_on && upscale == SL_UPSCALE_BILINEAR && box.width == sw && box.height == sh;
+    const bool need_upscale_pass =
+        !hdr_only && !smaa_direct &&
+        !(hdr_on && antialias && !sharpen && upscale == SL_UPSCALE_BILINEAR && box.width == sw && box.height == sh);
+    const bool upscale_to_intermediate = sharpen || hdr_on;
+    const gpu::Format final_sdr_format = hdr_on ? intermediate_format : target_format;
 
     // Everything is made before anything is drawn, so a failure leaves the window to the swapchain.
     gpu::GraphicsPipeline* first =
-        smaa_direct ? nullptr : pipeline(stage, sharpen ? intermediate_format : target_format);
-    gpu::GraphicsPipeline* rcas = sharpen ? pipeline(stage_rcas, target_format) : nullptr;
-    gpu::Texture* upscaled = sharpen ? intermediate(box.width, box.height) : nullptr;
-    if ((!smaa_direct && !first) || (sharpen && (!rcas || !upscaled)))
+        need_upscale_pass ? pipeline(stage, upscale_to_intermediate ? intermediate_format : target_format) : nullptr;
+    gpu::GraphicsPipeline* rcas = sharpen ? pipeline(stage_rcas, final_sdr_format) : nullptr;
+    gpu::GraphicsPipeline* hdr_pipe = hdr_on ? pipeline(stage_hdr, target_format) : nullptr;
+    gpu::Texture* upscaled =
+        need_upscale_pass && upscale_to_intermediate ? intermediate(box.width, box.height) : nullptr;
+    gpu::Texture* sharpened = sharpen && hdr_on ? intermediate(box.width, box.height, upscaled) : nullptr;
+    if ((need_upscale_pass && !first) || (sharpen && !rcas) ||
+        (need_upscale_pass && upscale_to_intermediate && !upscaled) || (hdr_on && !hdr_pipe) ||
+        (sharpen && hdr_on && !sharpened))
         return false;
     gpu::GraphicsPipeline* smaa[3] = {};
     if (antialias) {
@@ -357,6 +387,7 @@ bool PostChain::draw(gpu::CommandBuffer* cmd, gpu::Texture* image, uint32_t box_
     const auto bw = static_cast<float>(box.width), bh = static_cast<float>(box.height);
     const gpu::Rect boxed = {static_cast<int32_t>(box.x), static_cast<int32_t>(box.y), static_cast<int32_t>(box.width),
                              static_cast<int32_t>(box.height)};
+    const gpu::Rect origin = {0, 0, boxed.width, boxed.height};
     if (antialias) {
         gpu::DebugGroup group(device_, cmd, "post_smaa");
         const gpu::Rect whole = {0, 0, static_cast<int32_t>(sw), static_cast<int32_t>(sh)};
@@ -374,51 +405,71 @@ bool PostChain::draw(gpu::CommandBuffer* cmd, gpu::Texture* image, uint32_t box_
         image = smaa_.output;
     }
 
-    // The upscale draws the letterbox, into the window or, to sharpen, at the origin of the texture.
-    const gpu::Rect origin = {0, 0, boxed.width, boxed.height};
-    gpu::Texture* const scaled_in[] = {image};
-    bool recorded;
-    {
-        gpu::DebugGroup group(device_, cmd, stage == stage_easu ? "post_fsr_easu" : "post_upscale");
-        if (stage == stage_easu) {
-            // ffxFsrPopulateEasuConstants's con0, for the whole source.
-            EasuUniforms u{};
-            u.scale[0] = fw / bw;
-            u.scale[1] = fh / bh;
-            u.offset[0] = 0.5f * u.scale[0] - 0.5f;
-            u.offset[1] = 0.5f * u.scale[1] - 0.5f;
-            u.source[0] = fw;
-            u.source[1] = fh;
-            u.output[0] = bw;
-            u.output[1] = bh;
-            recorded = record(
-                cmd, target,
-                {sharpen ? upscaled : target, sharpen ? origin : boxed, black, first, scaled_in, 1, &u, sizeof u});
-        } else {
-            UpscaleUniforms u{};
-            u.mode = filter(upscale);
-            u.source[0] = fw;
-            u.source[1] = fh;
-            u.output[0] = bw;
-            u.output[1] = bh;
-            u.prescale[0] = static_cast<float>(std::max(1u, box.width / sw));
-            u.prescale[1] = static_cast<float>(std::max(1u, box.height / sh));
-            recorded = record(
-                cmd, target,
-                {sharpen ? upscaled : target, sharpen ? origin : boxed, black, first, scaled_in, 1, &u, sizeof u});
+    gpu::Texture* hdr_input = image;
+    if (need_upscale_pass) {
+        // The upscale draws the letterbox, into the window or, to sharpen/HDR, at the origin of the intermediate.
+        gpu::Texture* const scaled_in[] = {image};
+        gpu::Texture* const into = upscale_to_intermediate ? upscaled : target;
+        const gpu::Rect& dst_rect = upscale_to_intermediate ? origin : boxed;
+        bool recorded;
+        {
+            gpu::DebugGroup group(device_, cmd, stage == stage_easu ? "post_fsr_easu" : "post_upscale");
+            if (stage == stage_easu) {
+                EasuUniforms u{};
+                u.scale[0] = fw / bw;
+                u.scale[1] = fh / bh;
+                u.offset[0] = 0.5f * u.scale[0] - 0.5f;
+                u.offset[1] = 0.5f * u.scale[1] - 0.5f;
+                u.source[0] = fw;
+                u.source[1] = fh;
+                u.output[0] = bw;
+                u.output[1] = bh;
+                recorded = record(cmd, target, {into, dst_rect, black, first, scaled_in, 1, &u, sizeof u});
+            } else {
+                UpscaleUniforms u{};
+                u.mode = filter(upscale);
+                u.source[0] = fw;
+                u.source[1] = fh;
+                u.output[0] = bw;
+                u.output[1] = bh;
+                u.prescale[0] = static_cast<float>(std::max(1u, box.width / sw));
+                u.prescale[1] = static_cast<float>(std::max(1u, box.height / sh));
+                recorded = record(cmd, target, {into, dst_rect, black, first, scaled_in, 1, &u, sizeof u});
+            }
         }
+        if (!recorded)
+            return false;
+        if (!sharpen && !hdr_on)
+            return true;
+        hdr_input = upscaled;
     }
-    if (!recorded || !sharpen)
-        return recorded;
 
-    gpu::DebugGroup group(device_, cmd, "post_rcas");
+    if (sharpen) {
+        gpu::DebugGroup group(device_, cmd, "post_rcas");
+        RcasUniforms u{};
+        u.sharpness = post_.sharpness > 0.0f ? post_.sharpness : std::exp2(-0.2f); // FSR 1's default, 0.2 stops
+        u.source[0] = bw;
+        u.source[1] = bh;
+        gpu::Texture* const sharpened_in[] = {upscaled};
+        if (!hdr_on)
+            return record(cmd, target, {target, boxed, black, rcas, sharpened_in, 1, &u, sizeof u});
+        if (!record(cmd, target, {sharpened, origin, black, rcas, sharpened_in, 1, &u, sizeof u}))
+            return false;
+        hdr_input = sharpened;
+    }
 
-    RcasUniforms u{};
-    u.sharpness = post_.sharpness > 0.0f ? post_.sharpness : std::exp2(-0.2f); // FSR 1's default, 0.2 stops
-    u.source[0] = bw;
-    u.source[1] = bh;
-    gpu::Texture* const sharpened_in[] = {upscaled};
-    return record(cmd, target, {target, boxed, black, rcas, sharpened_in, 1, &u, sizeof u});
+    if (hdr_on) {
+        gpu::DebugGroup group(device_, cmd, "post_hdr");
+        HdrUniforms u{};
+        u.mode = static_cast<uint32_t>(hdr);
+        u.paper_white = 220.0f;
+        u.peak_nits = 800.0f;
+        u.source[0] = bw;
+        u.source[1] = bh;
+        gpu::Texture* const hdr_in[] = {hdr_input};
+        return record(cmd, target, {target, boxed, black, hdr_pipe, hdr_in, 1, &u, sizeof u});
+    }
+    return true;
 }
 
 } // namespace sonar::render

@@ -125,6 +125,7 @@ constexpr const char* interpolation = "sonar.video.interpolation";
 constexpr const char* present_delay = "sonar.video.present_delay";
 constexpr const char* smooth_motion = "sonar.video.smooth_motion";
 constexpr const char* widescreen = "sonar.video.widescreen";
+constexpr const char* hdr = "sonar.video.hdr";
 constexpr const char* render_scale = "sonar.video.render_scale";
 constexpr const char* dynamic_resolution = "sonar.video.dynamic_resolution";
 constexpr const char* ui_scale = "sonar.video.ui_scale";
@@ -145,6 +146,7 @@ constexpr const char* lod_bias = "sonar.video.lod_bias";
 constexpr const char* bloom = "sonar.video.bloom";
 constexpr const char* ambient_occlusion = "sonar.video.ambient_occlusion";
 constexpr const char* bounce_lighting = "sonar.video.bounce_lighting";
+constexpr const char* vibrancy = "sonar.video.vibrancy";
 constexpr const char* pixel_lighting = "sonar.video.pixel_lighting";
 constexpr const char* made_normals = "sonar.video.made_normals";
 constexpr const char* added_lights = "sonar.video.added_lights";
@@ -347,6 +349,7 @@ constexpr const char* preset_members[] = {
     video_key::bloom,
     video_key::ambient_occlusion,
     video_key::bounce_lighting,
+    video_key::vibrancy,
     video_key::pixel_lighting,
     video_key::made_normals,
     video_key::added_lights,
@@ -356,7 +359,7 @@ constexpr const char* preset_members[] = {
     video_key::ui_scale,
     video_key::texture_packs,
 };
-constexpr uint32_t preset_shared_count = 25;
+constexpr uint32_t preset_shared_count = 26;
 constexpr uint32_t preset_member_count = std::size(preset_members);
 static_assert(preset_member_count <= 32); // WindowSystem::preset_overrode_'s bits
 // Whether a level sets its member m.
@@ -389,6 +392,7 @@ constexpr PresetChange preset_original_changes[] = {
     {video_key::bloom, 0, "off"},
     {video_key::ambient_occlusion, 0, nullptr},
     {video_key::bounce_lighting, 0, nullptr},
+    {video_key::vibrancy, 0, nullptr},
     {video_key::pixel_lighting, 0, nullptr},
     {video_key::made_normals, 0, nullptr},
     {video_key::added_lights, 0, nullptr},
@@ -417,6 +421,7 @@ constexpr PresetChange preset_enhanced_changes[] = {
     {video_key::bloom, 0, "faint"},
     {video_key::ambient_occlusion, 1, nullptr},
     {video_key::bounce_lighting, 1, nullptr},
+    {video_key::vibrancy, 1, nullptr},
     {video_key::pixel_lighting, 1, nullptr},
     {video_key::made_normals, 1, nullptr},
     {video_key::added_lights, 1, nullptr},
@@ -435,6 +440,7 @@ constexpr PresetChange preset_ultra_changes[] = {
     {video_key::draw_distance, 0, "far_plane"},
     {video_key::bloom, 0, "faint"},
     {video_key::bounce_lighting, 1, nullptr},
+    {video_key::vibrancy, 1, nullptr},
     {video_key::pixel_lighting, 1, nullptr},
     {video_key::made_normals, 1, nullptr},
     {video_key::shadows, 0, "high"},
@@ -452,6 +458,7 @@ constexpr PresetChange preset_rays_changes[] = {
     {video_key::draw_distance, 0, "far_plane"},
     {video_key::bloom, 0, "faint"},
     {video_key::bounce_lighting, 1, nullptr},
+    {video_key::vibrancy, 1, nullptr},
     {video_key::pixel_lighting, 1, nullptr},
     {video_key::made_normals, 1, nullptr},
     {video_key::shadows, 0, "rays"},
@@ -641,6 +648,15 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
         if (result != SL_OK)
             return result;
     }
+    if (!sl_settings_find(video_key::hdr).id) {
+        const sl_result result =
+            register_bool(video_key::hdr, "HDR output",
+                          "Outputs high dynamic range (scRGB or HDR10) when the display and GPU driver support it, "
+                          "expanding bright lights, emissives and highlights above SDR paper white",
+                          false, Look{nullptr, cost_free});
+        if (result != SL_OK)
+            return result;
+    }
     if (!sl_settings_find(video_key::render_scale).id) {
         const sl_result result = register_int(video_key::render_scale, "Render scale",
                                               "0 follows the window's size; 1 is the console's resolution", 0, 0,
@@ -805,6 +821,15 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
                           "Bounces indirect colored light from sunlit floors, glowing panels, lava and the surrounding "
                           "room onto nearby walls, overhangs and characters",
                           false, {.cost = cost_moderate});
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::vibrancy).id) {
+        const sl_result result =
+            register_bool(video_key::vibrancy, "Vibrancy",
+                          "Adds subtle filmic contrast, saturation-protected color vibrancy, and hue-preserving "
+                          "highlight roll-off to the 3D scene while keeping the 2D HUD untouched",
+                          false, {.cost = cost_free});
         if (result != SL_OK)
             return result;
     }
@@ -2198,6 +2223,8 @@ sl_result WindowSystem::settings_bind(sl_window window) {
     apply_video_interpolation();
     apply_video_resolution();
     apply_video_picture();
+    refresh_hdr_availability();
+    apply_video_hdr();
     if (const sl_setting backend_s = sl_settings_find(video_key::backend); backend_s.id)
         backend_last_choice_ = sl_settings_get_choice(backend_s);
     // A preset on the command line, taken before it was registered, overrides its settings for the session. They are
@@ -2248,6 +2275,7 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::bloom)) ||
              same(setting, sl_settings_find(video_key::ambient_occlusion)) ||
              same(setting, sl_settings_find(video_key::bounce_lighting)) ||
+             same(setting, sl_settings_find(video_key::vibrancy)) ||
              same(setting, sl_settings_find(video_key::pixel_lighting)) ||
              same(setting, sl_settings_find(video_key::made_normals)) ||
              same(setting, sl_settings_find(video_key::added_lights)) ||
@@ -2255,6 +2283,8 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::reflections)) ||
              same(setting, sl_settings_find(video_key::draw_distance)))
         apply_video_picture();
+    else if (same(setting, sl_settings_find(video_key::hdr)))
+        apply_video_hdr();
     else if (same(setting, sl_settings_find(video_key::backend)))
         apply_video_backend();
     else if (same(setting, sl_settings_find(video_key::preset)))
@@ -2430,6 +2460,8 @@ void WindowSystem::apply_video_picture() {
     occlusion_ = occlusion.id && sl_settings_get_bool(occlusion) != 0;
     const sl_setting bounce = sl_settings_find(video_key::bounce_lighting);
     bounce_ = bounce.id && sl_settings_get_bool(bounce) != 0;
+    const sl_setting vib = sl_settings_find(video_key::vibrancy);
+    vibrancy_ = vib.id && sl_settings_get_bool(vib) != 0;
     const sl_setting pixel_lighting = sl_settings_find(video_key::pixel_lighting);
     lighting_ = pixel_lighting.id && sl_settings_get_bool(pixel_lighting) != 0 ? SL_LIGHTING_PER_PIXEL : 0u;
     const sl_setting made_normals = sl_settings_find(video_key::made_normals);
@@ -2443,6 +2475,29 @@ void WindowSystem::apply_video_picture() {
         reflections_modes[read_choice(sl_settings_find(video_key::reflections), reflections_names, reflections_count)];
     draw_distance_ = draw_distance_factors[read_choice(sl_settings_find(video_key::draw_distance), draw_distance_names,
                                                        draw_distance_count)];
+}
+
+void WindowSystem::refresh_hdr_availability() {
+    const sl_setting setting = sl_settings_find(video_key::hdr);
+    if (!setting.id)
+        return;
+    const Window* w = windows_.get(bound_);
+    const bool supported = w && w->swapchain.attached() && w->swapchain.supports_hdr();
+    (void)sl_settings_set_available(setting, supported ? 1 : 0,
+                                    supported ? nullptr : "This display or GPU backend does not support HDR output");
+}
+
+void WindowSystem::apply_video_hdr() {
+    const sl_setting setting = sl_settings_find(video_key::hdr);
+    hdr_ = setting.id && sl_settings_get_bool(setting) != 0;
+    Window* w = windows_.get(bound_);
+    if (!w || !w->swapchain.attached())
+        return;
+    const bool want = hdr_ && w->swapchain.supports_hdr();
+    if (!w->swapchain.set_hdr(want) && want)
+        SL_WARN(log_module, "HDR output could not be enabled on this window; keeping SDR");
+    if (following_)
+        followed_.format = w->swapchain.format();
 }
 
 void WindowSystem::apply_video_backend() {
@@ -2583,6 +2638,7 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.bloom = bloom_;
         followed_.occlusion = occlusion_;
         followed_.bounce = bounce_;
+        followed_.vibrancy = vibrancy_;
         followed_.lighting = lighting_;
         followed_.shadows = shadows_;
         followed_.reflections = reflections_;
@@ -2818,6 +2874,8 @@ bool WindowSystem::attach_gpu_device(gpu::Device* device) {
         if (w.swapchain.device() == device || move_to(w, device) == SL_OK)
             ++attached;
     });
+    refresh_hdr_availability();
+    apply_video_hdr();
     return attempted == 0 || attached > 0;
 }
 

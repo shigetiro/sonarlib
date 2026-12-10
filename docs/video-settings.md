@@ -139,6 +139,9 @@ draws a kit marks `SL_DRAW_TEXT`, in the native shaders only.
 |---|---|---|---|---|
 | `bloom` | `off`, `faint`, `subtle`, `strong` | `off` | heavy | The brightest parts glow into their surroundings |
 | `ambient_occlusion` | on, off | off | heavy | Darkens corners, creases and the ground under things |
+| `bounce_lighting` | on, off | off | moderate | Bounces indirect colored light from bright surfaces and the surrounding room |
+| `vibrancy` | on, off | off | free | Subtle filmic contrast, adaptive color vibrancy and highlight roll-off on the 3D scene |
+| `hdr` | on, off | off | free | Outputs high dynamic range (scRGB or HDR10) on HDR-capable displays |
 | `pixel_lighting` | on, off | off | moderate | Lights each pixel, where the console lights each vertex |
 | `made_normals` | on, off | off | free | Makes normals for shapes the game made without them |
 | `added_lights` | on, off | off | moderate | Lamps, fires and spells light the surfaces around them |
@@ -179,18 +182,18 @@ lighting, shadows, reflections and post effects while leaving user preferences f
 | `original` | Render scale 1, bilinear scaling, LOD bias 0, UI scale 100, draw distance `game`, sharpness at its default, and every other setting it sets off. These values are fixed, whatever a port's defaults. |
 | `standard` | Every shared setting at its registered default. |
 | `performance` | `standard` with dynamic resolution on, SMAA, mipmaps on, 4x anisotropy, smooth text, far-plane draw distance, per-pixel lighting and low shadows. |
-| `enhanced` | `standard` with 2x multisampling, smooth cutouts, mipmaps on, 8x anisotropy, smooth text, far-plane draw distance, per-pixel lighting, made normals, added lights, medium shadows, screen reflections, faint bloom and ambient occlusion. |
-| `ultra` | `standard` with 2x multisampling, smooth cutouts, SMAA ultra, FSR 1 scaling, RCAS sharpening, mipmaps on, 4x anisotropy, smooth text, far-plane draw distance, per-pixel lighting, made normals, bounce lighting, high shadows, planar reflections and faint bloom. |
+| `enhanced` | `standard` with 2x multisampling, smooth cutouts, mipmaps on, 8x anisotropy, smooth text, far-plane draw distance, per-pixel lighting, made normals, added lights, medium shadows, screen reflections, faint bloom, ambient occlusion, bounce lighting and vibrancy. |
+| `ultra` | `standard` with 2x multisampling, smooth cutouts, SMAA ultra, FSR 1 scaling, RCAS sharpening, mipmaps on, 4x anisotropy, smooth text, far-plane draw distance, per-pixel lighting, made normals, bounce lighting, vibrancy, high shadows, planar reflections and faint bloom. |
 | `rays` | `ultra` with ray-traced shadows and ray-traced reflections (labeled `Ray traced`; marked unavailable without ray queries). |
 | `custom` | Any other mix; choosing it changes nothing. |
 
 Every level sets the shared settings: `render_scale`, `dynamic_resolution`, `supersampling`, `msaa`, `smooth_cutouts`,
 `antialiasing`, `upscale`, `sharpen`, `sharpness`, `mipmaps`, `anisotropy`, `lod_bias`, `widescreen`, `interpolation`,
-`smooth_motion`, `smooth_text`, `draw_distance`, `bloom`, `ambient_occlusion`, `bounce_lighting`, `pixel_lighting`,
-`made_normals`, `added_lights`, `shadows` and `reflections`. Only `original` also sets `ui_scale` and `texture_packs`,
-so custom HUD size and packs survive the other levels. No level sets timing, the window, `exact_materials`,
-`specialized_shaders`, or `present_delay`. A port's own enhancement setting can follow `original` by watching the
-preset.
+`smooth_motion`, `smooth_text`, `draw_distance`, `bloom`, `ambient_occlusion`, `bounce_lighting`, `vibrancy`,
+`pixel_lighting`, `made_normals`, `added_lights`, `shadows` and `reflections`. Only `original` also sets `ui_scale`
+and `texture_packs`, so custom HUD size and packs survive the other levels. No level sets timing, the window, `hdr`,
+`exact_materials`, `specialized_shaders`, or `present_delay`. A port's own enhancement setting can follow `original` by
+watching the preset.
 
 The preset applies at once (`SL_SETTING_APPLY_NOW`) and is never saved (`SL_SETTING_TRANSIENT`): it shows the first
 level whose values its settings all hold, or `custom`. Given on the command line, a level overrides its settings for

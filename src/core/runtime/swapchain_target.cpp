@@ -128,6 +128,18 @@ gpu::Format SwapchainTarget::format() const {
     return offscreen_ ? device_->texture_desc(offscreen_).format : device_->swapchain_format(window_);
 }
 
+bool SwapchainTarget::supports_hdr() const { return device_ && window_ && device_->supports_hdr(window_); }
+
+bool SwapchainTarget::set_hdr(bool on) {
+    if (!device_ || !window_)
+        return !on;
+    return device_->set_hdr(window_, on);
+}
+
+gpu::HdrMode SwapchainTarget::hdr_mode() const {
+    return device_ && window_ ? device_->hdr_mode(window_) : gpu::HdrMode::none;
+}
+
 bool SwapchainTarget::present() {
     shown_ = false;
     if (!device_)
@@ -211,7 +223,7 @@ void SwapchainTarget::draw(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32
     // The image goes into the overlay's canvas when it has one this present, and the overlay copies it over.
     gpu::Texture* canvas = overlay_ ? overlay_->canvas(target, width, height) : nullptr;
     gpu::Texture* into = canvas ? canvas : target;
-    if (image_ && overlay_ && overlay_->draw_image(cmd, image_, into, width, height, follows_)) {
+    if (image_ && overlay_ && overlay_->draw_image(cmd, image_, into, width, height, follows_, hdr_mode())) {
         // drawn through the overlay
     } else if (image_) {
         const gpu::TextureDesc& source = device_->texture_desc(image_);

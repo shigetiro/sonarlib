@@ -26,6 +26,7 @@
 #include <sonar/kit/jsys/font.h>
 #include <sonar/kit/jsys/j2d.h>
 #include <sonar/kit/musyx/musyx.h>
+#include <sonar/kit/newsyx/newsyx.h>
 #include <sonar/kit/pad/pad.h>
 #include <sonar/sonar.h>
 #include <sonar/version.h>
@@ -85,6 +86,10 @@ int main(void) {
     /* The MusyX kit's header; its functions need a game's MusyX to link. */
     const sl_musyx_desc musyx_desc = {SL_SIZE(sl_musyx_desc)};
     failed = failed || musyx_desc.aram_base != 0 || SL_MUSYX_ARAM_MAX != 16u * 1024u * 1024u;
+    /* NewSyX is standalone: shutting it down and reading stats before init works cleanly. */
+    sl_newsyx_shutdown();
+    sl_newsyx_stats newsyx_stats = {SL_SIZE(sl_newsyx_stats)};
+    failed = failed || sl_newsyx_get_stats(&newsyx_stats) != SL_OK || newsyx_stats.active_voices != 0;
     sl_emu64* emu = sl_emu64_create(NULL);
     sl_emu64_stats emu_stats = {SL_SIZE(sl_emu64_stats)};
     failed = failed || emu == NULL;

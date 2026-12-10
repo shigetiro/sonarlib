@@ -22,7 +22,7 @@ set(SONAR_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/sonarlib")
 set(_sl_install_targets sonar_all sonar_base sonar_legacy sonar_legacy_runtime sonar_platform sonar_gpu sonar_core
     sonar_fmt_afs sonar_fmt_card sonar_fmt_disc sonar_fmt_gx sonar_fmt_prs sonar_kit_avetcp sonar_kit_card
     sonar_kit_dolphin_os sonar_kit_dolphin_sdk sonar_kit_emu64 sonar_kit_jaudio sonar_kit_jsys sonar_kit_musyx
-    sonar_kit_ninja sonar_kit_pad sonar_kit_vi)
+    sonar_kit_newsyx sonar_kit_ninja sonar_kit_pad sonar_kit_vi)
 set_target_properties(sonar_base PROPERTIES EXPORT_NAME base)
 set_target_properties(sonar_legacy PROPERTIES EXPORT_NAME legacy)
 set_target_properties(sonar_legacy_runtime PROPERTIES EXPORT_NAME legacy_runtime)
@@ -42,6 +42,7 @@ set_target_properties(sonar_kit_emu64 PROPERTIES EXPORT_NAME kit_emu64)
 set_target_properties(sonar_kit_jaudio PROPERTIES EXPORT_NAME kit_jaudio)
 set_target_properties(sonar_kit_jsys PROPERTIES EXPORT_NAME kit_jsys)
 set_target_properties(sonar_kit_musyx PROPERTIES EXPORT_NAME kit_musyx)
+set_target_properties(sonar_kit_newsyx PROPERTIES EXPORT_NAME kit_newsyx)
 set_target_properties(sonar_kit_ninja PROPERTIES EXPORT_NAME kit_ninja)
 set_target_properties(sonar_kit_pad PROPERTIES EXPORT_NAME kit_pad)
 set_target_properties(sonar_kit_vi PROPERTIES EXPORT_NAME kit_vi)
@@ -83,7 +84,7 @@ endif()
 if(SONAR_BUILD_SHARED)
     # libsonar in place of the static libraries.
     set(_sl_install_targets sonar_shared sonar_shared_legacy sonar_legacy_runtime sonar_shared_kit_avetcp
-        sonar_shared_kit_dolphin_sdk sonar_shared_kit_musyx)
+        sonar_shared_kit_dolphin_sdk sonar_shared_kit_musyx sonar_shared_kit_newsyx)
     foreach(module IN LISTS SONAR_LIBRARY_MODULES)
         list(APPEND _sl_install_targets sonar_shared_${module})
     endforeach()

@@ -19,7 +19,8 @@
 # (for tests and tools, outside the version promise) are not public and not installed.
 set(SONAR_PUBLIC_HEADER_DIRS include src/base/include formats/afs/include formats/card/include formats/disc/include
     formats/gx/include formats/prs/include kits/avetcp/include kits/card/include kits/dolphin_os/include kits/dolphin_sdk/include kits/emu64/include
-    kits/jaudio/include kits/jsys/include kits/musyx/include kits/ninja/include kits/pad/include kits/vi/include)
+    kits/jaudio/include kits/jsys/include kits/musyx/include kits/newsyx/include kits/ninja/include kits/pad/include
+    kits/vi/include)
 set(SONAR_LIBRARY_MODULES base core fmt_afs fmt_card fmt_disc fmt_gx fmt_prs kit_card kit_dolphin_os kit_emu64 kit_jaudio
     kit_jsys kit_ninja kit_pad kit_vi)
 if(SONAR_BUILD_TOOLS)
@@ -95,9 +96,9 @@ target_link_libraries(sonar_shared_legacy INTERFACE sonar_shared sonar_legacy_ru
 sl_legacy_usage(sonar_shared_legacy)
 set_target_properties(sonar_shared_legacy PROPERTIES EXPORT_NAME legacy)
 
-# The AVE-TCP, Dolphin SDK and MusyX kits against libsonar. They read their sized descs with base's sized-struct
+# The AVE-TCP, Dolphin SDK, MusyX and NewSyX kits against libsonar. They read their sized descs with base's sized-struct
 # helper, which libsonar does not export, so each takes its own copy.
-foreach(kit IN ITEMS avetcp dolphin_sdk musyx)
+foreach(kit IN ITEMS avetcp dolphin_sdk musyx newsyx)
     get_target_property(_sl_kit_sources sonar_kit_${kit} SOURCES)
     get_target_property(_sl_kit_dir sonar_kit_${kit} SOURCE_DIR)
     list(TRANSFORM _sl_kit_sources PREPEND "${_sl_kit_dir}/")

@@ -21,7 +21,7 @@ endif()
 add_executable(package_test main.c)
 target_link_libraries(package_test PRIVATE sonar::core sonar::fmt_afs sonar::fmt_card sonar::fmt_disc sonar::fmt_gx sonar::fmt_prs
     sonar::kit_avetcp sonar::kit_card sonar::kit_dolphin_os sonar::kit_dolphin_sdk sonar::kit_emu64 sonar::kit_jaudio sonar::kit_jsys
-    sonar::kit_musyx sonar::kit_ninja sonar::kit_pad sonar::kit_vi)
+    sonar::kit_musyx sonar::kit_newsyx sonar::kit_ninja sonar::kit_pad sonar::kit_vi)
 if(SONARLIB_EXPECT_TOOLS)
     target_link_libraries(package_test PRIVATE sonar::import)
     # The converters of a console structure, written by the installed sl-schema.
@@ -48,7 +48,7 @@ foreach(target IN ITEMS sonar::sonar sonar::core)
 endforeach()
 list(GET sl_include_dirs 0 sl_include_dir)
 file(GLOB_RECURSE sl_headers RELATIVE "${sl_include_dir}" "${sl_include_dir}/sonar/*.h")
-list(FILTER sl_headers EXCLUDE REGEX "^sonar/legacy/|^sonar/kit/(avetcp|dolphin_sdk|musyx)/layout_check\\.h$")
+list(FILTER sl_headers EXCLUDE REGEX "^sonar/legacy/|^sonar/kit/(avetcp|dolphin_sdk|musyx|newsyx)/layout_check\\.h$")
 foreach(header IN LISTS sl_headers)
     string(MAKE_C_IDENTIFIER "${header}" name)
     file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/headers/${name}.c"

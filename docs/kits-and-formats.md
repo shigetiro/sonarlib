@@ -68,7 +68,8 @@ library kits below.
 | emu64, which draws the N64's display lists through GX | `sonar::kit_emu64` | `sonar/kit/emu64/emu64.h`, `gfx.h` |
 | JSystem's J2D, `JUTResFont` or `JFWDisplay` | `sonar::kit_jsys` | `sonar/kit/jsys/j2d.h`, `font.h`, `display.h` |
 | JAudio's DSP microcode, JAudio1's banks and wave sets, or jaudio_NES's audio ROM | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h`, `jaudio1.h`, `nas_rom.h` |
-| MusyX | `sonar::kit_musyx` | `sonar/kit/musyx/musyx.h`, `layouts.h`, `layout_check.h` |
+| MusyX (hardware layer only) | `sonar::kit_musyx` | `sonar/kit/musyx/musyx.h`, `layouts.h`, `layout_check.h` |
+| MusyX (full clean-room runtime replacement) | `sonar::kit_newsyx` | `sonar/kit/newsyx/newsyx.h`, `layouts.h`, `layout_check.h` |
 | Sega's Ninja library or Ginja | `sonar::kit_ninja` | `sonar/kit/ninja/ninja.h`, `screen.h` |
 | AVE-TCP, the broadband adapter's TCP/IP stack | `sonar::kit_avetcp` | `sonar/kit/avetcp/avetcp.h`, `layouts.h`, `layout_check.h` |
 | GX data, in seam files or the importer | `sonar::fmt_gx` | `sonar/fmt/gx/texture.h` and the others in [Formats](#formats) |
@@ -77,7 +78,7 @@ library kits below.
 | Sega's PRS compression | `sonar::fmt_prs` | `sonar/fmt/prs/prs.h` |
 | CRI's AFS archives | `sonar::fmt_afs` | `sonar/fmt/afs/afs.h` |
 
-`sonar::sonar` holds every module but the AVE-TCP, Dolphin SDK and MusyX kits. Those define names that are not
+`sonar::sonar` holds every module but the AVE-TCP, Dolphin SDK, MusyX and NewSyX kits. Those define names that are not
 sonarlib's API, so each is a static library in every build, linked beside it, and its functions take no `SL_API`:
 
 ```cmake
@@ -302,6 +303,23 @@ The kit also differs from the console apart from bugs:
 - A voice that does not loop ends at the start of the frame after the layer's own position passes the sample's
   length. Core stops it where its data ends, so in between it is silent and still active.
 - `hwInit` reports 32000 Hz, as the layer did; the mix runs at the console's 32029 Hz.
+
+### NewSyX
+
+`sonar::kit_newsyx` is a complete, high-performance clean-room replacement for the MusyX 2.0 runtime (synthesizer,
+macro VM, ADSR, MIDI/FX controllers, streams, studios, effects and bank parser), directly on `sonar::core` audio and
+optional hardware auxiliary RAM (`sl_mem_aux_alloc`). Unlike `sonar::kit_musyx`, a port leaves all original MusyX
+runtime units out of its build and links `sonar::kit_newsyx` instead.
+
+NewSyX exports both MusyX's standard C-linkage functions (`sndInit`, `sndPushGroup`, `sndPopGroup`, `sndFX*`,
+`sndStream*`, `sndSeq*`, `sndAuxCallback*`, etc.) and explicit `sl_newsyx_*` seam APIs (`sl_newsyx_push_group`,
+`sl_newsyx_push_group_vfs`, `sl_newsyx_bind_samp_vfs`, `sl_newsyx_pop_group`, `sl_newsyx_fx_*`, etc.). It parses
+console big-endian `.proj`/`.pool`/`.sdir` buffers directly without mutating them or requiring `sl_musyx_group_to_host`
+copies, steps voices and macros purely on the 5 ms audio frame with O(1) idle skipping and dirty-only core updates,
+streams PCM16/ADPCM buffers with zero extra copies, accelerates `sndAuxCallbackReverbHI` and `sndAuxCallbackChorus`
+through core's native float effects with automatic silence dormancy bypass, and supports `SL_NEWSYX_NO_AUX`,
+`SL_NEWSYX_USE_AUX_RAM`, and `max_voices`/`max_studios` caps in `sl_newsyx_desc` for constrained consoles.
+`sonar/kit/newsyx/layout_check.h` verifies the game's public MusyX ABI structs at compile time.
 
 ### Ninja
 

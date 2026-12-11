@@ -268,7 +268,7 @@ struct VqCentroidAccum {
 struct VqWorkspace {
     static constexpr uint32_t max_nodes = pvr_vq_codebook_entries * 2u - 1u; // 511
 #if defined(__SH4__)
-    static constexpr uint32_t max_samples = 512u;
+    static constexpr uint32_t max_samples = 256u;
 #else
     static constexpr uint32_t max_samples = 1024u;
 #endif

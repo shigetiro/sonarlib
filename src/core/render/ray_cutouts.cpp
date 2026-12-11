@@ -325,7 +325,7 @@ CutoutRecipe cutout_recipe(const Material& material) {
         r.factors[0] = {CutoutConstant::color, 0};
         return r;
     }
-    const sl_combiner_desc& c = material.combiner;
+    const sl_combiner_desc& c = material_combiner(material);
     r.combiner = true;
     r.channels = c.channel_count != 0;
     cutout_pass(c.alpha_test != 0, c.alpha_comp, c.alpha_ref, c.alpha_op, material.alpha_cutoff, r.pass);

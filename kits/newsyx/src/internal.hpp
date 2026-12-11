@@ -6,6 +6,7 @@
 #include "tables.hpp"
 
 #include <sonar/audio.h>
+#include <sonar/base/config.h>
 #include <sonar/fs.h>
 #include <sonar/kit/newsyx/newsyx.h>
 #include <sonar/mem.h>
@@ -15,11 +16,19 @@
 
 namespace sonar::newsyx {
 
+#if defined(SL_PLATFORM_CONSOLE)
+inline constexpr uint32_t kMaxVoices = 32;
+inline constexpr uint32_t kMaxStudios = 2;
+inline constexpr uint32_t kMaxGroups = 48;
+inline constexpr uint32_t kMaxFaders = 32;
+inline constexpr uint32_t kMaxMidiSets = 4;
+#else
 inline constexpr uint32_t kMaxVoices = 64;
 inline constexpr uint32_t kMaxStudios = 8;
 inline constexpr uint32_t kMaxGroups = 128;
 inline constexpr uint32_t kMaxFaders = 32;
 inline constexpr uint32_t kMaxMidiSets = 8;
+#endif
 inline constexpr uint32_t kMaxMidiChannels = 16;
 inline constexpr uint32_t kMaxMidiCtrls = 134;
 inline constexpr uint32_t kMaxTracks = 64;
@@ -516,7 +525,11 @@ struct StudioState {
 };
 
 // Prepared native effects associated with game-owned SoundReverb* / SND_AUX_CHORUS* structs:
+#if defined(SL_PLATFORM_CONSOLE)
+inline constexpr uint32_t kMaxPreparedFx = 4;
+#else
 inline constexpr uint32_t kMaxPreparedFx = 16;
+#endif
 struct PreparedEffect {
     const void* key = nullptr; // SoundReverb* or SND_AUX_CHORUS*
     AuxKind kind = AuxKind::none;

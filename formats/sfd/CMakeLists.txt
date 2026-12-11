@@ -14,7 +14,7 @@ if(SONAR_FFMPEG_FOUND)
     target_link_libraries(sonar_fmt_sfd PRIVATE PkgConfig::SONAR_FFMPEG)
 endif()
 sl_target_defaults(sonar_fmt_sfd)
-if(SONAR_PLATFORM_CONSOLE)
+if(SONAR_TARGET_CONSOLE AND NOT MSVC)
     set_source_files_properties(src/sfd.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 endif()
 

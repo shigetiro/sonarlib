@@ -1273,6 +1273,11 @@ SL_API size_t sl_ninja_model_write(const sl_ninja_model* model, void* out, size_
     SL_ERROR_OUT_OF_MEMORY. *out is NULL on failure. Allocates. Game thread: it creates core resources. */
 SL_API sl_result sl_ninja_model_read(const void* data, size_t size, sl_ninja_model** out);
 
+/** Releases the compiled chunk model's CPU source geometry and morph tables (terms, values, vertices, parts, indices)
+    once its core meshes have been uploaded, reclaiming RAM on memory-constrained consoles for models that will never
+    be morphed, re-serialized, or checked. Safe to call on Ginja models or NULL (no-op). Game thread. */
+SL_API void sl_ninja_model_release_source(sl_ninja_model* model);
+
 /* ---- The bindings ----------------------------------------------------------------------------------------------- */
 
 /** The compiled models a port has bound to the addresses a game draws them from: a game loads its models into memory,

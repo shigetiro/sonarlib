@@ -107,7 +107,7 @@ if(SONAR_TARGET_CONSOLE AND NOT MSVC)
     # Keep hot audio mixing, LZ4 decompression, and fixed-function render inner loops compiled at -O2 even when the
     # console toolchain uses -Os globally for RAM fit.
     set_source_files_properties(audio/audio_api.cpp audio/resampler.cpp audio/voice.cpp fs/package_lz4.cpp
-        render/fixed_sink.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+        render/fixed_sink.cpp render/material_cache.cpp render/renderer.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 endif()
 if(SONAR_WITH_BASISU)
     target_link_libraries(sonar_core PRIVATE sonar_basisu)

@@ -14,8 +14,14 @@
 
 namespace {
 
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+inline float pose_fmaf(float a, float b, float c) { return a * b + c; }
+inline float flush(float v) { return v; }
+#else
+inline float pose_fmaf(float a, float b, float c) { return std::fmaf(a, b, c); }
 // A single as psq_st stores it: a denormal becomes a zero of its sign.
 float flush(float v) { return std::fpclassify(v) == FP_SUBNORMAL ? std::copysign(0.0f, v) : v; }
+#endif
 
 void flush_copy(const sl_mat34& from, sl_mat34& to) {
     for (int r = 0; r < 3; ++r)
@@ -25,6 +31,15 @@ void flush_copy(const sl_mat34& from, sl_mat34& to) {
 
 const sl_mat34 identity = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
 
+#if defined(__SH4__)
+inline void pose_sin_cos(uint32_t i, float& s, float& c) {
+    const int32_t ang = static_cast<int32_t>(i & 0xFFFFu);
+    __asm__("lds %2, fpul\n\tfsca fpul, dr0\n\tfmov fr0, %0\n\tfmov fr1, %1"
+            : "=f"(s), "=f"(c)
+            : "r"(ang)
+            : "fpul", "fr0", "fr1");
+}
+#else
 // init_sin_cos_table: one sine and cosine for each 65536th of a turn, built on first use.
 struct SinCos {
     float table[0x10000][2];
@@ -40,11 +55,17 @@ const SinCos& sin_cos() {
     static const SinCos table;
     return table;
 }
+inline void pose_sin_cos(uint32_t i, float& s, float& c) {
+    const auto& table = sin_cos().table;
+    s = table[i][0];
+    c = table[i][1];
+}
+#endif
 
 // post_translate_matrix: m * T, each row's translation (m0 x fused with m2 z) + (m1 y + m3).
 void translate(sl_mat34& m, const float* p) {
     for (auto& row : m.m) {
-        const float lane0 = std::fmaf(row[2], p[2], row[0] * p[0]);
+        const float lane0 = pose_fmaf(row[2], p[2], row[0] * p[0]);
         const float lane1 = row[3] + row[1] * p[1];
         row[3] = flush(lane0 + lane1);
     }
@@ -56,15 +77,18 @@ void scale(sl_mat34& m, const float* s) {
     for (auto& row : m.m) {
         row[0] = flush(s[0] * row[0]);
         row[1] = flush(s[1] * row[1]);
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+        row[2] = s[2] * row[2];
+#else
         const uint32_t bits = sl_fp_store_single_ftz(static_cast<double>(s[2]) * static_cast<double>(row[2]));
         std::memcpy(&row[2], &bits, sizeof bits);
+#endif
     }
 }
 
 // rotate_matrix_by_node_angles: m * Rz * Ry * Rx, or m * Ry * Rx * Rz, each axis skipped when its 16 bits are 0; the
 // 3 x 3 stays in registers between axes and is stored once.
 void rotate(sl_mat34& m, const int32_t* angles, bool zxy) {
-    const auto& table = sin_cos().table;
     float r[3][3];
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 3; ++j)
@@ -73,33 +97,36 @@ void rotate(sl_mat34& m, const int32_t* angles, bool zxy) {
         const uint32_t i = static_cast<uint32_t>(angles[2]) & 0xFFFFu;
         if (i == 0)
             return;
-        const float s = table[i][0], c = table[i][1];
+        float s, c;
+        pose_sin_cos(i, s, c);
         for (auto& row : r) {
             const float m0 = row[0], m1 = row[1];
-            row[0] = std::fmaf(s, m1, c * m0);
-            row[1] = std::fmaf(c, m1, -s * m0);
+            row[0] = pose_fmaf(s, m1, c * m0);
+            row[1] = pose_fmaf(c, m1, -s * m0);
         }
     };
     auto y = [&] {
         const uint32_t i = static_cast<uint32_t>(angles[1]) & 0xFFFFu;
         if (i == 0)
             return;
-        const float s = table[i][0], c = table[i][1];
+        float s, c;
+        pose_sin_cos(i, s, c);
         for (auto& row : r) {
             const float m0 = row[0], m2 = row[2];
-            row[2] = std::fmaf(c, m2, s * m0);
-            row[0] = std::fmaf(-s, m2, c * m0);
+            row[2] = pose_fmaf(c, m2, s * m0);
+            row[0] = pose_fmaf(-s, m2, c * m0);
         }
     };
     auto x = [&] {
         const uint32_t i = static_cast<uint32_t>(angles[0]) & 0xFFFFu;
         if (i == 0)
             return;
-        const float s = table[i][0], c = table[i][1];
+        float s, c;
+        pose_sin_cos(i, s, c);
         for (auto& row : r) {
             const float m1 = row[1], m2 = row[2];
-            row[1] = std::fmaf(s, m2, c * m1);
-            row[2] = std::fmaf(c, m2, -s * m1);
+            row[1] = pose_fmaf(s, m2, c * m1);
+            row[2] = pose_fmaf(c, m2, -s * m1);
         }
     };
     if (zxy) {
@@ -129,7 +156,11 @@ void quaternion_matrix(const float* q, float (*m)[4]) {
     sl_ps f7 = sl_ps_mul(f5, f5);
     sl_ps f3 = sl_ps_sum0(f8, f8, f8);
     sl_ps f10 = sl_ps_muls1(f9, f5);
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+    sl_ps f11 = sl_ps_fill(1.0f / f3.ps0);
+#else
     sl_ps f11 = sl_ps_fill(sl_fp_fres(f3.ps0));
+#endif
     f8 = sl_ps_sum1(f7, f8, f6);
     f3 = sl_ps_nmsub(f3, f11, f2);
     f7 = sl_ps_muls1(f5, f5);

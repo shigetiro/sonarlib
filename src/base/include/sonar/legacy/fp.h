@@ -86,6 +86,18 @@ SL_API double sl_fp_nmsub(double a, double c, double b);
 #endif
 
 #if defined(SONAR_LEGACY_FP_FAST_SINGLE)
+static inline double sl_fp_detail_fast_rsqrt(double x) {
+    float fx = (float)x;
+#if defined(__SH4__)
+    if (fx > 0.0f) {
+        __asm__("fsrra %0" : "+f"(fx));
+        return (double)fx;
+    }
+#endif
+    return (double)(1.0f / __builtin_sqrtf(fx));
+}
+#define sl_fp_frsqrte(x) sl_fp_detail_fast_rsqrt((x))
+#define sl_fp_fres(x) ((double)(1.0f / (float)(x)))
 #define sl_fp_adds(a, b) ((float)(a) + (float)(b))
 #define sl_fp_subs(a, b) ((float)(a) - (float)(b))
 #define sl_fp_muls(a, c) ((float)(a) * (float)(c))
@@ -94,6 +106,10 @@ SL_API double sl_fp_nmsub(double a, double c, double b);
 #define sl_fp_msubs(a, c, b) ((float)(a) * (float)(c) - (float)(b))
 #define sl_fp_nmadds(a, c, b) (-((float)(a) * (float)(c) + (float)(b)))
 #define sl_fp_nmsubs(a, c, b) (-((float)(a) * (float)(c) - (float)(b)))
+#define sl_fp_madd(a, c, b) ((double)(a) * (double)(c) + (double)(b))
+#define sl_fp_msub(a, c, b) ((double)(a) * (double)(c) - (double)(b))
+#define sl_fp_nmadd(a, c, b) (-((double)(a) * (double)(c) + (double)(b)))
+#define sl_fp_nmsub(a, c, b) (-((double)(a) * (double)(c) - (double)(b)))
 #elif (defined(__GNUC__) || defined(__clang__)) && !defined(__FAST_MATH__) && defined(__FLT_EVAL_METHOD__) &&          \
     __FLT_EVAL_METHOD__ == 0 && !defined(SONAR_LEGACY_FP_NO_INLINE)
 #define SONAR_LEGACY_FP_INLINE 1

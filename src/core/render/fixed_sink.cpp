@@ -15,12 +15,14 @@
 #include <sonar/base/vector.hpp>
 #include <sonar/log.h>
 #include <sonar/runtime.h>
+#include <sonar/time.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <thread>
 
 namespace sonar::render {
 namespace {
@@ -533,8 +535,68 @@ struct CpuLightEval {
 };
 
 // Decodes a generic vertex buffer into 32-byte aligned FixedVertex + optional normals.
+#if defined(SL_PLATFORM_DREAMCAST)
+using MeshNormalScalar = int8_t;
+using MeshMorphPosScalar = int16_t;
+using MeshMorphNrmScalar = int8_t;
+struct MeshTermEntry {
+    float position[3];
+    float weight;
+    uint16_t joint;
+    int8_t normal[3];
+    uint8_t pad;
+};
+inline int8_t pack_mesh_normal(float v) {
+    const float s = std::clamp(v, -1.0f, 1.0f) * 127.0f;
+    return static_cast<int8_t>(s >= 0.0f ? s + 0.5f : s - 0.5f);
+}
+inline void unpack_mesh_normal(const int8_t* p, float out[3]) {
+    constexpr float kInv127 = 1.0f / 127.0f;
+    out[0] = static_cast<float>(p[0]) * kInv127;
+    out[1] = static_cast<float>(p[1]) * kInv127;
+    out[2] = static_cast<float>(p[2]) * kInv127;
+}
+inline MeshTermEntry pack_mesh_term(const sl_mesh_term& t) {
+    MeshTermEntry out{};
+    out.position[0] = t.position[0];
+    out.position[1] = t.position[1];
+    out.position[2] = t.position[2];
+    out.weight = t.weight;
+    out.joint = static_cast<uint16_t>(t.joint);
+    out.normal[0] = pack_mesh_normal(t.normal[0]);
+    out.normal[1] = pack_mesh_normal(t.normal[1]);
+    out.normal[2] = pack_mesh_normal(t.normal[2]);
+    return out;
+}
+inline void unpack_term_normal(const MeshTermEntry& t, float out[3]) { unpack_mesh_normal(t.normal, out); }
+inline int8_t pack_morph_normal(float v) {
+    const float s = std::clamp(v, -2.0f, 2.0f) * 63.0f;
+    return static_cast<int8_t>(s >= 0.0f ? s + 0.5f : s - 0.5f);
+}
+inline float unpack_morph_normal(int8_t v) { return static_cast<float>(v) * (1.0f / 63.0f); }
+#else
+using MeshNormalScalar = float;
+using MeshMorphPosScalar = float;
+using MeshMorphNrmScalar = float;
+using MeshTermEntry = sl_mesh_term;
+inline float pack_mesh_normal(float v) { return v; }
+inline void unpack_mesh_normal(const float* p, float out[3]) {
+    out[0] = p[0];
+    out[1] = p[1];
+    out[2] = p[2];
+}
+inline MeshTermEntry pack_mesh_term(const sl_mesh_term& t) { return t; }
+inline void unpack_term_normal(const MeshTermEntry& t, float out[3]) {
+    out[0] = t.normal[0];
+    out[1] = t.normal[1];
+    out[2] = t.normal[2];
+}
+[[maybe_unused]] inline float pack_morph_normal(float v) { return v; }
+inline float unpack_morph_normal(float v) { return v; }
+#endif
+
 bool pack_vertices(const uint8_t* raw_verts, uint32_t vertex_count, uint32_t stride, const sl_vertex_attribute* attrs,
-                   uint32_t attr_count, Vector<gpu::FixedVertex>& out_verts, Vector<float>& out_normals,
+                   uint32_t attr_count, Vector<gpu::FixedVertex>& out_verts, Vector<MeshNormalScalar>& out_normals,
                    bool& has_normals, bool& has_tex0, bool& has_tex1, bool& all_white_colors) {
     const sl_vertex_attribute* a_pos = mesh_attribute(attrs, attr_count, SL_VERTEX_POSITION);
     const sl_vertex_attribute* a_nrm = mesh_attribute(attrs, attr_count, SL_VERTEX_NORMAL);
@@ -661,9 +723,9 @@ bool pack_vertices(const uint8_t* raw_verts, uint32_t vertex_count, uint32_t str
             if (a_nrm) {
                 float n[4];
                 read_attr(v + a_nrm->offset, a_nrm->format, n);
-                out_normals[size_t{i} * 3u + 0] = n[0];
-                out_normals[size_t{i} * 3u + 1] = n[1];
-                out_normals[size_t{i} * 3u + 2] = n[2];
+                out_normals[size_t{i} * 3u + 0] = pack_mesh_normal(n[0]);
+                out_normals[size_t{i} * 3u + 1] = pack_mesh_normal(n[1]);
+                out_normals[size_t{i} * 3u + 2] = pack_mesh_normal(n[2]);
             }
         }
         out_verts[i] = fv;
@@ -1086,7 +1148,7 @@ LoweredMaterial lower_material(const Material& m) {
     }
 
     if (m.has_combiner) {
-        const sl_combiner_desc& c = m.combiner;
+        const sl_combiner_desc& c = material_combiner(m);
         // Stage 0 and optional Stage 1+ lowering (maps first textured post-stage, e.g. projected shadow map).
         auto lower_tg = [&](uint8_t tc, LoweredTexgen& dst) {
             if (tc < c.texgen_count && tc < SL_COMBINER_MAX_TEXGENS) {
@@ -1187,12 +1249,13 @@ LoweredMaterial lower_material(const Material& m) {
 class FixedSink final : public RenderSink, public PresentTarget {
   public:
     FixedSink(bool hash, uint32_t width, uint32_t height, gpu::FixedDriver* driver)
-        : checker_(hash, width, height), driver_(driver), logical_width_(width ? width : 640),
+        : checker_(hash, width, height), hash_(hash), driver_(driver), logical_width_(width ? width : 640),
           logical_height_(height ? height : 480) {}
 
     ~FixedSink() override { cleanup(); }
 
     sl_result init(uint32_t max_meshes, uint32_t max_materials, uint32_t max_textures, uint32_t samples) {
+        main_thread_id_ = std::this_thread::get_id();
         if (!driver_)
             return SL_ERROR_UNSUPPORTED;
         if (!meshes_.resize(max_meshes, nullptr) || !materials_.resize(max_materials) ||
@@ -1201,6 +1264,10 @@ class FixedSink final : public RenderSink, public PresentTarget {
 
         samples_ = std::min<uint32_t>(std::max<uint32_t>(samples, 1u), driver_->caps().max_samples);
         (void)driver_->set_samples(samples_);
+        // Reserve one reusable 128 KiB dynamic-texture staging buffer at boot on compact-scratch consoles so 256x256
+        // dynamic font atlas updates never fail or fall back to half-res due to mid-scene heap fragmentation.
+        if (driver_->caps().compact_scratch && driver_->caps().max_texture_texels >= 65536u)
+            (void)dyn_update_pool_.reserve(131072u);
 
 #if defined(SONAR_WITH_UI)
         ui_renderer_ = mem_new<FixedUiRenderer>(*driver_);
@@ -1286,6 +1353,34 @@ class FixedSink final : public RenderSink, public PresentTarget {
             e.alive = false;
             return;
         }
+        // Compute a conservative local bounding sphere for rigid / single-joint frustum culling.
+        if (!mesh.terms && mesh.morph_target_count == 0 && !e.packed.empty()) {
+            float min_x = e.packed[0].x, max_x = min_x;
+            float min_y = e.packed[0].y, max_y = min_y;
+            float min_z = e.packed[0].z, max_z = min_z;
+            for (size_t i = 1; i < e.packed.size(); ++i) {
+                const gpu::FixedVertex& v = e.packed[i];
+                if (v.x < min_x)
+                    min_x = v.x;
+                else if (v.x > max_x)
+                    max_x = v.x;
+                if (v.y < min_y)
+                    min_y = v.y;
+                else if (v.y > max_y)
+                    max_y = v.y;
+                if (v.z < min_z)
+                    min_z = v.z;
+                else if (v.z > max_z)
+                    max_z = v.z;
+            }
+            e.bound_center[0] = (min_x + max_x) * 0.5f;
+            e.bound_center[1] = (min_y + max_y) * 0.5f;
+            e.bound_center[2] = (min_z + max_z) * 0.5f;
+            const float dx = max_x - e.bound_center[0];
+            const float dy = max_y - e.bound_center[1];
+            const float dz = max_z - e.bound_center[2];
+            e.bound_radius = std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
         if (mesh.index_format == SL_INDEX_U16 && indices) {
             if (!e.indices_u16.assign(static_cast<const uint16_t*>(indices), mesh.index_count)) {
                 e.alive = false;
@@ -1341,15 +1436,39 @@ class FixedSink final : public RenderSink, public PresentTarget {
         }
         if (mesh.terms && term_starts) {
             (void)e.term_starts.assign(term_starts, mesh.vertex_count + 1);
-            if (terms && mesh.term_count)
-                (void)e.terms.assign(terms, mesh.term_count);
+            if (terms && mesh.term_count && e.terms.resize_uninitialized(mesh.term_count)) {
+                for (uint32_t i = 0; i < mesh.term_count; ++i)
+                    e.terms[i] = pack_mesh_term(terms[i]);
+            }
         }
         if (mesh.morph_target_count && morph_positions) {
             const size_t count =
                 size_t{mesh.morph_target_count} * (mesh.terms ? mesh.term_count : mesh.vertex_count) * 3u;
+#if defined(SL_PLATFORM_DREAMCAST)
+            float max_abs = 0.0f;
+            for (size_t i = 0; i < count; ++i) {
+                const float a = std::fabs(morph_positions[i]);
+                if (a > max_abs)
+                    max_abs = a;
+            }
+            e.morph_pos_scale = max_abs > 0.0f ? (max_abs / 32767.0f) : 0.0f;
+            const float inv_scale = max_abs > 0.0f ? (32767.0f / max_abs) : 0.0f;
+            if (e.morph_positions.resize_uninitialized(count)) {
+                for (size_t i = 0; i < count; ++i) {
+                    const float s = std::clamp(morph_positions[i] * inv_scale, -32767.0f, 32767.0f);
+                    e.morph_positions[i] = static_cast<int16_t>(s >= 0.0f ? s + 0.5f : s - 0.5f);
+                }
+            }
+            if (mesh.morph_normals && morph_normals && e.morph_normals.resize_uninitialized(count)) {
+                for (size_t i = 0; i < count; ++i)
+                    e.morph_normals[i] = pack_morph_normal(morph_normals[i]);
+            }
+#else
+            e.morph_pos_scale = 1.0f;
             (void)e.morph_positions.assign(morph_positions, count);
             if (mesh.morph_normals && morph_normals)
                 (void)e.morph_normals.assign(morph_normals, count);
+#endif
         }
     }
 
@@ -1377,6 +1496,21 @@ class FixedSink final : public RenderSink, public PresentTarget {
         const uint32_t idx = handle_index(id);
         if (idx >= textures_.size())
             return;
+#if defined(SL_PLATFORM_CONSOLE)
+        // Throttle pending texture uploads so GVM archive loads do not queue megabytes of decoded pixels in RAM
+        // before the main thread drains them to VRAM. Use zero-sleep thread yields (never thd_sleep, which adds
+        // 10-20 ms KOS tick stalls per texture).
+        if (data && std::this_thread::get_id() != main_thread_id_) {
+            for (int tries = 0; tries < 8; ++tries) {
+                {
+                    std::lock_guard lock(tex_mutex_);
+                    if (pending_tex_bytes_ < 524288u)
+                        break;
+                }
+                std::this_thread::yield();
+            }
+        }
+#endif
         const gpu::FixedCaps& caps = driver_->caps();
         PendingTex op{};
         op.kind = PendingTex::Kind::create;
@@ -1606,7 +1740,17 @@ class FixedSink final : public RenderSink, public PresentTarget {
         const size_t bytes = static_cast<size_t>(texture_level_bytes(texture.format, texture.width, texture.height));
         if (!bytes)
             return;
-        if (!op.bytes.assign(static_cast<const uint8_t*>(data), bytes)) {
+        if (driver_->caps().compact_scratch) {
+            std::lock_guard lock(tex_mutex_);
+            if (dyn_update_pool_.capacity() >= bytes)
+                op.bytes.swap(dyn_update_pool_);
+        }
+        bool copied = false;
+        if (op.bytes.resize_uninitialized(bytes)) {
+            std::memcpy(op.bytes.data(), data, bytes);
+            copied = true;
+        }
+        if (!copied) {
             const bool is_16bit_fmt = texture.format == SL_TEXTURE_RGB565 || texture.format == SL_TEXTURE_RGB5A1 ||
                                       texture.format == SL_TEXTURE_RGBA4444 || texture.format == SL_TEXTURE_RG8;
             if (driver_->caps().compact_scratch && (is_16bit_fmt || texture.format == SL_TEXTURE_R8) &&
@@ -1624,6 +1768,9 @@ class FixedSink final : public RenderSink, public PresentTarget {
                     }
                     op.width = hw;
                     op.height = hh;
+                    SL_WARN(log_module, "texture_updated: OOM stepped down dynamic update %ux%u -> %ux%u",
+                            static_cast<unsigned>(texture.width), static_cast<unsigned>(texture.height),
+                            static_cast<unsigned>(hw), static_cast<unsigned>(hh));
                     enqueue_pending_tex(std::move(op));
                 } else if (texture.format == SL_TEXTURE_R8 && op.bytes.resize(size_t{hw} * hh)) {
                     const auto* src8 = static_cast<const uint8_t*>(data);
@@ -1640,8 +1787,19 @@ class FixedSink final : public RenderSink, public PresentTarget {
                     }
                     op.width = hw;
                     op.height = hh;
+                    SL_WARN(log_module, "texture_updated: OOM stepped down dynamic update %ux%u -> %ux%u",
+                            static_cast<unsigned>(texture.width), static_cast<unsigned>(texture.height),
+                            static_cast<unsigned>(hw), static_cast<unsigned>(hh));
                     enqueue_pending_tex(std::move(op));
+                } else {
+                    SL_WARN(log_module, "texture_updated: OOM dropping dynamic update (%ux%u fmt=%u)",
+                            static_cast<unsigned>(texture.width), static_cast<unsigned>(texture.height),
+                            static_cast<unsigned>(texture.format));
                 }
+            } else {
+                SL_WARN(log_module, "texture_updated: OOM dropping update (%ux%u fmt=%u)",
+                        static_cast<unsigned>(texture.width), static_cast<unsigned>(texture.height),
+                        static_cast<unsigned>(texture.format));
             }
             return;
         }
@@ -1662,7 +1820,19 @@ class FixedSink final : public RenderSink, public PresentTarget {
         return raw(format) <= SL_TEXTURE_RGB5A1 && format != SL_TEXTURE_BC7;
     }
 
-    void submitted(Frame& frame, const Resources& resources) override { checker_.submitted(frame, resources); }
+    void submitted(Frame& frame, const Resources& resources) override {
+#if defined(SL_PLATFORM_CONSOLE)
+        if (!hash_) {
+            if (frame.draw_count)
+                std::memset(frame.draw_ok.data(), 1, frame.draw_count);
+            if (frame.copy_count)
+                std::memset(frame.copy_ok.data(), 1, frame.copy_count);
+            frame.problems = 0;
+            return;
+        }
+#endif
+        checker_.submitted(frame, resources);
+    }
 
     void drain_uploads() override { drain_pending_textures(); }
 
@@ -1674,11 +1844,12 @@ class FixedSink final : public RenderSink, public PresentTarget {
             }
         }
         if (driver_->caps().compact_scratch && frame.serial != 0 && frame.serial == last_presented_serial_ &&
-            !WindowSystem::overlay_visible()) {
+            frame.alpha == last_presented_alpha_ && !WindowSystem::overlay_visible()) {
             drain_pending_textures();
             return;
         }
         last_presented_serial_ = frame.serial;
+        last_presented_alpha_ = frame.alpha;
         frame_drawn_since_swap_ = true;
         drain_pending_textures();
         if (!driver_->begin_frame())
@@ -1733,6 +1904,36 @@ class FixedSink final : public RenderSink, public PresentTarget {
             projection_to_gl(vd.camera.projection, view_base_proj_);
             proj_offset_active_ = false;
             driver_->set_projection(view_base_proj_);
+
+            // Extract normalized eye-space frustum planes (Gribb-Hartmann) for perspective views on software-T&L
+            // low-RAM console targets (where CPU culling avoids expensive per-vertex transforms and lighting).
+            view_frustum_valid_ = driver_->caps().compact_scratch && (vd.flags & SL_VIEW_2D) == 0 &&
+                                  std::fabs(view_base_proj_[11]) > 1e-6f && std::fabs(view_base_proj_[15]) < 1e-6f;
+            if (view_frustum_valid_) {
+                const float* p = view_base_proj_;
+                auto set_plane = [&](int idx, float a, float b, float c, float d) {
+                    const float len2 = a * a + b * b + c * c;
+                    if (len2 > 1e-12f) {
+                        const float inv = 1.0f / std::sqrt(len2);
+                        view_frustum_[idx][0] = a * inv;
+                        view_frustum_[idx][1] = b * inv;
+                        view_frustum_[idx][2] = c * inv;
+                        view_frustum_[idx][3] = d * inv;
+                    } else {
+                        view_frustum_[idx][0] = 0.0f;
+                        view_frustum_[idx][1] = 0.0f;
+                        view_frustum_[idx][2] = 0.0f;
+                        view_frustum_[idx][3] = 1e9f; // always inside
+                    }
+                };
+                // Row r of column-major p is (p[r], p[4+r], p[8+r], p[12+r]).
+                set_plane(0, p[3] + p[0], p[7] + p[4], p[11] + p[8], p[15] + p[12]);  // Left
+                set_plane(1, p[3] - p[0], p[7] - p[4], p[11] - p[8], p[15] - p[12]);  // Right
+                set_plane(2, p[3] + p[1], p[7] + p[5], p[11] + p[9], p[15] + p[13]);  // Bottom
+                set_plane(3, p[3] - p[1], p[7] - p[5], p[11] - p[9], p[15] - p[13]);  // Top
+                set_plane(4, p[3] + p[2], p[7] + p[6], p[11] + p[10], p[15] + p[14]); // Near
+                set_plane(5, p[3] - p[2], p[7] - p[6], p[11] - p[10], p[15] - p[14]); // Far
+            }
         };
 
         const bool split_lists = driver_->caps().has_split_translucent_list;
@@ -1740,34 +1941,24 @@ class FixedSink final : public RenderSink, public PresentTarget {
         // Split-list GPUs (PowerVR2 TA) flush Opaque -> Punch-Through -> Translucent across the entire frame, not per
         // view; track whether any translucent polygon has been submitted so later 2D/layer draws stay in painter's
         // order on top of earlier translucent geometry.
-        bool seen_tr_frame = false;
-        for (uint32_t v = 0; v < frame.view_count; ++v) {
-            const sl_view_desc& vd = frame.views[v];
-            if (vd.target != SL_TARGET_MAIN && vd.target != SL_TARGET_LAYER)
-                continue;
-            // Offscreen shadow-map passes rely on reading back the framebuffer into a shadow texture and clearing
-            // before the main scene renders. On GPUs without framebuffer copy (e.g. PowerVR2 TA), executing them
-            // wastes full character skinning and pollutes the main tile list.
-            if (!can_copy_fb && (vd.flags & SL_VIEW_SHADOW_MAP) != 0)
-                continue;
-            const bool is_layer = vd.target == SL_TARGET_LAYER;
-            const bool is_2d_view = (vd.flags & SL_VIEW_2D) != 0;
-
-            setup_view(vd);
-
-            // Per-view clear.
-            const bool clear_col = (vd.flags & SL_VIEW_CLEAR_COLOR) != 0;
-            const bool clear_dep = !is_layer && (vd.flags & SL_VIEW_CLEAR_DEPTH) != 0;
-            if (clear_col || clear_dep) {
-                const float cc[4] = {vd.clear_color.x, vd.clear_color.y, vd.clear_color.z, vd.clear_color.w};
-                const float cd = std::isfinite(vd.clear_depth) ? std::clamp(vd.clear_depth, 0.0f, 1.0f) : 1.0f;
-                driver_->clear(clear_col, cc, clear_dep, cd);
-            }
-
-            const uint32_t start = v < current.view_first.size() ? current.view_first[v] : 0;
-            const uint32_t end = v + 1 < current.view_first.size() ? current.view_first[v + 1] : 0;
-            if (!split_lists) {
-                // Immediate-mode Z-buffer GPUs render in exact submission order (matching GpuSink and GX).
+        if (!split_lists) {
+            for (uint32_t v = 0; v < frame.view_count; ++v) {
+                const sl_view_desc& vd = frame.views[v];
+                if (vd.target != SL_TARGET_MAIN && vd.target != SL_TARGET_LAYER)
+                    continue;
+                if (!can_copy_fb && (vd.flags & SL_VIEW_SHADOW_MAP) != 0)
+                    continue;
+                const bool is_layer = vd.target == SL_TARGET_LAYER;
+                setup_view(vd);
+                const bool clear_col = (vd.flags & SL_VIEW_CLEAR_COLOR) != 0;
+                const bool clear_dep = !is_layer && (vd.flags & SL_VIEW_CLEAR_DEPTH) != 0;
+                if (clear_col || clear_dep) {
+                    const float cc[4] = {vd.clear_color.x, vd.clear_color.y, vd.clear_color.z, vd.clear_color.w};
+                    const float cd = std::isfinite(vd.clear_depth) ? std::clamp(vd.clear_depth, 0.0f, 1.0f) : 1.0f;
+                    driver_->clear(clear_col, cc, clear_dep, cd);
+                }
+                const uint32_t start = v < current.view_first.size() ? current.view_first[v] : 0;
+                const uint32_t end = v + 1 < current.view_first.size() ? current.view_first[v + 1] : 0;
                 for (uint32_t oi = start; oi < end; ++oi) {
                     const uint32_t di = current.order[oi];
                     if (di >= frame.draw_count || !current.draw_ok[di])
@@ -1776,13 +1967,44 @@ class FixedSink final : public RenderSink, public PresentTarget {
                         continue;
                     draw_one(frame, current, vd, is_layer, frame.draws[di].desc, false);
                 }
-            } else {
-                // Split-list GPUs (PowerVR2 TA): bucket depth-tested 3D draws into Opaque -> Punch-Through ->
-                // Translucent while keeping layer draws and 2D/depth-less overlays submitted after any translucent
-                // draw in the TR list so they render on top in painter's order.
-                buckets_[0].clear();
-                buckets_[1].clear();
-                buckets_[2].clear();
+                if (frame.copy_count > 0 && frame.copies)
+                    execute_view_copies(frame, v, fb_w, fb_h, scale_x, scale_y);
+            }
+        } else {
+            auto flush_buckets = [&]() {
+                for (uint32_t b = 0; b < 3; ++b) {
+                    if (buckets_[b].empty())
+                        continue;
+                    uint32_t active_view = UINT32_MAX;
+                    for (const BucketItem& it : buckets_[b]) {
+                        if (it.view != active_view) {
+                            setup_view(frame.views[it.view]);
+                            active_view = it.view;
+                        }
+                        draw_one(frame, current, frame.views[it.view], it.is_layer != 0, frame.draws[it.draw].desc,
+                                 it.promote != 0);
+                    }
+                    buckets_[b].clear();
+                }
+            };
+            buckets_[0].clear();
+            buckets_[1].clear();
+            buckets_[2].clear();
+            bool seen_tr_frame = false;
+            for (uint32_t v = 0; v < frame.view_count; ++v) {
+                const sl_view_desc& vd = frame.views[v];
+                if (vd.target != SL_TARGET_MAIN && vd.target != SL_TARGET_LAYER)
+                    continue;
+                if (!can_copy_fb && (vd.flags & SL_VIEW_SHADOW_MAP) != 0)
+                    continue;
+                const bool is_layer = vd.target == SL_TARGET_LAYER;
+                const bool is_2d_view = (vd.flags & SL_VIEW_2D) != 0;
+                if ((vd.flags & SL_VIEW_CLEAR_COLOR) != 0) {
+                    const float cc[4] = {vd.clear_color.x, vd.clear_color.y, vd.clear_color.z, vd.clear_color.w};
+                    driver_->clear(true, cc, false, 1.0f);
+                }
+                const uint32_t start = v < current.view_first.size() ? current.view_first[v] : 0;
+                const uint32_t end = v + 1 < current.view_first.size() ? current.view_first[v + 1] : 0;
                 for (uint32_t oi = start; oi < end; ++oi) {
                     const uint32_t di = current.order[oi];
                     if (di >= frame.draw_count || !current.draw_ok[di])
@@ -1799,18 +2021,25 @@ class FixedSink final : public RenderSink, public PresentTarget {
                     const uint8_t b = (is_layer || need_promote) ? bucket_translucent : m.bucket;
                     if (b == bucket_translucent)
                         seen_tr_frame = true;
-                    (void)buckets_[b].push_back(need_promote ? (di | 0x80000000u) : di);
+                    (void)buckets_[b].push_back(BucketItem{static_cast<uint16_t>(v), static_cast<uint16_t>(di),
+                                                           static_cast<uint8_t>(need_promote ? 1 : 0),
+                                                           static_cast<uint8_t>(is_layer ? 1 : 0)});
                 }
-                for (uint32_t b = 0; b < 3; ++b) {
-                    for (const uint32_t entry : buckets_[b]) {
-                        const bool promote_tr = (entry & 0x80000000u) != 0;
-                        draw_one(frame, current, vd, is_layer, frame.draws[entry & 0x7FFFFFFFu].desc, promote_tr);
+                if (can_copy_fb && frame.copy_count > 0 && frame.copies) {
+                    bool has_copy = false;
+                    for (uint32_t ci = 0; ci < frame.copy_count; ++ci) {
+                        if (sl_frame_number(frame.copies[ci].view.id) == v + 1u) {
+                            has_copy = true;
+                            break;
+                        }
+                    }
+                    if (has_copy) {
+                        flush_buckets();
+                        execute_view_copies(frame, v, fb_w, fb_h, scale_x, scale_y);
                     }
                 }
             }
-
-            if (frame.copy_count > 0 && frame.copies)
-                execute_view_copies(frame, v, fb_w, fb_h, scale_x, scale_y);
+            flush_buckets();
         }
 
         driver_->set_constant_color(false, 0xFFFFFFFFu);
@@ -1924,16 +2153,19 @@ class FixedSink final : public RenderSink, public PresentTarget {
         uint32_t morph_target_count = 0;
         uint32_t morph_flags = 0;
         bool has_morph_normals = false;
+        float morph_pos_scale = 1.0f;
+        float bound_center[3] = {0.0f, 0.0f, 0.0f};
+        float bound_radius = -1.0f;
         Vector<gpu::FixedVertex> packed;
-        Vector<float> normals;
+        Vector<MeshNormalScalar> normals;
         Vector<uint16_t> indices_u16;
         Vector<uint32_t> indices_u32;
         Vector<uint8_t> joints;
         Vector<float> weights;
         Vector<uint32_t> term_starts;
-        Vector<sl_mesh_term> terms;
-        Vector<float> morph_positions;
-        Vector<float> morph_normals;
+        Vector<MeshTermEntry> terms;
+        Vector<MeshMorphPosScalar> morph_positions;
+        Vector<MeshMorphNrmScalar> morph_normals;
     };
 
     struct TextureSlot {
@@ -2097,13 +2329,16 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 if (prev.slot != op.slot)
                     continue;
                 if (prev.kind == PendingTex::Kind::update) {
+                    pending_tex_bytes_ -= std::min(pending_tex_bytes_, prev.bytes.size());
                     Vector<uint8_t>{}.swap(prev.bytes);
+                    pending_tex_bytes_ += op.bytes.size();
                     prev = std::move(op);
                     return;
                 }
                 break;
             }
         }
+        pending_tex_bytes_ += op.bytes.size();
         (void)pending_tex_.push_back(std::move(op));
     }
 
@@ -2114,6 +2349,7 @@ class FixedSink final : public RenderSink, public PresentTarget {
             if (pending_tex_.empty())
                 return;
             ops.swap(pending_tex_);
+            pending_tex_bytes_ = 0;
         }
         for (PendingTex& op : ops) {
             if (op.slot >= textures_.size()) {
@@ -2175,7 +2411,15 @@ class FixedSink final : public RenderSink, public PresentTarget {
             } else if (ptr) {
                 driver_->update_texture(slot.handle, 0, 0, op.width, op.height, slot.format, ptr);
             }
-            // Free queued pixel copy immediately rather than holding the whole batch until the loop ends.
+            // Return reusable dynamic-update buffers to the pool (zero fragmentation), and release one-shot copies
+            // immediately rather than holding the whole batch until the loop ends.
+            if (driver_->caps().compact_scratch && op.kind == PendingTex::Kind::update &&
+                op.bytes.capacity() >= 65536u && op.bytes.capacity() <= 131072u) {
+                op.bytes.clear();
+                std::lock_guard lock(tex_mutex_);
+                if (op.bytes.capacity() > dyn_update_pool_.capacity())
+                    dyn_update_pool_.swap(op.bytes);
+            }
             Vector<uint8_t>{}.swap(op.bytes);
         }
         if (driver_->caps().compact_scratch) {
@@ -2286,7 +2530,8 @@ class FixedSink final : public RenderSink, public PresentTarget {
             return false;
         }
 
-        gpu::FixedLightingState ls{};
+        gpu::FixedLightingState local_ls{};
+        gpu::FixedLightingState& ls = out_cpu_lighting ? *out_cpu_lighting : local_ls;
         uint32_t active_lights = 0;
         if (mesh_has_normals && dd.light_count > 0 && dd.lights != nullptr) {
             const uint32_t count = std::min<uint32_t>(dd.light_count, 8u);
@@ -2393,7 +2638,6 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 driver_->set_lighting(off);
                 lighting_active_ = false;
             }
-            *out_cpu_lighting = ls;
             return true;
         }
         lighting_active_ = true;
@@ -2461,7 +2705,11 @@ class FixedSink final : public RenderSink, public PresentTarget {
 
         if (!need_morph && !need_skin && !need_tint) {
             out_verts = m.packed.data() + v_start;
+#if defined(SL_PLATFORM_DREAMCAST)
+            out_normals = nullptr;
+#else
             out_normals = (need_normals && m.has_normals) ? (m.normals.data() + size_t{v_start} * 3u) : nullptr;
+#endif
             return true;
         }
         const bool want_nrm = need_normals && (need_morph || need_skin) && (m.has_normals || m.has_terms);
@@ -2473,9 +2721,13 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 ce.morph_count == dd.morph_weight_count && ce.vert_start == v_start && ce.vert_count == v_count &&
                 (!want_nrm || ce.has_nrm) && ce.vert_off + v_count <= vert_scratch_.size()) {
                 out_verts = vert_scratch_.data() + ce.vert_off;
+#if defined(SL_PLATFORM_DREAMCAST)
+                out_normals = want_nrm ? (nrm_scratch_.data() + ce.nrm_off) : nullptr;
+#else
                 out_normals =
                     want_nrm ? (nrm_scratch_.data() + ce.nrm_off)
                              : ((need_normals && m.has_normals) ? (m.normals.data() + size_t{v_start} * 3u) : nullptr);
+#endif
                 return true;
             }
         }
@@ -2526,7 +2778,11 @@ class FixedSink final : public RenderSink, public PresentTarget {
             }
             record_cache(false);
             out_verts = dst;
+#if defined(SL_PLATFORM_DREAMCAST)
+            out_normals = nullptr;
+#else
             out_normals = (need_normals && m.has_normals) ? (m.normals.data() + size_t{v_start} * 3u) : nullptr;
+#endif
             return true;
         }
 
@@ -2575,12 +2831,13 @@ class FixedSink final : public RenderSink, public PresentTarget {
 
         if (m.has_terms && need_skin) {
             const size_t term_count = m.terms.size();
-            const sl_mesh_term* const terms = m.terms.data();
+            const MeshTermEntry* const terms = m.terms.data();
             const uint32_t* const tstarts = m.term_starts.data();
             const size_t tstarts_sz = m.term_starts.size();
-            const float* const mpos = m.morph_positions.data();
+            const MeshMorphPosScalar* const mpos = m.morph_positions.data();
             const size_t mpos_sz = m.morph_positions.size();
-            const float* const mnrm = m.morph_normals.data();
+            const float mpos_scale = m.morph_pos_scale;
+            const MeshMorphNrmScalar* const mnrm = m.morph_normals.data();
             const size_t mnrm_sz = m.morph_normals.size();
             const bool do_morph_nrm = want_nrm && m.has_morph_normals && mnrm_sz > 0;
             for (uint32_t li = 0; li < v_count; ++li) {
@@ -2590,13 +2847,14 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 const uint32_t te = vi + 1 < tstarts_sz ? tstarts[vi + 1] : ts;
                 if (te == ts + 1u && ts < term_count) {
                     // Fast path for single-bone vertices (~80% of character mesh vertices, with or without morphing).
-                    const sl_mesh_term& term = terms[ts];
+                    const MeshTermEntry& term = terms[ts];
                     const sl_mat34* xf = nullptr;
                     const sl_mat34* nxf = nullptr;
                     bool nxf_ortho = false;
                     if (term.weight != 0.0f && get_joint(term.joint, xf, nxf, nxf_ortho)) {
                         float tp[3] = {term.position[0], term.position[1], term.position[2]};
-                        float tn[3] = {term.normal[0], term.normal[1], term.normal[2]};
+                        float tn[3];
+                        unpack_term_normal(term, tn);
                         bool n_moved = false;
                         if (need_morph) {
                             const uint32_t mloop = overflow_morphs ? target_count : active_morphs;
@@ -2607,14 +2865,15 @@ class FixedSink final : public RenderSink, public PresentTarget {
                                     continue;
                                 const size_t base = (size_t{mt} * term_count + ts) * 3u;
                                 if (base + 2 < mpos_sz) {
-                                    tp[0] += w * mpos[base + 0];
-                                    tp[1] += w * mpos[base + 1];
-                                    tp[2] += w * mpos[base + 2];
+                                    const float ws = w * mpos_scale;
+                                    tp[0] += ws * static_cast<float>(mpos[base + 0]);
+                                    tp[1] += ws * static_cast<float>(mpos[base + 1]);
+                                    tp[2] += ws * static_cast<float>(mpos[base + 2]);
                                 }
                                 if (do_morph_nrm && base + 2 < mnrm_sz) {
-                                    const float dx = mnrm[base + 0];
-                                    const float dy = mnrm[base + 1];
-                                    const float dz = mnrm[base + 2];
+                                    const float dx = unpack_morph_normal(mnrm[base + 0]);
+                                    const float dy = unpack_morph_normal(mnrm[base + 1]);
+                                    const float dz = unpack_morph_normal(mnrm[base + 2]);
                                     if (dx != 0.0f || dy != 0.0f || dz != 0.0f) {
                                         tn[0] += w * dx;
                                         tn[1] += w * dy;
@@ -2674,14 +2933,15 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 float px = 0.0f, py = 0.0f, pz = 0.0f;
                 float nx = 0.0f, ny = 0.0f, nz = 0.0f;
                 for (uint32_t ti = ts; ti < te && ti < term_count; ++ti) {
-                    const sl_mesh_term& term = terms[ti];
+                    const MeshTermEntry& term = terms[ti];
                     const sl_mat34* xf = nullptr;
                     const sl_mat34* nxf = nullptr;
                     bool nxf_ortho = false;
                     if (term.weight == 0.0f || !get_joint(term.joint, xf, nxf, nxf_ortho))
                         continue;
                     float tp[3] = {term.position[0], term.position[1], term.position[2]};
-                    float tn[3] = {term.normal[0], term.normal[1], term.normal[2]};
+                    float tn[3];
+                    unpack_term_normal(term, tn);
                     if (need_morph) {
                         bool n_moved = false;
                         const uint32_t mloop = overflow_morphs ? target_count : active_morphs;
@@ -2692,14 +2952,15 @@ class FixedSink final : public RenderSink, public PresentTarget {
                                 continue;
                             const size_t base = (size_t{mt} * term_count + ti) * 3u;
                             if (base + 2 < mpos_sz) {
-                                tp[0] += w * mpos[base + 0];
-                                tp[1] += w * mpos[base + 1];
-                                tp[2] += w * mpos[base + 2];
+                                const float ws = w * mpos_scale;
+                                tp[0] += ws * static_cast<float>(mpos[base + 0]);
+                                tp[1] += ws * static_cast<float>(mpos[base + 1]);
+                                tp[2] += ws * static_cast<float>(mpos[base + 2]);
                             }
                             if (do_morph_nrm && base + 2 < mnrm_sz) {
-                                const float dx = mnrm[base + 0];
-                                const float dy = mnrm[base + 1];
-                                const float dz = mnrm[base + 2];
+                                const float dx = unpack_morph_normal(mnrm[base + 0]);
+                                const float dy = unpack_morph_normal(mnrm[base + 1]);
+                                const float dz = unpack_morph_normal(mnrm[base + 2]);
                                 if (dx != 0.0f || dy != 0.0f || dz != 0.0f) {
                                     tn[0] += w * dx;
                                     tn[1] += w * dy;
@@ -2746,22 +3007,20 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 }
             }
         } else {
-            const float* const mpos = m.morph_positions.data();
+            const MeshMorphPosScalar* const mpos = m.morph_positions.data();
             const size_t mpos_sz = m.morph_positions.size();
-            const float* const mnrm = m.morph_normals.data();
+            const float mpos_scale = m.morph_pos_scale;
+            const MeshMorphNrmScalar* const mnrm = m.morph_normals.data();
             const size_t mnrm_sz = m.morph_normals.size();
             const bool do_morph_nrm = want_nrm && m.has_normals && m.has_morph_normals && mnrm_sz > 0;
-            const float* const src_nrms = m.has_normals ? m.normals.data() : nullptr;
+            const MeshNormalScalar* const src_nrms = m.has_normals ? m.normals.data() : nullptr;
             for (uint32_t li = 0; li < v_count; ++li) {
                 const uint32_t vi = v_start + li;
                 gpu::FixedVertex fv = src_packed[vi];
                 float p[3] = {fv.x, fv.y, fv.z};
                 float n[3] = {0.0f, 0.0f, 1.0f};
-                if (want_nrm && src_nrms) {
-                    n[0] = src_nrms[size_t{vi} * 3u + 0];
-                    n[1] = src_nrms[size_t{vi} * 3u + 1];
-                    n[2] = src_nrms[size_t{vi} * 3u + 2];
-                }
+                if (want_nrm && src_nrms)
+                    unpack_mesh_normal(src_nrms + size_t{vi} * 3u, n);
                 if (need_morph) {
                     bool n_moved = false;
                     const uint32_t mloop = overflow_morphs ? target_count : active_morphs;
@@ -2772,14 +3031,15 @@ class FixedSink final : public RenderSink, public PresentTarget {
                             continue;
                         const size_t base = (size_t{mt} * m.vertex_count + vi) * 3u;
                         if (base + 2 < mpos_sz) {
-                            p[0] += w * mpos[base + 0];
-                            p[1] += w * mpos[base + 1];
-                            p[2] += w * mpos[base + 2];
+                            const float ws = w * mpos_scale;
+                            p[0] += ws * static_cast<float>(mpos[base + 0]);
+                            p[1] += ws * static_cast<float>(mpos[base + 1]);
+                            p[2] += ws * static_cast<float>(mpos[base + 2]);
                         }
                         if (do_morph_nrm && base + 2 < mnrm_sz) {
-                            const float dx = mnrm[base + 0];
-                            const float dy = mnrm[base + 1];
-                            const float dz = mnrm[base + 2];
+                            const float dx = unpack_morph_normal(mnrm[base + 0]);
+                            const float dy = unpack_morph_normal(mnrm[base + 1]);
+                            const float dz = unpack_morph_normal(mnrm[base + 2]);
                             if (dx != 0.0f || dy != 0.0f || dz != 0.0f) {
                                 n[0] += w * dx;
                                 n[1] += w * dy;
@@ -2993,7 +3253,6 @@ class FixedSink final : public RenderSink, public PresentTarget {
         // Resolve mesh: either a persistent mesh or a per-frame mesh (handle_generation == 0).
         const bool is_frame_mesh = handle_generation(dd.mesh.id) == 0 && dd.mesh.id > 0;
         const MeshEntry* mesh = nullptr;
-        MeshEntry frame_mesh_tmp{};
         if (is_frame_mesh) {
             const uint32_t fm_idx = dd.mesh.id - 1;
             if (fm_idx >= frame.frame_mesh_count)
@@ -3003,23 +3262,75 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 draw_particles(frame, vd, is_layer, dd, fmd, mat);
                 return;
             }
-            frame_mesh_tmp.alive = true;
-            frame_mesh_tmp.vertex_count = fmd.vertex_count;
-            frame_mesh_tmp.vertex_stride = fmd.vertex_stride;
-            frame_mesh_tmp.index_count = fmd.index_count;
-            frame_mesh_tmp.index_format = fmd.index_format;
-            frame_mesh_tmp.primitive = fmd.primitive;
+            frame_mesh_tmp_.alive = true;
+            frame_mesh_tmp_.vertex_count = fmd.vertex_count;
+            frame_mesh_tmp_.vertex_stride = fmd.vertex_stride;
+            frame_mesh_tmp_.index_count = fmd.index_count;
+            frame_mesh_tmp_.index_format = fmd.index_format;
+            frame_mesh_tmp_.primitive = fmd.primitive;
             if (!pack_vertices(static_cast<const uint8_t*>(fmd.vertices), fmd.vertex_count, fmd.vertex_stride,
                                fmd.attributes, fmd.attribute_count, frame_vert_scratch_, frame_nrm_scratch_,
-                               frame_mesh_tmp.has_normals, frame_mesh_tmp.has_tex0, frame_mesh_tmp.has_tex1,
-                               frame_mesh_tmp.all_white_colors))
+                               frame_mesh_tmp_.has_normals, frame_mesh_tmp_.has_tex0, frame_mesh_tmp_.has_tex1,
+                               frame_mesh_tmp_.all_white_colors))
                 return;
-            mesh = &frame_mesh_tmp;
+            mesh = &frame_mesh_tmp_;
         } else {
             const uint32_t idx = handle_index(dd.mesh.id);
             if (idx >= meshes_.size() || !meshes_[idx] || !meshes_[idx]->alive)
                 return;
             mesh = meshes_[idx];
+        }
+
+        const bool need_morph =
+            !is_frame_mesh && mesh->morph_target_count > 0 && dd.morph_weight_count > 0 && dd.morph_weights != nullptr;
+        // Single-joint unweighted meshes (or single-xform sections) render directly through the modelview matrix
+        // without CPU matrix skinning, even when morph targets are active (M * (p + dp) == M * p_morphed), allowing
+        // all sections of a morphed rigid part to share one cached local-space morph evaluation.
+        int32_t rigid_joint = -1;
+        if (!is_frame_mesh && mesh->has_joints && !mesh->has_terms && mesh->weights.empty() && dd.xform_count > 0 &&
+            dd.xforms) {
+            if (mesh->single_joint >= 0 && static_cast<uint32_t>(mesh->single_joint) < dd.xform_count)
+                rigid_joint = mesh->single_joint;
+            else if (dd.xform_count == 1)
+                rigid_joint = 0;
+        }
+        const bool need_skin = !is_frame_mesh && (mesh->has_joints || mesh->has_terms) && dd.xform_count > 0 &&
+                               dd.xforms != nullptr && rigid_joint < 0;
+
+        // Modelview matrix: CPU-skinned meshes are transformed into world space, while rigid and single-joint draws
+        // multiply view * model directly.
+        float mv[16];
+        if (!need_skin && dd.xform_count > 0 && dd.xforms) {
+            const uint32_t xi = rigid_joint >= 0 ? static_cast<uint32_t>(rigid_joint) : 0u;
+            const uint32_t xnum = sl_frame_number(dd.xforms[xi].id);
+            if (xnum && xnum <= frame.xform_count)
+                mul_view_model_to_gl(vd.camera.view, frame.xforms[xnum - 1], mv);
+            else
+                mat34_to_gl(vd.camera.view, mv);
+        } else {
+            mat34_to_gl(vd.camera.view, mv);
+        }
+
+        // Conservative eye-space frustum rejection before state setup, lighting, texture binds, or vertex submission.
+        if (view_frustum_valid_ && !is_layer && !is_frame_mesh && !need_skin && !need_morph &&
+            mesh->bound_radius >= 0.0f && mat.depth_offset == 0.0f) {
+            const float bx = mesh->bound_center[0];
+            const float by = mesh->bound_center[1];
+            const float bz = mesh->bound_center[2];
+            const float ex = mv[0] * bx + mv[4] * by + mv[8] * bz + mv[12];
+            const float ey = mv[1] * bx + mv[5] * by + mv[9] * bz + mv[13];
+            const float ez = mv[2] * bx + mv[6] * by + mv[10] * bz + mv[14];
+            const float s0 = mv[0] * mv[0] + mv[1] * mv[1] + mv[2] * mv[2];
+            const float s1 = mv[4] * mv[4] + mv[5] * mv[5] + mv[6] * mv[6];
+            const float s2 = mv[8] * mv[8] + mv[9] * mv[9] + mv[10] * mv[10];
+            const float smax = std::max(s0, std::max(s1, s2));
+            const float scale = (std::fabs(smax - 1.0f) < 1e-3f) ? 1.0f : std::sqrt(smax);
+            const float r_eye = mesh->bound_radius * scale * 1.05f + 0.05f;
+            for (int pi = 0; pi < 6; ++pi) {
+                const float* pl = view_frustum_[pi];
+                if (pl[0] * ex + pl[1] * ey + pl[2] * ez + pl[3] < -r_eye)
+                    return;
+            }
         }
 
         // Raster state.
@@ -3063,35 +3374,6 @@ class FixedSink final : public RenderSink, public PresentTarget {
             proj_offset_active_ = false;
         }
 
-        const bool need_morph =
-            !is_frame_mesh && mesh->morph_target_count > 0 && dd.morph_weight_count > 0 && dd.morph_weights != nullptr;
-        // Single-joint unweighted meshes (or single-xform sections) render directly through the modelview matrix
-        // without CPU matrix skinning, even when morph targets are active (M * (p + dp) == M * p_morphed), allowing
-        // all sections of a morphed rigid part to share one cached local-space morph evaluation.
-        int32_t rigid_joint = -1;
-        if (!is_frame_mesh && mesh->has_joints && !mesh->has_terms && mesh->weights.empty() && dd.xform_count > 0 &&
-            dd.xforms) {
-            if (mesh->single_joint >= 0 && static_cast<uint32_t>(mesh->single_joint) < dd.xform_count)
-                rigid_joint = mesh->single_joint;
-            else if (dd.xform_count == 1)
-                rigid_joint = 0;
-        }
-        const bool need_skin = !is_frame_mesh && (mesh->has_joints || mesh->has_terms) && dd.xform_count > 0 &&
-                               dd.xforms != nullptr && rigid_joint < 0;
-
-        // Modelview matrix: CPU-skinned meshes are transformed into world space, while rigid and single-joint draws
-        // multiply view * model directly.
-        float mv[16];
-        if (!need_skin && dd.xform_count > 0 && dd.xforms) {
-            const uint32_t xi = rigid_joint >= 0 ? static_cast<uint32_t>(rigid_joint) : 0u;
-            const uint32_t xnum = sl_frame_number(dd.xforms[xi].id);
-            if (xnum && xnum <= frame.xform_count)
-                mul_view_model_to_gl(vd.camera.view, frame.xforms[xnum - 1], mv);
-            else
-                mat34_to_gl(vd.camera.view, mv);
-        } else {
-            mat34_to_gl(vd.camera.view, mv);
-        }
         driver_->set_modelview(mv);
 
         configure_draw_fog(mat, vd, dd);
@@ -3107,9 +3389,9 @@ class FixedSink final : public RenderSink, public PresentTarget {
         uint32_t eff_tint = raw_tint;
         uint32_t reg_override_rgba = 0xFFFFFFFFu;
 
-        const bool need_normalize = !mv_is_orthonormal(mv);
+        const bool need_normalize = mat.lit && !mv_is_orthonormal(mv);
         const bool use_cpu_lighting = driver_->caps().software_lighting;
-        gpu::FixedLightingState cpu_ls{};
+        gpu::FixedLightingState& cpu_ls = cpu_ls_;
         bool lit_active = false;
         if (mat.has_channels && dd.combiner_params != nullptr) {
             const uint8_t* m0 = dd.combiner_params->material[0];
@@ -3504,13 +3786,23 @@ class FixedSink final : public RenderSink, public PresentTarget {
         // Stages a pre-evaluated vertex/normal buffer (either full mesh or a [base_offset .. base_offset+base_count)
         // slice) through shading/UV gen, using a fast contiguous copy for dense small spans and bounded chunked
         // vertex-remapping for sparse or large spans.
-        auto stage_and_draw = [&](const gpu::FixedVertex* base_verts, const float* base_nrms, uint32_t base_offset,
-                                  uint32_t base_count, bool apply_color) -> bool {
+        auto stage_and_draw = [&]<class NrmScalar>(const gpu::FixedVertex* base_verts, const NrmScalar* base_nrms,
+                                                   uint32_t base_offset, uint32_t base_count,
+                                                   bool apply_color) -> bool {
             const bool want_chunk_nrm = gl_lit && base_nrms != nullptr;
             auto eval_from_base = [&](uint32_t src_vi, gpu::FixedVertex& out_fv, float* out_nrm) {
                 const uint32_t li = src_vi - base_offset;
                 out_fv = base_verts[li];
-                const float* vn = base_nrms ? base_nrms + size_t{li} * 3u : nullptr;
+                float nrm_tmp[3];
+                const float* vn = nullptr;
+                if (base_nrms) {
+                    if constexpr (std::is_same_v<NrmScalar, float>) {
+                        vn = base_nrms + size_t{li} * 3u;
+                    } else {
+                        unpack_mesh_normal(base_nrms + size_t{li} * 3u, nrm_tmp);
+                        vn = nrm_tmp;
+                    }
+                }
                 shade_vertex(out_fv, vn, apply_color);
                 if (out_nrm && vn) {
                     out_nrm[0] = vn[0];
@@ -3525,15 +3817,28 @@ class FixedSink final : public RenderSink, public PresentTarget {
                     if (!section_vert_scratch_.resize_uninitialized(count))
                         return false;
                     const gpu::FixedVertex* src = base_verts + (first - base_offset);
-                    const float* nrm_src = base_nrms ? (base_nrms + size_t{first - base_offset} * 3u) : nullptr;
+                    const NrmScalar* nrm_src = base_nrms ? (base_nrms + size_t{first - base_offset} * 3u) : nullptr;
                     gpu::FixedVertex* dst = section_vert_scratch_.data();
                     for (uint32_t i = 0; i < count; ++i) {
                         gpu::FixedVertex fv = src[i];
-                        shade_vertex(fv, nrm_src ? nrm_src + size_t{i} * 3u : nullptr, apply_color);
+                        if (nrm_src) {
+                            if constexpr (std::is_same_v<NrmScalar, float>) {
+                                shade_vertex(fv, nrm_src + size_t{i} * 3u, apply_color);
+                            } else {
+                                float nrm_tmp[3];
+                                unpack_mesh_normal(nrm_src + size_t{i} * 3u, nrm_tmp);
+                                shade_vertex(fv, nrm_tmp, apply_color);
+                            }
+                        } else {
+                            shade_vertex(fv, nullptr, apply_color);
+                        }
                         dst[i] = fv;
                     }
                     verts = dst;
-                    normals = nrm_src;
+                    if constexpr (std::is_same_v<NrmScalar, float>)
+                        normals = nrm_src;
+                    else
+                        normals = nullptr;
                     draw_first = 0;
                     draw_vert_count = count;
                     return true;
@@ -3559,18 +3864,31 @@ class FixedSink final : public RenderSink, public PresentTarget {
                         !idx_rebase_scratch_.resize_uninitialized(count))
                         return false;
                     const gpu::FixedVertex* src = base_verts + (min_v - base_offset);
-                    const float* nrm_src = base_nrms ? (base_nrms + size_t{min_v - base_offset} * 3u) : nullptr;
+                    const NrmScalar* nrm_src = base_nrms ? (base_nrms + size_t{min_v - base_offset} * 3u) : nullptr;
                     gpu::FixedVertex* dst = section_vert_scratch_.data();
                     for (uint32_t i = 0; i < span; ++i) {
                         gpu::FixedVertex fv = src[i];
-                        shade_vertex(fv, nrm_src ? nrm_src + size_t{i} * 3u : nullptr, apply_color);
+                        if (nrm_src) {
+                            if constexpr (std::is_same_v<NrmScalar, float>) {
+                                shade_vertex(fv, nrm_src + size_t{i} * 3u, apply_color);
+                            } else {
+                                float nrm_tmp[3];
+                                unpack_mesh_normal(nrm_src + size_t{i} * 3u, nrm_tmp);
+                                shade_vertex(fv, nrm_tmp, apply_color);
+                            }
+                        } else {
+                            shade_vertex(fv, nullptr, apply_color);
+                        }
                         dst[i] = fv;
                     }
                     uint16_t* ridx = idx_rebase_scratch_.data();
                     for (uint32_t i = 0; i < count; ++i)
                         ridx[i] = static_cast<uint16_t>(idx_ptr[i] - min_v);
                     verts = dst;
-                    normals = nrm_src;
+                    if constexpr (std::is_same_v<NrmScalar, float>)
+                        normals = nrm_src;
+                    else
+                        normals = nullptr;
                     draw_vert_count = span;
                     use_rebased_u16 = true;
                     return true;
@@ -3655,15 +3973,16 @@ class FixedSink final : public RenderSink, public PresentTarget {
             const gpu::FixedVertex* const src_packed = m.packed.data();
             const bool norm_morph = (m.morph_flags & SL_MESH_MORPH_NORMALIZE) != 0;
             const size_t term_count = m.terms.size();
-            const sl_mesh_term* const terms = m.terms.data();
+            const MeshTermEntry* const terms = m.terms.data();
             const uint32_t* const tstarts = m.term_starts.data();
             const size_t tstarts_sz = m.term_starts.size();
-            const float* const mpos = m.morph_positions.data();
+            const MeshMorphPosScalar* const mpos = m.morph_positions.data();
             const size_t mpos_sz = m.morph_positions.size();
-            const float* const mnrm = m.morph_normals.data();
+            const float mpos_scale = m.morph_pos_scale;
+            const MeshMorphNrmScalar* const mnrm = m.morph_normals.data();
             const size_t mnrm_sz = m.morph_normals.size();
             const bool do_morph_nrm = want_nrm && m.has_morph_normals && mnrm_sz > 0;
-            const float* const src_nrms = m.has_normals ? m.normals.data() : nullptr;
+            const MeshNormalScalar* const src_nrms = m.has_normals ? m.normals.data() : nullptr;
 
             auto eval_dyn_vert = [&](uint32_t vi, gpu::FixedVertex& fv, float* out_nrm) {
                 fv = src_packed[vi];
@@ -3674,13 +3993,14 @@ class FixedSink final : public RenderSink, public PresentTarget {
                     const uint32_t ts = vi < tstarts_sz ? tstarts[vi] : 0u;
                     const uint32_t te = vi + 1 < tstarts_sz ? tstarts[vi + 1] : ts;
                     if (te == ts + 1u && ts < term_count) {
-                        const sl_mesh_term& term = terms[ts];
+                        const MeshTermEntry& term = terms[ts];
                         const sl_mat34* xf = nullptr;
                         const sl_mat34* nxf = nullptr;
                         bool nxf_ortho = false;
                         if (term.weight != 0.0f && get_joint(term.joint, xf, nxf, nxf_ortho)) {
                             float tp[3] = {term.position[0], term.position[1], term.position[2]};
-                            float tn[3] = {term.normal[0], term.normal[1], term.normal[2]};
+                            float tn[3];
+                            unpack_term_normal(term, tn);
                             bool n_moved = false;
                             if (do_morph) {
                                 const uint32_t mloop = overflow_morphs ? target_count : active_morphs;
@@ -3691,14 +4011,15 @@ class FixedSink final : public RenderSink, public PresentTarget {
                                         continue;
                                     const size_t base = (size_t{mt} * term_count + ts) * 3u;
                                     if (base + 2 < mpos_sz) {
-                                        tp[0] += w * mpos[base + 0];
-                                        tp[1] += w * mpos[base + 1];
-                                        tp[2] += w * mpos[base + 2];
+                                        const float ws = w * mpos_scale;
+                                        tp[0] += ws * static_cast<float>(mpos[base + 0]);
+                                        tp[1] += ws * static_cast<float>(mpos[base + 1]);
+                                        tp[2] += ws * static_cast<float>(mpos[base + 2]);
                                     }
                                     if (do_morph_nrm && base + 2 < mnrm_sz) {
-                                        const float dx = mnrm[base + 0];
-                                        const float dy = mnrm[base + 1];
-                                        const float dz = mnrm[base + 2];
+                                        const float dx = unpack_morph_normal(mnrm[base + 0]);
+                                        const float dy = unpack_morph_normal(mnrm[base + 1]);
+                                        const float dz = unpack_morph_normal(mnrm[base + 2]);
                                         if (dx != 0.0f || dy != 0.0f || dz != 0.0f) {
                                             tn[0] += w * dx;
                                             tn[1] += w * dy;
@@ -3749,14 +4070,15 @@ class FixedSink final : public RenderSink, public PresentTarget {
                         float px = 0.0f, py = 0.0f, pz = 0.0f;
                         float nx = 0.0f, ny = 0.0f, nz = 0.0f;
                         for (uint32_t ti = ts; ti < te && ti < term_count; ++ti) {
-                            const sl_mesh_term& term = terms[ti];
+                            const MeshTermEntry& term = terms[ti];
                             const sl_mat34* xf = nullptr;
                             const sl_mat34* nxf = nullptr;
                             bool nxf_ortho = false;
                             if (term.weight == 0.0f || !get_joint(term.joint, xf, nxf, nxf_ortho))
                                 continue;
                             float tp[3] = {term.position[0], term.position[1], term.position[2]};
-                            float tn[3] = {term.normal[0], term.normal[1], term.normal[2]};
+                            float tn[3];
+                            unpack_term_normal(term, tn);
                             if (do_morph) {
                                 bool n_moved = false;
                                 const uint32_t mloop = overflow_morphs ? target_count : active_morphs;
@@ -3767,14 +4089,15 @@ class FixedSink final : public RenderSink, public PresentTarget {
                                         continue;
                                     const size_t base = (size_t{mt} * term_count + ti) * 3u;
                                     if (base + 2 < mpos_sz) {
-                                        tp[0] += w * mpos[base + 0];
-                                        tp[1] += w * mpos[base + 1];
-                                        tp[2] += w * mpos[base + 2];
+                                        const float ws = w * mpos_scale;
+                                        tp[0] += ws * static_cast<float>(mpos[base + 0]);
+                                        tp[1] += ws * static_cast<float>(mpos[base + 1]);
+                                        tp[2] += ws * static_cast<float>(mpos[base + 2]);
                                     }
                                     if (do_morph_nrm && base + 2 < mnrm_sz) {
-                                        const float dx = mnrm[base + 0];
-                                        const float dy = mnrm[base + 1];
-                                        const float dz = mnrm[base + 2];
+                                        const float dx = unpack_morph_normal(mnrm[base + 0]);
+                                        const float dy = unpack_morph_normal(mnrm[base + 1]);
+                                        const float dz = unpack_morph_normal(mnrm[base + 2]);
                                         if (dx != 0.0f || dy != 0.0f || dz != 0.0f) {
                                             tn[0] += w * dx;
                                             tn[1] += w * dy;
@@ -3818,11 +4141,8 @@ class FixedSink final : public RenderSink, public PresentTarget {
                     }
                 } else {
                     float p[3] = {fv.x, fv.y, fv.z};
-                    if (want_nrm && src_nrms) {
-                        nrm_local[0] = src_nrms[size_t{vi} * 3u + 0];
-                        nrm_local[1] = src_nrms[size_t{vi} * 3u + 1];
-                        nrm_local[2] = src_nrms[size_t{vi} * 3u + 2];
-                    }
+                    if (want_nrm && src_nrms)
+                        unpack_mesh_normal(src_nrms + size_t{vi} * 3u, nrm_local);
                     if (do_morph) {
                         bool n_moved = false;
                         const uint32_t mloop = overflow_morphs ? target_count : active_morphs;
@@ -3833,14 +4153,15 @@ class FixedSink final : public RenderSink, public PresentTarget {
                                 continue;
                             const size_t base = (size_t{mt} * m.vertex_count + vi) * 3u;
                             if (base + 2 < mpos_sz) {
-                                p[0] += w * mpos[base + 0];
-                                p[1] += w * mpos[base + 1];
-                                p[2] += w * mpos[base + 2];
+                                const float ws = w * mpos_scale;
+                                p[0] += ws * static_cast<float>(mpos[base + 0]);
+                                p[1] += ws * static_cast<float>(mpos[base + 1]);
+                                p[2] += ws * static_cast<float>(mpos[base + 2]);
                             }
                             if (do_morph_nrm && m.has_normals && base + 2 < mnrm_sz) {
-                                const float dx = mnrm[base + 0];
-                                const float dy = mnrm[base + 1];
-                                const float dz = mnrm[base + 2];
+                                const float dx = unpack_morph_normal(mnrm[base + 0]);
+                                const float dy = unpack_morph_normal(mnrm[base + 1]);
+                                const float dz = unpack_morph_normal(mnrm[base + 2]);
                                 if (dx != 0.0f || dy != 0.0f || dz != 0.0f) {
                                     nrm_local[0] += w * dx;
                                     nrm_local[1] += w * dy;
@@ -3954,7 +4275,12 @@ class FixedSink final : public RenderSink, public PresentTarget {
         };
 
         if (is_frame_mesh) {
-            normals = frame_mesh_tmp.has_normals ? frame_nrm_scratch_.data() : nullptr;
+            const MeshNormalScalar* const fn = frame_mesh_tmp_.has_normals ? frame_nrm_scratch_.data() : nullptr;
+#if defined(SL_PLATFORM_DREAMCAST)
+            normals = nullptr;
+#else
+            normals = fn;
+#endif
             if (!cpu_lit && replace_all_vtx_color && !need_cpu_uv && driver_->supports_constant_color()) {
                 driver_->set_constant_color(true, const_replace_color);
                 driver_->set_vertex_tint(0xFFFFFFFFu);
@@ -3964,7 +4290,12 @@ class FixedSink final : public RenderSink, public PresentTarget {
                 if (cpu_lit) {
                     for (uint32_t i = 0; i < frame_vert_scratch_.size(); ++i) {
                         gpu::FixedVertex& fv = frame_vert_scratch_[i];
-                        const float* vn = normals ? normals + size_t{i} * 3u : nullptr;
+                        float ntmp[3];
+                        const float* vn = nullptr;
+                        if (fn) {
+                            unpack_mesh_normal(fn + size_t{i} * 3u, ntmp);
+                            vn = ntmp;
+                        }
                         const uint32_t base_c = cpu_lit_no_color_mat ? 0xFFFFFFFFu : apply_channel_override(fv.color);
                         fv.color =
                             fast_cpu_lit ? cpu_light.eval_fast_dir_ortho(vn, base_c) : cpu_light.eval(fv, vn, base_c);
@@ -3974,8 +4305,15 @@ class FixedSink final : public RenderSink, public PresentTarget {
                         fv.color = apply_channel_override(fv.color);
                 }
                 if (need_cpu_uv) {
-                    for (uint32_t i = 0; i < frame_vert_scratch_.size(); ++i)
-                        apply_cpu_uv(frame_vert_scratch_[i], normals ? normals + size_t{i} * 3u : nullptr);
+                    for (uint32_t i = 0; i < frame_vert_scratch_.size(); ++i) {
+                        float ntmp[3];
+                        const float* vn = nullptr;
+                        if (fn) {
+                            unpack_mesh_normal(fn + size_t{i} * 3u, ntmp);
+                            vn = ntmp;
+                        }
+                        apply_cpu_uv(frame_vert_scratch_[i], vn);
+                    }
                 }
             }
             verts = frame_vert_scratch_.data();
@@ -3991,13 +4329,17 @@ class FixedSink final : public RenderSink, public PresentTarget {
 
             if (!need_morph && !need_skin) {
                 const gpu::FixedVertex* base_v = mesh->packed.data();
-                const float* base_n = mesh->has_normals ? mesh->normals.data() : nullptr;
+                const MeshNormalScalar* base_n = mesh->has_normals ? mesh->normals.data() : nullptr;
                 if (!need_cpu_uv && !need_per_vtx_color) {
                     driver_->set_constant_color(use_const_color,
                                                 replace_all_vtx_color ? const_replace_color : eff_tint);
                     driver_->set_vertex_tint(use_vtx_tint ? eff_tint : 0xFFFFFFFFu);
                     verts = base_v;
+#if defined(SL_PLATFORM_DREAMCAST)
+                    normals = nullptr;
+#else
                     normals = base_n;
+#endif
                 } else {
                     driver_->set_constant_color(use_const_color && !need_per_vtx_color,
                                                 replace_all_vtx_color ? const_replace_color : eff_tint);
@@ -4209,6 +4551,7 @@ class FixedSink final : public RenderSink, public PresentTarget {
     }
 
     NullSink checker_;
+    [[maybe_unused]] bool hash_ = false;
     gpu::FixedDriver* driver_ = nullptr;
 #if defined(SONAR_WITH_UI)
     FixedUiRenderer* ui_renderer_ = nullptr;
@@ -4219,6 +4562,8 @@ class FixedSink final : public RenderSink, public PresentTarget {
     bool lighting_active_ = true;
     bool tex_mtx_identity_ = true;
     bool proj_offset_active_ = false;
+    bool view_frustum_valid_ = false;
+    float view_frustum_[6][4] = {};
     float view_base_proj_[16] = {};
     uint32_t logical_width_ = 640;
     uint32_t logical_height_ = 480;
@@ -4229,20 +4574,29 @@ class FixedSink final : public RenderSink, public PresentTarget {
     Vector<TextureSlot> textures_;
 
     std::mutex tex_mutex_;
+    std::thread::id main_thread_id_{};
+    size_t pending_tex_bytes_ = 0;
     Vector<PendingTex> pending_tex_;
+    Vector<uint8_t> dyn_update_pool_;
     Vector<uint8_t> tex_rgba_scratch_;
     Vector<uint16_t> tex_16_scratch_;
     Vector<uint8_t> copy_rgba_scratch_;
     Vector<uint8_t> copy_out_scratch_;
 
-    Vector<uint32_t> buckets_[3];
+    struct BucketItem {
+        uint16_t view;
+        uint16_t draw;
+        uint8_t promote;
+        uint8_t is_layer;
+    };
+    Vector<BucketItem> buckets_[3];
     Vector<gpu::FixedVertex> vert_scratch_;
     Vector<gpu::FixedVertex> section_vert_scratch_;
     Vector<float> section_nrm_scratch_;
     Vector<float> nrm_scratch_;
     Vector<uint16_t> idx_rebase_scratch_;
     Vector<gpu::FixedVertex> frame_vert_scratch_;
-    Vector<float> frame_nrm_scratch_;
+    Vector<MeshNormalScalar> frame_nrm_scratch_;
     Vector<uint32_t> particle_idx_scratch_;
     static constexpr uint32_t kDynCacheSlots = 32u;
     struct DynCacheEntry {
@@ -4257,11 +4611,14 @@ class FixedSink final : public RenderSink, public PresentTarget {
         size_t nrm_off = 0;
         bool has_nrm = false;
     };
+    MeshEntry frame_mesh_tmp_{};
+    gpu::FixedLightingState cpu_ls_{};
     DynCacheEntry dyn_cache_[kDynCacheSlots] = {};
     uint32_t dyn_cache_count_ = 0;
     uint32_t dyn_arena_verts_ = 0;
     size_t dyn_arena_nrms_ = 0;
     uint64_t last_presented_serial_ = 0;
+    float last_presented_alpha_ = -1.0f;
     bool frame_drawn_since_swap_ = false;
     bool last_present_swapped_ = false;
 
@@ -4317,7 +4674,8 @@ sl_result create_fixed_sink(const sl_render_desc& desc, uint32_t max_meshes, uin
     if (WindowSystem* ws = window_system())
         ddesc.native_window = ws->primary_native_window();
     gpu::FixedDriver* driver = nullptr;
-    const sl_result dres = gpu::create_gl1_driver(ddesc, &driver);
+    const sl_result dres =
+        gpu::has_pvr_driver() ? gpu::create_pvr_driver(ddesc, &driver) : gpu::create_gl1_driver(ddesc, &driver);
     if (dres != SL_OK)
         return dres;
     const sl_result sres =

@@ -17,6 +17,7 @@
 #include <mutex>
 
 #if defined(_arch_dreamcast) || defined(__DREAMCAST__)
+#include <arch/irq.h>
 #include <dc/maple.h>
 #include <dc/maple/controller.h>
 #include <dc/maple/keyboard.h>
@@ -58,6 +59,13 @@ int16_t g_audio_ring[audio_ring_frames * 2] = {};
 int16_t g_audio_out[audio_chunk_frames * 2] = {};
 std::atomic<uint32_t> g_audio_read{0};
 std::atomic<uint32_t> g_audio_write{0};
+uint32_t g_aux_ram_pool_base = 0;
+uint32_t g_aux_ram_allocated = 0;
+struct AuxRamTrack {
+    uint32_t base = 0;
+    uint32_t size = 0;
+};
+AuxRamTrack g_aux_ram_tracks[4] = {};
 std::atomic<float> g_audio_gain{1.0f};
 std::atomic<bool> g_audio_stop{false};
 std::mutex g_audio_poll_mutex;
@@ -247,7 +255,7 @@ uint32_t poll(Event* out, uint32_t cap) {
             e.pad.face[0] = 'A';
             e.pad.face[1] = 'B';
             e.pad.face[2] = 'Y';
-            std::snprintf(e.name, sizeof e.name, "Dreamcast Controller %u", i + 1);
+            std::snprintf(e.name, sizeof e.name, "Dreamcast Controller %u", static_cast<unsigned>(i + 1u));
             std::snprintf(e.product, sizeof e.product, "dreamcast-maple-pad");
             out[n++] = e;
             if (n >= cap)
@@ -456,19 +464,43 @@ bool audio_put(const float* samples, uint32_t frames) {
     const uint32_t n = std::min(frames, free_frames);
     const float scale = g_audio_gain.load(std::memory_order_relaxed) * 32767.0f;
     constexpr uint32_t ring_mask = audio_ring_frames - 1u;
-    bool nonzero = false;
+    bool nonzero = g_audio_nonzero_logged;
     if (g_audio_channels == 2u) {
-        for (uint32_t f = 0; f < n; ++f) {
-            const uint32_t idx = (w & ring_mask) * 2u;
-            const float fl = samples[f * 2u] * scale;
-            const float fr = samples[f * 2u + 1u] * scale;
-            const int16_t pl = fl >= 32767.0f ? INT16_MAX : (fl <= -32768.0f ? INT16_MIN : static_cast<int16_t>(fl));
-            const int16_t pr = fr >= 32767.0f ? INT16_MAX : (fr <= -32768.0f ? INT16_MIN : static_cast<int16_t>(fr));
-            g_audio_ring[idx] = pl;
-            g_audio_ring[idx + 1u] = pr;
-            if ((pl | pr) != 0)
-                nonzero = true;
-            ++w;
+        const float* sp = samples;
+        uint32_t rem = n;
+        while (rem > 0u) {
+            const uint32_t pos = w & ring_mask;
+            const uint32_t run = std::min(rem, audio_ring_frames - pos);
+            int16_t* dst = g_audio_ring + pos * 2u;
+            if (nonzero) {
+                for (uint32_t f = 0; f < run; ++f) {
+                    const float fl = sp[0] * scale;
+                    const float fr = sp[1] * scale;
+                    sp += 2;
+                    dst[0] = fl >= 32767.0f ? INT16_MAX : (fl <= -32768.0f ? INT16_MIN : static_cast<int16_t>(fl));
+                    dst[1] = fr >= 32767.0f ? INT16_MAX : (fr <= -32768.0f ? INT16_MIN : static_cast<int16_t>(fr));
+                    dst += 2;
+                }
+            } else {
+                int16_t acc = 0;
+                for (uint32_t f = 0; f < run; ++f) {
+                    const float fl = sp[0] * scale;
+                    const float fr = sp[1] * scale;
+                    sp += 2;
+                    const int16_t pl =
+                        fl >= 32767.0f ? INT16_MAX : (fl <= -32768.0f ? INT16_MIN : static_cast<int16_t>(fl));
+                    const int16_t pr =
+                        fr >= 32767.0f ? INT16_MAX : (fr <= -32768.0f ? INT16_MIN : static_cast<int16_t>(fr));
+                    dst[0] = pl;
+                    dst[1] = pr;
+                    acc |= pl | pr;
+                    dst += 2;
+                }
+                if (acc != 0)
+                    nonzero = true;
+            }
+            w += run;
+            rem -= run;
         }
     } else {
         for (uint32_t f = 0; f < n; ++f) {
@@ -532,7 +564,15 @@ uint32_t aux_ram_alloc(uint32_t max_bytes, uint32_t reserve_bytes, uint32_t* out
     if (out_size)
         *out_size = 0;
 #if defined(_arch_dreamcast) || defined(__DREAMCAST__)
-    const uint32_t avail = snd_mem_available();
+    // KOS snd_mem_available() scans all pool blocks without filtering in_use blocks, so after a large allocation it
+    // continues reporting that allocated block's size. Track our active aux allocations against the initial free pool
+    // so subsequent callers (e.g. tiered ARAM after NewSyX) never trigger spurious snd_mem_malloc failures.
+    const uint32_t reported = snd_mem_available();
+    if (g_aux_ram_allocated == 0 && reported > g_aux_ram_pool_base)
+        g_aux_ram_pool_base = reported;
+    const uint32_t tracked_avail =
+        g_aux_ram_pool_base > g_aux_ram_allocated ? (g_aux_ram_pool_base - g_aux_ram_allocated) : 0u;
+    const uint32_t avail = std::min(reported, tracked_avail);
     uint32_t want = avail > reserve_bytes ? ((avail - reserve_bytes) & ~4095u) : 0u;
     if (want > max_bytes)
         want = max_bytes & ~4095u;
@@ -542,6 +582,14 @@ uint32_t aux_ram_alloc(uint32_t max_bytes, uint32_t reserve_bytes, uint32_t* out
     if (base == 0)
         return 0;
     spu_memset(base, 0u, want);
+    g_aux_ram_allocated += want;
+    for (auto& t : g_aux_ram_tracks) {
+        if (t.base == 0) {
+            t.base = base;
+            t.size = want;
+            break;
+        }
+    }
     if (out_size)
         *out_size = want;
     return base;
@@ -554,8 +602,17 @@ uint32_t aux_ram_alloc(uint32_t max_bytes, uint32_t reserve_bytes, uint32_t* out
 
 void aux_ram_free(uint32_t region) {
 #if defined(_arch_dreamcast) || defined(__DREAMCAST__)
-    if (region != 0)
+    if (region != 0) {
         snd_mem_free(region);
+        for (auto& t : g_aux_ram_tracks) {
+            if (t.base == region) {
+                g_aux_ram_allocated = g_aux_ram_allocated > t.size ? (g_aux_ram_allocated - t.size) : 0u;
+                t.base = 0;
+                t.size = 0;
+                break;
+            }
+        }
+    }
 #else
     (void)region;
 #endif

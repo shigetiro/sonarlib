@@ -582,7 +582,7 @@ bool prepare_draw(const Frame& f, const Resources& resources, uint32_t i, DrawEv
     e.combiner = material->has_combiner;
     if (!e.combiner)
         return true;
-    const sl_combiner_desc& c = material->combiner;
+    const sl_combiner_desc& c = material_combiner(*material);
     e.channel_count = c.channel_count;
     e.texgen_count = c.texgen_count;
     // Packed as gpu_sink.cpp's material mirror packs them; an emboss generator divides as its source does.
@@ -684,7 +684,7 @@ void describe(const Frame& f, const Resources& resources, uint32_t i, const Draw
     out.material.depth_compare = m.depth_compare;
     out.material.depth_offset = 0.0f; // in the positions
     if (m.has_combiner) {
-        out.combiner = m.combiner;
+        out.combiner = material_combiner(m);
         for (uint32_t j = out.combiner.indirect_count; j < SL_COMBINER_MAX_INDIRECTS; ++j)
             out.combiner.indirects[j] = {};
         out.combiner.texgen_count = 0;
@@ -711,7 +711,7 @@ void describe(const Frame& f, const Resources& resources, uint32_t i, const Draw
         if (out.combiner.depth_texture == SL_COMBINER_DEPTH_TEXTURE_OFF)
             out.params.depth_bias = 0;
         // A size of 0 takes the size of the texture the set's first reader samples: 1 for an empty slot.
-        const sl_combiner_desc& c = m.combiner;
+        const sl_combiner_desc& c = material_combiner(m);
         for (uint32_t set = 0; set < 8; ++set) {
             uint32_t slot = UINT32_MAX;
             for (uint32_t s = 0; s < c.stage_count && slot == UINT32_MAX; ++s)

@@ -329,7 +329,7 @@ float paint_gloss(uint8_t detail) {
 uint32_t env_textures(const Material& material) {
     if (!material.has_combiner)
         return 0;
-    const sl_combiner_desc& c = material.combiner;
+    const sl_combiner_desc& c = material_combiner(material);
     uint32_t textures = 0;
     for (uint32_t i = 0; i < c.stage_count && i < SL_COMBINER_MAX_STAGES; ++i) {
         const sl_combiner_stage& s = c.stages[i];
@@ -343,7 +343,7 @@ uint32_t env_textures(const Material& material) {
 uint32_t specular_channels(const Material& material) {
     if (!material.has_combiner)
         return 0;
-    const sl_combiner_desc& c = material.combiner;
+    const sl_combiner_desc& c = material_combiner(material);
     uint32_t channels = 0;
     for (uint32_t j = 0; j < 2 && j < c.channel_count; ++j) {
         const sl_combiner_lighting& l = c.lighting[j];
@@ -410,7 +410,7 @@ uint32_t reflect_shine(float f0, float roughness) {
 bool water_material(const Material& material, uint32_t scrolled, uint32_t copied) {
     if (!material.has_combiner)
         return false;
-    const sl_combiner_desc& c = material.combiner;
+    const sl_combiner_desc& c = material_combiner(material);
     for (uint32_t i = 0; i < c.stage_count && i < SL_COMBINER_MAX_STAGES; ++i) {
         const sl_combiner_stage& s = c.stages[i];
         const sl_combiner_stage_indirect& ind = s.indirect;

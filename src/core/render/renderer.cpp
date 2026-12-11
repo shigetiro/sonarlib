@@ -341,10 +341,12 @@ bool glows(const Material& m) {
                                     m.blend_equation.color_op == SL_BLEND_OP_ADD);
     if (!additive)
         return false;
-    if (m.has_combiner)
-        for (uint32_t c = 0; c < m.combiner.channel_count && c < 2; ++c)
-            if (m.combiner.lighting[c].lit || m.combiner.lighting[c + 2].lit)
+    if (m.has_combiner) {
+        const sl_combiner_desc& comb = material_combiner(m);
+        for (uint32_t c = 0; c < comb.channel_count && c < 2; ++c)
+            if (comb.lighting[c].lit || comb.lighting[c + 2].lit)
                 return false;
+    }
     return true;
 }
 
@@ -382,12 +384,18 @@ bool zero_or_of_frame(const Frame& f, uint32_t id, uint32_t count) {
     return id == 0 || frame_number(f, id, count) != 0;
 }
 
+inline bool is_finite_f32(float v) {
+    uint32_t bits;
+    std::memcpy(&bits, &v, sizeof bits);
+    return (bits & 0x7F800000u) != 0x7F800000u;
+}
+
 // Whether a draw's or an instance's morph weights are taken: at most SL_MESH_MAX_MORPH_TARGETS, each finite.
 bool valid_weights(const float* weights, uint32_t count) {
     if (count > SL_MESH_MAX_MORPH_TARGETS || (count && !weights))
         return false;
     for (uint32_t i = 0; i < count; ++i)
-        if (!std::isfinite(weights[i]))
+        if (!is_finite_f32(weights[i]))
             return false;
     return true;
 }
@@ -504,18 +512,32 @@ DrawState draw_state(const sl_draw_desc& d) {
     return s;
 }
 
+inline bool words_equal_4(const void* a, const void* b, size_t bytes) {
+#if defined(SL_PLATFORM_DREAMCAST) || defined(__SH4__)
+    if (((reinterpret_cast<uintptr_t>(a) | reinterpret_cast<uintptr_t>(b) | bytes) & 3u) == 0u) {
+        const auto* wa = static_cast<const uint32_t*>(a);
+        const auto* wb = static_cast<const uint32_t*>(b);
+        const size_t n = bytes >> 2;
+        for (size_t i = 0; i < n; ++i)
+            if (wa[i] != wb[i])
+                return false;
+        return true;
+    }
+#endif
+    return std::memcmp(a, b, bytes) == 0;
+}
+
 bool same_state(const sl_draw_desc& a, const sl_draw_desc& b) {
     const DrawState sa = draw_state(a), sb = draw_state(b);
-    return std::memcmp(&sa, &sb, sizeof sa) == 0 &&
-           (!a.texture_count ||
-            std::memcmp(a.textures, b.textures, sizeof(sl_texture_binding) * a.texture_count) == 0) &&
-           (!a.combiner_params || std::memcmp(a.combiner_params, b.combiner_params, sizeof(sl_combiner_params)) == 0) &&
+    return words_equal_4(&sa, &sb, sizeof sa) &&
+           (!a.texture_count || words_equal_4(a.textures, b.textures, sizeof(sl_texture_binding) * a.texture_count)) &&
+           (!a.combiner_params || words_equal_4(a.combiner_params, b.combiner_params, sizeof(sl_combiner_params))) &&
            (!a.texture_xform_count ||
-            std::memcmp(a.texture_xforms, b.texture_xforms, sizeof(sl_xform) * a.texture_xform_count) == 0) &&
-           (!a.light_count || std::memcmp(a.lights, b.lights, sizeof(sl_light) * a.light_count) == 0) &&
+            words_equal_4(a.texture_xforms, b.texture_xforms, sizeof(sl_xform) * a.texture_xform_count)) &&
+           (!a.light_count || words_equal_4(a.lights, b.lights, sizeof(sl_light) * a.light_count)) &&
            a.morph_weight_count == b.morph_weight_count &&
            (!a.morph_weight_count ||
-            std::memcmp(a.morph_weights, b.morph_weights, sizeof(float) * a.morph_weight_count) == 0);
+            words_equal_4(a.morph_weights, b.morph_weights, sizeof(float) * a.morph_weight_count));
 }
 
 // Fast cross-host deterministic 64-bit word hash for grouping draws by material and state.
@@ -535,6 +557,38 @@ inline uint64_t hash_words_raw(const void* data, size_t bytes, uint64_t seed) {
     const auto* p = static_cast<const unsigned char*>(data);
     uint64_t h0 = seed ^ 0x243f6a8885a308d3ull;
     uint64_t h1 = seed + 0x9e3779b97f4a7c15ull;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if ((reinterpret_cast<uintptr_t>(p) & 3u) == 0u) {
+        const auto* w = static_cast<const uint32_t*>(data);
+        while (bytes >= 16) {
+            const uint64_t w0 = uint64_t{w[0]} | (uint64_t{w[1]} << 32);
+            const uint64_t w1 = uint64_t{w[2]} | (uint64_t{w[3]} << 32);
+            h0 = mix_word(h0, w0);
+            h1 = mix_word(h1, w1);
+            w += 4;
+            bytes -= 16;
+        }
+        uint64_t h = h0 ^ (h1 * 0x94d049bb133111ebull);
+        if (bytes >= 8) {
+            h = mix_word(h, uint64_t{w[0]} | (uint64_t{w[1]} << 32));
+            w += 2;
+            bytes -= 8;
+        }
+        if (bytes >= 4) {
+            h = mix_word(h, w[0]);
+            w += 1;
+            bytes -= 4;
+        }
+        p = reinterpret_cast<const unsigned char*>(w);
+        if (bytes) {
+            uint64_t tail = 0;
+            for (size_t i = 0; i < bytes; ++i)
+                tail |= uint64_t{p[i]} << (i * 8);
+            h = mix_word(h, tail);
+        }
+        return h;
+    }
+#endif
     while (bytes >= 16) {
         h0 = mix_word(h0, sl_load_le64(p));
         h1 = mix_word(h1, sl_load_le64(p + 8));
@@ -891,7 +945,7 @@ sl_result Renderer::init(const sl_render_desc& asked) {
             result = create_fixed_sink(desc, max_meshes, max_materials, max_textures, hash, &sink_);
         } else {
             result = create_gpu_sink(desc, max_meshes, max_materials, max_textures, hash, &sink_);
-            if (result == SL_ERROR_UNSUPPORTED && desc.backend == SL_GPU_BACKEND_AUTO && gpu::has_gl1_driver())
+            if (result == SL_ERROR_UNSUPPORTED && desc.backend == SL_GPU_BACKEND_AUTO && gpu::has_fixed_driver())
                 result = create_fixed_sink(desc, max_meshes, max_materials, max_textures, hash, &sink_);
         }
         if (result != SL_OK)
@@ -1169,6 +1223,7 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     m.morph_flags = targets ? desc.morph_flags : 0;
     m.morph_normals = morph_normals != nullptr;
     m.morph = std::move(morph);
+    m.used_serial = serial_;
     if (!highest_joint(desc, m.highest_joint, m.element_joints)) {
         (void)resources_.meshes.destroy(id);
         return {0};
@@ -1207,43 +1262,51 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
     m.depth_compare = desc.flags & SL_MATERIAL_NO_DEPTH_TEST ? SL_DEPTH_LEQUAL : desc.depth_compare;
     m.depth_offset = desc.depth_offset;
     m.has_combiner = desc.combiner != nullptr;
+#if !defined(SL_PLATFORM_CONSOLE)
     m.combiner = {};
+    sl_combiner_desc& comb = m.combiner;
+#else
+    sl_combiner_desc comb{};
+    m.combiner_create = desc.combiner ? &comb : nullptr;
+#endif
     if (desc.combiner) {
-        m.combiner.stage_count = desc.combiner->stage_count;
-        std::memcpy(m.combiner.stages, desc.combiner->stages, sizeof(sl_combiner_stage) * desc.combiner->stage_count);
-        std::memcpy(m.combiner.swap, desc.combiner->swap, sizeof m.combiner.swap);
+        comb.stage_count = desc.combiner->stage_count;
+        std::memcpy(comb.stages, desc.combiner->stages, sizeof(sl_combiner_stage) * desc.combiner->stage_count);
+        std::memcpy(comb.swap, desc.combiner->swap, sizeof comb.swap);
         if (desc.combiner->alpha_test) {
-            m.combiner.alpha_test = 1;
-            std::memcpy(m.combiner.alpha_comp, desc.combiner->alpha_comp, sizeof m.combiner.alpha_comp);
-            std::memcpy(m.combiner.alpha_ref, desc.combiner->alpha_ref, sizeof m.combiner.alpha_ref);
-            m.combiner.alpha_op = desc.combiner->alpha_op;
+            comb.alpha_test = 1;
+            std::memcpy(comb.alpha_comp, desc.combiner->alpha_comp, sizeof comb.alpha_comp);
+            std::memcpy(comb.alpha_ref, desc.combiner->alpha_ref, sizeof comb.alpha_ref);
+            comb.alpha_op = desc.combiner->alpha_op;
         }
-        m.combiner.fog = desc.combiner->fog;
-        m.combiner.fog_range = desc.combiner->fog_range;
-        m.combiner.output = desc.combiner->output;
-        m.combiner.write = desc.combiner->write;
+        comb.fog = desc.combiner->fog;
+        comb.fog_range = desc.combiner->fog_range;
+        comb.output = desc.combiner->output;
+        comb.write = desc.combiner->write;
         if (desc.combiner->depth_texture) {
-            m.combiner.depth_texture = desc.combiner->depth_texture;
-            m.combiner.depth_format = desc.combiner->depth_format;
+            comb.depth_texture = desc.combiner->depth_texture;
+            comb.depth_format = desc.combiner->depth_format;
         }
-        m.combiner.early_depth = desc.combiner->early_depth;
+        comb.early_depth = desc.combiner->early_depth;
         if (desc.combiner->constant_alpha) {
-            m.combiner.constant_alpha = 1;
-            m.combiner.constant_alpha_value = desc.combiner->constant_alpha_value;
+            comb.constant_alpha = 1;
+            comb.constant_alpha_value = desc.combiner->constant_alpha_value;
         }
-        m.combiner.indirect_count = desc.combiner->indirect_count;
-        std::memcpy(m.combiner.indirects, desc.combiner->indirects,
+        comb.indirect_count = desc.combiner->indirect_count;
+        std::memcpy(comb.indirects, desc.combiner->indirects,
                     sizeof(sl_combiner_indirect) * desc.combiner->indirect_count);
-        m.combiner.texgen_count = desc.combiner->texgen_count;
-        std::memcpy(m.combiner.texgens, desc.combiner->texgens,
-                    sizeof(sl_combiner_texgen) * desc.combiner->texgen_count);
-        m.combiner.channel_count = desc.combiner->channel_count;
-        std::memcpy(m.combiner.lighting, desc.combiner->lighting, sizeof m.combiner.lighting);
+        comb.texgen_count = desc.combiner->texgen_count;
+        std::memcpy(comb.texgens, desc.combiner->texgens, sizeof(sl_combiner_texgen) * desc.combiner->texgen_count);
+        comb.channel_count = desc.combiner->channel_count;
+        std::memcpy(comb.lighting, desc.combiner->lighting, sizeof comb.lighting);
     }
     copy_name(m.name, desc.debug_name);
     texgen_uses_[handle_index(id)] = texgen_use(m);
     material_glows_[handle_index(id)] = glows(m) ? 1 : 0;
     sink_->material_created(id, m);
+#if defined(SL_PLATFORM_CONSOLE)
+    m.combiner_create = nullptr;
+#endif
     materials_.fetch_add(1, std::memory_order_relaxed);
     return {id};
 }
@@ -1265,14 +1328,22 @@ sl_texture Renderer::texture_create(const sl_texture_desc& desc) {
     const std::shared_lock sink_lock(sink_mutex_);
     collect();
     const uint32_t id = resources_.textures.create();
-    if (!id)
+    if (!id) {
+        static bool tex_full_logged = false;
+        if (!tex_full_logged) {
+            tex_full_logged = true;
+            SL_WARN("render", "texture pool full (max_textures=%u); increase sl_render_desc.max_textures",
+                    static_cast<unsigned>(max_textures_));
+        }
         return {0};
+    }
     Texture& t = *resources_.textures.get(id);
     t.width = desc.width;
     t.height = desc.height;
     t.format = desc.format;
     t.mip_count = desc.mip_count ? desc.mip_count : 1;
     t.flags = desc.flags;
+    t.used_serial = serial_;
     copy_name(t.name, desc.debug_name);
 #if !defined(SL_PLATFORM_CONSOLE)
     if (on_gpu_ && (desc.flags & SL_TEXTURE_COPY_TARGET) == 0 && desc.data) {
@@ -1425,6 +1496,7 @@ sl_model Renderer::model_create(const sl_model_desc& desc) {
         m.highest_joints[s] =
             range_joint(resources_.meshes, desc.meshes[desc.sections[s].mesh].id, desc.sections[s].range);
     copy_name(m.name, desc.debug_name);
+    m.used_serial = serial_;
     live_models_.fetch_add(1, std::memory_order_relaxed);
     return {id};
 }
@@ -1485,10 +1557,10 @@ void Renderer::collect() {
         const Pending p = pending_[i];
         uint64_t last = 0;
         switch (p.kind) {
-        case Kind::mesh: last = resources_.meshes.get(p.id)->last_serial; break;
+        case Kind::mesh: last = resources_.meshes.get(p.id)->used_serial; break;
         case Kind::material: last = resources_.materials.get(p.id)->last_serial; break;
-        case Kind::texture: last = resources_.textures.get(p.id)->last_serial; break;
-        case Kind::model: last = models_.get(p.id)->last_serial; break;
+        case Kind::texture: last = resources_.textures.get(p.id)->used_serial; break;
+        case Kind::model: last = models_.get(p.id)->used_serial; break;
         }
         if (last >= oldest) {
             pending_[kept++] = p;
@@ -1682,7 +1754,7 @@ sl_result Renderer::xform_set_normal(Frame* frame, sl_xform xform, const sl_mat3
     bool finite = true;
     for (const auto& row : normal.m)
         for (float v : row)
-            finite = finite && std::isfinite(v);
+            finite = finite && is_finite_f32(v);
     const uint32_t number = frame_number(*frame, xform.id, frame->xform_count);
     if (number == 0 || !finite || (!frame->has_normal.empty() && frame->has_normal[number - 1])) {
         count_problem();
@@ -1702,7 +1774,7 @@ sl_result Renderer::xform_set_phase(Frame* frame, sl_xform xform, float phase, f
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
     const uint32_t number = frame_number(*frame, xform.id, frame->xform_count);
-    if (number == 0 || !std::isfinite(phase) || !std::isfinite(period) || !(period > 0.0f) ||
+    if (number == 0 || !is_finite_f32(phase) || !is_finite_f32(period) || !(period > 0.0f) ||
         (!frame->phases.empty() && frame->phases[number - 1].period > 0.0f)) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
@@ -1744,7 +1816,7 @@ sl_result Renderer::draw(Frame* frame, sl_view view, const sl_draw_desc& desc) {
 sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc& desc) {
     if (!recording(frame))
         return SL_ERROR_INVALID_ARGUMENT;
-    const Model* model = models_.get(desc.model.id);
+    Model* model = models_.get(desc.model.id);
     bool valid = frame_number(*frame, view.id, frame->view_count) != 0 && model && !model->released &&
                  desc.joint_count == model->joint_count && desc.joints;
     for (uint32_t i = 0; valid && i < desc.joint_count; ++i)
@@ -1817,6 +1889,8 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
     if (OwnerEntry* owner = id == 0 ? id_owner(*frame) : nullptr)
         id = sl_id_make(owner->owner, owner->next_instance++);
     const uint32_t instance = ++frame->instance_count;
+    if (!model->released)
+        model->used_serial = frame->serial;
     for (uint32_t s = 0; s < section_count; ++s) {
         if (left_out(s))
             continue;
@@ -1903,8 +1977,17 @@ void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, 
         refs[n].id = handle_index(refs[n].id);
     frame->ref_count += desc.xform_count + desc.texture_xform_count;
     sl_texture_binding* textures = frame->texture_refs.data() + frame->texture_ref_count;
-    if (desc.texture_count)
+    if (desc.texture_count) {
         std::memcpy(textures, desc.textures, sizeof(sl_texture_binding) * desc.texture_count);
+        for (uint32_t n = 0; n < desc.texture_count; ++n) {
+            if (Texture* tex = resources_.textures.get(desc.textures[n].texture.id); tex && !tex->released)
+                tex->used_serial = frame->serial;
+        }
+    }
+    if (desc.mesh.id != 0 && handle_generation(desc.mesh.id) != 0) {
+        if (Mesh* mesh = resources_.meshes.get(desc.mesh.id); mesh && !mesh->released)
+            mesh->used_serial = frame->serial;
+    }
     frame->texture_ref_count += desc.texture_count;
     sl_light* lights = frame->light_refs.data() + frame->light_ref_count;
     for (uint32_t n = 0; n < desc.light_count; ++n)
@@ -1912,11 +1995,17 @@ void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, 
     frame->light_ref_count += desc.light_count;
     sl_combiner_params* params = nullptr;
     if (desc.combiner_params) {
-        // Deduplicate combiner_params per frame (most draws share view fog/ambient params), growing lazily from 16
-        // instead of allocating caps_.draws * 192 bytes per frame slot up front.
-        for (uint32_t p = frame->combiner_param_count; p > 0; --p) {
-            if (std::memcmp(&frame->combiner_params[p - 1], desc.combiner_params, sizeof(sl_combiner_params)) == 0) {
-                params = &frame->combiner_params[p - 1];
+        // Deduplicate combiner_params against the most recent unique entries (avoiding O(N^2) memcmp scans over
+        // 192-byte structs on every draw while still sharing repeated fog/ambient params across sequential draws).
+        const uint32_t count = frame->combiner_param_count;
+        const uint32_t min_p = count > 8u ? (count - 8u) : 0u;
+        const sl_combiner_params* const want = desc.combiner_params;
+        for (uint32_t p = count; p > min_p; --p) {
+            sl_combiner_params& cand = frame->combiner_params[p - 1];
+            if (cand.fog_a == want->fog_a && cand.fog_c == want->fog_c &&
+                cand.registers[0][0] == want->registers[0][0] &&
+                std::memcmp(&cand, want, sizeof(sl_combiner_params)) == 0) {
+                params = &cand;
                 break;
             }
         }
@@ -1978,7 +2067,7 @@ sl_light Renderer::frame_light(Frame* frame, const sl_light_desc& desc) {
     const uint32_t xform = frame_number(*frame, desc.xform.id, frame->xform_count);
     bool valid = xform != 0;
     for (int i = 0; valid && i < 3; ++i)
-        valid = std::isfinite(desc.angle_attenuation[i]) && std::isfinite(desc.distance_attenuation[i]);
+        valid = is_finite_f32(desc.angle_attenuation[i]) && is_finite_f32(desc.distance_attenuation[i]);
     if (!valid) {
         count_problem();
         return {0};
@@ -2023,7 +2112,7 @@ sl_result Renderer::frame_scene_light(Frame* frame, sl_view view, const sl_scene
                  (desc.flags & ~(SL_SCENE_LIGHT_FIXED | SL_SCENE_LIGHT_OWNER_ONLY)) == 0 &&
                  (!owned || (depth != 0 && depth <= caps_.owner_depth));
     for (int i = 0; valid && i < 7; ++i)
-        valid = std::isfinite(values[i]) && (i < 4 || values[i] >= 0.0f);
+        valid = is_finite_f32(values[i]) && (i < 4 || values[i] >= 0.0f);
     if (!valid) {
         count_problem();
         return SL_ERROR_INVALID_ARGUMENT;
@@ -2132,6 +2221,10 @@ sl_result Renderer::copy(Frame* frame, const sl_copy_desc& desc) {
     if (frame->copy_count == caps_.copies) {
         count_overflow(Limit::copies);
         return SL_ERROR_BUSY;
+    }
+    if (desc.texture.id != 0) {
+        if (Texture* tex = resources_.textures.get(desc.texture.id); tex && !tex->released)
+            tex->used_serial = frame->serial;
     }
     frame->copies[frame->copy_count] = desc;
     frame->copies[frame->copy_count++].view.id = view;

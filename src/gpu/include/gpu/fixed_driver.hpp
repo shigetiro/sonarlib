@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Thin fixed-function hardware driver interface for legacy console targets (Dreamcast KOS + GLdc, GameCube/Wii
-// opengx, PSP pspgl, 3DS picaGL, PS2 ps2gl, PS Vita vitaGL, and desktop OpenGL 1.2 compatibility contexts).
+// Thin fixed-function hardware driver interface for legacy console targets (Dreamcast native KOS PowerVR2 PvrDriver,
+// GameCube/Wii opengx, PSP pspgl, 3DS picaGL, PS2 ps2gl, PS Vita vitaGL, and desktop OpenGL 1.2 compatibility
+// contexts).
 //
 // Lives in sonar::gpu so sonar_core never includes SDL3, GL, or console SDK headers directly. Zero FBOs, zero
 // shaders, zero UBO/SSBOs: draws directly to the hardware backbuffer using 32-byte aligned Store-Queue-friendly
@@ -141,8 +142,8 @@ struct FixedDriverDesc {
     void* native_window = nullptr; // desktop SDL_Window* when running GL 1.2 on PC; null on consoles
 };
 
-// Abstract fixed-function backend implemented by Gl1Driver (GLdc, opengx, pspgl, picaGL, ps2gl, vitaGL, desktop GL1)
-// and by test drivers. Main thread only.
+// Abstract fixed-function backend implemented by PvrDriver (Dreamcast KOS PowerVR2), Gl1Driver (opengx, pspgl,
+// picaGL, ps2gl, vitaGL, desktop GL1), and test drivers. Main thread only.
 class FixedDriver {
   public:
     virtual ~FixedDriver() = default;
@@ -237,12 +238,21 @@ class FixedDriver {
     }
 };
 
-// Creates the built-in OpenGL 1.2 fixed-function driver (GLdc on Dreamcast, opengx on GC/Wii, pspgl on PSP,
-// picaGL on 3DS, ps2gl on PS2, vitaGL on Vita, or SDL3 OpenGL compatibility context on desktop).
+// Creates the native Sega Dreamcast KOS PowerVR2 fixed-function driver (returns SL_ERROR_UNSUPPORTED on other targets).
+sl_result create_pvr_driver(const FixedDriverDesc& desc, FixedDriver** out);
+
+// Whether this build has the native KOS PowerVR2 fixed-function driver.
+bool has_pvr_driver();
+
+// Creates the built-in OpenGL 1.2 fixed-function driver (opengx on GC/Wii, pspgl on PSP, picaGL on 3DS, ps2gl on PS2,
+// vitaGL on Vita, or SDL3 OpenGL compatibility context on desktop).
 // Returns SL_ERROR_UNSUPPORTED when no GL 1.x driver is available in this build.
 sl_result create_gl1_driver(const FixedDriverDesc& desc, FixedDriver** out);
 
 // Whether this build has a runtime GL 1.x fixed-function driver.
 bool has_gl1_driver();
+
+// Whether this build has any runtime fixed-function driver (PvrDriver or Gl1Driver).
+inline bool has_fixed_driver() { return has_pvr_driver() || has_gl1_driver(); }
 
 } // namespace sonar::gpu

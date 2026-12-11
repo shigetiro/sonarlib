@@ -10,6 +10,9 @@ target_include_directories(sonar_kit_dolphin_sdk PUBLIC "$<BUILD_INTERFACE:${CMA
 target_link_libraries(sonar_kit_dolphin_sdk PUBLIC sonar::core sonar::kit_dolphin_os sonar::kit_vi sonar::kit_pad
                                                    sonar::kit_card)
 sl_target_defaults(sonar_kit_dolphin_sdk)
+if(SONAR_TARGET_CONSOLE AND NOT MSVC)
+    set_source_files_properties(src/mtx.c src/ar.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+endif()
 
 if(SONAR_BUILD_TESTS)
     sl_add_test(kit_dolphin_sdk TIER unit SOURCES tests/sdk_test.cpp tests/sdk_c.c LIBRARIES sonar::kit_dolphin_sdk)

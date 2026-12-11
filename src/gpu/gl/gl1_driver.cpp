@@ -646,6 +646,9 @@ class Gl1Driver final : public FixedDriver {
         glShadeModel(GL_SMOOTH);
         glEnable(GL_COLOR_MATERIAL);
         glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+        // Reserve one reusable 128 KiB 16-byte-aligned twiddle buffer at boot (before heap fragmentation) so 256x256
+        // static uploads and dynamic font atlas updates never fragment the heap or step down under pressure.
+        (void)dc_tex16_scratch_.reserve(65536u + 16u);
         initialized_ = true;
         return SL_OK;
 
@@ -816,8 +819,9 @@ class Gl1Driver final : public FixedDriver {
 
     void end_frame() override {
 #if defined(SL_PLATFORM_DREAMCAST)
-        // Compact transient texture staging buffers once per frame instead of freeing on every texture in a batch.
-        if (dc_tex16_scratch_.capacity() > 16384u)
+        // Keep the boot-reserved 128 KiB (65536 + 16) twiddle buffer alive so dynamic 256x256 updates never fragment
+        // the heap; compact only if an unexpectedly larger allocation occurred.
+        if (dc_tex16_scratch_.capacity() > 65536u + 16u)
             Vector<uint16_t>{}.swap(dc_tex16_scratch_);
         if (dc_vq_out_scratch_.capacity() > 16384u)
             Vector<uint8_t>{}.swap(dc_vq_out_scratch_);
@@ -1251,7 +1255,7 @@ class Gl1Driver final : public FixedDriver {
         if (cache_.should_bind_texture(0, GL_TEXTURE_2D, id))
             call_bind_texture(GL_TEXTURE_2D, id);
         call_pixel_storei(GL_UNPACK_ALIGNMENT, 1);
-        if (id < 1024u)
+        if (id < kTexCacheCap)
             tex_sampler_bits_[id] = 0;
         apply_sampler_params(id, sampler);
 
@@ -1340,7 +1344,7 @@ class Gl1Driver final : public FixedDriver {
             }
             // Under VRAM pressure, step large non-square static textures toward square (e.g. 256x128 -> 128x128)
             // so PowerVR2 VQ compression can shrink 64 KiB uncompressed surfaces to 6 KiB.
-            if (!is_dynamic && pvr_w != pvr_h && free_total_vram >= 0 && free_total_vram < 1572864 &&
+            if (!is_dynamic && pvr_w != pvr_h && free_total_vram >= 0 && free_total_vram < 2097152 &&
                 pvr_w * pvr_h > 16384u) {
                 if (pvr_w > pvr_h)
                     pvr_w >>= 1;
@@ -1351,13 +1355,15 @@ class Gl1Driver final : public FixedDriver {
             const auto vram_bytes_for = [&](uint32_t w, uint32_t h, bool& use_vq) -> size_t {
                 use_vq =
                     !is_dynamic && w == h &&
-                    (w >= 256u || (allow_small_vq && w == 128u && free_total_vram >= 0 && free_total_vram < 1572864) ||
-                     (allow_small_vq && w == 64u && free_total_vram >= 0 && free_total_vram < 524288));
+                    (w >= 256u || (allow_small_vq && w == 128u && free_total_vram >= 0 && free_total_vram < 2621440) ||
+                     (allow_small_vq && w == 64u && free_total_vram >= 0 && free_total_vram < 1048576));
                 return use_vq ? pvr_vq_bytes(w) : (size_t{w} * h * 2u);
             };
             bool use_vq = false;
             size_t need_bytes = vram_bytes_for(pvr_w, pvr_h, use_vq);
-            const size_t margin_bytes = is_dynamic ? 32768u : 65536u;
+            const size_t margin_bytes = is_dynamic ? 16384u : 65536u;
+            const uint32_t orig_pvr_w = pvr_w;
+            const uint32_t orig_pvr_h = pvr_h;
             while (free_contig_vram >= 0 && (need_bytes + margin_bytes) > static_cast<size_t>(free_contig_vram) &&
                    (pvr_w > 8u || pvr_h > 8u)) {
                 if (pvr_w >= pvr_h && pvr_w > 8u)
@@ -1366,10 +1372,22 @@ class Gl1Driver final : public FixedDriver {
                     pvr_h >>= 1;
                 need_bytes = vram_bytes_for(pvr_w, pvr_h, use_vq);
             }
+            if (is_dynamic && (pvr_w != orig_pvr_w || pvr_h != orig_pvr_h)) {
+                SL_WARN(log_module,
+                        "PowerVR2 VRAM low: stepped down dynamic texture %ux%u -> %ux%u (free=%d KiB, contig=%d KiB)",
+                        static_cast<unsigned>(orig_pvr_w), static_cast<unsigned>(orig_pvr_h),
+                        static_cast<unsigned>(pvr_w), static_cast<unsigned>(pvr_h),
+                        static_cast<int>(free_total_vram >> 10), static_cast<int>(free_contig_vram >> 10));
+            }
             const size_t hard_contig_margin = is_dynamic ? 16384u : 32768u;
             const size_t hard_total_margin = is_dynamic ? 32768u : 65536u;
             if ((free_contig_vram >= 0 && (need_bytes + hard_contig_margin) > static_cast<size_t>(free_contig_vram)) ||
                 (free_total_vram >= 0 && (need_bytes + hard_total_margin) > static_cast<size_t>(free_total_vram))) {
+                SL_WARN(log_module,
+                        "PowerVR2 VRAM low: refused %ux%u (pvr %ux%u, dyn=%d, need=%u KiB, free=%d KiB, contig=%d KiB)",
+                        static_cast<unsigned>(width), static_cast<unsigned>(height), static_cast<unsigned>(pvr_w),
+                        static_cast<unsigned>(pvr_h), is_dynamic ? 1 : 0, static_cast<unsigned>(need_bytes >> 10),
+                        static_cast<int>(free_total_vram >> 10), static_cast<int>(free_contig_vram >> 10));
                 call_delete_textures(1, &id);
                 cache_.forget_texture(id);
                 return 0;
@@ -1416,11 +1434,15 @@ class Gl1Driver final : public FixedDriver {
                 call_tex_image_2d(GL_TEXTURE_2D, 0, internal, static_cast<GLsizei>(pvr_w), static_cast<GLsizei>(pvr_h),
                                   0, fmt, type, twiddled);
             }
-            if (id < 1024u) {
+            if (id < kTexCacheCap) {
                 dc_tex_w_[id] = static_cast<uint16_t>(pvr_w);
                 dc_tex_h_[id] = static_cast<uint16_t>(pvr_h);
                 dc_tex_internal_[id] = static_cast<uint16_t>(internal);
             }
+            if (dc_tex16_scratch_.capacity() > 65536u + 16u)
+                Vector<uint16_t>{}.swap(dc_tex16_scratch_);
+            if (dc_vq_out_scratch_.capacity() > 16384u)
+                Vector<uint8_t>{}.swap(dc_vq_out_scratch_);
             (void)levels;
             (void)offset;
 #else
@@ -1493,7 +1515,7 @@ class Gl1Driver final : public FixedDriver {
                     break;
             }
             // Match the texture's existing VRAM dimensions if it was stepped down at creation time.
-            if (handle < 1024u && dc_tex_w_[handle] != 0 && dc_tex_h_[handle] != 0) {
+            if (handle < kTexCacheCap && dc_tex_w_[handle] != 0 && dc_tex_h_[handle] != 0) {
                 pvr_w = dc_tex_w_[handle];
                 pvr_h = dc_tex_h_[handle];
             }
@@ -1508,7 +1530,7 @@ class Gl1Driver final : public FixedDriver {
                 !pack_and_twiddle_dc(format, width, height, pvr_w, pvr_h, data, twiddled, internal, fmt, type)) {
                 return;
             }
-            const bool in_place = handle < 1024u && dc_tex_w_[handle] == pvr_w && dc_tex_h_[handle] == pvr_h &&
+            const bool in_place = handle < kTexCacheCap && dc_tex_w_[handle] == pvr_w && dc_tex_h_[handle] == pvr_h &&
                                   dc_tex_internal_[handle] == static_cast<uint16_t>(internal);
             if (!in_place) {
                 GLint free_contig_vram = -1;
@@ -1518,16 +1540,24 @@ class Gl1Driver final : public FixedDriver {
                 const size_t need_bytes = size_t{pvr_w} * pvr_h * 2u;
                 if ((free_contig_vram >= 0 && need_bytes + 32768u > static_cast<size_t>(free_contig_vram)) ||
                     (free_total_vram >= 0 && need_bytes + 65536u > static_cast<size_t>(free_total_vram))) {
+                    SL_WARN(
+                        log_module,
+                        "PowerVR2 VRAM low: skipped update handle=%u %ux%u (need=%u KiB, free=%d KiB, contig=%d KiB)",
+                        static_cast<unsigned>(handle), static_cast<unsigned>(pvr_w), static_cast<unsigned>(pvr_h),
+                        static_cast<unsigned>(need_bytes >> 10), static_cast<int>(free_total_vram >> 10),
+                        static_cast<int>(free_contig_vram >> 10));
                     return;
                 }
             }
             call_tex_image_2d(GL_TEXTURE_2D, 0, internal, static_cast<GLsizei>(pvr_w), static_cast<GLsizei>(pvr_h), 0,
                               fmt, type, twiddled);
-            if (handle < 1024u) {
+            if (handle < kTexCacheCap) {
                 dc_tex_w_[handle] = static_cast<uint16_t>(pvr_w);
                 dc_tex_h_[handle] = static_cast<uint16_t>(pvr_h);
                 dc_tex_internal_[handle] = static_cast<uint16_t>(internal);
             }
+            if (dc_tex16_scratch_.capacity() > 65536u + 16u)
+                Vector<uint16_t>{}.swap(dc_tex16_scratch_);
         } else {
             // Partial sub-rect updates (e.g. RmlUi glyph atlas updates): pass converted linear pixels to GLdc.
             if (format == FixedTexFormat::r8 || format == FixedTexFormat::rg8) {
@@ -1547,7 +1577,7 @@ class Gl1Driver final : public FixedDriver {
             }
             call_tex_sub_image_2d(GL_TEXTURE_2D, 0, static_cast<GLint>(x), static_cast<GLint>(y),
                                   static_cast<GLsizei>(width), static_cast<GLsizei>(height), fmt, type, upload_data);
-            if (dc_tex16_scratch_.capacity() > 16384u)
+            if (dc_tex16_scratch_.capacity() > 65536u + 16u)
                 Vector<uint16_t>{}.swap(dc_tex16_scratch_);
         }
 #else
@@ -1562,7 +1592,7 @@ class Gl1Driver final : public FixedDriver {
         const GLuint id = handle;
         call_delete_textures(1, &id);
         cache_.forget_texture(handle);
-        if (handle < 1024u) {
+        if (handle < kTexCacheCap) {
             tex_sampler_bits_[handle] = 0;
 #if defined(SL_PLATFORM_DREAMCAST)
             dc_tex_w_[handle] = 0;
@@ -1744,11 +1774,11 @@ class Gl1Driver final : public FixedDriver {
 
     void apply_sampler_params(uint32_t handle, const FixedSamplerState& s) {
         const uint8_t bits = pack_sampler_bits(s);
-        if (handle < 1024u && tex_sampler_bits_[handle] == bits) {
+        if (handle < kTexCacheCap && tex_sampler_bits_[handle] == bits) {
             cache_.avoided += 4;
             return;
         }
-        if (handle < 1024u)
+        if (handle < kTexCacheCap)
             tex_sampler_bits_[handle] = bits;
         cache_.issued += 4;
         call_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, static_cast<GLint>(gl_wrap(s.wrap_u)));
@@ -2079,11 +2109,12 @@ class Gl1Driver final : public FixedDriver {
     bool client_ta_enabled_[2] = {false, false};
     bool client_na_enabled_ = false;
     uint32_t client_tex_unit_ = UINT32_MAX;
-    uint8_t tex_sampler_bits_[1024] = {};
+    static constexpr uint32_t kTexCacheCap = 2048u;
+    uint8_t tex_sampler_bits_[kTexCacheCap] = {};
 #if defined(SL_PLATFORM_DREAMCAST)
-    uint16_t dc_tex_w_[1024] = {};
-    uint16_t dc_tex_h_[1024] = {};
-    uint16_t dc_tex_internal_[1024] = {};
+    uint16_t dc_tex_w_[kTexCacheCap] = {};
+    uint16_t dc_tex_h_[kTexCacheCap] = {};
+    uint16_t dc_tex_internal_[kTexCacheCap] = {};
     Vector<uint32_t> dc_const_color_buf_;
     uint32_t dc_const_color_val_ = 0;
     Vector<uint8_t> dc_vq_out_scratch_;

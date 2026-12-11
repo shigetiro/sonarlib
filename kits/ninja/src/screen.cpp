@@ -1117,16 +1117,33 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
         const size_t at = screen->run.vertices.size();
         constexpr size_t tail_off = offsetof(sl_ninja_screen_state, projection);
         constexpr size_t tail_bytes = offsetof(sl_ninja_screen_state, scene_view) - tail_off;
-        const bool scene_ok =
-            screen->run.fast_scene_space
-                ? (state->scene_view != nullptr &&
-                   std::memcmp(state->scene_view, &screen->run.fast_scene_view, sizeof(sl_mat34)) == 0)
-                : (state->scene_view == nullptr || screen->run.place != Place::over_scene);
-        if (at + n <= max_run && scene_ok &&
-            std::memcmp(reinterpret_cast<const uint8_t*>(&screen->run.fast_state) + tail_off,
-                        reinterpret_cast<const uint8_t*>(state) + tail_off, tail_bytes) == 0) {
-            const bool same_pos =
-                std::memcmp(&screen->run.fast_state.position, &state->position, sizeof(sl_mat34)) == 0;
+        auto words_equal = [](const void* a, const void* b, size_t bytes) -> bool {
+            const auto* wa = static_cast<const uint32_t*>(a);
+            const auto* wb = static_cast<const uint32_t*>(b);
+            const size_t nwords = bytes >> 2;
+            for (size_t i = 0; i < nwords; ++i) {
+                if (wa[i] != wb[i])
+                    return false;
+            }
+            const auto* ba = reinterpret_cast<const uint8_t*>(wa + nwords);
+            const auto* bb = reinterpret_cast<const uint8_t*>(wb + nwords);
+            for (size_t i = 0; i < (bytes & 3u); ++i) {
+                if (ba[i] != bb[i])
+                    return false;
+            }
+            return true;
+        };
+        const bool scene_ok = screen->run.fast_scene_space
+                                  ? (state->scene_view != nullptr &&
+                                     words_equal(state->scene_view, &screen->run.fast_scene_view, sizeof(sl_mat34)))
+                                  : (state->scene_view == nullptr || screen->run.place != Place::over_scene);
+        const bool fast_fields_ok = state->texture.id == screen->run.fast_state.texture.id &&
+                                    state->blend_mode == screen->run.fast_state.blend_mode &&
+                                    state->tev_mode == screen->run.fast_state.tev_mode &&
+                                    words_equal(reinterpret_cast<const uint8_t*>(&screen->run.fast_state) + tail_off,
+                                                reinterpret_cast<const uint8_t*>(state) + tail_off, tail_bytes);
+        if (at + n <= max_run && scene_ok && fast_fields_ok) {
+            const bool same_pos = words_equal(&screen->run.fast_state.position, &state->position, sizeof(sl_mat34));
             if (same_pos || !screen->run.fast_scene_space) {
                 const bool raw_pos_id = same_pos ? screen->run.fast_raw_pos_identity : is_identity(state->position);
                 const bool pos_id = same_pos ? screen->run.fast_pos_identity : raw_pos_id;

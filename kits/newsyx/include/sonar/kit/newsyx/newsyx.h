@@ -125,16 +125,26 @@ uint32_t sl_newsyx_push_group_vfs(const void* project, size_t project_size, uint
     empty. */
 uint32_t sl_newsyx_pop_group(void);
 
-/** Direct seam entry points mirroring the MusyX FX, volume, and output mode APIs so a port can override individual
-    MusyX calls at seams without going through C-linkage MusyX symbols. */
+/** @name Direct MusyX seam entry points
+    Mirror the MusyX FX, volume, and output mode APIs so a port can override individual MusyX calls at seams without
+    going through C-linkage MusyX symbols. */
+/** @{ */
+/** Starts an FX sound effect and returns its voice handle. */
 uint32_t sl_newsyx_fx_start(uint16_t fx_id, uint8_t vol, uint8_t pan, uint8_t studio,
                             const sl_newsyx_parameter_info* para_info);
+/** Returns `vid` if the FX voice is still active, or `0xFFFFFFFFu` otherwise. */
 uint32_t sl_newsyx_fx_check(uint32_t vid);
+/** Sends a 7-bit MIDI controller value to an active FX voice. */
 int32_t sl_newsyx_fx_ctrl(uint32_t vid, uint8_t ctrl, uint8_t value);
+/** Sends a 14-bit MIDI controller value to an active FX voice. */
 int32_t sl_newsyx_fx_ctrl14(uint32_t vid, uint8_t ctrl, uint16_t value);
+/** Sends a key-off event to an active FX voice. */
 int32_t sl_newsyx_fx_key_off(uint32_t vid);
+/** Sets the volume of a MusyX volume group over `time_ms` milliseconds. */
 void sl_newsyx_volume(uint8_t volume, uint16_t time_ms, uint8_t vgroup);
+/** Sets the MusyX output mode (mono, stereo, or surround). */
 void sl_newsyx_output_mode(int32_t mode);
+/** @} */
 
 SL_EXTERN_C_END
 

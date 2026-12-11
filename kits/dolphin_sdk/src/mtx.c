@@ -9,8 +9,18 @@
    are the same matrix or vector reads all of the source first, as the console's code does. */
 #include "internal.h"
 
+#include <sonar/base/config.h>
+
 #include <math.h>
 #include <stdint.h>
+
+#if defined(SL_PLATFORM_DREAMCAST) || defined(__SH4__)
+/* On SH-4 (-m4-single), libm fmaf() is a ~200-cycle software double-precision emulation, whereas native
+   single-precision multiply-add runs in 1-2 cycles on the FPU (and SH-4 fsrra computes 1/sqrt(x) in 1 instruction). */
+#define MTX_FMAF(a, b, c) ((a) * (b) + (c))
+#else
+#define MTX_FMAF(a, b, c) fmaf((a), (b), (c))
+#endif
 
 typedef sl_dolphin_sdk_mtx Mtx;
 typedef sl_dolphin_sdk_mtx44 Mtx44;
@@ -66,13 +76,21 @@ void C_MTXLightFrustum(Mtx m, float t, float b, float l, float r, float n, float
 /* The console's fres and frsqrte, as exact quotients. */
 static float reciprocal_estimate(float x) { return 1.0f / x; }
 
-static float rsqrt_estimate(float x) { return 1.0f / sqrtf(x); }
+static float rsqrt_estimate(float x) {
+#if defined(__SH4__)
+    if (x > 0.0f) {
+        __asm__("fsrra %0" : "+f"(x));
+        return x;
+    }
+#endif
+    return 1.0f / sqrtf(x);
+}
 
 /* PSVECNormalize: the length squared as (x*x + z*z) + y*y, then one Newton step on the estimate. */
 static void vec_normalize(const Vec* src, Vec* dst) {
-    float sq = fmaf(src->z, src->z, src->x * src->x) + src->y * src->y;
+    float sq = MTX_FMAF(src->z, src->z, src->x * src->x) + src->y * src->y;
     float e = rsqrt_estimate(sq);
-    float k = -fmaf(e * e, sq, -3.0f) * (e * 0.5f);
+    float k = -MTX_FMAF(e * e, sq, -3.0f) * (e * 0.5f);
     dst->x = src->x * k;
     dst->y = src->y * k;
     dst->z = src->z * k;
@@ -80,9 +98,9 @@ static void vec_normalize(const Vec* src, Vec* dst) {
 
 /* PSVECCrossProduct: a x b, each component one fused multiply-subtract. */
 static void vec_cross(const Vec* a, const Vec* b, Vec* axb) {
-    float x = fmaf(a->y, b->z, -(b->y * a->z));
-    float y = -fmaf(a->x, b->z, -(b->x * a->z));
-    float z = -fmaf(a->y, b->x, -(b->y * a->x));
+    float x = MTX_FMAF(a->y, b->z, -(b->y * a->z));
+    float y = -MTX_FMAF(a->x, b->z, -(b->x * a->z));
+    float z = -MTX_FMAF(a->y, b->x, -(b->y * a->x));
     axb->x = x;
     axb->y = y;
     axb->z = z;
@@ -112,10 +130,10 @@ void PSMTXConcat(const Mtx a, const Mtx b, Mtx ab) {
     float r[3][4];
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 4; j++)
-            r[i][j] = fmaf(b[2][j], a[i][2], fmaf(b[1][j], a[i][1], b[0][j] * a[i][0]));
+            r[i][j] = MTX_FMAF(b[2][j], a[i][2], MTX_FMAF(b[1][j], a[i][1], b[0][j] * a[i][0]));
         /* The translation column, and the console's 0 * a[i][3] in the third. */
-        r[i][2] = fmaf(0.0f, a[i][3], r[i][2]);
-        r[i][3] = fmaf(1.0f, a[i][3], r[i][3]);
+        r[i][2] = MTX_FMAF(0.0f, a[i][3], r[i][2]);
+        r[i][3] = MTX_FMAF(1.0f, a[i][3], r[i][3]);
     }
     copy_rows(ab, (const float (*)[4])r);
 }
@@ -126,28 +144,28 @@ uint32_t PSMTXInverse(const Mtx src, Mtx inv) {
     float m20 = src[2][0], m21 = src[2][1], m22 = src[2][2], m23 = src[2][3];
 
     /* The cofactors, transposed: c[i][j] is inverse[i][j] times the determinant. */
-    float c00 = fmaf(m11, m22, -(m21 * m12)), c10 = fmaf(m12, m20, -(m22 * m10));
-    float c01 = fmaf(m21, m02, -(m01 * m22)), c11 = fmaf(m22, m00, -(m02 * m20));
-    float c02 = fmaf(m01, m12, -(m11 * m02)), c12 = fmaf(m02, m10, -(m12 * m00));
-    float c20 = fmaf(m10, m21, -(m11 * m20));
-    float c21 = fmaf(m01, m20, -(m00 * m21));
-    float c22 = fmaf(m00, m11, -(m01 * m10));
+    float c00 = MTX_FMAF(m11, m22, -(m21 * m12)), c10 = MTX_FMAF(m12, m20, -(m22 * m10));
+    float c01 = MTX_FMAF(m21, m02, -(m01 * m22)), c11 = MTX_FMAF(m22, m00, -(m02 * m20));
+    float c02 = MTX_FMAF(m01, m12, -(m11 * m02)), c12 = MTX_FMAF(m02, m10, -(m12 * m00));
+    float c20 = MTX_FMAF(m10, m21, -(m11 * m20));
+    float c21 = MTX_FMAF(m01, m20, -(m00 * m21));
+    float c22 = MTX_FMAF(m00, m11, -(m01 * m10));
 
-    float det = fmaf(m20, c02, fmaf(m10, c01, m00 * c00));
+    float det = MTX_FMAF(m20, c02, MTX_FMAF(m10, c01, m00 * c00));
     if (det == 0.0f)
         return 0;
     float e = reciprocal_estimate(det);
-    float r = -fmaf(det, e * e, -(e + e));
+    float r = -MTX_FMAF(det, e * e, -(e + e));
 
     float i00 = c00 * r, i01 = c01 * r, i02 = c02 * r;
     float i10 = c10 * r, i11 = c11 * r, i12 = c12 * r;
     float i20 = c20 * r, i21 = c21 * r, i22 = c22 * r;
     inv[0][0] = i00, inv[0][1] = i01, inv[0][2] = i02;
-    inv[0][3] = -fmaf(i02, m23, fmaf(i01, m13, i00 * m03));
+    inv[0][3] = -MTX_FMAF(i02, m23, MTX_FMAF(i01, m13, i00 * m03));
     inv[1][0] = i10, inv[1][1] = i11, inv[1][2] = i12;
-    inv[1][3] = -fmaf(i12, m23, fmaf(i11, m13, i10 * m03));
+    inv[1][3] = -MTX_FMAF(i12, m23, MTX_FMAF(i11, m13, i10 * m03));
     inv[2][0] = i20, inv[2][1] = i21, inv[2][2] = i22;
-    inv[2][3] = -fmaf(i22, m23, fmaf(i21, m13, i20 * m03));
+    inv[2][3] = -MTX_FMAF(i22, m23, MTX_FMAF(i21, m13, i20 * m03));
     return 1;
 }
 
@@ -208,10 +226,10 @@ void PSMTXRotAxisRad(Mtx m, const Vec* axis, float rad) {
     float tx = n.x * t, ty = n.y * t, tz = n.z * t;
     float txy = tx * n.y;
     m[0][0] = tx * n.x + c;
-    m[0][1] = -fmaf(n.z, s, -txy);
+    m[0][1] = -MTX_FMAF(n.z, s, -txy);
     m[0][2] = tx * n.z + n.y * s;
     m[0][3] = 0.0f;
-    m[1][0] = fmaf(n.z, s, txy);
+    m[1][0] = MTX_FMAF(n.z, s, txy);
     m[1][1] = c + ty * n.y;
     m[1][2] = -(n.x * s) + ty * n.z;
     m[1][3] = 0.0f;
@@ -224,23 +242,23 @@ void PSMTXRotAxisRad(Mtx m, const Vec* axis, float rad) {
 void PSMTXQuat(Mtx m, const Quaternion* q) {
     float x = q->x, y = q->y, z = q->z, w = q->w;
     float xx = x * x, yy = y * y, zz = z * z;
-    float norm = fmaf(z, z, xx) + fmaf(w, w, yy);
+    float norm = MTX_FMAF(z, z, xx) + MTX_FMAF(w, w, yy);
     float e = reciprocal_estimate(norm);
-    float s = e * -fmaf(norm, e, -2.0f) * 2.0f;
+    float s = e * -MTX_FMAF(norm, e, -2.0f) * 2.0f;
     float yw = y * w, xw = x * w, zw = z * w;
-    float xz_yw = fmaf(x, z, yw), yz_xw = fmaf(y, z, xw);
-    float xz_less_yw = -fmaf(yw, 2.0f, -xz_yw), yz_less_xw = -fmaf(xw, 2.0f, -yz_xw);
-    m[0][0] = -fmaf(zz + yy, s, -1.0f);
-    m[0][1] = fmaf(x, y, -zw) * s;
+    float xz_yw = MTX_FMAF(x, z, yw), yz_xw = MTX_FMAF(y, z, xw);
+    float xz_less_yw = -MTX_FMAF(yw, 2.0f, -xz_yw), yz_less_xw = -MTX_FMAF(xw, 2.0f, -yz_xw);
+    m[0][0] = -MTX_FMAF(zz + yy, s, -1.0f);
+    m[0][1] = MTX_FMAF(x, y, -zw) * s;
     m[0][2] = xz_yw * s;
     m[0][3] = 0.0f;
-    m[1][0] = fmaf(x, y, zw) * s;
-    m[1][1] = -fmaf(fmaf(z, z, xx), s, -1.0f);
+    m[1][0] = MTX_FMAF(x, y, zw) * s;
+    m[1][1] = -MTX_FMAF(MTX_FMAF(z, z, xx), s, -1.0f);
     m[1][2] = yz_less_xw * s;
     m[1][3] = 0.0f;
     m[2][0] = xz_less_yw * s;
     m[2][1] = yz_xw * s;
-    m[2][2] = -fmaf(xx + yy, s, -1.0f);
+    m[2][2] = -MTX_FMAF(xx + yy, s, -1.0f);
     m[2][3] = 0.0f;
 }
 
@@ -248,7 +266,7 @@ void PSMTXMultVec(const Mtx m, const Vec* src, Vec* dst) {
     float vx = src->x, vy = src->y, vz = src->z;
     float r[3];
     for (int i = 0; i < 3; i++)
-        r[i] = fmaf(m[i][2], vz, m[i][0] * vx) + fmaf(m[i][3], 1.0f, m[i][1] * vy);
+        r[i] = MTX_FMAF(m[i][2], vz, m[i][0] * vx) + MTX_FMAF(m[i][3], 1.0f, m[i][1] * vy);
     dst->x = r[0];
     dst->y = r[1];
     dst->z = r[2];
@@ -257,9 +275,9 @@ void PSMTXMultVec(const Mtx m, const Vec* src, Vec* dst) {
 void PSMTXMultVecArray(const Mtx m, const Vec* src, Vec* dst, uint32_t count) {
     for (uint32_t k = 0; k < count; k++) {
         float vx = src[k].x, vy = src[k].y, vz = src[k].z;
-        float x = fmaf(m[0][2], vz, fmaf(m[0][1], vy, fmaf(m[0][0], vx, m[0][3])));
-        float y = fmaf(m[1][2], vz, fmaf(m[1][1], vy, fmaf(m[1][0], vx, m[1][3])));
-        float z = fmaf(m[2][2], vz, m[2][0] * vx) + fmaf(m[2][3], 1.0f, m[2][1] * vy);
+        float x = MTX_FMAF(m[0][2], vz, MTX_FMAF(m[0][1], vy, MTX_FMAF(m[0][0], vx, m[0][3])));
+        float y = MTX_FMAF(m[1][2], vz, MTX_FMAF(m[1][1], vy, MTX_FMAF(m[1][0], vx, m[1][3])));
+        float z = MTX_FMAF(m[2][2], vz, m[2][0] * vx) + MTX_FMAF(m[2][3], 1.0f, m[2][1] * vy);
         dst[k].x = x;
         dst[k].y = y;
         dst[k].z = z;
@@ -270,7 +288,7 @@ void PSMTXMultVecSR(const Mtx m, const Vec* src, Vec* dst) {
     float vx = src->x, vy = src->y, vz = src->z;
     float r[3];
     for (int i = 0; i < 3; i++)
-        r[i] = fmaf(m[i][2], vz, m[i][0] * vx + m[i][1] * vy);
+        r[i] = MTX_FMAF(m[i][2], vz, m[i][0] * vx + m[i][1] * vy);
     dst->x = r[0];
     dst->y = r[1];
     dst->z = r[2];
@@ -279,9 +297,9 @@ void PSMTXMultVecSR(const Mtx m, const Vec* src, Vec* dst) {
 void PSMTXMultVecArraySR(const Mtx m, const Vec* src, Vec* dst, uint32_t count) {
     for (uint32_t k = 0; k < count; k++) {
         float vx = src[k].x, vy = src[k].y, vz = src[k].z;
-        float x = fmaf(m[0][2], vz, fmaf(m[0][1], vy, m[0][0] * vx));
-        float y = fmaf(m[1][2], vz, fmaf(m[1][1], vy, m[1][0] * vx));
-        float z = fmaf(m[2][2], vz, m[2][0] * vx) + m[2][1] * vy;
+        float x = MTX_FMAF(m[0][2], vz, MTX_FMAF(m[0][1], vy, m[0][0] * vx));
+        float y = MTX_FMAF(m[1][2], vz, MTX_FMAF(m[1][1], vy, m[1][0] * vx));
+        float z = MTX_FMAF(m[2][2], vz, m[2][0] * vx) + m[2][1] * vy;
         dst[k].x = x;
         dst[k].y = y;
         dst[k].z = z;
@@ -290,9 +308,9 @@ void PSMTXMultVecArraySR(const Mtx m, const Vec* src, Vec* dst, uint32_t count) 
 
 float PSVECDistance(const Vec* a, const Vec* b) {
     float dx = a->x - b->x, dy = a->y - b->y, dz = a->z - b->z;
-    float sum = fmaf(dx, dx, dy * dy) + dz * dz;
+    float sum = MTX_FMAF(dx, dx, dy * dy) + dz * dz;
     float e = rsqrt_estimate(sum);
-    float k = -fmaf(e * e, sum, -3.0f) * (e * 0.5f);
+    float k = -MTX_FMAF(e * e, sum, -3.0f) * (e * 0.5f);
     /* The console's fsel: a NaN or negative factor, from a zero distance, becomes the sum itself. */
     if (!(k >= 0.0f))
         k = sum;

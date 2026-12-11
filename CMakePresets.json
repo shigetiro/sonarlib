@@ -160,7 +160,7 @@
     },
     {
       "name": "dreamcast-kos",
-      "displayName": "Sega Dreamcast (KallistiOS + GLdc, FixedSink, compact RmlUi)",
+      "displayName": "Sega Dreamcast (KallistiOS PowerVR2 PvrDriver, FixedSink, compact RmlUi)",
       "inherits": "base",
       "toolchainFile": "${sourceDir}/cmake/toolchains/dreamcast-kos.cmake",
       "cacheVariables": {

@@ -2,7 +2,10 @@
 # gpu: the render hardware interface (RHI) and its backends. Private to core: its headers name no backend type, and only
 # core and the gpu tests link it. The sdlgpu backend builds with SDL3; without it, creating a device fails with
 # SL_ERROR_UNSUPPORTED.
-add_library(sonar_gpu STATIC device.cpp format.cpp gl/gl1_driver.cpp)
+add_library(sonar_gpu STATIC device.cpp format.cpp pvr/pvr_driver.cpp)
+if(NOT SONAR_TARGET_CONSOLE STREQUAL "dreamcast")
+    target_sources(sonar_gpu PRIVATE gl/gl1_driver.cpp)
+endif()
 if(SONAR_WITH_SDL3)
     target_sources(sonar_gpu PRIVATE sdlgpu/sdlgpu_device.cpp)
     target_compile_definitions(sonar_gpu PRIVATE SONAR_WITH_SDL3=1)
@@ -24,7 +27,7 @@ if(SONAR_WITH_SDL3)
 else()
     target_sources(sonar_gpu PRIVATE null_gpu.cpp)
     if(SONAR_TARGET_CONSOLE STREQUAL "dreamcast")
-        target_link_libraries(sonar_gpu PRIVATE GL)
+        # Native KOS PowerVR2 driver (pvr/pvr_driver.cpp) uses libkallisti's built-in PVR API directly; no GLdc link.
     elseif(SONAR_TARGET_CONSOLE STREQUAL "gamecube" OR SONAR_TARGET_CONSOLE STREQUAL "wii")
         target_link_libraries(sonar_gpu PRIVATE opengx)
     elseif(SONAR_TARGET_CONSOLE STREQUAL "psp")
@@ -43,5 +46,9 @@ target_include_directories(sonar_gpu
 target_link_libraries(sonar_gpu PUBLIC sonar::base)
 sl_target_defaults(sonar_gpu)
 if(SONAR_TARGET_CONSOLE AND NOT MSVC)
-    set_source_files_properties(gl/gl1_driver.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+    if(SONAR_TARGET_CONSOLE STREQUAL "dreamcast")
+        set_source_files_properties(pvr/pvr_driver.cpp PROPERTIES COMPILE_OPTIONS "-O3")
+    else()
+        set_source_files_properties(gl/gl1_driver.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+    endif()
 endif()

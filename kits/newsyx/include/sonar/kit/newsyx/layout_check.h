@@ -11,18 +11,22 @@
 
 #include <stddef.h>
 
+/** Compile-time assertion helper that works in both C11 and C++. */
 #ifdef __cplusplus
 #define SL_NEWSYX_STATIC_ASSERT(condition, message) static_assert(condition, message)
 #else
 #define SL_NEWSYX_STATIC_ASSERT(condition, message) _Static_assert(condition, message)
 #endif
 
+/** Asserts at compile time that the game's structure `game` has the size of the kit's `kit`. */
 #define SL_NEWSYX_SAME_SIZE(game, kit) SL_NEWSYX_STATIC_ASSERT(sizeof(game) == sizeof(kit), #game "'s size")
+/** Asserts at compile time that `game_field` of `game` matches the offset and size of `kit_field` of `kit`. */
 #define SL_NEWSYX_SAME_FIELD(game, kit, game_field, kit_field)                                                         \
     SL_NEWSYX_STATIC_ASSERT(offsetof(game, game_field) == offsetof(kit, kit_field) &&                                  \
                                 sizeof(((game*)0)->game_field) == sizeof(((kit*)0)->kit_field),                        \
                             #game "." #game_field " is not where the kit has it")
 
+/** @cond */
 SL_NEWSYX_SAME_SIZE(SND_FVECTOR, sl_newsyx_fvector);
 SL_NEWSYX_SAME_FIELD(SND_FVECTOR, sl_newsyx_fvector, x, x);
 SL_NEWSYX_SAME_FIELD(SND_FVECTOR, sl_newsyx_fvector, y, y);
@@ -77,5 +81,6 @@ SL_NEWSYX_SAME_FIELD(SoundReverb, sl_newsyx_reverb_hi, parameterDamping, paramet
 SL_NEWSYX_SAME_FIELD(SoundReverb, sl_newsyx_reverb_hi, parameterPreDelay, parameter_pre_delay);
 SL_NEWSYX_SAME_FIELD(SoundReverb, sl_newsyx_reverb_hi, parameterCrossTalk, parameter_cross_talk);
 #endif
+/** @endcond */
 
 #endif

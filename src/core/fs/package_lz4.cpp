@@ -213,6 +213,113 @@ size_t lz4_compress_block(const uint8_t* src, size_t src_size, uint8_t* dst, siz
     return static_cast<size_t>(op - dst);
 }
 
+size_t lz4_compress_block_two_parts(const uint8_t* p0, size_t l0, const uint8_t* p1, size_t l1, uint8_t* dst,
+                                    size_t dst_capacity) {
+    if (l0 == 0)
+        return lz4_compress_block(p1, l1, dst, dst_capacity);
+    if (l1 == 0)
+        return lz4_compress_block(p0, l0, dst, dst_capacity);
+    if (!p0 || !p1 || !dst || dst_capacity == 0)
+        return 0;
+
+    uint8_t* op = dst;
+    uint8_t* const oend = dst + dst_capacity;
+
+    auto emit_prefix_sequence = [&](size_t p1_lit_len, uint32_t offset, size_t match_len) -> bool {
+        const size_t lit_len = l0 + p1_lit_len;
+        if (op >= oend)
+            return false;
+        uint8_t* token = op++;
+        const size_t lit_code = lit_len < 15 ? lit_len : 15;
+        *token = static_cast<uint8_t>(lit_code << 4);
+        if (lit_len >= 15 && !emit_length(lit_len - 15, op, oend))
+            return false;
+        if (static_cast<size_t>(oend - op) < lit_len)
+            return false;
+        std::memcpy(op, p0, l0);
+        op += l0;
+        if (p1_lit_len > 0) {
+            std::memcpy(op, p1, p1_lit_len);
+            op += p1_lit_len;
+        }
+        if (match_len == 0)
+            return true;
+        if (static_cast<size_t>(oend - op) < 2)
+            return false;
+        sl_store_le16(op, static_cast<uint16_t>(offset));
+        op += 2;
+        const size_t mlen = match_len - min_match;
+        const size_t match_code = mlen < 15 ? mlen : 15;
+        *token |= static_cast<uint8_t>(match_code);
+        if (mlen >= 15 && !emit_length(mlen - 15, op, oend))
+            return false;
+        return true;
+    };
+
+    if (l1 < mf_limit) {
+        if (!emit_prefix_sequence(l1, 0, 0))
+            return 0;
+        return static_cast<size_t>(op - dst);
+    }
+
+    constexpr uint32_t fast_hash_bits = 12;
+    constexpr size_t fast_hash_size = size_t{1} << fast_hash_bits;
+    constexpr uint32_t no_pos = UINT32_MAX;
+    Vector<uint32_t> head;
+    if (!head.resize(fast_hash_size, no_pos))
+        return 0;
+
+    auto fast_hash4 = [](const uint8_t* p) -> uint32_t {
+        uint32_t v = 0;
+        std::memcpy(&v, p, 4);
+        return (v * 2654435761u) >> (32u - fast_hash_bits);
+    };
+
+    const size_t match_limit = l1 - last_literals;
+    const size_t mf_end = l1 - mf_limit;
+    size_t anchor = 0;
+    size_t ip = 0;
+    bool prefix_emitted = false;
+
+    while (ip <= mf_end) {
+        const uint32_t h = fast_hash4(p1 + ip);
+        const uint32_t cand = head[h];
+        head[h] = static_cast<uint32_t>(ip);
+        if (cand == no_pos || ip - cand > max_distance || std::memcmp(p1 + cand, p1 + ip, min_match) != 0) {
+            ++ip;
+            continue;
+        }
+        size_t match_len = min_match;
+        const size_t max_len = match_limit - ip;
+        while (match_len + 4 <= max_len && std::memcmp(p1 + cand + match_len, p1 + ip + match_len, 4) == 0)
+            match_len += 4;
+        while (match_len < max_len && p1[cand + match_len] == p1[ip + match_len])
+            ++match_len;
+        const uint32_t offset = static_cast<uint32_t>(ip - cand);
+        if (!prefix_emitted) {
+            if (!emit_prefix_sequence(ip, offset, match_len))
+                return 0;
+            prefix_emitted = true;
+        } else {
+            if (!emit_sequence(p1 + anchor, ip - anchor, offset, match_len, op, oend))
+                return 0;
+        }
+        ip += match_len;
+        anchor = ip;
+        if (ip >= 2 && ip <= mf_end)
+            head[fast_hash4(p1 + ip - 2)] = static_cast<uint32_t>(ip - 2);
+    }
+
+    if (!prefix_emitted) {
+        if (!emit_prefix_sequence(l1, 0, 0))
+            return 0;
+    } else {
+        if (!emit_sequence(p1 + anchor, l1 - anchor, 0, 0, op, oend))
+            return 0;
+    }
+    return static_cast<size_t>(op - dst);
+}
+
 bool lz4_decompress_block(const uint8_t* src, size_t src_size, uint8_t* dst, size_t expected_size) {
     if ((!src && src_size != 0) || (!dst && expected_size != 0))
         return false;

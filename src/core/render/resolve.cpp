@@ -523,7 +523,7 @@ void blend_params(const sl_combiner_params& a, const sl_combiner_params& b, floa
 
 TexgenUse texgen_use(const Material& material) {
     TexgenUse use;
-    const sl_combiner_desc& c = material.combiner;
+    const sl_combiner_desc& c = material_combiner(material);
     const uint32_t count = std::min<uint32_t>(c.texgen_count, SL_COMBINER_MAX_TEXGENS);
     if (!material.has_combiner || count == 0)
         return use;

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# CMake toolchain for Sega Dreamcast (SH-4 @ 200 MHz, 16 MB RAM, 8 MB VRAM, PowerVR2 CLX2) using KallistiOS + GLdc.
+# CMake toolchain for Sega Dreamcast (SH-4 @ 200 MHz, 16 MB RAM, 8 MB VRAM, PowerVR2 CLX2) using KallistiOS PowerVR2.
 #
 # Usage:
 #   source /opt/toolchains/dc/kos/environ.sh
@@ -22,14 +22,14 @@ else()
     message(FATAL_ERROR
         "sonarlib dreamcast-kos toolchain: KallistiOS not found.\n"
         "Run inside docker.io/kallistios/dc-kos-toolchain:latest, or install KallistiOS + kos-ports\n"
-        "(GLdc, freetype) and source environ.sh so KOS_BASE / KOS_CMAKE_TOOLCHAIN are set.")
+        "(freetype when SONAR_WITH_UI=ON) and source environ.sh so KOS_BASE / KOS_CMAKE_TOOLCHAIN are set.")
 endif()
 
 # kos-cc / kos-c++ already supplies the exact KOS_SH4_PRECISION ABI flags (-m4-single, -ml, etc.).
 set(SONAR_CONSOLE_C_FLAGS "-O3" CACHE STRING "Dreamcast SH-4 C flags")
 set(SONAR_CONSOLE_CXX_FLAGS "-O3 -fno-exceptions -fno-rtti" CACHE STRING "Dreamcast SH-4 C++ flags")
 
-# Default sonarlib options for Dreamcast: legacy fixed-function sink (GLdc), zero shaders, zero SDL3,
+# Default sonarlib options for Dreamcast: shared FixedSink over native KOS PowerVR2 PvrDriver, zero shaders, zero SDL3,
 # full RmlUi overlay kept enabled with compact console fonts (saves ~383 KB of RAM/ROM).
 set(SONAR_TARGET_CONSOLE "dreamcast" CACHE STRING "" FORCE)
 set(SONAR_GPU_PROFILE "legacy" CACHE STRING "" FORCE)

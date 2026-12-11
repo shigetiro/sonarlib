@@ -1614,10 +1614,12 @@ void Classes::classify(Frame& f, Resources& r) {
         if (view.flags & (SL_VIEW_SHADOW_MAP | SL_VIEW_2D) || orthographic(view.camera.projection)) {
             const bool is_shadow = (view.flags & SL_VIEW_SHADOW_MAP) != 0;
             uint32_t flags = d.flags & (SL_DRAW_ORDER_INDEPENDENT | SL_DRAW_GIVES_LIGHT);
-            if (material && material->has_combiner)
-                for (uint32_t c = 0; c < material->combiner.channel_count && c < 2; ++c)
-                    if (material->combiner.lighting[c].lit || material->combiner.lighting[c + 2].lit)
+            if (material && material->has_combiner) {
+                const sl_combiner_desc& comb = material_combiner(*material);
+                for (uint32_t c = 0; c < comb.channel_count && c < 2; ++c)
+                    if (comb.lighting[c].lit || comb.lighting[c + 2].lit)
                         flags |= SL_DRAW_LIT;
+            }
             const XformRecord* xf = first_xform(d);
             const sl_mesh_desc* own = frame_mesh(d);
             if (!xf && !own)
@@ -1832,7 +1834,7 @@ void Classes::classify(Frame& f, Resources& r) {
         // texture t.
         uint32_t copied = 0;
         if (cls != SL_DRAW_CLASS_HUD && material && material->has_combiner && d.textures) {
-            const sl_combiner_desc& c = material->combiner;
+            const sl_combiner_desc& c = material_combiner(*material);
             uint32_t read = 0;
             for (uint32_t k = 0; k < c.stage_count && k < SL_COMBINER_MAX_STAGES; ++k)
                 if (c.stages[k].texture < d.texture_count && c.stages[k].texture < SL_DRAW_MAX_TEXTURES)
@@ -1910,16 +1912,18 @@ void Classes::classify(Frame& f, Resources& r) {
 
         // The flags.
         uint32_t flags = d.flags & (SL_DRAW_ORDER_INDEPENDENT | SL_DRAW_GIVES_LIGHT);
-        if (material && material->has_combiner)
-            for (uint32_t c = 0; c < material->combiner.channel_count && c < 2; ++c)
-                if (material->combiner.lighting[c].lit || material->combiner.lighting[c + 2].lit)
+        if (material && material->has_combiner) {
+            const sl_combiner_desc& comb = material_combiner(*material);
+            for (uint32_t c = 0; c < comb.channel_count && c < 2; ++c)
+                if (comb.lighting[c].lit || comb.lighting[c + 2].lit)
                     flags |= SL_DRAW_LIT;
+        }
         const bool solid = cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER;
         // A giant unfogged shell enclosing the camera (such as a static starfield or sky dome that writes depth) is
         // sky backdrop rather than a solid shadow caster or prelit occluder that would block overhead ships/sunlight.
         bool sky_shell = false;
         if (cls == SL_DRAW_CLASS_WORLD && shape.ok && material && material->has_combiner &&
-            material->combiner.fog == SL_FOG_NONE) {
+            material_combiner(*material).fog == SL_FOG_NONE) {
             const float scale = xf ? largest_scale(xf->world) : 1.0f;
             const float radius = shape.largest * scale;
             if (radius >= 1200.0f) {
@@ -2035,7 +2039,7 @@ void Classes::classify(Frame& f, Resources& r) {
              (cls == SL_DRAW_CLASS_WORLD &&
               (!(flags & SL_DRAW_STATIC) ||
                (scrolled_coords != 0 && (material->has_combiner || reason != ClassReason::kit)) ||
-               (material->has_combiner && material->combiner.fog != SL_FOG_NONE)))))
+               (material->has_combiner && material_combiner(*material).fog != SL_FOG_NONE)))))
             flags |= SL_DRAW_GIVES_LIGHT;
         if (rule_index != UINT32_MAX) {
             const ClassRule& rule = s.rules.rules[rule_index];
@@ -2071,7 +2075,7 @@ void Classes::classify(Frame& f, Resources& r) {
             const uint8_t a = static_cast<uint8_t>((shape.axis + 1) % 3),
                           b = static_cast<uint8_t>((shape.axis + 2) % 3);
             const bool cutout = material && (material->alpha_cutoff > 0.0f ||
-                                             (material->has_combiner && material->combiner.alpha_test));
+                                             (material->has_combiner && material_combiner(*material).alpha_test));
             (void)s.flats.push_back(FlatOccluder{xf ? &xf->world : nullptr,
                                                  i,
                                                  shape.axis,

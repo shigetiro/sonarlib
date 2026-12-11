@@ -6,6 +6,9 @@
 #include <sonar/endian.h>
 #include <sonar/kit/card/card.h>
 #include <sonar/fmt/gx/texture.h>
+#if defined(SL_PLATFORM_CONSOLE)
+#include <sonar/os.h>
+#endif
 
 #include <cstdio>
 #include <utility>
@@ -80,6 +83,33 @@ bool decode_banner(const sl_card_dir_entry& entry, const void* gci, size_t size,
 }
 #endif
 
+struct OsTokenReleaseGuard {
+#if defined(SL_PLATFORM_CONSOLE)
+    bool released = false;
+    OsTokenReleaseGuard() {
+        if (!sl_os_is_started() || sl_os_is_deterministic() || sl_os_is_irq_active())
+            return;
+        const sl_os_thread cur = sl_os_thread_current();
+        if (cur.id == 0)
+            return;
+        sl_os_thread_info info{};
+        info.struct_size = sizeof info;
+        if (sl_os_thread_get_info(cur, &info) == SL_OK && info.state == SL_OS_THREAD_RUNNING &&
+            info.interrupts_disabled == 0) {
+            sl_os_token_release();
+            released = true;
+        }
+    }
+    ~OsTokenReleaseGuard() {
+        if (released)
+            sl_os_token_acquire();
+    }
+#else
+    OsTokenReleaseGuard() {}
+    ~OsTokenReleaseGuard() {}
+#endif
+};
+
 } // namespace
 
 bool valid_card_name(std::string_view name) {
@@ -131,12 +161,17 @@ bool write_header(sl_save_store store, const char* card, const Header& header) {
     desc.name = card;
     desc.sections = &section;
     desc.section_count = 1;
+    OsTokenReleaseGuard guard;
     return sl_save_write(store, &desc) == SL_OK;
 }
 
 HeaderRead read_header(sl_save_store store, const char* card, Header* out) {
     sl_save save;
-    const sl_result r = sl_save_load(store, card, &save, nullptr);
+    sl_result r;
+    {
+        OsTokenReleaseGuard guard;
+        r = sl_save_load(store, card, &save, nullptr);
+    }
     if (r == SL_ERROR_NOT_FOUND)
         return HeaderRead::missing;
     if (r != SL_OK && r != SL_ERROR_IO) // SL_ERROR_IO: every copy is damaged
@@ -181,13 +216,18 @@ bool write_file(sl_save_store store, const char* card, uint32_t file_no, const s
     desc.sections = &section;
     desc.section_count = 1;
     desc.flags = keep_backups ? SL_SAVE_WRITE_KEEP_BACKUPS : 0;
+    OsTokenReleaseGuard guard;
     return sl_save_write(store, &desc) == SL_OK;
 }
 
 bool remove_file_save(sl_save_store store, const char* card, uint32_t file_no) {
     char name[SL_SAVE_NAME_MAX_LEN + 1];
     file_save_name(card, file_no, name);
-    const sl_result r = sl_save_remove(store, name);
+    sl_result r;
+    {
+        OsTokenReleaseGuard guard;
+        r = sl_save_remove(store, name);
+    }
     return r == SL_OK || r == SL_ERROR_NOT_FOUND;
 }
 
@@ -195,7 +235,12 @@ bool list_file_saves(sl_save_store store, const char* card, sonar::Vector<uint32
     char prefix[SL_SAVE_NAME_MAX_LEN + 1];
     std::snprintf(prefix, sizeof prefix, "%s-f", card);
     NameList list{prefix, std::strlen(prefix), {}};
-    if (sl_save_list(store, collect_file_save, &list) != SL_OK || list.failed)
+    sl_result r;
+    {
+        OsTokenReleaseGuard guard;
+        r = sl_save_list(store, collect_file_save, &list);
+    }
+    if (r != SL_OK || list.failed)
         return false;
     out = std::move(list.slots);
     return true;
@@ -203,7 +248,12 @@ bool list_file_saves(sl_save_store store, const char* card, sonar::Vector<uint32
 
 bool read_file_save(sl_save_store store, const char* name, sl_save* save, sl_save_section* section,
                     sl_card_dir_entry* entry) {
-    if (sl_save_load(store, name, save, nullptr) != SL_OK) {
+    sl_result r;
+    {
+        OsTokenReleaseGuard guard;
+        r = sl_save_load(store, name, save, nullptr);
+    }
+    if (r != SL_OK) {
         SL_WARN(log_module, "%s: the save is damaged", name);
         return false;
     }

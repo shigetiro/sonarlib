@@ -132,8 +132,14 @@ double fused_single(double a, double c, double b, bool subtract) {
 
 // a * c + b (or - b) rounded once to double.
 double fused_double(double a, double c, double b, bool subtract) {
+#if defined(_arch_dreamcast) || defined(__DREAMCAST__)
+    // Avoid 500-cycle software libm fma() emulation on 200 MHz SH-4 (-m4-single).
+    const double r = a * c + (subtract ? -b : b);
+    return std::isnan(r) ? fused_nan(a, b, c) : r;
+#else
     const double r = std::fma(a, c, subtract ? -b : b);
     return std::isnan(r) ? fused_nan(a, b, c) : r;
+#endif
 }
 
 float negate_unless_nan(float x) { return std::isnan(x) ? x : -x; }
@@ -142,6 +148,13 @@ double negate_unless_nan(double x) { return std::isnan(x) ? x : -x; }
 } // namespace
 
 extern "C" double sl_fp_frsqrte(double x) {
+#if defined(__SH4__)
+    float fx = static_cast<float>(x);
+    if (fx > 0.0f) {
+        __asm__("fsrra %0" : "+f"(fx));
+        return static_cast<double>(fx);
+    }
+#endif
     const uint64_t bits = std::bit_cast<uint64_t>(x);
     int64_t mantissa = static_cast<int64_t>(bits) & frac_mask;
     int64_t exponent = static_cast<int64_t>(bits) & exp_mask;

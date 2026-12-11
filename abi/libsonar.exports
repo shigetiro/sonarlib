@@ -486,6 +486,7 @@ sl_ninja_model_key
 sl_ninja_model_nodes
 sl_ninja_model_read
 sl_ninja_model_release
+sl_ninja_model_release_source
 sl_ninja_model_textures
 sl_ninja_model_write
 sl_ninja_morph_create

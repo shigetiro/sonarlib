@@ -66,6 +66,7 @@ struct Model {
     // Once released, as a mesh: frames up to last_serial were begun before the release.
     bool released = false;
     uint64_t last_serial = 0;
+    uint64_t used_serial = 0;
 };
 
 // What the latest present showed: its resolved frame's serials, alpha and snap counts (sonar/dev/render.h,

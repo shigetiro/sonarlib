@@ -24,6 +24,11 @@
 #include <mutex>
 #include <string_view>
 #include <utility>
+#if defined(SL_PLATFORM_CONSOLE)
+#include <sonar/time.h>
+#include <condition_variable>
+#include <thread>
+#endif
 
 namespace {
 
@@ -132,6 +137,37 @@ struct Kit {
     sl_memcard_view views[SL_MEMCARD_MAX_VIEWS] = {}; // each prefix is its `prefixes` entry
     char prefixes[SL_MEMCARD_MAX_VIEWS][SL_CARD_NAME_MAX_LEN + 1] = {};
     Slot slots[SL_MEMCARD_SLOTS];
+#if defined(SL_PLATFORM_CONSOLE)
+    enum class JobKind : uint8_t { none = 0, flush = 1, read = 2 };
+    struct ConsoleJob {
+        JobKind kind = JobKind::none;
+        uint32_t slot = 0;
+        uint32_t file_no = 0;
+        sl_save_store store{};
+        char card_name[SL_MEMCARD_CARD_NAME_MAX_LEN + 1] = {};
+        sl_card_dir_entry entry{};
+        const uint8_t* gci_data = nullptr;
+        size_t gci_size = 0;
+        bool keep_backups = true;
+        bool evict_after = false;
+        bool file_open = false;
+        uint32_t view = no_view;
+        sl_memcard_view view_desc{};
+        uint32_t file_bytes = 0;
+        void* read_buf = nullptr;
+        uint32_t read_len = 0;
+        uint32_t read_off = 0;
+        sl_memcard_callback callback = nullptr;
+        void* user = nullptr;
+    };
+    std::mutex worker_m;
+    std::condition_variable worker_cv;
+    std::thread worker;
+    bool worker_started = false;
+    bool worker_stop = false;
+    ConsoleJob jobs[SL_MEMCARD_SLOTS]{};
+    bool job_active[SL_MEMCARD_SLOTS]{};
+#endif
 };
 
 Kit& kit() {
@@ -370,6 +406,151 @@ void flush_all_dirty(Slot& s, bool evict_clean) {
             evict_gci(f);
     }
 }
+
+void console_worker_main() {
+    Kit& k = kit();
+    for (;;) {
+        Kit::ConsoleJob job{};
+        uint32_t slot = SL_MEMCARD_SLOTS;
+        {
+            std::unique_lock<std::mutex> wl(k.worker_m);
+            k.worker_cv.wait(wl, [&] {
+                if (k.worker_stop)
+                    return true;
+                for (uint32_t i = 0; i < SL_MEMCARD_SLOTS; ++i)
+                    if (k.jobs[i].kind != Kit::JobKind::none)
+                        return true;
+                return false;
+            });
+            for (uint32_t i = 0; i < SL_MEMCARD_SLOTS; ++i) {
+                if (k.jobs[i].kind != Kit::JobKind::none) {
+                    job = k.jobs[i];
+                    k.jobs[i].kind = Kit::JobKind::none;
+                    slot = i;
+                    break;
+                }
+            }
+            if (slot == SL_MEMCARD_SLOTS && k.worker_stop)
+                return;
+        }
+        if (slot >= SL_MEMCARD_SLOTS)
+            continue;
+
+        sl_memcard_result res = SL_MEMCARD_READY;
+        sonar::Vector<uint8_t> loaded_gci;
+        bool loaded_ok = false;
+
+        if (job.kind == Kit::JobKind::flush) {
+            const bool ok = sonar::card::write_file(job.store, job.card_name, job.file_no, job.entry, job.gci_data,
+                                                    job.gci_size, job.keep_backups);
+            res = ok ? SL_MEMCARD_READY : SL_MEMCARD_IO_ERROR;
+        } else if (job.kind == Kit::JobKind::read) {
+            char save_name[SL_SAVE_NAME_MAX_LEN + 1];
+            sonar::card::file_save_name(job.card_name, job.file_no, save_name);
+            sl_save save;
+            sl_save_section section;
+            sl_card_dir_entry entry;
+            if (!sonar::card::read_file_save(job.store, save_name, &save, &section, &entry)) {
+                res = SL_MEMCARD_IO_ERROR;
+            } else {
+                const auto* gci_blocks = static_cast<const uint8_t*>(section.data) + SL_CARD_GCI_HEADER_SIZE;
+                if (job.file_open && loaded_gci.resize(section.size)) {
+                    std::memcpy(loaded_gci.data(), section.data, section.size);
+                    loaded_ok = true;
+                }
+                if (job.view != no_view) {
+                    const sl_memcard_view& v = job.view_desc;
+                    if (job.read_off == 0 && job.read_len == job.file_bytes &&
+                        (reinterpret_cast<uintptr_t>(job.read_buf) % SL_MEMCARD_HOST_ALIGN) == 0) {
+                        std::memset(job.read_buf, 0, job.file_bytes);
+                        v.to_host(v.user, &job.entry, gci_blocks, job.read_buf, job.file_bytes);
+                    } else {
+                        HostCopy tmp_host;
+                        if (!tmp_host.make(job.file_bytes)) {
+                            res = SL_MEMCARD_IO_ERROR;
+                        } else {
+                            v.to_host(v.user, &job.entry, gci_blocks, tmp_host.data(), job.file_bytes);
+                            std::memcpy(job.read_buf, tmp_host.data() + job.read_off, job.read_len);
+                        }
+                    }
+                } else {
+                    std::memcpy(job.read_buf, gci_blocks + job.read_off, job.read_len);
+                }
+                sl_save_release(save);
+            }
+        }
+
+        sl_os_irq irq{};
+        {
+            std::lock_guard<std::mutex> lock(k.m);
+            if (k.started && slot < SL_MEMCARD_SLOTS) {
+                Slot& s = k.slots[slot];
+                if (s.inserted && job.file_no < SL_CARD_MAX_FILES) {
+                    File& f = s.files[job.file_no];
+                    if (job.kind == Kit::JobKind::flush) {
+                        if (res == SL_MEMCARD_READY) {
+                            f.dirty = false;
+                            f.dirty_keep_backups = true;
+                            f.has_block_writes = false;
+                            if (job.evict_after || !console_can_keep_clean_cache())
+                                evict_gci(f);
+                        } else if (job.evict_after && !f.open) {
+                            evict_gci(f);
+                        }
+                    } else if (job.kind == Kit::JobKind::read && res == SL_MEMCARD_READY && loaded_ok && f.open &&
+                               f.gci.empty() && console_can_keep_clean_cache()) {
+                        f.gci = std::move(loaded_gci);
+                    }
+                }
+                s.op = Delivery{true, job.callback, job.user, res};
+                irq = k.irq;
+            }
+        }
+        {
+            std::lock_guard<std::mutex> wl(k.worker_m);
+            k.job_active[slot] = false;
+        }
+        k.worker_cv.notify_all();
+        if (irq.id != 0)
+            sl_os_irq_raise(irq);
+    }
+}
+
+bool enqueue_console_job(uint32_t slot, const Kit::ConsoleJob& job) {
+    Kit& k = kit();
+    std::lock_guard<std::mutex> wl(k.worker_m);
+    if (!k.worker_started) {
+        k.worker_stop = false;
+        k.worker = std::thread(console_worker_main);
+        k.worker_started = true;
+    }
+    k.jobs[slot] = job;
+    k.job_active[slot] = true;
+    k.worker_cv.notify_one();
+    return true;
+}
+
+void wait_console_slot(uint32_t slot) {
+    Kit& k = kit();
+    std::unique_lock<std::mutex> wl(k.worker_m);
+    k.worker_cv.wait(wl, [&] { return !k.job_active[slot]; });
+}
+
+void stop_console_worker() {
+    Kit& k = kit();
+    std::thread to_join;
+    {
+        std::lock_guard<std::mutex> wl(k.worker_m);
+        if (!k.worker_started)
+            return;
+        k.worker_stop = true;
+        k.worker_cv.notify_all();
+        to_join = std::move(k.worker);
+        k.worker_started = false;
+    }
+    if (to_join.joinable())
+        to_join.join();
+}
 #endif
 
 // Reads the slot's card from the store: its header, and the file saves under its name, which a new card shows too,
@@ -595,7 +776,37 @@ void raise_completion(bool raise) {
 // call that finds the slot busy first delivers os's pending interrupts, so its completion's callback runs where
 // normal mode ran it, at the raise. With interrupts disabled the dispatch delivers nothing and the slot stays busy.
 void deliver_if_busy(uint32_t slot) {
-    if (!sl_os_is_deterministic() || sl_os_is_irq_active() || sl_os_thread_current().id == 0)
+    if (sl_os_is_irq_active())
+        return;
+    const sl_os_thread cur = sl_os_thread_current();
+    if (cur.id == 0)
+        return;
+#if defined(SL_PLATFORM_CONSOLE)
+    bool op_pending = false;
+    {
+        Kit& k = kit();
+        std::lock_guard<std::mutex> lock(k.m);
+        if (!k.started || slot >= SL_MEMCARD_SLOTS || !k.slots[slot].busy)
+            return;
+        op_pending = k.slots[slot].op.pending;
+    }
+    if (sl_os_is_deterministic() || op_pending) {
+        (void)sl_os_irq_dispatch();
+        return;
+    }
+    // Background console store I/O is still in flight: deliver pending audio/retrace IRQs and briefly release the OS
+    // CPU token so tight `while (CARDGetResultCode() == BUSY)` loops never starve audio or the store worker thread.
+    (void)sl_os_irq_dispatch();
+    sl_os_thread_info info{};
+    info.struct_size = sizeof info;
+    if (!sl_os_is_irq_active() && sl_os_thread_get_info(cur, &info) == SL_OK && info.state == SL_OS_THREAD_RUNNING &&
+        info.interrupts_disabled == 0) {
+        sl_os_token_release();
+        sl_time_sleep_ns(1000000ull);
+        sl_os_token_acquire();
+    }
+#else
+    if (!sl_os_is_deterministic())
         return;
     {
         Kit& k = kit();
@@ -604,6 +815,7 @@ void deliver_if_busy(uint32_t slot) {
             return;
     }
     (void)sl_os_irq_dispatch();
+#endif
 }
 
 // Runs an operation under the lock: `work` gets the ready slot and returns its result, or refuses.
@@ -876,6 +1088,9 @@ sl_result sl_memcard_init(const sl_memcard_desc* desc) {
 }
 
 void sl_memcard_shutdown(void) {
+#if defined(SL_PLATFORM_CONSOLE)
+    stop_console_worker();
+#endif
     Kit& k = kit();
     sl_os_irq irq;
     {
@@ -917,6 +1132,10 @@ sl_result sl_memcard_insert(uint32_t slot, const sl_memcard_card_desc* desc) {
 }
 
 void sl_memcard_eject(uint32_t slot) {
+#if defined(SL_PLATFORM_CONSOLE)
+    if (slot < SL_MEMCARD_SLOTS)
+        wait_console_slot(slot);
+#endif
     Kit& k = kit();
     bool raise = false;
     {
@@ -1049,6 +1268,10 @@ sl_memcard_result sl_memcard_mount(uint32_t slot, sl_memcard_callback detach, vo
 
 sl_memcard_result sl_memcard_unmount(uint32_t slot) {
     deliver_if_busy(slot);
+#if defined(SL_PLATFORM_CONSOLE)
+    if (slot < SL_MEMCARD_SLOTS)
+        wait_console_slot(slot);
+#endif
     Kit& k = kit();
     std::lock_guard<std::mutex> lock(k.m);
     if (!k.started || slot >= SL_MEMCARD_SLOTS)
@@ -1208,7 +1431,7 @@ void sl_memcard_trim_cache(void) {
     if (!k.started || !has_store())
         return;
     for (Slot& s : k.slots) {
-        if (!s.inserted)
+        if (!s.inserted || s.busy)
             continue;
         for (uint32_t i = 0; i < SL_CARD_MAX_FILES; ++i) {
             File& f = s.files[i];
@@ -1388,6 +1611,72 @@ sl_memcard_result sl_memcard_read(const sl_memcard_file* file, void* buffer, uin
                                   sl_memcard_callback callback, void* user) {
     if (!file || (!buffer && length != 0))
         return SL_MEMCARD_FATAL_ERROR;
+#if defined(SL_PLATFORM_CONSOLE)
+    if (callback && !sl_os_is_deterministic() && has_store()) {
+        deliver_if_busy(file->slot);
+        bool queued = false;
+        Kit::ConsoleJob job{};
+        sl_memcard_result immediate = SL_MEMCARD_READY;
+        bool raise = false;
+        {
+            std::lock_guard<std::mutex> lock(kit().m);
+            Slot* s = ready_slot(file->slot, &immediate);
+            if (!s)
+                return immediate;
+            File* f = nullptr;
+            const sl_memcard_result r = transfer_file(*s, *file, length, offset, SL_MEMCARD_READ_SIZE, false, &f);
+            if (r != SL_MEMCARD_READY)
+                return refuse(*s, r);
+            if (length == 0) {
+                immediate = finish(*s, SL_MEMCARD_READY, callback, user, &raise);
+            } else if (f->gci.empty()) {
+                evict_other_clean(*s, file->file_no);
+                s->busy = true;
+                s->result = SL_MEMCARD_BUSY;
+                s->op = Delivery{};
+                job.kind = Kit::JobKind::read;
+                job.slot = file->slot;
+                job.file_no = file->file_no;
+                job.store = kit().desc.store;
+                std::memcpy(job.card_name, s->name, sizeof job.card_name);
+                job.entry = f->entry;
+                job.file_open = f->open;
+                job.view = f->view;
+                if (f->view != no_view)
+                    job.view_desc = kit().views[f->view];
+                job.file_bytes = file_bytes(*f);
+                job.read_buf = buffer;
+                job.read_len = length;
+                job.read_off = offset;
+                job.callback = callback;
+                job.user = user;
+                queued = true;
+                immediate = SL_MEMCARD_READY;
+            } else {
+                sl_memcard_result res = SL_MEMCARD_READY;
+                if (f->view != no_view) {
+                    if (!make_host(*f)) {
+                        res = SL_MEMCARD_IO_ERROR;
+                    } else {
+                        std::memcpy(buffer, f->host.data() + offset, length);
+                        if (!f->open)
+                            f->host.reset();
+                    }
+                } else {
+                    std::memcpy(buffer, f->gci.data() + SL_CARD_GCI_HEADER_SIZE + offset, length);
+                }
+                if (!f->open)
+                    evict_gci(*f);
+                immediate = finish(*s, res, callback, user, &raise);
+            }
+        }
+        if (queued)
+            (void)enqueue_console_job(file->slot, job);
+        else
+            raise_completion(raise);
+        return immediate;
+    }
+#endif
     return run(file->slot, callback, user, [&](Slot& s, bool* started) -> sl_memcard_result {
         File* f = nullptr;
         const sl_memcard_result r = transfer_file(s, *file, length, offset, SL_MEMCARD_READ_SIZE, false, &f);
@@ -1475,6 +1764,88 @@ sl_memcard_result sl_memcard_write(const sl_memcard_file* file, const void* buff
     if (!file || (!buffer && length != 0))
         return SL_MEMCARD_FATAL_ERROR;
     const uint32_t time = now_seconds();
+#if defined(SL_PLATFORM_CONSOLE)
+    if (callback && !sl_os_is_deterministic() && has_store()) {
+        deliver_if_busy(file->slot);
+        bool queued = false;
+        Kit::ConsoleJob job{};
+        sl_memcard_result immediate = SL_MEMCARD_READY;
+        bool raise = false;
+        {
+            std::lock_guard<std::mutex> lock(kit().m);
+            Slot* s = ready_slot(file->slot, &immediate);
+            if (!s)
+                return immediate;
+            File* f = nullptr;
+            const sl_memcard_result r = transfer_file(*s, *file, length, offset, SL_CARD_BLOCK_SIZE, true, &f);
+            if (r != SL_MEMCARD_READY)
+                return refuse(*s, r);
+            if (length == 0) {
+                immediate = finish(*s, SL_MEMCARD_READY, callback, user, &raise);
+            } else {
+                const bool continued = continues_save(*f, time);
+                sl_memcard_result res = SL_MEMCARD_READY;
+                if (f->view != no_view) {
+                    res = write_covered(*s, file->file_no, *f, buffer, length, offset, time, continued);
+                    if (res == SL_MEMCARD_READY) {
+                        f->has_block_writes = true;
+                        saved(*f, time, continued);
+                    }
+                } else {
+                    if (offset == 0 && length == file_bytes(*f) && f->gci.empty()) {
+                        if (!f->gci.resize(SL_CARD_GCI_HEADER_SIZE + size_t{length}))
+                            res = SL_MEMCARD_IO_ERROR;
+                        else
+                            sl_card_dir_entry_encode(&f->entry, f->gci.data());
+                    } else if (!ensure_gci(*s, file->file_no, *f)) {
+                        res = SL_MEMCARD_IO_ERROR;
+                    }
+                    if (res == SL_MEMCARD_READY) {
+                        uint8_t* at = f->gci.data() + SL_CARD_GCI_HEADER_SIZE + offset;
+                        std::memcpy(at, buffer, length);
+                        sl_card_dir_entry changed = f->entry;
+                        changed.time = time;
+                        res = commit_entry(*s, file->file_no, *f, changed, continued);
+                        if (res == SL_MEMCARD_READY) {
+                            f->has_block_writes = true;
+                            saved(*f, time, continued);
+                        }
+                    }
+                }
+                if (res == SL_MEMCARD_READY && f->dirty && offset + length == file_bytes(*f) &&
+                    f->entry.icon_address != SL_CARD_ADDRESS_NONE) {
+                    sl_card_dir_entry_encode(&f->entry, f->gci.data());
+                    s->busy = true;
+                    s->result = SL_MEMCARD_BUSY;
+                    s->op = Delivery{};
+                    job.kind = Kit::JobKind::flush;
+                    job.slot = file->slot;
+                    job.file_no = file->file_no;
+                    job.store = kit().desc.store;
+                    std::memcpy(job.card_name, s->name, sizeof job.card_name);
+                    job.entry = f->entry;
+                    job.gci_data = f->gci.data();
+                    job.gci_size = f->gci.size();
+                    job.keep_backups = f->dirty_keep_backups;
+                    job.evict_after = !f->open;
+                    job.callback = callback;
+                    job.user = user;
+                    queued = true;
+                    immediate = SL_MEMCARD_READY;
+                } else {
+                    if (!f->open)
+                        evict_gci(*f);
+                    immediate = finish(*s, res, callback, user, &raise);
+                }
+            }
+        }
+        if (queued)
+            (void)enqueue_console_job(file->slot, job);
+        else
+            raise_completion(raise);
+        return immediate;
+    }
+#endif
     return run(file->slot, callback, user, [&](Slot& s, bool* started) -> sl_memcard_result {
         File* f = nullptr;
         const sl_memcard_result r = transfer_file(s, *file, length, offset, SL_CARD_BLOCK_SIZE, true, &f);
@@ -1566,6 +1937,73 @@ sl_memcard_result sl_memcard_get_entry(uint32_t slot, uint32_t file_no, sl_card_
 sl_memcard_result sl_memcard_set_graphics(uint32_t slot, uint32_t file_no, const sl_card_dir_entry* graphics,
                                           sl_memcard_callback callback, void* user) {
     const uint32_t time = now_seconds();
+#if defined(SL_PLATFORM_CONSOLE)
+    if (callback && !sl_os_is_deterministic() && has_store()) {
+        deliver_if_busy(slot);
+        bool queued = false;
+        Kit::ConsoleJob job{};
+        sl_memcard_result immediate = SL_MEMCARD_READY;
+        bool raise = false;
+        {
+            std::lock_guard<std::mutex> lock(kit().m);
+            Slot* s = ready_slot(slot, &immediate);
+            if (!s)
+                return immediate;
+            if (!graphics)
+                return refuse(*s, SL_MEMCARD_FATAL_ERROR);
+            const sl_memcard_result r = own_file(*s, file_no);
+            if (r != SL_MEMCARD_READY)
+                return refuse(*s, r);
+            if ((graphics->icon_address != SL_CARD_ADDRESS_NONE && graphics->icon_address >= SL_MEMCARD_READ_SIZE) ||
+                (graphics->comment_address != SL_CARD_ADDRESS_NONE &&
+                 graphics->comment_address % SL_CARD_BLOCK_SIZE > SL_CARD_BLOCK_SIZE - 64))
+                return refuse(*s, SL_MEMCARD_FATAL_ERROR);
+            File& f = s->files[file_no];
+            sl_card_dir_entry changed = f.entry;
+            changed.banner_format = graphics->banner_format;
+            changed.icon_address = graphics->icon_address;
+            changed.icon_formats = graphics->icon_formats;
+            changed.icon_speeds = graphics->icon_speeds;
+            changed.comment_address = graphics->comment_address;
+            changed.time = time;
+            sl_memcard_result cr = SL_MEMCARD_READY;
+            if (f.view == no_view && changed.banner_format == f.entry.banner_format &&
+                changed.icon_address == f.entry.icon_address && changed.icon_formats == f.entry.icon_formats &&
+                changed.icon_speeds == f.entry.icon_speeds && changed.comment_address == f.entry.comment_address) {
+                f.entry.time = time;
+            } else {
+                cr = change_entry(*s, file_no, f, changed);
+            }
+            if (cr == SL_MEMCARD_READY && f.dirty && f.has_block_writes) {
+                sl_card_dir_entry_encode(&f.entry, f.gci.data());
+                s->busy = true;
+                s->result = SL_MEMCARD_BUSY;
+                s->op = Delivery{};
+                job.kind = Kit::JobKind::flush;
+                job.slot = slot;
+                job.file_no = file_no;
+                job.store = kit().desc.store;
+                std::memcpy(job.card_name, s->name, sizeof job.card_name);
+                job.entry = f.entry;
+                job.gci_data = f.gci.data();
+                job.gci_size = f.gci.size();
+                job.keep_backups = f.dirty_keep_backups;
+                job.evict_after = !f.open;
+                job.callback = callback;
+                job.user = user;
+                queued = true;
+                immediate = SL_MEMCARD_READY;
+            } else {
+                immediate = finish(*s, cr, callback, user, &raise);
+            }
+        }
+        if (queued)
+            (void)enqueue_console_job(slot, job);
+        else
+            raise_completion(raise);
+        return immediate;
+    }
+#endif
     return run(slot, callback, user, [&](Slot& s, bool* started) -> sl_memcard_result {
         *started = false;
         if (!graphics)

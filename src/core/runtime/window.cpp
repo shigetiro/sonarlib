@@ -265,6 +265,8 @@ const char* driver_display_name(const char* driver) {
         return "Direct3D 12";
     if (std::strcmp(driver, "metal") == 0)
         return "Metal";
+    if (std::strcmp(driver, "pvr") == 0)
+        return "Dreamcast PowerVR2 (KOS)";
     if (std::strcmp(driver, "gldc") == 0)
         return "Dreamcast GLdc";
     if (std::strcmp(driver, "vitagl") == 0)

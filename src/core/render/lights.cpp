@@ -326,7 +326,7 @@ uint32_t shown_light(const Material& material, const sl_draw_desc& d, const Text
         for (int k = 0; k < 4; ++k)
             shown[k] = rasterized[k] * unit(color[k]) * tex[k];
     } else {
-        const sl_combiner_desc& c = material.combiner;
+        const sl_combiner_desc& c = material_combiner(material);
         const sl_combiner_params* p = d.combiner_params;
         float reg[4][4], konst[4][4];
         for (int r = 0; r < 4; ++r)

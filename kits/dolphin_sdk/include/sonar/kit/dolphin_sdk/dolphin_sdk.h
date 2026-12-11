@@ -133,6 +133,10 @@ void sl_dolphin_sdk_start_program(const char* path);
 /** Nonzero when ptr is an active allocation returned by OSAllocFromHeap (whether backed by the static arena or by the
     host unified heap on memory-constrained console targets). */
 int sl_dolphin_sdk_owns_alloc(const void* ptr);
+/** Registers an optional memory-pressure reclaim callback invoked by OSAllocFromHeap on memory-constrained consoles
+    before failing an allocation. The callback returns nonzero when it freed memory and the allocation should be
+    retried. Passing NULL clears the callback (also cleared by sl_dolphin_sdk_shutdown). */
+void sl_dolphin_sdk_set_oom_reclaim(int (*fn)(void* user), void* user);
 
 SL_EXTERN_C_END
 

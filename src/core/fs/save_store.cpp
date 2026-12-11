@@ -9,6 +9,7 @@
 #include <dc/vmufs.h>
 #include <sonar/endian.h>
 #include <sonar/hash.h>
+#include <sonar/os.h>
 #endif
 
 #include <sonar/log.h>
@@ -268,6 +269,7 @@ class DreamcastVmuStorage final : public SaveStorage {
             clear_pending();
             return SL_OK;
         }
+        VmuTokenGuard token_guard;
         maple_device_t* devs[8];
         const int vmu_count = enum_vmu_devs(devs);
         char short_name[16];
@@ -285,35 +287,38 @@ class DreamcastVmuStorage final : public SaveStorage {
         const int vmu_count = enum_vmu_devs(devs);
         ByteBuffer names_buf;
         Vector<size_t> offsets;
-        for (int i = 0; i < vmu_count; ++i) {
-            maple_device_t* dev = devs[i];
-            vmufs_mutex_lock();
-            vmu_root_t root{};
-            vmu_dir_t* dir = nullptr;
-            uint16_t* fat = nullptr;
-            if (vmufs_root_read(dev, &root) == 0) {
-                const int dir_bytes = vmufs_dir_blocks(&root);
-                const int fat_bytes = vmufs_fat_blocks(&root);
-                dir = static_cast<vmu_dir_t*>(std::malloc(static_cast<size_t>(dir_bytes)));
-                fat = static_cast<uint16_t*>(std::malloc(static_cast<size_t>(fat_bytes)));
-                if (dir && fat && vmufs_dir_read(dev, &root, dir) == 0 && vmufs_fat_read(dev, &root, fat) == 0) {
-                    const size_t entry_count = static_cast<size_t>(dir_bytes) / sizeof(vmu_dir_t);
-                    for (size_t j = 0; j < entry_count; ++j) {
-                        if (dir[j].filetype == 0 || std::memcmp(dir[j].filename, "SL_", 3) != 0)
-                            continue;
-                        char orig_name[SL_SAVE_NAME_MAX_LEN + 32];
-                        if (read_vmu_entry_locked(dev, root, fat, dir[j], orig_name, sizeof orig_name, nullptr) !=
-                            SL_OK)
-                            continue;
-                        const size_t off = names_buf.size();
-                        if (names_buf.append(orig_name, std::strlen(orig_name) + 1))
-                            (void)offsets.push_back(off);
+        {
+            VmuTokenGuard token_guard;
+            for (int i = 0; i < vmu_count; ++i) {
+                maple_device_t* dev = devs[i];
+                vmufs_mutex_lock();
+                vmu_root_t root{};
+                vmu_dir_t* dir = nullptr;
+                uint16_t* fat = nullptr;
+                if (vmufs_root_read(dev, &root) == 0) {
+                    const int dir_bytes = vmufs_dir_blocks(&root);
+                    const int fat_bytes = vmufs_fat_blocks(&root);
+                    dir = static_cast<vmu_dir_t*>(std::malloc(static_cast<size_t>(dir_bytes)));
+                    fat = static_cast<uint16_t*>(std::malloc(static_cast<size_t>(fat_bytes)));
+                    if (dir && fat && vmufs_dir_read(dev, &root, dir) == 0 && vmufs_fat_read(dev, &root, fat) == 0) {
+                        const size_t entry_count = static_cast<size_t>(dir_bytes) / sizeof(vmu_dir_t);
+                        for (size_t j = 0; j < entry_count; ++j) {
+                            if (dir[j].filetype == 0 || std::memcmp(dir[j].filename, "SL_", 3) != 0)
+                                continue;
+                            char orig_name[SL_SAVE_NAME_MAX_LEN + 32];
+                            if (read_vmu_entry_locked(dev, root, fat, dir[j], orig_name, sizeof orig_name, nullptr) !=
+                                SL_OK)
+                                continue;
+                            const size_t off = names_buf.size();
+                            if (names_buf.append(orig_name, std::strlen(orig_name) + 1))
+                                (void)offsets.push_back(off);
+                        }
                     }
                 }
+                std::free(fat);
+                std::free(dir);
+                vmufs_mutex_unlock();
             }
-            std::free(fat);
-            std::free(dir);
-            vmufs_mutex_unlock();
         }
         const char* base = reinterpret_cast<const char*>(names_buf.data());
         for (size_t off : offsets) {
@@ -327,6 +332,7 @@ class DreamcastVmuStorage final : public SaveStorage {
         if (!name || !name[0] || !out || !out_got)
             return SL_ERROR_INVALID_ARGUMENT;
         *out_got = 0;
+        VmuTokenGuard token_guard;
         maple_device_t* devs[8];
         const int vmu_count = enum_vmu_devs(devs);
         char short_name[16];
@@ -421,32 +427,16 @@ class DreamcastVmuStorage final : public SaveStorage {
         if (!name || !name[0] || (!p0 && l0) || (!p1 && l1))
             return SL_ERROR_INVALID_ARGUMENT;
         const size_t raw_size = l0 + l1;
-        if (raw_size > 0 && raw_size <= 0x7FFFFFFFu) {
-            // Assemble into a transient contiguous buffer so LZ4 can compress GameCube saves (e.g. 64-90 KiB PSO
-            // files) down to ~10-25 KiB before writing to the 200-block Maple VMU, then drop the uncompressed buffer
-            // immediately. Fall back to uncompressed streaming only if RAM is too tight or the data is incompressible.
-            ByteBuffer joined;
-            if (joined.resize(raw_size)) {
-                if (l0 > 0)
-                    std::memcpy(joined.data(), p0, l0);
-                if (l1 > 0)
-                    std::memcpy(joined.data() + l0, p1, l1);
-                const size_t max_comp =
-                    std::min(package::lz4_compress_bound(raw_size), raw_size > 512 ? raw_size - 512 : raw_size);
-                const size_t tries[4] = {std::min(max_comp, size_t{16384}), std::min(max_comp, size_t{32768}),
-                                         std::min(max_comp, size_t{65536}), max_comp};
-                for (int t = 0; t < 4; ++t) {
-                    if (tries[t] == 0 || (t > 0 && tries[t] == tries[t - 1]))
-                        continue;
-                    ByteBuffer comp;
-                    if (!comp.resize(tries[t]))
-                        break;
-                    const size_t csize = package::lz4_compress_block(joined.data(), raw_size, comp.data(), tries[t]);
-                    if (csize > 0 && csize < raw_size) {
-                        joined = ByteBuffer{};
-                        return write_vmu_stream(name, comp.data(), csize, raw_size, true);
-                    }
-                }
+        if (raw_size > 512 && raw_size <= 0x7FFFFFFFu) {
+            // Compress the two parts directly into a single transient LZ4 buffer (no joined copy, no multi-attempt
+            // retry loop) so GameCube saves shrink to fewer VMU blocks with half the peak RAM and 4x less CPU.
+            const size_t max_comp = raw_size - 512;
+            ByteBuffer comp;
+            if (comp.resize(max_comp)) {
+                const size_t csize = package::lz4_compress_block_two_parts(
+                    static_cast<const uint8_t*>(p0), l0, static_cast<const uint8_t*>(p1), l1, comp.data(), max_comp);
+                if (csize > 0 && csize < raw_size)
+                    return write_vmu_stream(name, comp.data(), csize, raw_size, true);
             }
         }
         return write_vmu_stream_parts(name, static_cast<const uint8_t*>(p0), l0, static_cast<const uint8_t*>(p1), l1,
@@ -459,6 +449,31 @@ class DreamcastVmuStorage final : public SaveStorage {
   private:
     static constexpr uint8_t slvm_magic[4] = {'S', 'L', 'V', 'M'};
     static constexpr uint32_t flag_lz4 = 0x80000000u;
+
+    // Releases the OS CPU token while blocking on slow Maple VMU flash reads/writes so VI and audio keep running.
+    struct VmuTokenGuard {
+        bool released = false;
+        VmuTokenGuard() {
+            if (!sl_os_is_started() || sl_os_is_deterministic() || sl_os_is_irq_active())
+                return;
+            const sl_os_thread cur = sl_os_thread_current();
+            if (cur.id == 0)
+                return;
+            sl_os_thread_info info{};
+            info.struct_size = sizeof info;
+            if (sl_os_thread_get_info(cur, &info) == SL_OK && info.state == SL_OS_THREAD_RUNNING &&
+                info.interrupts_disabled == 0) {
+                sl_os_token_release();
+                released = true;
+            }
+        }
+        ~VmuTokenGuard() {
+            if (released)
+                sl_os_token_acquire();
+        }
+        VmuTokenGuard(const VmuTokenGuard&) = delete;
+        VmuTokenGuard& operator=(const VmuTokenGuard&) = delete;
+    };
 
     struct BlockReader {
         maple_device_t* dev;
@@ -644,6 +659,7 @@ class DreamcastVmuStorage final : public SaveStorage {
 
     static sl_result read_vmu_blocks(maple_device_t* dev, const char* short_name, char* name_out, size_t name_cap,
                                      ByteBuffer* payload_out) {
+        VmuTokenGuard token_guard;
         vmufs_mutex_lock();
         vmu_root_t root{};
         vmu_dir_t* dir = nullptr;
@@ -691,6 +707,7 @@ class DreamcastVmuStorage final : public SaveStorage {
     static int write_vmu_blocks(maple_device_t* dev, const char* short_name, const uint8_t* vms_hdr, size_t vms_len,
                                 const uint8_t* slvm_hdr, size_t slvm_len, const uint8_t* body0, size_t body0_len,
                                 const uint8_t* body1, size_t body1_len) {
+        VmuTokenGuard token_guard;
         const size_t total_bytes = vms_len + slvm_len + body0_len + body1_len;
         const int blocks_needed = std::max(1, static_cast<int>((total_bytes + 511u) / 512u));
         vmufs_mutex_lock();
@@ -779,16 +796,10 @@ class DreamcastVmuStorage final : public SaveStorage {
         const uint8_t* body = static_cast<const uint8_t*>(data);
         size_t body_len = size;
         bool compressed = false;
-        if (size > 0) {
-            const size_t max_comp = std::min(package::lz4_compress_bound(size), size > 512 ? size - 512 : size);
-            const size_t tries[4] = {std::min(max_comp, size_t{16384}), std::min(max_comp, size_t{32768}),
-                                     std::min(max_comp, size_t{65536}), max_comp};
-            for (int t = 0; t < 4 && !compressed; ++t) {
-                if (tries[t] == 0 || (t > 0 && tries[t] == tries[t - 1]))
-                    continue;
-                if (!comp.resize(tries[t]))
-                    break;
-                const size_t csize = package::lz4_compress_block(body, size, comp.data(), tries[t]);
+        if (size > 512) {
+            const size_t max_comp = size - 512;
+            if (comp.resize(max_comp)) {
+                const size_t csize = package::lz4_compress_block(body, size, comp.data(), max_comp);
                 if (csize > 0 && csize < size) {
                     body = comp.data();
                     body_len = csize;

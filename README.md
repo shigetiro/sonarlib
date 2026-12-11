@@ -38,10 +38,11 @@ Every recorded frame goes to a sink:
   order-independent draws into instanced calls, caches compiled pipelines across runs, and optionally supports
   ray-traced shadows and reflections on Vulkan (`SONAR_SDL3_RAYS`).
 - **Fixed-function sink (`FixedSink`).** Shared zero-shader, zero-FBO renderer (`SL_GPU_BACKEND_GL1`) for desktop GL 1.2
-  testing and legacy consoles (Dreamcast KOS + GLdc, plus PSP, PS Vita, GameCube/Wii, 3DS, and PS2 targets). Preserves
-  native triangle strips, buckets Opaque -> Punch-Through -> Translucent draws, packs textures into 16-bit formats
-  (`RGB565`, `RGB5A1`, `RGBA4444`), handles CPU skinning and morphing, and renders the RmlUi overlay directly over the
-  backbuffer (`FixedUiRenderer`).
+  testing and legacy consoles (native KallistiOS PowerVR2 `PvrDriver` on Dreamcast, plus `Gl1Driver` on PSP, PS Vita,
+  GameCube/Wii, 3DS, and PS2 targets). Preserves native triangle strips, buckets Opaque -> Punch-Through -> Translucent
+  draws, packs textures into 16-bit and PowerVR2 VQ formats (`RGB565`, `RGB5A1`, `RGBA4444`), handles CPU skinning,
+  morphing, lighting, and frustum culling, and renders the RmlUi overlay directly over the backbuffer
+  (`FixedUiRenderer`).
 - **Null sink (`NullSink`).** Runs the same frames headlessly with no GPU and hashes every frame for deterministic
   testing, input replays, and parity checks.
 
@@ -94,8 +95,8 @@ The public API is C11 under `<sonar/...>`. Start with [Why sonarlib](docs/why-so
 - **Ports.** *Animal Crossing* and *Phantasy Star Online Episode I & II Plus* (`pre:burst`, offline, online, and Sega
   Dreamcast) run on sonarlib.
 - **Platforms & backends.** Tested on 64-bit Linux (Vulkan, OpenGL 3.3+/GLES 3.0+, and OpenGL 1.2 fixed-function) and
-  Sega Dreamcast (KallistiOS + GLdc, stock 16 MB hardware). Windows (Direct3D 12), macOS (Metal), 32-bit PC hosts, and
-  other legacy consoles are configured build targets and still being validated.
+  Sega Dreamcast (native KallistiOS PowerVR2 `PvrDriver` under `FixedSink`, stock 16 MB hardware). Windows (Direct3D 12),
+  macOS (Metal), 32-bit PC hosts, and other legacy consoles are configured build targets and still being validated.
 
 ## Documentation
 

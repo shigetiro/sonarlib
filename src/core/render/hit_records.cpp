@@ -123,7 +123,7 @@ HitRecipe hit_recipe(const Material& material) {
                   (blend_flags ? (hit_alpha_tex | hit_alpha_ras | hit_alpha_const) : 0u);
         return r;
     }
-    const sl_combiner_desc& c = material.combiner;
+    const sl_combiner_desc& c = material_combiner(material);
     const uint32_t count = std::min<uint32_t>(c.stage_count, SL_COMBINER_MAX_STAGES);
     if (!count) {
         r.flags = blend_flags;

@@ -134,9 +134,12 @@ sl_result Engine::init(const sl_audio_desc& desc) {
             ? static_cast<uint32_t>((uint64_t{desc_.frame_samples} * desc_.output_rate + desc_.console_rate - 1) /
                                     desc_.console_rate)
             : desc_.frame_samples;
-    if (!polyphase_.resize(polyphase_size) || !slots_.resize(desc.max_voices) ||
-        !buses_.resize(size_t{max_count_} * SL_VOICE_SEND_COUNT) || !scratch_.resize(max_count_) ||
-        !output_.resize(size_t{max_count_} * 2) || !fill_.resize(fill_capacity) ||
+#if !defined(SL_PLATFORM_DREAMCAST)
+    if (!polyphase_.resize(polyphase_size))
+        return SL_ERROR_OUT_OF_MEMORY;
+#endif
+    if (!slots_.resize(desc.max_voices) || !buses_.resize(size_t{max_count_} * SL_VOICE_SEND_COUNT) ||
+        !scratch_.resize(max_count_) || !output_.resize(size_t{max_count_} * 2) || !fill_.resize(fill_capacity) ||
         !changes_.resize(size_t{desc.max_voices} * changes_per_voice))
         return SL_ERROR_OUT_OF_MEMORY;
     if (setup_.liberty) {
@@ -166,6 +169,7 @@ sl_result Engine::init(const sl_audio_desc& desc) {
     if (!surround_.init(max_count_, max_count_) || !rear_[0].init(max_count_, max_count_) ||
         !rear_[1].init(max_count_, max_count_))
         return SL_ERROR_OUT_OF_MEMORY;
+#if !defined(SL_PLATFORM_DREAMCAST)
     int16_t coefs[polyphase_size];
     if (desc.polyphase_coefs)
         std::memcpy(coefs, desc.polyphase_coefs, sizeof coefs);
@@ -173,13 +177,16 @@ sl_result Engine::init(const sl_audio_desc& desc) {
         polyphase_default(coefs);
     for (uint32_t i = 0; i < polyphase_size; ++i)
         polyphase_[i] = static_cast<float>(coefs[i]) / 32768.0f;
+    setup_.polyphase = polyphase_.data();
+#else
+    setup_.polyphase = nullptr;
+#endif
     if (setup_.liberty) {
         sinc_table(sinc_.data());
         setup_.sinc = sinc_.data();
     } else {
         setup_.sinc = nullptr;
     }
-    setup_.polyphase = polyphase_.data();
     setup_.fill = fill_.data();
     setup_.fill_capacity = fill_capacity;
     if (!setup_.liberty) {
@@ -296,6 +303,26 @@ void Engine::on_alarm(void* user, sl_os_alarm) {
     {
         std::lock_guard step_lock(engine->stepping_);
         (void)engine->run_frame();
+        // In real-time alarm pacing, a slow graphics frame (>33 ms on single-core consoles) delays alarm delivery past
+        // multiple 5 ms audio ticks. Mix a bounded batch of overdue frames per wake so the hardware PCM ring stays fed
+        // without starving audio when frame rate dips below 30 fps.
+        if (!sl_os_is_deterministic() && engine->device_) {
+            const uint64_t rate = engine->desc_.console_rate;
+            const uint64_t cycle = uint64_t{engine->desc_.frame_samples} * engine->hz_;
+            const uint64_t now = os::system_now();
+            constexpr uint32_t max_batch = 10; // up to 50 ms of audio per wake
+            for (uint32_t extra = 1; extra < max_batch; ++extra) {
+                if (engine->sink_queued() >= 2 * engine->target_)
+                    break;
+                const uint64_t next_frame = engine->frames_.load() + 1;
+                const uint64_t next_due =
+                    engine->alarm_start_ + next_frame / rate * cycle + next_frame % rate * cycle / rate;
+                if (next_due > now)
+                    break;
+                if (!engine->run_frame())
+                    break;
+            }
+        }
     }
     engine->arm_alarm();
 }
@@ -309,10 +336,10 @@ void Engine::arm_alarm() {
     uint64_t due = alarm_start_ + ticks;
     if (!sl_os_is_deterministic()) {
         // In real-time mode, resync forward only when an I/O stall, suspend, or heavy frame puts the 5 ms audio alarm
-        // far behind real time, avoiding a catch-up IRQ storm. On single-core consoles keep a tight 60 ms (12-frame)
-        // window; on desktop allow 500 ms (100 frames) so brief load/shader hitches never drop audio ticks.
+        // far behind real time, avoiding a catch-up IRQ storm. On single-core consoles keep a 120 ms (24-frame) window
+        // so brief frame dips never drop audio ticks; on desktop allow 500 ms (100 frames).
 #if defined(SL_PLATFORM_CONSOLE)
-        constexpr uint64_t catchup_frames = 12;
+        constexpr uint64_t catchup_frames = 24;
 #else
         constexpr uint64_t catchup_frames = 100;
 #endif

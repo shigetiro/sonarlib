@@ -903,7 +903,18 @@ int32_t DVDReadPrio(sl_dolphin_sdk_dvd_file_info* file_info, void* addr, int32_t
     block->offset = file_info->start_addr + (uint32_t)offset;
     block->curr_transfer_size = 0;
     block->transferred_size = 0;
-    release_token = use_async_io() && !sl_os_is_irq_active() && sl_os_thread_current().id != 0;
+    release_token = 0;
+    if (use_async_io() && !sl_os_is_irq_active()) {
+        const sl_os_thread cur = sl_os_thread_current();
+        if (cur.id != 0) {
+            sl_os_thread_info info;
+            memset(&info, 0, sizeof info);
+            info.struct_size = sizeof info;
+            if (sl_os_thread_get_info(cur, &info) == SL_OK && info.state == SL_OS_THREAD_RUNNING &&
+                info.interrupts_disabled == 0)
+                release_token = 1;
+        }
+    }
     ok = copy(file_info, addr, length, offset, "DVDRead", release_token);
     if (!ok) {
         block->state = STATE_FATAL_ERROR;

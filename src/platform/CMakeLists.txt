@@ -16,3 +16,6 @@ target_include_directories(sonar_platform
     PRIVATE "${PROJECT_SOURCE_DIR}/include" "${SONAR_GENERATED_INCLUDE_DIR}")
 target_link_libraries(sonar_platform PUBLIC sonar::base)
 sl_target_defaults(sonar_platform)
+if(SONAR_TARGET_CONSOLE AND NOT MSVC)
+    set_source_files_properties(dreamcast/dreamcast_platform.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+endif()

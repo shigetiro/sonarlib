@@ -67,7 +67,7 @@ bool ensure_core_voices(Engine& e) {
         if (e.voices[i].core_voice.id == 0 || sl_voice_get_state(e.voices[i].core_voice, &st) == SL_ERROR_NOT_FOUND) {
             e.voices[i].core_voice = sl_voice_create();
             if (e.voices[i].core_voice.id == 0) {
-                SL_ERROR(kLogModule, "sndInit: core audio out of voices at %u/%u", i,
+                SL_ERROR(kLogModule, "sndInit: core audio out of voices at %u/%u", static_cast<unsigned>(i),
                          static_cast<unsigned>(e.num_voices));
                 for (uint32_t k = 0; k < i; ++k) {
                     sl_voice_destroy(e.voices[k].core_voice);
@@ -210,21 +210,15 @@ const void* sl_newsyx_bind_samp_vfs(const char* vfs_path, uint64_t file_offset, 
 uint32_t sl_newsyx_push_group(const void* project, size_t project_size, uint16_t group_id, const void* samples,
                               size_t samples_size, const void* sdir, size_t sdir_size, const void* pool,
                               size_t pool_size) {
-    const int irq = sl_os_irq_disable();
-    const uint32_t ok = bank_push_group(engine(), project, project_size, group_id, samples, samples_size, nullptr, 0, 0,
-                                        sdir, sdir_size, pool, pool_size);
-    sl_os_irq_restore(irq);
-    return ok;
+    return bank_push_group(engine(), project, project_size, group_id, samples, samples_size, nullptr, 0, 0, sdir,
+                           sdir_size, pool, pool_size);
 }
 
 uint32_t sl_newsyx_push_group_vfs(const void* project, size_t project_size, uint16_t group_id,
                                   const char* samp_vfs_path, uint64_t samp_offset, uint32_t samp_size, const void* sdir,
                                   size_t sdir_size, const void* pool, size_t pool_size) {
-    const int irq = sl_os_irq_disable();
-    const uint32_t ok = bank_push_group(engine(), project, project_size, group_id, nullptr, 0, samp_vfs_path,
-                                        samp_offset, samp_size, sdir, sdir_size, pool, pool_size);
-    sl_os_irq_restore(irq);
-    return ok;
+    return bank_push_group(engine(), project, project_size, group_id, nullptr, 0, samp_vfs_path, samp_offset, samp_size,
+                           sdir, sdir_size, pool, pool_size);
 }
 
 uint32_t sl_newsyx_pop_group(void) {

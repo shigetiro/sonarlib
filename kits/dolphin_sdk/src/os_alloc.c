@@ -25,6 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #if defined(SL_PLATFORM_CONSOLE)
+#include <sonar/base/alloc.h>
 #include <sonar/kit/card/card.h>
 #include <stdlib.h>
 #endif
@@ -343,10 +344,25 @@ int OSSetCurrentHeap(int heap) {
     return prev;
 }
 
+#if defined(SL_PLATFORM_DREAMCAST)
+#include <malloc.h>
+#endif
 #if defined(SL_PLATFORM_CONSOLE)
 static uint32_t unified_live = 0;
 static int unified_memcard_trimmed = 0;
+static int (*oom_reclaim_fn)(void* user) = NULL;
+static void* oom_reclaim_user = NULL;
 #endif
+
+void sl_dolphin_sdk_set_oom_reclaim(int (*fn)(void* user), void* user) {
+#if defined(SL_PLATFORM_CONSOLE)
+    oom_reclaim_fn = fn;
+    oom_reclaim_user = user;
+#else
+    (void)fn;
+    (void)user;
+#endif
+}
 
 CELLS void* OSAllocFromHeap(int heap, uint32_t size) {
     heap_desc* hd = valid_heap(heap, "OSAllocFromHeap");
@@ -360,7 +376,9 @@ CELLS void* OSAllocFromHeap(int heap, uint32_t size) {
     int32_t need = (int32_t)((size + HEADER_SIZE + (ALIGNMENT - 1u)) & ~(ALIGNMENT - 1u));
 #if defined(SL_PLATFORM_CONSOLE)
     if (unified_heap) {
-        if (!unified_memcard_trimmed && unified_live >= (3072u << 10)) {
+        const size_t free_ram = sl_mem_platform_free_bytes();
+        if (!unified_memcard_trimmed &&
+            (unified_live >= (2560u << 10) || (free_ram != 0 && free_ram < (1536u << 10)))) {
             unified_memcard_trimmed = 1;
             sl_memcard_trim_cache();
         }
@@ -370,9 +388,27 @@ CELLS void* OSAllocFromHeap(int heap, uint32_t size) {
             sl_memcard_trim_cache();
             raw = malloc((size_t)(uint32_t)need + (ALIGNMENT - 1u));
         }
+        if (raw == NULL && oom_reclaim_fn != NULL) {
+            for (int pass = 0; pass < 12 && raw == NULL; ++pass) {
+                if (!oom_reclaim_fn(oom_reclaim_user))
+                    break;
+                raw = malloc((size_t)(uint32_t)need + (ALIGNMENT - 1u));
+            }
+        }
         if (raw == NULL) {
-            if (first_time(LOGGED_OUT_OF_MEMORY))
+            if (first_time(LOGGED_OUT_OF_MEMORY)) {
+#if defined(SL_PLATFORM_DREAMCAST)
+                const struct mallinfo mi = mallinfo();
+                const size_t plat_free = sl_mem_platform_free_bytes();
+                SL_WARN(CHANNEL,
+                        "OSAllocFromHeap: unified heap out of memory for %d bytes "
+                        "(unified_live=%u KiB uord=%u KiB ford=%u KiB plat_free=%u KiB)",
+                        (int)need, (unsigned)(unified_live >> 10), (unsigned)((size_t)mi.uordblks >> 10),
+                        (unsigned)((size_t)mi.fordblks >> 10), (unsigned)(plat_free >> 10));
+#else
                 SL_WARN(CHANNEL, "OSAllocFromHeap: unified heap out of memory for %d bytes", (int)need);
+#endif
+            }
             return NULL;
         }
         const uintptr_t aligned = ((uintptr_t)raw + HEADER_SIZE + (ALIGNMENT - 1u)) & ~(uintptr_t)(ALIGNMENT - 1u);
@@ -495,6 +531,8 @@ void sl_dsdk_os_alloc_shutdown(void) {
     __OSCurrHeap = -1;
     logged = 0;
 #if defined(SL_PLATFORM_CONSOLE)
+    oom_reclaim_fn = NULL;
+    oom_reclaim_user = NULL;
     unified_heap = 0;
     unified_live = 0;
     unified_memcard_trimmed = 0;

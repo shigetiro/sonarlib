@@ -10,6 +10,7 @@
 #include <sonar/alloc.h>
 #include <sonar/endian.h>
 #include <sonar/log.h>
+#include <sonar/os.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -38,6 +39,20 @@ T* alloc_array(size_t count) {
 }
 
 void free_ptr(void* p) { std::free(p); }
+
+// True when this thread is a real-time game thread holding the OS CPU token with interrupts enabled, so blocking host
+// I/O (e.g. disc/LZ4 reads into AICA aux RAM) can release the CPU token to keep VI and audio running smoothly.
+bool can_release_os_token() {
+    if (!sl_os_is_started() || sl_os_is_deterministic() || sl_os_is_irq_active())
+        return false;
+    const sl_os_thread cur = sl_os_thread_current();
+    if (cur.id == 0)
+        return false;
+    sl_os_thread_info info{};
+    info.struct_size = sizeof info;
+    return sl_os_thread_get_info(cur, &info) == SL_OK && info.state == SL_OS_THREAD_RUNNING &&
+           info.interrupts_disabled == 0;
+}
 
 // Safely check [off, off + len) against an optional buffer size (0 means unbounded, as in legacy sndPushGroup).
 bool in_bounds(size_t off, size_t len, size_t limit) {
@@ -183,33 +198,6 @@ const PoolChainEntry* find_chain_entry(const ScratchVec<PoolChainEntry>& chain, 
             hi = mid;
     }
     return nullptr;
-}
-
-// Open or ref-count a VFS file path in the engine's open-file table.
-int open_vfs_file(Engine& e, const char* path) {
-    if (!path || !path[0])
-        return -1;
-    for (uint32_t i = 0; i < kMaxOpenVfsFiles; ++i) {
-        if (e.vfs_files[i].refs > 0 && std::strcmp(e.vfs_files[i].path, path) == 0) {
-            ++e.vfs_files[i].refs;
-            return static_cast<int>(i);
-        }
-    }
-    for (uint32_t i = 0; i < kMaxOpenVfsFiles; ++i) {
-        if (e.vfs_files[i].refs == 0) {
-            sl_file f{};
-            if (sl_fs_open(path, 0, &f) != SL_OK) {
-                SL_ERROR(kLogModule, "could not open sample VFS file '%s'", path);
-                return -1;
-            }
-            e.vfs_files[i].file = f;
-            e.vfs_files[i].refs = 1;
-            std::snprintf(e.vfs_files[i].path, sizeof e.vfs_files[i].path, "%s", path);
-            return static_cast<int>(i);
-        }
-    }
-    SL_ERROR(kLogModule, "open VFS file table full (%u files)", kMaxOpenVfsFiles);
-    return -1;
 }
 
 void release_vfs_file(Engine& e, uint8_t idx) {
@@ -781,62 +769,79 @@ uint32_t bank_push_group(Engine& e, const void* project, size_t project_size, ui
     }
 
     // 5. Load samples referenced by this group (ref-counted; single RAM slab OR VFS + optional aux RAM!).
+    // All file reads, LZ4 decompression, and hardware aux RAM transfers happen with interrupts enabled (and with the
+    // OS CPU token released around blocking VFS reads) so bank loads never freeze audio or video. Only the final
+    // metadata commit disables interrupts briefly.
+    ScratchVec<uint16_t> existing_sids;
+    ScratchVec<SampleEntry> prepared_entries;
+    ScratchVec<uint16_t> pushed_sids;
+    int vfs_idx = -1;
+    uint32_t new_aux_used = rec.aux_ram_mark;
+    uint64_t new_vfs_bytes = 0;
+
     if (sample_ids.size > 0 && sd != nullptr) {
         struct PendingSample {
             uint16_t id;
             size_t sdir_off;
+            uint32_t samp_off;
             uint32_t byte_len;
             uint32_t slab_off;
             uint32_t plus_count;
             uint32_t plus_off;
         };
         ScratchVec<PendingSample> pending;
-        ScratchVec<uint16_t> pushed_sids;
         uint32_t total_slab_bytes = 0;
         uint32_t total_plus_blocks = 0;
 
-        for (uint32_t i = 0; i < sample_ids.size; ++i) {
-            const uint16_t sid = sample_ids.data[i];
-            if (SampleEntry* existing = find_sample_mut(e, sid)) {
-                ++existing->ref_count;
-                if (!pushed_sids.push(sid)) {
+        {
+            const int irq = sl_os_irq_disable();
+            rec.aux_ram_mark = e.aux_ram_used;
+            new_aux_used = e.aux_ram_used;
+            for (uint32_t i = 0; i < sample_ids.size; ++i) {
+                const uint16_t sid = sample_ids.data[i];
+                if (find_sample_mut(e, sid) != nullptr) {
+                    if (!existing_sids.push(sid) || !pushed_sids.push(sid)) {
+                        sl_os_irq_restore(irq);
+                        free_group_record(rec);
+                        return 0;
+                    }
+                    continue;
+                }
+                bool dup = false;
+                for (uint32_t k = 0; k < pending.size; ++k) {
+                    if (pending.data[k].id == sid) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup)
+                    continue;
+
+                size_t soff = 0;
+                if (!find_sdir_entry(sd, sdir_size, sid, &soff))
+                    continue;
+                const uint32_t len_word = sl_load_be32(sd + soff + 16);
+                const uint32_t blen = sample_byte_length(len_word);
+                const uint8_t comp = static_cast<uint8_t>(len_word >> 24);
+                PendingSample ps{};
+                ps.id = sid;
+                ps.sdir_off = soff;
+                ps.samp_off = sl_load_be32(sd + soff + 4);
+                ps.byte_len = blen;
+                ps.slab_off = (total_slab_bytes + 7u) & ~7u;
+                total_slab_bytes = ps.slab_off + blen;
+                if (comp == 1) {
+                    ps.plus_count = ((len_word & 0x00FFFFFFu) + 13u) / 14u;
+                    ps.plus_off = total_plus_blocks;
+                    total_plus_blocks += ps.plus_count;
+                }
+                if (!pending.push(ps)) {
+                    sl_os_irq_restore(irq);
                     free_group_record(rec);
                     return 0;
                 }
-                continue;
             }
-            // Check if already queued in this same group (duplicate ID in list).
-            bool dup = false;
-            for (uint32_t k = 0; k < pending.size; ++k) {
-                if (pending.data[k].id == sid) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (dup)
-                continue;
-
-            size_t soff = 0;
-            if (!find_sdir_entry(sd, sdir_size, sid, &soff))
-                continue;
-            const uint32_t len_word = sl_load_be32(sd + soff + 16);
-            const uint32_t blen = sample_byte_length(len_word);
-            const uint8_t comp = static_cast<uint8_t>(len_word >> 24);
-            PendingSample ps{};
-            ps.id = sid;
-            ps.sdir_off = soff;
-            ps.byte_len = blen;
-            ps.slab_off = (total_slab_bytes + 7u) & ~7u;
-            total_slab_bytes = ps.slab_off + blen;
-            if (comp == 1) {
-                ps.plus_count = ((len_word & 0x00FFFFFFu) + 13u) / 14u;
-                ps.plus_off = total_plus_blocks;
-                total_plus_blocks += ps.plus_count;
-            }
-            if (!pending.push(ps)) {
-                free_group_record(rec);
-                return 0;
-            }
+            sl_os_irq_restore(irq);
         }
 
         // Allocate ADPCM+ block pool if needed.
@@ -850,14 +855,68 @@ uint32_t bank_push_group(Engine& e, const void* project, size_t project_size, ui
         }
 
         const bool use_vfs = (vfs_path != nullptr && vfs_size > 0);
-        int vfs_idx = -1;
+        const bool release_tok = use_vfs && can_release_os_token();
         if (use_vfs) {
-            ensure_aux_ram(e);
-            ensure_vfs_cache(e);
-            vfs_idx = open_vfs_file(e, vfs_path);
+            int found_idx = -1;
+            {
+                const int irq = sl_os_irq_disable();
+                ensure_aux_ram(e);
+                ensure_vfs_cache(e);
+                for (uint32_t i = 0; i < kMaxOpenVfsFiles; ++i) {
+                    if (e.vfs_files[i].refs > 0 && std::strcmp(e.vfs_files[i].path, vfs_path) == 0) {
+                        ++e.vfs_files[i].refs;
+                        found_idx = static_cast<int>(i);
+                        break;
+                    }
+                }
+                sl_os_irq_restore(irq);
+            }
+            sl_file opened{};
+            bool opened_new = false;
+            if (found_idx < 0) {
+                if (release_tok)
+                    sl_os_token_release();
+                const sl_result orr = sl_fs_open(vfs_path, 0, &opened);
+                if (release_tok)
+                    sl_os_token_acquire();
+                if (orr == SL_OK) {
+                    opened_new = true;
+                } else {
+                    SL_ERROR(kLogModule, "could not open sample VFS file '%s'", vfs_path);
+                }
+            }
+            if (found_idx >= 0) {
+                vfs_idx = found_idx;
+            } else if (opened_new) {
+                const int irq2 = sl_os_irq_disable();
+                for (uint32_t i = 0; i < kMaxOpenVfsFiles; ++i) {
+                    if (e.vfs_files[i].refs == 0) {
+                        e.vfs_files[i].file = opened;
+                        e.vfs_files[i].refs = 1;
+                        std::snprintf(e.vfs_files[i].path, sizeof e.vfs_files[i].path, "%s", vfs_path);
+                        vfs_idx = static_cast<int>(i);
+                        break;
+                    }
+                }
+                sl_os_irq_restore(irq2);
+                if (vfs_idx < 0) {
+                    SL_ERROR(kLogModule, "open VFS file table full (%u files)",
+                             static_cast<unsigned>(kMaxOpenVfsFiles));
+                    if (release_tok)
+                        sl_os_token_release();
+                    (void)sl_fs_close(opened);
+                    if (release_tok)
+                        sl_os_token_acquire();
+                }
+            }
             if (vfs_idx < 0) {
                 free_group_record(rec);
                 return 0;
+            }
+            // Sort pending VFS samples by byte offset so reads sweep sequentially forward through LZ4 blocks.
+            if (pending.size > 1) {
+                std::sort(pending.data, pending.data + pending.size,
+                          [](const PendingSample& a, const PendingSample& b) { return a.samp_off < b.samp_off; });
             }
         } else if (smp_mem != nullptr && total_slab_bytes > 0) {
             // Single contiguous RAM slab for all new samples in this group!
@@ -869,89 +928,103 @@ uint32_t bank_push_group(Engine& e, const void* project, size_t project_size, ui
             rec.sample_slab_bytes = total_slab_bytes;
         }
 
-        uint8_t xfer_buf[4096];
+        const sl_file vfs_handle = vfs_idx >= 0 ? e.vfs_files[vfs_idx].file : sl_file{};
+        const sl_mem_aux aux_handle = e.aux_ram;
+        const uint32_t aux_cap = e.aux_ram_size;
+        uint8_t xfer_buf[8192];
+
+        if (!prepared_entries.reserve(pending.size)) {
+            if (vfs_idx >= 0) {
+                const int irq = sl_os_irq_disable();
+                release_vfs_file(e, static_cast<uint8_t>(vfs_idx));
+                sl_os_irq_restore(irq);
+            }
+            free_group_record(rec);
+            return 0;
+        }
+
         for (uint32_t i = 0; i < pending.size; ++i) {
             const PendingSample& ps = pending.data[i];
             const uint8_t* se = sd + ps.sdir_off;
-            SampleEntry* ent = insert_sample_slot(e, ps.id);
-            if (!ent)
-                continue;
-            ent->id = ps.id;
-            ent->ref_count = 1;
-            const uint32_t samp_off = sl_load_be32(se + 4);
-            ent->info = sl_load_be32(se + 12);
+            SampleEntry ent{};
+            ent.id = ps.id;
+            ent.ref_count = 1;
+            const uint32_t samp_off = ps.samp_off;
+            ent.info = sl_load_be32(se + 12);
             const uint32_t len_word = sl_load_be32(se + 16);
-            ent->comp_type = static_cast<uint8_t>(len_word >> 24);
-            ent->length = len_word & 0x00FFFFFFu;
-            ent->loop_offset = sl_load_be32(se + 20);
-            ent->loop_length = sl_load_be32(se + 24);
+            ent.comp_type = static_cast<uint8_t>(len_word >> 24);
+            ent.length = len_word & 0x00FFFFFFu;
+            ent.loop_offset = sl_load_be32(se + 20);
+            ent.loop_length = sl_load_be32(se + 24);
             const uint32_t extra_off = sl_load_be32(se + 28);
-            ent->byte_size = ps.byte_len;
+            ent.byte_size = ps.byte_len;
 
             // Parse ADPCM metadata from SDIR extraData.
-            if ((ent->comp_type == 0 || ent->comp_type == 1 || ent->comp_type == 4 || ent->comp_type == 5) &&
+            if ((ent.comp_type == 0 || ent.comp_type == 1 || ent.comp_type == 4 || ent.comp_type == 5) &&
                 extra_off != 0 && in_bounds(extra_off, kAdpcmInfoBytes, sdir_size)) {
                 const uint8_t* ai = sd + extra_off;
-                ent->initial_ps = ai[2];
-                ent->loop_ps = ai[3];
-                ent->loop_y0 = static_cast<int16_t>(sl_load_be16(ai + 4));
-                ent->loop_y1 = static_cast<int16_t>(sl_load_be16(ai + 6));
+                ent.initial_ps = ai[2];
+                ent.loop_ps = ai[3];
+                ent.loop_y0 = static_cast<int16_t>(sl_load_be16(ai + 4));
+                ent.loop_y1 = static_cast<int16_t>(sl_load_be16(ai + 6));
                 for (uint32_t c = 0; c < 16; ++c)
-                    ent->coefs[c] = static_cast<int16_t>(sl_load_be16(ai + 8 + c * 2));
-                if (ent->comp_type == 1 && ps.plus_count > 0 &&
+                    ent.coefs[c] = static_cast<int16_t>(sl_load_be16(ai + 8 + c * 2));
+                if (ent.comp_type == 1 && ps.plus_count > 0 &&
                     in_bounds(extra_off + kAdpcmInfoBytes, static_cast<size_t>(ps.plus_count) * kAdpcmBlockBytes,
                               sdir_size)) {
-                    ent->plus_blocks = rec.plus_block_pool + ps.plus_off;
-                    ent->plus_block_count = ps.plus_count;
+                    ent.plus_blocks = rec.plus_block_pool + ps.plus_off;
+                    ent.plus_block_count = ps.plus_count;
                     for (uint32_t b = 0; b < ps.plus_count; ++b) {
                         const uint8_t* bp = ai + kAdpcmInfoBytes + static_cast<size_t>(b) * kAdpcmBlockBytes;
-                        ent->plus_blocks[b].y0 = static_cast<int16_t>(sl_load_be16(bp));
-                        ent->plus_blocks[b].y1 = static_cast<int16_t>(sl_load_be16(bp + 2));
-                        ent->plus_blocks[b].ps = bp[4];
+                        ent.plus_blocks[b].y0 = static_cast<int16_t>(sl_load_be16(bp));
+                        ent.plus_blocks[b].y1 = static_cast<int16_t>(sl_load_be16(bp + 2));
+                        ent.plus_blocks[b].ps = bp[4];
                     }
                 }
             }
 
             // Populate sample bytes backing.
             if (use_vfs) {
-                const uint32_t aligned_aux = (e.aux_ram_used + 7u) & ~7u;
-                const bool fits_aux =
-                    (e.aux_ram.id != 0 && ps.byte_len > 0 && aligned_aux + ps.byte_len <= e.aux_ram_size &&
-                     samp_off + ps.byte_len <= vfs_size);
+                const uint32_t aligned_aux = (new_aux_used + 7u) & ~7u;
+                const bool fits_aux = (aux_handle.id != 0 && ps.byte_len > 0 && aligned_aux + ps.byte_len <= aux_cap &&
+                                       samp_off + ps.byte_len <= vfs_size);
                 if (fits_aux) {
-                    // Stream directly from VFS into dedicated hardware sound RAM (e.g. Dreamcast AICA SPU RAM).
+                    // Stream directly from VFS into dedicated hardware sound RAM (e.g. Dreamcast AICA SPU RAM)
+                    // with the OS CPU token released so VI and audio keep running during large bank loads.
                     uint32_t copied = 0;
                     bool ok = true;
                     while (copied < ps.byte_len) {
                         const uint32_t chunk = std::min<uint32_t>(sizeof xfer_buf, ps.byte_len - copied);
                         size_t got = 0;
-                        if (sl_fs_read(e.vfs_files[vfs_idx].file, vfs_offset + samp_off + copied, xfer_buf, chunk,
-                                       &got) != SL_OK ||
-                            got != chunk) {
+                        if (release_tok)
+                            sl_os_token_release();
+                        const sl_result rr =
+                            sl_fs_read(vfs_handle, vfs_offset + samp_off + copied, xfer_buf, chunk, &got);
+                        if (rr == SL_OK && got == chunk)
+                            sl_mem_aux_write(aux_handle, aligned_aux + copied, xfer_buf, chunk);
+                        if (release_tok)
+                            sl_os_token_acquire();
+                        if (rr != SL_OK || got != chunk) {
                             ok = false;
                             break;
                         }
-                        sl_mem_aux_write(e.aux_ram, aligned_aux + copied, xfer_buf, chunk);
                         copied += chunk;
                     }
                     if (ok) {
-                        ent->backing = SampleBacking::aux_ram;
-                        ent->aux_offset = aligned_aux;
-                        e.aux_ram_used = aligned_aux + ps.byte_len;
-                        e.stats.sample_aux_bytes = e.aux_ram_used;
+                        ent.backing = SampleBacking::aux_ram;
+                        ent.aux_offset = aligned_aux;
+                        new_aux_used = aligned_aux + ps.byte_len;
                     } else {
-                        ent->backing = SampleBacking::vfs_file;
-                        ent->vfs_file_idx = static_cast<uint8_t>(vfs_idx);
-                        ent->vfs_offset = vfs_offset + samp_off;
-                        ++e.vfs_files[vfs_idx].refs;
-                        e.stats.sample_vfs_bytes += ps.byte_len;
+                        ent.backing = SampleBacking::vfs_file;
+                        ent.vfs_file_idx = static_cast<uint8_t>(vfs_idx);
+                        ent.vfs_offset = vfs_offset + samp_off;
+                        new_vfs_bytes += ps.byte_len;
                     }
                 } else {
-                    ent->backing = SampleBacking::vfs_file;
-                    ent->vfs_file_idx = static_cast<uint8_t>(vfs_idx);
-                    ent->vfs_offset = vfs_offset + samp_off;
-                    ++e.vfs_files[vfs_idx].refs;
-                    e.stats.sample_vfs_bytes += ps.byte_len;
+                    ent.backing = SampleBacking::vfs_file;
+                    ent.vfs_file_idx = static_cast<uint8_t>(vfs_idx);
+                    ent.vfs_offset = vfs_offset + samp_off;
+                    new_vfs_bytes += ps.byte_len;
                 }
             } else if (rec.sample_slab && smp_mem && ps.byte_len > 0) {
                 uint8_t* dst = rec.sample_slab + ps.slab_off;
@@ -960,23 +1033,48 @@ uint32_t bank_push_group(Engine& e, const void* project, size_t project_size, ui
                 } else {
                     std::memset(dst, 0, ps.byte_len);
                 }
-                ent->backing = SampleBacking::ram_slab;
-                ent->ram_ptr = dst;
+                ent.backing = SampleBacking::ram_slab;
+                ent.ram_ptr = dst;
             }
 
+            (void)prepared_entries.push(ent);
             (void)pushed_sids.push(ps.id);
         }
-
-        if (vfs_idx >= 0)
-            release_vfs_file(e, static_cast<uint8_t>(vfs_idx));
 
         rec.sample_ids = pushed_sids.release(&rec.sample_id_count);
     }
 
+    // 6. Commit parsed group and sample registry atomically under a brief IRQ-disabled critical section.
+    const int commit_irq = sl_os_irq_disable();
+    if (e.group_depth >= kMaxGroups) {
+        if (vfs_idx >= 0)
+            release_vfs_file(e, static_cast<uint8_t>(vfs_idx));
+        sl_os_irq_restore(commit_irq);
+        free_group_record(rec);
+        return 0;
+    }
+    for (uint32_t i = 0; i < existing_sids.size; ++i) {
+        if (SampleEntry* existing = find_sample_mut(e, existing_sids.data[i]))
+            ++existing->ref_count;
+    }
+    for (uint32_t i = 0; i < prepared_entries.size; ++i) {
+        const SampleEntry& src_ent = prepared_entries.data[i];
+        if (SampleEntry* dst_ent = insert_sample_slot(e, src_ent.id)) {
+            *dst_ent = src_ent;
+            if (src_ent.backing == SampleBacking::vfs_file && src_ent.vfs_file_idx < kMaxOpenVfsFiles)
+                ++e.vfs_files[src_ent.vfs_file_idx].refs;
+        }
+    }
+    if (vfs_idx >= 0)
+        release_vfs_file(e, static_cast<uint8_t>(vfs_idx));
+    e.aux_ram_used = new_aux_used;
+    e.stats.sample_aux_bytes = e.aux_ram_used;
+    e.stats.sample_vfs_bytes += new_vfs_bytes;
     e.stats.sample_ram_bytes += rec.sample_slab_bytes;
     e.stats.samples_loaded = e.sample_count;
     e.groups[e.group_depth++] = rec;
     e.stats.groups_pushed = e.group_depth;
+    sl_os_irq_restore(commit_irq);
     return 1;
 }
 

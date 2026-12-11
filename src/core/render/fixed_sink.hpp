@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Shared fixed-function RenderSink for legacy console targets (Dreamcast KOS + GLdc, GameCube/Wii opengx,
+// Shared fixed-function RenderSink for legacy console targets (Dreamcast KOS PowerVR2 PvrDriver, GameCube/Wii opengx,
 // PSP pspgl, 3DS picaGL, PS2 ps2gl, PS Vita vitaGL, and desktop OpenGL 1.2 compatibility contexts).
 //
 // Zero FBOs, zero shaders, zero UBO/SSBOs: renders straight to the hardware backbuffer through sonar::gpu::FixedDriver,
@@ -18,8 +18,8 @@
 
 namespace sonar::render {
 
-// Creates a FixedSink backed by the platform's OpenGL 1.2 driver (GLdc / opengx / pspgl / picaGL / ps2gl / vitaGL /
-// desktop SDL3 GL compatibility). Main thread.
+// Creates a FixedSink backed by the platform's fixed-function driver (KOS PvrDriver on Dreamcast; GL 1.2 Gl1Driver on
+// opengx / pspgl / picaGL / ps2gl / vitaGL / desktop SDL3 GL compatibility). Main thread.
 sl_result create_fixed_sink(const sl_render_desc& desc, uint32_t max_meshes, uint32_t max_materials,
                             uint32_t max_textures, bool hash, RenderSink** out);
 

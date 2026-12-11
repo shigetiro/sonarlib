@@ -2,7 +2,7 @@
 // Fixed-function RmlUi overlay renderer (ui/draw.hpp) on top of sonar::gpu::FixedDriver.
 //
 // Keeps the full sonarlib RmlUi overlay (online login/server menus, settings, saves, players, HUD, toasts, and
-// controller on-screen keyboard) working on legacy consoles without FBOs or shaders (Dreamcast GLdc, PSP pspgl,
+// controller on-screen keyboard) working on legacy consoles without FBOs or shaders (Dreamcast PowerVR2, PSP pspgl,
 // GameCube/Wii opengx, 3DS picaGL, PS2 ps2gl, PS Vita vitaGL, and desktop OpenGL 1.2 compatibility contexts).
 //
 // Memory & performance:

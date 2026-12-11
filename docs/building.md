@@ -52,7 +52,7 @@ The presets in `CMakePresets.json` build into `build/<preset>`:
 | `ci-macos` | macOS Apple Clang with MSL shaders for Metal, warnings as errors |
 | `ci-windows-dx12`, `ci-windows-clang` | Windows MSVC or Clang with DXIL shaders for Direct3D 12, warnings as errors |
 | `legacy-gl1` | Legacy console profile on host: fixed-function sink, zero shaders, zero SDL3, compact RmlUi fonts |
-| `dreamcast-kos` | Sega Dreamcast SH-4 cross-compile via `cmake/toolchains/dreamcast-kos.cmake` (KallistiOS + GLdc + RmlUi) |
+| `dreamcast-kos` | Sega Dreamcast SH-4 cross-compile via `cmake/toolchains/dreamcast-kos.cmake` (KallistiOS PowerVR2 PvrDriver + RmlUi) |
 
 To build for Sega Dreamcast on any host machine without installing KallistiOS locally, run an ephemeral container using
 the official multi-arch (`amd64` / `arm64`) KallistiOS toolchain image:

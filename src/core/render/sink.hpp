@@ -160,8 +160,11 @@ struct Mesh {
     Vector<GlowRange> reflect_ranges;
     Vector<ReflectPiece> reflect_pieces;
     // Once released, frames up to last_serial, the last frame begun at the release, may still draw it.
+    // used_serial tracks the newest frame serial at creation or draw so stale resources with no live frame
+    // reference can be collected immediately upon release without waiting for newer in-flight frames.
     bool released = false;
     uint64_t last_serial = 0;
+    uint64_t used_serial = 0;
 
     // What ranges count: indices, or vertices for an unindexed mesh.
     uint32_t element_count() const { return index_format == SL_INDEX_NONE ? vertex_count : index_count; }
@@ -220,6 +223,7 @@ struct Texture {
     char name[debug_name_max] = {};
     bool released = false;
     uint64_t last_serial = 0;
+    uint64_t used_serial = 0;
     // With SL_RENDER_CAPTURE_FRAMES, its content hash for captures (render/capture.hpp, texture_hash); 0 otherwise.
     uint64_t hash = 0;
     // Its texture pack's entry (sl_texture_desc.pack, sl_texture_set_pack), when one replaces it; 0 otherwise. Of
@@ -306,11 +310,26 @@ struct Material {
     sl_depth_compare depth_compare = SL_DEPTH_LEQUAL; // LEQUAL with SL_MATERIAL_NO_DEPTH_TEST
     float depth_offset = 0.0f;                        // added to clip z times w
     bool has_combiner = false;
+#if !defined(SL_PLATFORM_CONSOLE)
     sl_combiner_desc combiner = {}; // its stages past the count zeroed
+#else
+    // Embedded console builds lower materials once in FixedSink::material_created() and never replay or capture
+    // raw combiners afterward; avoid keeping ~640 B of dead sl_combiner_desc per pooled material slot.
+    const sl_combiner_desc* combiner_create = nullptr;
+#endif
     char name[debug_name_max] = {};
     bool released = false;
     uint64_t last_serial = 0;
 };
+
+inline const sl_combiner_desc& material_combiner(const Material& m) {
+#if !defined(SL_PLATFORM_CONSOLE)
+    return m.combiner;
+#else
+    static const sl_combiner_desc empty{};
+    return m.combiner_create ? *m.combiner_create : empty;
+#endif
+}
 
 // Block size for resource handle pools: tighter on low-RAM consoles so crossing 256 materials/meshes does not allocate
 // another 256-slot block at once.

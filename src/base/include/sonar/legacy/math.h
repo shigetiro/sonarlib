@@ -15,6 +15,83 @@
 
 SL_EXTERN_C_BEGIN
 
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+#if defined(__GNUC__) || defined(__clang__)
+#define SL_PS_INLINE static inline __attribute__((always_inline))
+#else
+/** @cond */
+#define SL_PS_INLINE static inline
+/** @endcond */
+#endif
+/** A floating-point register on single-precision-FPU consoles (Dreamcast SH-4, PSP, PS2): native float lanes avoid
+    64-bit software double conversions and mode switches on every paired-single load, store, and MAC. */
+typedef struct sl_ps {
+    float ps0; /**< lane 0, also the register's scalar value */
+    float ps1; /**< lane 1 */
+} sl_ps;
+
+SL_PS_INLINE sl_ps sl_ps_make(float ps0, float ps1) {
+    sl_ps r;
+    r.ps0 = ps0;
+    r.ps1 = ps1;
+    return r;
+}
+
+SL_PS_INLINE sl_ps sl_ps_fill(float x) { return sl_ps_make(x, x); }
+
+SL_PS_INLINE float sl_fp_lfs(const float* p) {
+    if (__builtin_expect((((uintptr_t)p) & 3u) == 0u, 1))
+        return *p;
+    float v;
+    __builtin_memcpy(&v, p, sizeof v);
+    return v;
+}
+
+SL_PS_INLINE void sl_fp_stfs(float* p, float x) {
+    if (__builtin_expect((((uintptr_t)p) & 3u) == 0u, 1)) {
+        *p = x;
+        return;
+    }
+    __builtin_memcpy(p, &x, sizeof x);
+}
+
+SL_PS_INLINE sl_ps sl_ps_load(const float* p) {
+    if (__builtin_expect((((uintptr_t)p) & 3u) == 0u, 1))
+        return sl_ps_make(p[0], p[1]);
+    float v[2];
+    __builtin_memcpy(v, p, sizeof v);
+    return sl_ps_make(v[0], v[1]);
+}
+
+SL_PS_INLINE sl_ps sl_ps_load1(const float* p) {
+    if (__builtin_expect((((uintptr_t)p) & 3u) == 0u, 1))
+        return sl_ps_make(*p, 1.0f);
+    float v;
+    __builtin_memcpy(&v, p, sizeof v);
+    return sl_ps_make(v, 1.0f);
+}
+
+SL_PS_INLINE void sl_ps_store(float* p, sl_ps v) {
+    if (__builtin_expect((((uintptr_t)p) & 3u) == 0u, 1)) {
+        p[0] = v.ps0;
+        p[1] = v.ps1;
+        return;
+    }
+    const float out[2] = {v.ps0, v.ps1};
+    __builtin_memcpy(p, out, sizeof out);
+}
+
+SL_PS_INLINE void sl_ps_store1(float* p, sl_ps v) {
+    if (__builtin_expect((((uintptr_t)p) & 3u) == 0u, 1)) {
+        *p = v.ps0;
+        return;
+    }
+    __builtin_memcpy(p, &v.ps0, sizeof v.ps0);
+}
+#else
+/** @cond */
+#define SL_PS_INLINE static inline
+/** @endcond */
 /** A floating-point register: its two paired-single lanes, of which ps0 is also its scalar value. */
 typedef struct sl_ps {
     double ps0; /**< lane 0, also the register's scalar value */
@@ -77,6 +154,7 @@ static inline void sl_ps_store1(float* p, sl_ps v) {
     const uint32_t bits = sl_fp_store_single_ftz(v.ps0);
     memcpy(p, &bits, sizeof bits);
 }
+#endif
 /** @} */
 
 /** 2^scale as a single, for scale from -126 to 127: the quantization's factor. A helper of sl_ps_dequantize and
@@ -175,8 +253,13 @@ static inline sl_ps sl_ps_psq_l(const void* p, int w, uint32_t gqr) {
         return w ? sl_ps_load1((const float*)p) : sl_ps_load((const float*)p);
     const int scale = sl_ps_detail_gqr_scale(gqr >> 24);
     const unsigned char* bytes = (const unsigned char*)p;
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+    const float ps0 = (float)sl_ps_detail_load_int(bytes, type, scale);
+    return sl_ps_make(ps0, w ? 1.0f : (float)sl_ps_detail_load_int(bytes + ((type & 1) ? 2 : 1), type, scale));
+#else
     const double ps0 = sl_ps_detail_load_int(bytes, type, scale);
     return sl_ps_make(ps0, w ? 1.0 : sl_ps_detail_load_int(bytes + ((type & 1) ? 2 : 1), type, scale));
+#endif
 }
 
 static inline void sl_ps_psq_st(void* p, sl_ps v, int w, uint32_t gqr) {
@@ -203,17 +286,36 @@ static inline void sl_ps_psq_st(void* p, sl_ps v, int w, uint32_t gqr) {
 /** @{ */
 /** The moves ps_merge00, ps_merge01, ps_merge10 and ps_merge11, which keep each lane's bits: ps0 is the lane of `a`
     that the name's first digit gives, ps1 the lane of `b` that its second gives. Any thread. */
-static inline sl_ps sl_ps_merge00(sl_ps a, sl_ps b) { return sl_ps_make(a.ps0, b.ps0); }
-static inline sl_ps sl_ps_merge01(sl_ps a, sl_ps b) { return sl_ps_make(a.ps0, b.ps1); }
-static inline sl_ps sl_ps_merge10(sl_ps a, sl_ps b) { return sl_ps_make(a.ps1, b.ps0); }
-static inline sl_ps sl_ps_merge11(sl_ps a, sl_ps b) { return sl_ps_make(a.ps1, b.ps1); }
+SL_PS_INLINE sl_ps sl_ps_merge00(sl_ps a, sl_ps b) { return sl_ps_make(a.ps0, b.ps0); }
+SL_PS_INLINE sl_ps sl_ps_merge01(sl_ps a, sl_ps b) { return sl_ps_make(a.ps0, b.ps1); }
+SL_PS_INLINE sl_ps sl_ps_merge10(sl_ps a, sl_ps b) { return sl_ps_make(a.ps1, b.ps0); }
+SL_PS_INLINE sl_ps sl_ps_merge11(sl_ps a, sl_ps b) { return sl_ps_make(a.ps1, b.ps1); }
 /** @} */
 
 /** ps_sel: c where a >= -0.0, b elsewhere, lane by lane; a NaN in a selects b. Any thread. */
-static inline sl_ps sl_ps_sel(sl_ps a, sl_ps c, sl_ps b) {
-    return sl_ps_make(a.ps0 >= -0.0 ? c.ps0 : b.ps0, a.ps1 >= -0.0 ? c.ps1 : b.ps1);
+SL_PS_INLINE sl_ps sl_ps_sel(sl_ps a, sl_ps c, sl_ps b) {
+    return sl_ps_make(a.ps0 >= -0.0f ? c.ps0 : b.ps0, a.ps1 >= -0.0f ? c.ps1 : b.ps1);
 }
 
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+SL_PS_INLINE sl_ps sl_ps_neg(sl_ps b) { return sl_ps_make(-b.ps0, -b.ps1); }
+
+SL_PS_INLINE float sl_ps_detail_abs_f(float x) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_fabsf(x);
+#else
+    uint32_t bits;
+    memcpy(&bits, &x, sizeof bits);
+    bits &= 0x7fffffffu;
+    memcpy(&x, &bits, sizeof x);
+    return x;
+#endif
+}
+
+SL_PS_INLINE sl_ps sl_ps_abs(sl_ps b) { return sl_ps_make(sl_ps_detail_abs_f(b.ps0), sl_ps_detail_abs_f(b.ps1)); }
+
+SL_PS_INLINE sl_ps sl_ps_nabs(sl_ps b) { return sl_ps_make(-sl_ps_detail_abs_f(b.ps0), -sl_ps_detail_abs_f(b.ps1)); }
+#else
 /** `x` with the bits of `clear` cleared, then those of `flip` flipped. A helper of the sign functions, not for
     callers. Any thread. */
 static inline double sl_ps_detail_sign_op(double x, uint64_t clear, uint64_t flip) {
@@ -240,6 +342,7 @@ static inline sl_ps sl_ps_nabs(sl_ps b) {
     return sl_ps_make(sl_ps_detail_sign_op(b.ps0, 1ull << 63, 1ull << 63),
                       sl_ps_detail_sign_op(b.ps1, 1ull << 63, 1ull << 63));
 }
+#endif
 /** @} */
 
 /** @name Arithmetic */
@@ -247,32 +350,32 @@ static inline sl_ps sl_ps_nabs(sl_ps b) {
 /** The arithmetic, lane by lane: ps_add, ps_sub, ps_mul, ps_div, ps_madd, ps_msub, ps_nmadd and ps_nmsub, each lane
     as sl_fp_adds, sl_fp_subs, sl_fp_muls, sl_fp_divs, sl_fp_madds, sl_fp_msubs, sl_fp_nmadds and sl_fp_nmsubs
     compute it, with the operands in the assembly's order. Any thread. */
-static inline sl_ps sl_ps_add(sl_ps a, sl_ps b) {
+SL_PS_INLINE sl_ps sl_ps_add(sl_ps a, sl_ps b) {
     return sl_ps_make(sl_fp_adds(a.ps0, b.ps0), sl_fp_adds(a.ps1, b.ps1));
 }
-static inline sl_ps sl_ps_sub(sl_ps a, sl_ps b) {
+SL_PS_INLINE sl_ps sl_ps_sub(sl_ps a, sl_ps b) {
     return sl_ps_make(sl_fp_subs(a.ps0, b.ps0), sl_fp_subs(a.ps1, b.ps1));
 }
-static inline sl_ps sl_ps_mul(sl_ps a, sl_ps c) {
+SL_PS_INLINE sl_ps sl_ps_mul(sl_ps a, sl_ps c) {
     return sl_ps_make(sl_fp_muls(a.ps0, c.ps0), sl_fp_muls(a.ps1, c.ps1));
 }
-static inline sl_ps sl_ps_div(sl_ps a, sl_ps b) {
+SL_PS_INLINE sl_ps sl_ps_div(sl_ps a, sl_ps b) {
     return sl_ps_make(sl_fp_divs(a.ps0, b.ps0), sl_fp_divs(a.ps1, b.ps1));
 }
 
-static inline sl_ps sl_ps_madd(sl_ps a, sl_ps c, sl_ps b) {
+SL_PS_INLINE sl_ps sl_ps_madd(sl_ps a, sl_ps c, sl_ps b) {
     return sl_ps_make(sl_fp_madds(a.ps0, c.ps0, b.ps0), sl_fp_madds(a.ps1, c.ps1, b.ps1));
 }
 
-static inline sl_ps sl_ps_msub(sl_ps a, sl_ps c, sl_ps b) {
+SL_PS_INLINE sl_ps sl_ps_msub(sl_ps a, sl_ps c, sl_ps b) {
     return sl_ps_make(sl_fp_msubs(a.ps0, c.ps0, b.ps0), sl_fp_msubs(a.ps1, c.ps1, b.ps1));
 }
 
-static inline sl_ps sl_ps_nmadd(sl_ps a, sl_ps c, sl_ps b) {
+SL_PS_INLINE sl_ps sl_ps_nmadd(sl_ps a, sl_ps c, sl_ps b) {
     return sl_ps_make(sl_fp_nmadds(a.ps0, c.ps0, b.ps0), sl_fp_nmadds(a.ps1, c.ps1, b.ps1));
 }
 
-static inline sl_ps sl_ps_nmsub(sl_ps a, sl_ps c, sl_ps b) {
+SL_PS_INLINE sl_ps sl_ps_nmsub(sl_ps a, sl_ps c, sl_ps b) {
     return sl_ps_make(sl_fp_nmsubs(a.ps0, c.ps0, b.ps0), sl_fp_nmsubs(a.ps1, c.ps1, b.ps1));
 }
 /** @} */
@@ -281,18 +384,18 @@ static inline sl_ps sl_ps_nmsub(sl_ps a, sl_ps c, sl_ps b) {
 /** @{ */
 /** ps_muls0 and ps_muls1, ps_madds0 and ps_madds1: both lanes of a by one lane of c, the lane the name's digit
     gives, as sl_fp_muls computes it; the madds forms add b's lanes as sl_fp_madds does. Any thread. */
-static inline sl_ps sl_ps_muls0(sl_ps a, sl_ps c) {
+SL_PS_INLINE sl_ps sl_ps_muls0(sl_ps a, sl_ps c) {
     return sl_ps_make(sl_fp_muls(a.ps0, c.ps0), sl_fp_muls(a.ps1, c.ps0));
 }
-static inline sl_ps sl_ps_muls1(sl_ps a, sl_ps c) {
+SL_PS_INLINE sl_ps sl_ps_muls1(sl_ps a, sl_ps c) {
     return sl_ps_make(sl_fp_muls(a.ps0, c.ps1), sl_fp_muls(a.ps1, c.ps1));
 }
 
-static inline sl_ps sl_ps_madds0(sl_ps a, sl_ps c, sl_ps b) {
+SL_PS_INLINE sl_ps sl_ps_madds0(sl_ps a, sl_ps c, sl_ps b) {
     return sl_ps_make(sl_fp_madds(a.ps0, c.ps0, b.ps0), sl_fp_madds(a.ps1, c.ps0, b.ps1));
 }
 
-static inline sl_ps sl_ps_madds1(sl_ps a, sl_ps c, sl_ps b) {
+SL_PS_INLINE sl_ps sl_ps_madds1(sl_ps a, sl_ps c, sl_ps b) {
     return sl_ps_make(sl_fp_madds(a.ps0, c.ps1, b.ps0), sl_fp_madds(a.ps1, c.ps1, b.ps1));
 }
 /** @} */
@@ -301,20 +404,38 @@ static inline sl_ps sl_ps_madds1(sl_ps a, sl_ps c, sl_ps b) {
 /** @{ */
 /** ps_sum0: a.ps0 + b.ps1 into ps0, and c.ps1 rounded to single into ps1. ps_sum1: c.ps0 rounded into ps0, and the
     same sum into ps1. The sum is sl_fp_adds's. Any thread. */
-static inline sl_ps sl_ps_sum0(sl_ps a, sl_ps c, sl_ps b) { return sl_ps_make(sl_fp_adds(a.ps0, b.ps1), (float)c.ps1); }
+SL_PS_INLINE sl_ps sl_ps_sum0(sl_ps a, sl_ps c, sl_ps b) { return sl_ps_make(sl_fp_adds(a.ps0, b.ps1), (float)c.ps1); }
 
-static inline sl_ps sl_ps_sum1(sl_ps a, sl_ps c, sl_ps b) { return sl_ps_make((float)c.ps0, sl_fp_adds(a.ps0, b.ps1)); }
+SL_PS_INLINE sl_ps sl_ps_sum1(sl_ps a, sl_ps c, sl_ps b) { return sl_ps_make((float)c.ps0, sl_fp_adds(a.ps0, b.ps1)); }
 /** @} */
 
 /** @name Estimates */
 /** @{ */
 /** ps_res and ps_rsqrte: the hardware's estimates in each lane, as sl_fp_fres and sl_fp_frsqrte give them;
     ps_rsqrte's rounded to single. Any thread. */
+#ifdef SONAR_LEGACY_FP_FAST_SINGLE
+SL_PS_INLINE sl_ps sl_ps_res(sl_ps b) { return sl_ps_make(1.0f / b.ps0, 1.0f / b.ps1); }
+
+SL_PS_INLINE float sl_ps_detail_rsqrte_f(float x) {
+#if defined(__SH4__)
+    if (x > 0.0f) {
+        __asm__("fsrra %0" : "+f"(x));
+        return x;
+    }
+#endif
+    return (float)sl_fp_frsqrte((double)x);
+}
+
+SL_PS_INLINE sl_ps sl_ps_rsqrte(sl_ps b) {
+    return sl_ps_make(sl_ps_detail_rsqrte_f(b.ps0), sl_ps_detail_rsqrte_f(b.ps1));
+}
+#else
 static inline sl_ps sl_ps_res(sl_ps b) { return sl_ps_make(sl_fp_fres(b.ps0), sl_fp_fres(b.ps1)); }
 
 static inline sl_ps sl_ps_rsqrte(sl_ps b) {
     return sl_ps_make((float)sl_fp_frsqrte(b.ps0), (float)sl_fp_frsqrte(b.ps1));
 }
+#endif
 /** @} */
 
 /** @name Integer divides */

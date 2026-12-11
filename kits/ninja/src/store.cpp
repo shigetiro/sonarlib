@@ -896,10 +896,10 @@ sl_result sl_ninja_model_read(const void* data, size_t size, sl_ninja_model** ou
         return SL_ERROR_OUT_OF_MEMORY;
     }
 #if defined(SL_PLATFORM_CONSOLE)
-    // On low-RAM consoles, compiled Ginja models loaded from storage are never re-serialized and never support
-    // sl_ninja_morph_create(); make_ginja_meshes() has already uploaded their geometry into core meshes, so release
-    // the duplicate CPU geometry arrays immediately. Chunk models keep parts/vertices/indices so proportion and shape
-    // morphs compile cleanly.
+    // On low-RAM consoles, compiled models loaded from storage are never re-serialized: make_ginja_meshes() has already
+    // uploaded Ginja layout geometry into core meshes, so release the duplicate layout copies immediately. Chunk
+    // models keep their CPU arrays until the caller explicitly calls sl_ninja_model_release_source() (proportion blends
+    // and shape motions still read chunk vertices/terms/indices).
     if (model->ginja) {
         for (uint32_t l = 0; l < ginja_layouts; ++l) {
             model->ginja->layout_vertices[l] = sonar::Vector<uint8_t>();
@@ -909,4 +909,18 @@ sl_result sl_ninja_model_read(const void* data, size_t size, sl_ninja_model** ou
 #endif
     *out = model;
     return SL_OK;
+}
+
+void sl_ninja_model_release_source(sl_ninja_model* model) {
+    if (!model || model->ginja)
+        return;
+    for (const sonar::ninja::Section& s : model->sections) {
+        if ((s.bits & sonar::ninja::strip_cpu) != 0)
+            return;
+    }
+    model->terms = sonar::Vector<sonar::ninja::Term>();
+    model->values = sonar::Vector<sonar::ninja::Value>();
+    model->vertices = sonar::Vector<sonar::ninja::Vertex>();
+    model->parts = sonar::Vector<sonar::ninja::Part>();
+    model->indices = sonar::Vector<uint32_t>();
 }

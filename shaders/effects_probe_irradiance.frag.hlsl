@@ -6,11 +6,13 @@
 #include "surround.hlsli"
 
 cbuffer ProbeIrradiance : register(b0, space3) {
-    float4 params; // irradiance_face_side, inv_irradiance_face_side, 0, 0
+    float4 params; // irradiance_face_side, inv_irradiance_face_side, temporal_blend (1 = snap), 0
 };
 
 Texture2D<float4> surroundings : register(t0, space2);
 SamplerState surroundings_sampler : register(s0, space2);
+Texture2D<float4> prev_irradiance : register(t1, space2);
+SamplerState prev_irradiance_sampler : register(s1, space2);
 
 float3 decode_srgb(float3 c) {
     const float3 x = saturate(c);
@@ -56,6 +58,11 @@ float4 main(FullscreenVertex v) : SV_Target0 {
             }
         }
     }
-    const float3 irr = total > 1.0e-5 ? sum / total : float3(0.0, 0.0, 0.0);
+    float3 irr = total > 1.0e-5 ? sum / total : float3(0.0, 0.0, 0.0);
+    const float blend = saturate(params.z);
+    if (blend < 0.999) {
+        const float3 prev = prev_irradiance.Load(int3(int2(v.position.xy), 0)).rgb;
+        irr = lerp(prev, irr, blend);
+    }
     return float4(irr, 1.0);
 }

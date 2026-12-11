@@ -754,6 +754,18 @@ void GlslWriter::emit_expr(uint32_t index) {
         put_val(in.operands[1]);
         put("))");
         break;
+    case Op::sample_array_level:
+        put("textureLod(");
+        put(tex_prefix);
+        put_u32(in.literals[0]);
+        put(", vec3(");
+        put_val(in.operands[0]);
+        put(".xy, roundEven(");
+        put_val(in.operands[0]);
+        put(".z)), ");
+        put_val(in.operands[1]);
+        put(')');
+        break;
     default: break;
     }
 }
@@ -985,11 +997,14 @@ bool GlslWriter::write(Vector<char>* out) {
 
     // Sampled textures: sl_vs_tex<n> / sl_fs_tex<n> bound by name in gl_device.cpp.
     const uint32_t shadows = program_.shadow_textures();
+    const uint32_t arrays = program_.array_textures();
     for (uint32_t slot = 0; slot < program_.textures(); ++slot) {
         put("uniform ");
         if (es_)
             put("highp ");
-        put(((shadows >> slot) & 1u) != 0 ? "sampler2DArrayShadow " : "sampler2D ");
+        put(((shadows >> slot) & 1u) != 0  ? "sampler2DArrayShadow "
+            : ((arrays >> slot) & 1u) != 0 ? "sampler2DArray "
+                                           : "sampler2D ");
         put(prefix);
         put("tex");
         put_u32(slot);

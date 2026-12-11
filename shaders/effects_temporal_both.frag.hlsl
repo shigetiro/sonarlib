@@ -138,8 +138,9 @@ TemporalOut main(FullscreenVertex v) {
     const float b_inv_n = 1.0 / b_count;
     const float3 b_mean = b_m1 * b_inv_n;
     const float3 b_sigma = sqrt(max(b_m2 * b_inv_n - b_mean * b_mean, 0.0));
-    const float3 b_lo = max(b_least, b_mean - 1.5 * b_sigma);
-    const float3 b_hi = min(b_most, b_mean + 1.5 * b_sigma);
+    const float3 b_margin = max(2.5 * b_sigma, 0.035 * b_mean + 0.012);
+    const float3 b_lo = max(min(b_least, b_mean - b_margin), 0.0);
+    const float3 b_hi = max(b_most, b_mean + b_margin);
     const float3 kept_b = clamp(b_sum * inv_total, b_lo, b_hi);
     const float share = saturate(2.0 * total);
     o.occlusion = float4(lerp(co.x, kept_ao, keep * share), co.y, 0.0, 0.0);

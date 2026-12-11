@@ -98,13 +98,15 @@ float4 main(FullscreenVertex v) : SV_Target0 {
             count += 1.0;
         }
     }
-    // Variance-guided AABB clamping (Salvi 2016) intersected with the same-surface min/max suppresses single-tap
-    // firefly spikes and distant counter strobing while staying responsive to moving lights and doors.
+    // Padded variance-guided AABB clamping (Salvi 2016 + low-frequency motion margin): on smooth broad walls the 3x3
+    // neighborhood sigma is near zero, so padding by a small share of mean keeps temporal history from collapsing and
+    // snapping during horizontal camera motion while still reacting cleanly to genuine lighting changes.
     const float inv_n = 1.0 / count;
     const float3 mean = m1 * inv_n;
     const float3 sigma = sqrt(max(m2 * inv_n - mean * mean, 0.0));
-    const float3 v_lo = max(least, mean - 1.5 * sigma);
-    const float3 v_hi = min(most, mean + 1.5 * sigma);
+    const float3 margin = max(2.5 * sigma, 0.035 * mean + 0.012);
+    const float3 v_lo = max(min(least, mean - margin), 0.0);
+    const float3 v_hi = max(most, mean + margin);
     const float3 kept = clamp(sum / total, v_lo, v_hi);
     return float4(lerp(c.rgb, kept, keep * saturate(2.0 * total)), c.a);
 }

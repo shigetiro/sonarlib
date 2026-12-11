@@ -4170,6 +4170,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Texture* maps = nullptr;
         gpu::Texture* blocker = nullptr; // the blocker map, made and released with the maps
         gpu::Sampler* sampler = nullptr;
+        gpu::Sampler* depth_sampler = nullptr; // non-compare point sampler for PCSS raw depth blocker search
         uint32_t size = 0, cascades = 0;
         KeyLight key;
         Vector<KeyCandidate> candidates; // the frame's lights, by id - 1
@@ -4405,6 +4406,7 @@ GpuSink::~GpuSink() {
     device_->release(shadow_.maps);
     device_->release(shadow_.blocker);
     device_->release(shadow_.sampler);
+    device_->release(shadow_.depth_sampler);
     release_surfaces();
     release_probe();
     device_->release(reflect_sampler_);
@@ -6697,7 +6699,19 @@ void GpuSink::use_shadows(uint32_t level) {
             s.debug_name = "shadow";
             shadow_.sampler = device_->create_sampler(s);
         }
-        if (!shadow_.maps || !shadow_.blocker || !shadow_.sampler) {
+        if (shadow_.maps && !shadow_.depth_sampler) {
+            gpu::SamplerDesc s{};
+            s.min_filter = gpu::Filter::nearest;
+            s.mag_filter = gpu::Filter::nearest;
+            s.mipmap_mode = gpu::MipmapMode::nearest;
+            s.address_u = gpu::AddressMode::clamp_to_edge;
+            s.address_v = gpu::AddressMode::clamp_to_edge;
+            s.address_w = gpu::AddressMode::clamp_to_edge;
+            s.compare = false;
+            s.debug_name = "shadow depth";
+            shadow_.depth_sampler = device_->create_sampler(s);
+        }
+        if (!shadow_.maps || !shadow_.blocker || !shadow_.sampler || !shadow_.depth_sampler) {
             SL_WARN("render", "the GPU sink draws no shadows: could not make their maps");
             device_->release(shadow_.maps);
             device_->release(shadow_.blocker);
@@ -8408,7 +8422,7 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
         frame.draw_count > probe_.draws ? frame.draw_count - probe_.draws : probe_.draws - frame.draw_count;
     bool full_refresh = !probe_.ready || !surround_.kept || probe_.far <= 0.0 ||
                         std::fabs(reach.far - probe_.far) > 0.25 * std::max(reach.far, probe_.far) ||
-                        (max_draws > 0 && diff_draws * 4u > max_draws);
+                        (max_draws > 0 && diff_draws * 2u > max_draws);
     if (!full_refresh) {
         const double dx = reach.camera[0] - surround_.center[0];
         const double dy = reach.camera[1] - surround_.center[1];
@@ -14016,8 +14030,8 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     constexpr uint32_t shadow_slot = SL_DRAW_MAX_TEXTURES, blocker_slot = shadow_slot + 1,
                        mirror_slot = shadow_slot + 2;
     static_assert(blocker_slot == blocker_texture_slot && mirror_slot == reflect_texture_slot &&
-                  march_result_slot == mirror_slot + 1);
-    gpu::TextureSamplerBinding bound_samplers[march_result_slot + 1] = {};
+                  march_result_slot == mirror_slot + 1 && shadow_depth_slot == march_result_slot + 1);
+    gpu::TextureSamplerBinding bound_samplers[shadow_depth_slot + 1] = {};
     uint32_t bound_set = UINT32_MAX;
     // What the maps' slot holds: 0 nothing yet, 1 the maps, 2 white; a receiver's reads the maps as a shadow
     // texture, a reflective draw's that receives none declares it as any other.
@@ -14124,7 +14138,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         const uint8_t at_reflect = reflects ? 1 : soft ? 2 : 0;
         if ((entry.has_samplers && entry.samplers != bound_set) || (at_shadow && at_shadow != bound_shadow) ||
             (at_reflect && at_reflect != bound_reflects)) {
-            gpu::TextureSamplerBinding bindings[march_result_slot + 1];
+            gpu::TextureSamplerBinding bindings[shadow_depth_slot + 1];
             uint32_t count = 0;
             if (entry.has_samplers) {
                 const SamplerSet& set = prepared.sampler_sets[entry.samplers];
@@ -14157,6 +14171,14 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                         ? gpu::TextureSamplerBinding{soft_depth_, soft_depth_sampler_}
                         : gpu::TextureSamplerBinding{white_, white_sampler_};
                 count = mirror_slot + 1;
+            }
+            if (maps && shadow_level_ >= 2) {
+                for (uint32_t t = count; t < shadow_depth_slot; ++t)
+                    bindings[t] = {white_, white_sampler_};
+                bindings[shadow_depth_slot] = {shadow_.maps, shadow_.depth_sampler};
+                count = shadow_depth_slot + 1;
+                if (!reflects && !soft)
+                    bound_reflects = 0;
             }
             if (std::memcmp(bindings, bound_samplers, count * sizeof bindings[0]) != 0) {
                 device_->bind_samplers(pass, gpu::ShaderStage::fragment, 0, bindings, count);

@@ -139,7 +139,7 @@ constexpr gpu::Format w_cover_format = gpu::Format::rg32_float; // the occlusion
 constexpr gpu::Format full_format = gpu::Format::rgba8_unorm;
 constexpr uint32_t most_level = 1280;   // the first level's longer side, at most
 constexpr float occlusion_keep = 0.85f; // the kept occlusion's share where the last present saw the surface
-constexpr float bounce_keep = 0.88f;    // the kept bounce's share where the last present saw the surface
+constexpr float bounce_keep = 0.92f;    // the kept bounce's share where the last present saw the surface
 
 gpu::Texture* create_target(gpu::Device& device, gpu::Format format, uint32_t width, uint32_t height, const char* name,
                             uint32_t mip_levels = 1) {
@@ -436,8 +436,11 @@ void EffectChain::release_history() {
     }
     surround_at_ = 0;
     surround_valid_ = false;
-    device_.release(irradiance_);
-    irradiance_ = nullptr;
+    for (gpu::Texture*& t : irradiance_) {
+        device_.release(t);
+        t = nullptr;
+    }
+    irradiance_at_ = 0;
     irradiance_dirty_ = true;
     irradiance_valid_ = false;
 }
@@ -525,7 +528,7 @@ bool EffectChain::pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::T
     return true;
 }
 
-bool EffectChain::convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* around) {
+bool EffectChain::convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* around, bool cut) {
     if (!ready_ || !around || irradiance_failed_)
         return false;
     static constexpr uint32_t irradiance_side = 16;
@@ -543,15 +546,20 @@ bool EffectChain::convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* aro
         irradiance_failed_ = irradiance_pipeline_ == nullptr;
     }
     const uint32_t width = 3 * irradiance_side, height = 2 * irradiance_side;
-    if (irradiance_pipeline_ && !irradiance_)
-        irradiance_ = create_target(device_, bloom_format, width, height, "effects probe irradiance");
-    if (!irradiance_pipeline_ || !irradiance_)
+    const uint32_t into = irradiance_valid_ ? 1u - irradiance_at_ : irradiance_at_;
+    if (irradiance_pipeline_ && !irradiance_[into])
+        irradiance_[into] = create_target(device_, bloom_format, width, height, "effects probe irradiance");
+    if (!irradiance_pipeline_ || !irradiance_[into])
         return false;
-    const float u[4] = {static_cast<float>(irradiance_side), 1.0f / static_cast<float>(irradiance_side), 0.0f, 0.0f};
-    const gpu::TextureSamplerBinding in[1] = {{around, linear_}};
+    const bool smooth = irradiance_valid_ && !cut && irradiance_[irradiance_at_] != nullptr;
+    const float blend = smooth ? 0.14f : 1.0f;
+    gpu::Texture* const prev = smooth ? irradiance_[irradiance_at_] : around;
+    const float u[4] = {static_cast<float>(irradiance_side), 1.0f / static_cast<float>(irradiance_side), blend, 0.0f};
+    const gpu::TextureSamplerBinding in[2] = {{around, linear_}, {prev, point_}};
     const gpu::Rect rect{0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
-    if (!record(cmd, {irradiance_, rect, false, irradiance_pipeline_, in, 1, u, sizeof u}))
+    if (!record(cmd, {irradiance_[into], rect, false, irradiance_pipeline_, in, 2, u, sizeof u}))
         return false;
+    irradiance_at_ = into;
     irradiance_dirty_ = false;
     irradiance_valid_ = true;
     return true;
@@ -842,7 +850,7 @@ bool EffectChain::w_half_textures(uint32_t width, uint32_t height) {
          (occlusion_depth_ = pipeline(fragment_shaders_[stage_occlusion_depth] ? stage_occlusion_depth : stage_kept_w,
                                       w_cover_format, false))) &&
         (normal_half_pipeline_ || (normal_half_pipeline_ = pipeline(stage_normal_half, full_format, false)));
-    made = made && (w_half_ = create_target(device_, w_cover_format, w, h, "effects occlusion w", mips)) != nullptr;
+    made = made && (w_half_ = create_target(device_, w_cover_format, w, h, "effects occlusion w")) != nullptr;
     made = made && (normal_half_ = create_target(device_, full_format, w, h, "effects normal half", mips)) != nullptr;
     if (made) {
         w_half_mips_ = mips;
@@ -1154,10 +1162,8 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
             const gpu::TextureSamplerBinding n_in[] = {{w_half_, point_}};
             if (!record(cmd, {normal_half_, top_left(lw, lh), false, normal_half_pipeline_, n_in, 1, &u, sizeof u}))
                 return false;
-            if (bounce) {
-                blit_pyramid(device_, cmd, w_half_, lw, lh, w_half_mips_, gpu::Filter::nearest);
+            if (bounce)
                 blit_pyramid(device_, cmd, normal_half_, lw, lh, w_half_mips_, gpu::Filter::linear);
-            }
         }
         const OcclusionUniforms u_base = u;
         double clip[4][4];
@@ -1282,21 +1288,23 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
             std::memcpy(bu.half_high, u_base.half_high, sizeof bu.half_high);
             gpu::Texture* const around = surroundings();
             if (around && (irradiance_dirty_ || !irradiance_valid_))
-                convolve_irradiance(cmd, around);
-            gpu::Texture* const irr_tex = around && irradiance_valid_ ? irradiance_ : nullptr;
+                convolve_irradiance(cmd, around, !scene.continues);
+            gpu::Texture* const irr_tex = around && irradiance_valid_ ? irradiance_[irradiance_at_] : nullptr;
             bu.probe_side = irr_tex ? 16.0f : 0.0f;
             bu.max_mip = bounce_mips > 0 ? bounce_mips - 1u : 0u;
             const gpu::TextureSamplerBinding est_in[] = {{w_half_, point_},
                                                          {bounce_src, linear_},
                                                          {irr_tex ? irr_tex : bounce_src, linear_},
-                                                         {normal_half_, point_}};
+                                                         {normal_half_, linear_}};
             {
                 gpu::DebugGroup est_group(device_, cmd, "effects_bounce_est");
                 if (!record(cmd, {bounce_half_[0], top_left(lw, lh), false, bounce_, est_in, 4, &bu, sizeof bu}))
                     return false;
             }
-            // Separable joint depth-plane + normal-aware bilateral blur (stride 1, plus a wider stride-2 À-Trous pass
-            // for bounce) so indirect GI is silky-smooth on broad surfaces while staying razor-clean across corners.
+            // Pre-temporal stride-1 joint depth-plane + normal-aware bilateral blur: removes per-pixel dithering
+            // without over-flattening the 3x3 variance clamp before temporal accumulation. The wider stride-2 À-Trous
+            // pass runs after temporal accumulation (SVGF-style) so history stays responsive and disocclusions stay
+            // smooth without boiling on motion.
             OcclusionUniforms ub = u_base;
             ub.low[0] = ub.low[1] = 0;
             ub.high[0] = static_cast<int32_t>(lw) - 1;
@@ -1312,26 +1320,15 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
                                       sizeof ub, bounce_half_[pass ^ 1]}))
                         return false;
                 }
+            } else {
+                gpu::DebugGroup blur_group(device_, cmd, "effects_bounce_blur");
                 for (uint32_t pass = 0; pass < 2; ++pass) {
-                    ub.step[0] = pass == 0 ? 2 : 0;
-                    ub.step[1] = pass == 0 ? 0 : 2;
+                    ub.step[0] = pass == 0 ? 1 : 0;
+                    ub.step[1] = pass == 0 ? 0 : 1;
                     const gpu::TextureSamplerBinding blur_in[] = {{bounce_half_[pass], point_}, {normal_half_, point_}};
                     if (!record(cmd, {bounce_half_[pass ^ 1], top_left(lw, lh), false, bounce_blur_, blur_in, 2, &ub,
                                       sizeof ub}))
                         return false;
-                }
-            } else {
-                gpu::DebugGroup blur_group(device_, cmd, "effects_bounce_blur");
-                for (int32_t stride : {1, 2}) {
-                    for (uint32_t pass = 0; pass < 2; ++pass) {
-                        ub.step[0] = pass == 0 ? stride : 0;
-                        ub.step[1] = pass == 0 ? 0 : stride;
-                        const gpu::TextureSamplerBinding blur_in[] = {{bounce_half_[pass], point_},
-                                                                      {normal_half_, point_}};
-                        if (!record(cmd, {bounce_half_[pass ^ 1], top_left(lw, lh), false, bounce_blur_, blur_in, 2,
-                                          &ub, sizeof ub}))
-                            return false;
-                    }
                 }
             }
             // Temporal accumulation (fused MRT when both histories match).
@@ -1416,6 +1413,21 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
                 kept_ = bounce_kept_state_;
                 kept_.index = ointo;
             }
+            // Post-temporal stride-2 À-Trous blur (bounce_kept_[binto] -> bounce_half_[1] -> bounce_half_[0]) leaves
+            // clean unblurred history in bounce_kept_[binto] while smoothing disocclusions and wide indirect gradients.
+            {
+                gpu::DebugGroup blur_group(device_, cmd, "effects_bounce_post_blur");
+                ub.step[0] = 2;
+                ub.step[1] = 0;
+                const gpu::TextureSamplerBinding h_in[] = {{bounce_kept_[binto], point_}, {normal_half_, point_}};
+                if (!record(cmd, {bounce_half_[1], top_left(lw, lh), false, bounce_blur_, h_in, 2, &ub, sizeof ub}))
+                    return false;
+                ub.step[0] = 0;
+                ub.step[1] = 2;
+                const gpu::TextureSamplerBinding v_in[] = {{bounce_half_[1], point_}, {normal_half_, point_}};
+                if (!record(cmd, {bounce_half_[0], top_left(lw, lh), false, bounce_blur_, v_in, 2, &ub, sizeof ub}))
+                    return false;
+            }
             // Depth-aware plane-preserving upsample and linear-space albedo modulation; fused with occlusion when both
             // are active.
             ub.ratio[0] = static_cast<float>(lw) / static_cast<float>(rw);
@@ -1424,7 +1436,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
             if (fuse_both) {
                 const gpu::TextureSamplerBinding up_in[] = {{target.depth, point_},
                                                             {occlusion_kept_[ointo], point_},
-                                                            {bounce_kept_[binto], point_},
+                                                            {bounce_half_[0], point_},
                                                             {target.cover ? target.cover : target.depth, point_},
                                                             {target.color, point_}};
                 gpu::DebugGroup up_group(device_, cmd, "effects_upsample_both");
@@ -1433,7 +1445,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
                     return false;
             } else {
                 const gpu::TextureSamplerBinding up_in[] = {{target.depth, point_},
-                                                            {bounce_kept_[binto], point_},
+                                                            {bounce_half_[0], point_},
                                                             {target.cover ? target.cover : target.depth, point_},
                                                             {target.color, point_}};
                 gpu::DebugGroup up_group(device_, cmd, "effects_bounce_up");

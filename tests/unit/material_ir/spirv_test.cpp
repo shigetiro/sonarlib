@@ -479,6 +479,26 @@ void check_row(const Listed& listed, const Program& program, const Module& m) {
         CHECK_EQ(m.count(spec::TypeImage), size_t{2});
         break;
     }
+    case Op::sample_array_level: {
+        // Explicit Lod on a non-depth 2D array image, beside the color texture's 2D image.
+        CHECK_EQ(value->opcode, spec::ImageSampleExplicitLod);
+        REQUIRE_EQ(value->w.size(), size_t{7});
+        CHECK_EQ((*value)[5], spec::Lod);
+        const Inst* sampled = m.def((*value)[3]);
+        REQUIRE(sampled != nullptr);
+        const Inst* variable = loaded(m, *sampled);
+        CHECK_EQ(m.decoration((*variable)[2], spec::Binding), 1u);
+        const Inst* sampled_type = m.def((*sampled)[1]);
+        REQUIRE(sampled_type != nullptr);
+        CHECK_EQ(sampled_type->opcode, spec::TypeSampledImage);
+        const Inst* image = m.def((*sampled_type)[2]);
+        REQUIRE(image != nullptr);
+        REQUIRE_EQ(image->opcode, spec::TypeImage);
+        CHECK_EQ((*image)[4], 0u); // Not depth-compare
+        CHECK_EQ((*image)[5], 1u); // Arrayed
+        CHECK_EQ(m.count(spec::TypeImage), size_t{2});
+        break;
+    }
     case Op::ray_blocked: {
         // A select on a Phi merging the active ray path (committed intersection type != none) and the zero-mask /
         // zero-length skip path (false); the query initialized with Opaque and TerminateOnFirstHit from the scene

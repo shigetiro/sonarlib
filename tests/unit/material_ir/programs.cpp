@@ -400,6 +400,7 @@ constexpr Extra extras[] = {
     {"sample_grad", Op::sample_grad, Stage::fragment, Scalar::f32, 0},
     {"sample_level", Op::sample_level, Stage::fragment, Scalar::f32, 0},
     {"sample_compare", Op::sample_compare, Stage::fragment, Scalar::f32, 0},
+    {"sample_array_level", Op::sample_array_level, Stage::fragment, Scalar::f32, 0},
     {"ray_blocked", Op::ray_blocked, Stage::fragment, Scalar::f32, 0},
     {"ray_candidates", Op::ray_candidates, Stage::fragment, Scalar::u32, 0},
     {"ray_candidate_barycentrics", Op::ray_candidate_barycentrics, Stage::fragment, Scalar::f32, 0},
@@ -530,6 +531,15 @@ void extra_row(Builder& b, uint32_t n) {
         const uint32_t shadow = b.declare_shadow_texture();
         const Value coords = emit(b, Op::varying, F3, {}, {0, smooth});
         const Value s = emit(b, Op::sample_compare, F1, {coords, f32(b, f0_5)}, {shadow});
+        emit(b, Op::color_out, no_type, {s}, {0});
+        break;
+    }
+    case Op::sample_array_level: {
+        // A color texture at slot 0 and the 2D array texture at 1, so both kinds are declared.
+        b.declare_texture();
+        const uint32_t arr = b.declare_array_texture();
+        const Value coords = emit(b, Op::varying, F3, {}, {0, smooth});
+        const Value s = emit(b, Op::sample_array_level, F4, {coords, f32(b, 0)}, {arr});
         emit(b, Op::color_out, no_type, {s}, {0});
         break;
     }

@@ -37,8 +37,8 @@ SamplerState surroundings_sampler : register(s2, space2);
 Texture2D<float4> normal_texture : register(t3, space2);
 SamplerState normal_sampler : register(s3, space2);
 
-static const int slices = 4;
-static const int steps = 5;
+static const int slices = 6;
+static const int steps = 6;
 static const float pi = 3.14159265;
 
 float2 pixel_of(int2 q) { return clamp(origin + (float2(q) + 0.5) * ratio, float2(low) + 0.5, float2(high) + 0.5); }
@@ -94,17 +94,19 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float2 half_max_uv = float2(half_high) + 0.5;
     const float2 half_min_uv = float2(0.5, 0.5);
 
-    // 1. Horizon-occluded screen-space diffuse bounce (SSGI): march strictly outward along 4 slices x 2 sides, tracking
+    // 1. Horizon-occluded screen-space diffuse bounce (SSGI): march strictly outward along 6 slices x 2 sides, tracking
     // the horizon elevation in each slice plane so intervening walls, pillars, and ledges block indirect light behind
-    // them instead of leaking through. Color radiance is read trilinearly from a 5-level prefiltered pyramid so distant
-    // thin emitters (counters, neon strips, signs) integrate smoothly without sub-pixel strobing. The same horizon
-    // angles yield hemispherical visibility and a bent normal for the 360-degree probe bounce.
-    const float bounce_screen = min(radius * 7.5, float(high.y - low.y + 1) * 0.42);
+    // them instead of leaking through. Exact mip-0 geometry depth avoids coarse nearest-neighbor mip teleporting on
+    // motion, while color radiance and normals are read trilinearly from prefiltered pyramids with smooth screen-border
+    // attenuation and out-of-bounds termination so emitters near viewport edges never flood or strobe during strafing.
+    const float bounce_screen = min(radius * 5.5, float(high.y - low.y + 1) * 0.32);
     const float half_radius = max(bounce_screen / max(ratio.y, 1.0e-4), 4.0);
     const float bounce_world = bounce_screen * w / max(abs(focal.y), 1.0e-4);
     const float bounce_world2 = bounce_world * bounce_world;
     const float inv_bounce_world = 1.0 / max(bounce_world, 1.0e-5);
-    const float min_s = 1.6 / half_radius;
+    const float min_s = 1.5 / half_radius;
+    const float2 half_max_q = float2(half_high);
+    const float2 inv_half_max_q = 1.0 / max(half_max_q, float2(1.0, 1.0));
 
     static const uint order[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
     const uint2 m = uint2(q) & 3u;
@@ -155,33 +157,39 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 float s = (float(step) + jitter) / float(steps);
                 s = max(s * s, min_s);
                 const float2 step_off = sdir * s;
+                const float2 sample_q = float2(q) + step_off;
+                // Stop marching once the ray leaves the viewport instead of clamping onto bright edge pixels.
+                if (sample_q.x < 0.0 || sample_q.y < 0.0 || sample_q.x > half_max_q.x || sample_q.y > half_max_q.y)
+                    break;
+                const float2 norm_q = sample_q * inv_half_max_q;
+                const float2 edge_d = min(norm_q, 1.0 - norm_q);
+                const float edge_fade = smoothstep(0.0, 0.12, min(edge_d.x, edge_d.y));
                 const float step_len = half_radius * s;
                 // Continuous trilinear mip level proportional to step spacing so thin distant emitters are smoothly
                 // pre-integrated across their footprint instead of aliasing/strobing on point taps.
-                const float mip_f = clamp(log2(max(step_len * 0.45, 1.0)), 0.0, mip_limit_f);
-                const int mip = clamp(int(floor(mip_f)), 0, mip_limit);
-                const int2 mip_high = max(((half_high + 1) >> mip) - 1, int2(0, 0));
-                const float2 sample_q = float2(q) + step_off;
-                const int2 sq = clamp(int2(round(sample_q)) >> mip, int2(0, 0), mip_high);
-                const float pad = 0.5 * exp2(mip_f);
+                const float mip_f = clamp(log2(max(step_len * 0.55, 1.0)), 0.0, mip_limit_f);
+                const int2 sq0 = clamp(int2(round(sample_q)), int2(0, 0), half_high);
+                const float rad_mip_f = min(mip_f + 0.75, mip_limit_f);
+                const float pad = 0.5 * exp2(rad_mip_f);
                 const float2 color_uv =
                     clamp(sample_q + 0.5, min(half_min_uv + pad, half_max_uv), max(half_max_uv - pad, half_min_uv)) *
                     color_texel;
-                const float ws = depth_w_texture.Load(int3(sq, mip)).r;
+                const float ws = depth_w_texture.Load(int3(sq0, 0)).r;
                 if (ws <= 0.0) {
-                    // Sky-backed vivid emissives near a pillar or archway (laser fences, overhead spotlights) still
-                    // radiate close-range screen-proximal glow when the sky is unoccluded along this slice.
+                    // Sky-backed vivid emissives near a pillar or archway still radiate gentle close-range glow when
+                    // unoccluded along this slice.
                     if (step <= 1 && horizon > 0.30 * pi) {
-                        const float3 sky_rad = decode_srgb(color_texture.SampleLevel(color_sampler, color_uv, mip_f).rgb);
+                        const float3 sky_rad =
+                            decode_srgb(color_texture.SampleLevel(color_sampler, color_uv, rad_mip_f).rgb);
                         const float spk = max(sky_rad.r, max(sky_rad.g, sky_rad.b));
                         const float slo = min(sky_rad.r, min(sky_rad.g, sky_rad.b));
                         const float sch = spk > 1.0e-4 ? (spk - slo) / spk : 0.0;
-                        const float sky_em = smoothstep(0.30, 0.72, spk) * smoothstep(0.35, 0.68, sch);
-                        emit_sum += sky_rad * (sky_em * (1.0 - s) * 0.42);
+                        const float sky_em = smoothstep(0.32, 0.76, spk) * smoothstep(0.35, 0.68, sch);
+                        emit_sum += sky_rad * (sky_em * (1.0 - s) * 0.30 * edge_fade);
                     }
                     continue;
                 }
-                const float2 sp = pixel_of_mip(sq, mip);
+                const float2 sp = pixel_of(sq0);
                 const float3 ps = view_position_fast(sp, ws, inv_focal);
                 const float3 delta = ps - c0;
                 const float dist2 = dot(delta, delta);
@@ -207,14 +215,14 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 // non-depth-writing emissives (wall/floor lamps, teleporter rings, photon sabers, Rico cones) visible.
                 if (theta_s > prev_horizon + 0.14)
                     continue;
-                const float3 raw_rad = decode_srgb(color_texture.SampleLevel(color_sampler, color_uv, mip_f).rgb);
+                const float3 raw_rad = decode_srgb(color_texture.SampleLevel(color_sampler, color_uv, rad_mip_f).rgb);
                 const float peak = max(raw_rad.r, max(raw_rad.g, raw_rad.b));
                 const float lo = min(raw_rad.r, min(raw_rad.g, raw_rad.b));
                 const float chroma = peak > 1.0e-4 ? (peak - lo) / peak : 0.0;
-                // 1a. Direct horizon-occluded radiance from vivid chromatic emitters using one coarser prefiltered mip
+                // 1a. Direct horizon-occluded radiance from vivid chromatic emitters using a coarser prefiltered mip
                 // sampled trilinearly so thin distant counters, lamps, teleporters, and neon strips radiate silky,
                 // flicker-free colored GI even with added_lights off.
-                const float em_mip_f = min(mip_f + 1.0, mip_limit_f);
+                const float em_mip_f = min(mip_f + 1.5, mip_limit_f);
                 const float em_pad = 0.5 * exp2(em_mip_f);
                 const float2 em_uv = clamp(sample_q + 0.5, min(half_min_uv + em_pad, half_max_uv),
                                            max(half_max_uv - em_pad, half_min_uv)) *
@@ -223,36 +231,35 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 const float em_peak = max(em_rad.r, max(em_rad.g, em_rad.b));
                 const float em_lo = min(em_rad.r, min(em_rad.g, em_rad.b));
                 const float em_chroma = em_peak > 1.0e-4 ? (em_peak - em_lo) / em_peak : 0.0;
-                const float emit_core = smoothstep(0.28, 0.72, em_peak) * smoothstep(0.32, 0.68, em_chroma);
+                const float emit_core = smoothstep(0.32, 0.78, em_peak) * smoothstep(0.34, 0.72, em_chroma);
                 if (emit_core > 0.0) {
                     const float r_norm = dist * inv_bounce_world;
-                    const float att = smoothstep(1.0, 0.10, r_norm) / (1.0 + 4.0 * r_norm * r_norm);
+                    const float att = smoothstep(1.0, 0.12, r_norm) / (1.0 + 4.5 * r_norm * r_norm);
                     const float above = smoothstep(h_tan + 0.22, h_tan - 0.05, theta_s);
-                    emit_sum += em_rad * (emit_core * att * above * (0.72 + 1.25 * em_chroma));
+                    emit_sum += em_rad * (emit_core * att * above * edge_fade * (0.55 + 0.90 * em_chroma));
                 }
                 if (theta_s >= emit_floor || dw <= 0.005)
                     continue;
-                // Reject back-facing surfaces using the precomputed mip-matched normal texture so light never leaks
-                // through the back of a wall, without issuing uncached depth loads per step.
-                const float4 ne_s = normal_texture.Load(int3(sq, mip));
+                // Reject back-facing surfaces using the trilinearly prefiltered normal pyramid so light never leaks
+                // through the back of a wall and never pops discontinuously across mip texels.
+                const float4 ne_s = normal_texture.SampleLevel(normal_sampler, color_uv, mip_f);
                 float facing = 1.0;
                 if (ne_s.a > 0.25) {
                     const float3 n_emit = ne_s.xyz * 2.0 - 1.0;
                     const float ne2 = dot(n_emit, n_emit);
                     if (ne2 > 1.0e-4)
-                        facing = smoothstep(-0.15, 0.10, dot(n_emit * rsqrt(ne2), -L));
+                        facing = smoothstep(-0.18, 0.12, dot(n_emit * rsqrt(ne2), -L));
                 }
                 // Vivid non-depth-writing glows borrow the surface normal behind them; let them radiate omnidirectionally.
                 facing = lerp(facing, 1.0, emit_core);
                 if (facing <= 0.0)
                     continue;
-                // Prioritize genuine bright chromatic emitters (cyan teleporters, blue spotlights, golden lamps,
-                // orange laser fences, neon signs, green sabers, spells) so saturated lights radiate colored GI bounce
-                // both standalone and with added lights on, without turning neutral walls into emitters.
-                const float chroma_boost = chroma * (0.45 + 0.85 * chroma);
-                const float emissive = smoothstep(0.26, 0.72, peak) * (0.12 + 1.35 * chroma_boost);
-                const float3 rad = raw_rad * (1.0 + 2.2 * emissive * (1.0 - 0.4 * emit_core));
-                ssgi_sum += rad * (dw * facing);
+                // Prioritize genuine bright chromatic emitters so saturated lights radiate colored GI bounce smoothly
+                // without turning neutral walls into emitters or strobing on motion.
+                const float chroma_boost = chroma * (0.40 + 0.65 * chroma);
+                const float emissive = smoothstep(0.30, 0.78, peak) * (0.10 + 1.05 * chroma_boost);
+                const float3 rad = raw_rad * (1.0 + 1.55 * emissive * (1.0 - 0.4 * emit_core));
+                ssgi_sum += rad * (dw * facing * edge_fade);
             }
 
             const float vis_arc = max(horizon_i - i0, 0.0) * n_proj;
@@ -265,12 +272,12 @@ float4 main(FullscreenVertex v) : SV_Target0 {
 
     const float inv_total = 1.0 / max(total_weight, 1.0e-4);
     const float hemi_vis = saturate(vis_sum * inv_total);
-    const float3 emit_gi = emit_sum * (2.50 / float(slices * 2 * steps));
-    float3 ssgi = ssgi_sum * (4.10 * inv_total) + emit_gi;
+    const float3 emit_gi = emit_sum * (2.00 / float(slices * 2 * steps));
+    float3 ssgi = ssgi_sum * (3.60 * inv_total) + emit_gi;
     const float ssgi_peak = max(ssgi.r, max(ssgi.g, ssgi.b));
-    ssgi = ssgi / (1.0 + 0.85 * ssgi_peak);
+    ssgi = ssgi / (1.0 + 0.90 * ssgi_peak);
     const float ssgi_luma = dot(ssgi, float3(0.2126, 0.7152, 0.0722));
-    ssgi = max(lerp(float3(ssgi_luma, ssgi_luma, ssgi_luma), ssgi, 1.44), 0.0);
+    ssgi = max(lerp(float3(ssgi_luma, ssgi_luma, ssgi_luma), ssgi, 1.32), 0.0);
 
     // 2. Visibility-occluded 360-degree live probe bounce sampled along the bent normal, illuminating shadowed
     // surfaces and open geometry with true directional color from overhead lights, skies, and surrounding rooms.

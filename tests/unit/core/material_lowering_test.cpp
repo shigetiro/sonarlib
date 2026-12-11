@@ -1675,8 +1675,10 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
             CHECK_EQ(f.ray_scenes(), 1u);
             CHECK_EQ(count_of(f, Op::sample_compare), 0u);
         } else {
-            CHECK_EQ(f.textures(), 10u);
+            const bool pcss = c.variant.shadows >= 2;
+            CHECK_EQ(f.textures(), pcss ? 13u : 10u);
             CHECK_EQ(f.shadow_textures(), 1u << 8 | 1u << 9);
+            CHECK_EQ(f.array_textures(), pcss ? 1u << 12 : 0u);
             CHECK_EQ(f.ray_scenes(), 0u);
         }
         REQUIRE_EQ(f.uniform_rows().size(), size_t{1});
@@ -1821,9 +1823,11 @@ TEST_CASE("the mirror's vertex program reads its five rows, and a reflective sur
             return;
         }
         const ir::Program& f = programs.fragment;
-        CHECK_EQ(f.textures(), 12u);
         const bool maps = c.variant.shadows != 0 && c.variant.shadows != sonar::render::shadow_rays;
+        const bool pcss = maps && c.variant.shadows >= 2;
+        CHECK_EQ(f.textures(), pcss ? 13u : 12u);
         CHECK_EQ(f.shadow_textures(), maps ? 1u << 8 | 1u << 9 : 0u);
+        CHECK_EQ(f.array_textures(), pcss ? 1u << 12 : 0u);
         CHECK_EQ(f.ray_scenes(), c.variant.shadows == sonar::render::shadow_rays ? 1u : 0u);
         REQUIRE_EQ(f.uniform_rows().size(), size_t{1});
         CHECK_EQ(f.uniform_rows()[0],

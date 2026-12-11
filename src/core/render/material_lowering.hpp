@@ -181,6 +181,8 @@ constexpr uint32_t blocker_texture_slot = 9;
 constexpr uint32_t reflect_texture_slot = 10;
 // The march's result (17k.3), sampled linearly: the reflected color times its share, then the share.
 constexpr uint32_t march_result_slot = 11;
+// The shadow maps read as raw non-compare depth (PCSS blocker search, ShaderVariant::shadows >= 2).
+constexpr uint32_t shadow_depth_slot = 12;
 // A blocker variant's row in fragment uniform slot 0: the last cascade's layer in the maps, and 1 over the blocker
 // map's width and height, so a fragment's position reads the maps where it is drawn; then 0.
 struct BlockerRow {

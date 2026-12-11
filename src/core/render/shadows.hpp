@@ -268,7 +268,7 @@ static_assert(sizeof(RayShadowUniforms) == sizeof(ShadowUniforms) &&
 // natural contact-hardening soft penumbras), and around the sky's (~13.5 deg), which gives light from much of it above;
 // how far a ray starts off its surface, a share of its eye depth, at least the share of the radius of the caster the
 // first cascade would fit to (first_split); and how far it reaches, the view's far.
-constexpr double ray_spread_key = 0.030, ray_spread_sky = 0.24;
+constexpr double ray_spread_key = 0.045, ray_spread_sky = 0.24;
 constexpr double ray_lift_depth = 0.002, ray_lift_radius = 1.0 / 60.0;
 
 // The reflects variant's block (material_lowering.cpp), after the shadows' block in fragment uniform slot 0, for each

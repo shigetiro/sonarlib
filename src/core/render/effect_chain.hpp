@@ -239,7 +239,7 @@ class EffectChain {
     void release_occlusion();
     void release_bounce();
     void release_vibrancy();
-    bool convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* around);
+    bool convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* around, bool cut);
     bool record(gpu::CommandBuffer* cmd, const Pass& pass);
     void fail(const char* message, bool& logged);
 
@@ -345,7 +345,8 @@ class EffectChain {
     gpu::Shader* probe_pack_shader_ = nullptr;
     gpu::GraphicsPipeline* probe_pack_pipeline_ = nullptr;
     bool probe_pack_failed_ = false;
-    gpu::Texture* irradiance_ = nullptr;
+    gpu::Texture* irradiance_[2] = {};
+    uint32_t irradiance_at_ = 0;
     gpu::Shader* irradiance_shader_ = nullptr;
     gpu::GraphicsPipeline* irradiance_pipeline_ = nullptr;
     bool irradiance_failed_ = false;

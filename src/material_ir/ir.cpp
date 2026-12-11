@@ -138,7 +138,8 @@ Counts counts(Op op, Type result) {
     case Op::sample_bias:
     case Op::sample_level: return {2, 2, 1, 1};
     case Op::sample_grad: return {3, 3, 1, 1};
-    case Op::sample_compare: return {2, 2, 1, 1};
+    case Op::sample_compare:
+    case Op::sample_array_level: return {2, 2, 1, 1};
     case Op::ray_blocked:
     case Op::ray_candidates: return {3, 3, 1, 1};
     case Op::ray_candidate_barycentrics: return {1, 1, 0, 0};
@@ -340,6 +341,7 @@ Verdict type_rules(const Instruction& in, const Types& t) {
     case Op::sample_level: return exactly(in, t, {f2, f1}, f4);
     case Op::sample_grad: return exactly(in, t, {f2, f2, f2}, f4);
     case Op::sample_compare: return exactly(in, t, {f3, f1}, f1);
+    case Op::sample_array_level: return exactly(in, t, {f3, f1}, f4);
     case Op::ray_blocked: return exactly(in, t, {f4, f4, u1}, b1);
     case Op::ray_candidates: return exactly(in, t, {f4, f4, u1}, u2);
     case Op::ray_candidate_barycentrics: return exactly(in, t, {u2}, f2);
@@ -455,6 +457,7 @@ struct Resources {
     uint32_t textures, storage_buffers, uniform_buffers;
     bool early;
     uint32_t shadow_textures; // a bit for each shadow texture's slot
+    uint32_t array_textures;  // a bit for each 2D array texture's slot
     uint32_t ray_scenes;
 };
 
@@ -652,12 +655,17 @@ Verdict rules(const Instruction& in, const Types& t, std::span<const Instruction
     case Op::sample_bias:
     case Op::sample_grad:
     case Op::sample_level:
-    case Op::sample_compare: {
+    case Op::sample_compare:
+    case Op::sample_array_level: {
         if (in.literals[0] >= res.textures) {
             return fail(Code::undeclared_resource, 0);
         }
         const bool shadow = in.literals[0] < 32 && (res.shadow_textures >> in.literals[0] & 1u) != 0;
-        if (shadow != (in.op == Op::sample_compare)) {
+        const bool arr = in.literals[0] < 32 && (res.array_textures >> in.literals[0] & 1u) != 0;
+        const bool ok = in.op == Op::sample_compare       ? shadow
+                        : in.op == Op::sample_array_level ? arr
+                                                          : (!shadow && !arr);
+        if (!ok) {
             return fail(Code::texture_kind, 0);
         }
         break;
@@ -787,10 +795,11 @@ Verdict check(const Instruction& in, std::span<const Instruction> prior, Stage s
 Program::Program(Program&& other) noexcept
     : instructions_(std::move(other.instructions_)), uniform_rows_(other.uniform_rows_), textures_(other.textures_),
       storage_buffers_(other.storage_buffers_), uniform_count_(other.uniform_count_),
-      shadow_textures_(other.shadow_textures_), ray_scenes_(other.ray_scenes_), stage_(other.stage_),
-      early_fragment_tests_(other.early_fragment_tests_), finished_(other.finished_) {
+      shadow_textures_(other.shadow_textures_), array_textures_(other.array_textures_), ray_scenes_(other.ray_scenes_),
+      stage_(other.stage_), early_fragment_tests_(other.early_fragment_tests_), finished_(other.finished_) {
     other.uniform_rows_ = {};
-    other.textures_ = other.storage_buffers_ = other.uniform_count_ = other.shadow_textures_ = other.ray_scenes_ = 0;
+    other.textures_ = other.storage_buffers_ = other.uniform_count_ = other.shadow_textures_ = other.array_textures_ =
+        other.ray_scenes_ = 0;
     other.stage_ = Stage::vertex;
     other.early_fragment_tests_ = other.finished_ = false;
 }
@@ -803,6 +812,7 @@ Program& Program::operator=(Program&& other) noexcept {
         storage_buffers_ = std::exchange(other.storage_buffers_, 0);
         uniform_count_ = std::exchange(other.uniform_count_, 0);
         shadow_textures_ = std::exchange(other.shadow_textures_, 0);
+        array_textures_ = std::exchange(other.array_textures_, 0);
         ray_scenes_ = std::exchange(other.ray_scenes_, 0);
         stage_ = std::exchange(other.stage_, Stage::vertex);
         early_fragment_tests_ = std::exchange(other.early_fragment_tests_, false);
@@ -820,6 +830,12 @@ uint32_t Builder::declare_texture() {
 uint32_t Builder::declare_shadow_texture() {
     const uint32_t slot = declare_texture();
     shadow_textures_ |= slot < 32 ? 1u << slot : 0u;
+    return slot;
+}
+
+uint32_t Builder::declare_array_texture() {
+    const uint32_t slot = declare_texture();
+    array_textures_ |= slot < 32 ? 1u << slot : 0u;
     return slot;
 }
 
@@ -914,7 +930,7 @@ sl_result Builder::finish(Program* out, Error* error) && {
     }
     // Each instruction, then the program.
     const Resources res{textures_,        storage_buffers_, uniform_count_, early_fragment_tests_,
-                        shadow_textures_, ray_scenes_};
+                        shadow_textures_, array_textures_,  ray_scenes_};
     const std::span<const Instruction> all{instructions_.data(), instructions_.size()};
     Seen seen{};
     for (uint32_t i = 0; i < all.size(); ++i) {
@@ -938,6 +954,7 @@ sl_result Builder::finish(Program* out, Error* error) && {
     out->uniform_rows_ = uniform_rows_;
     out->textures_ = textures_;
     out->shadow_textures_ = shadow_textures_;
+    out->array_textures_ = array_textures_;
     out->storage_buffers_ = storage_buffers_;
     out->ray_scenes_ = ray_scenes_;
     out->uniform_count_ = uniform_count_;

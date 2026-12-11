@@ -66,7 +66,8 @@ bool is_ray_body(Op op) {
            op == Op::ray_nearest_end || op == Op::ray_nearest_hit_end;
 }
 bool is_sample(Op op) {
-    return op == Op::sample || op == Op::sample_bias || op == Op::sample_grad || op == Op::sample_level;
+    return op == Op::sample || op == Op::sample_bias || op == Op::sample_grad || op == Op::sample_level ||
+           op == Op::sample_array_level;
 }
 bool integral(Scalar s) { return s == boolean || s == i32 || s == u32; }
 
@@ -125,9 +126,10 @@ bool evaluate(Op op, Scalar s, uint32_t a, uint32_t b, uint32_t c, uint32_t* r) 
 // What a program declares beside its textures, which are those its samples use.
 struct ProgramResources {
     uint32_t storage_buffers;
-    uint32_t uniform_rows;    // 0: no uniform buffer
-    uint32_t shadow_textures; // a receiver's shadow textures' slots, a bit each, declared whether read or not
-    bool ray_scene;           // a ray receiver's scene of rays, declared after the storage buffers, read or not
+    uint32_t uniform_rows;       // 0: no uniform buffer
+    uint32_t shadow_textures;    // a receiver's shadow textures' slots, a bit each, declared whether read or not
+    bool ray_scene;              // a ray receiver's scene of rays, declared after the storage buffers, read or not
+    uint32_t array_textures = 0; // non-compare 2D array texture slots (e.g. raw shadow depth for PCSS), a bit each
 };
 
 // The varyings a fragment program reads: each location's type, interpolation and the components read.
@@ -253,6 +255,10 @@ class Graph {
     // The shadow texture at slot, which finish declares after the textures below it.
     Value sample_compare(uint32_t slot, Value at, Value reference) {
         return make(Op::sample_compare, of(f32), {at, reference}, std::span<const uint32_t>(&slot, 1));
+    }
+    // Non-compare explicit-LOD read of a 2D array texture at slot (e.g. raw shadow map depth for PCSS blocker search).
+    Value sample_array_level(uint32_t slot, Value at, Value level) {
+        return make(Op::sample_array_level, of(f32, 4), {at, level}, std::span<const uint32_t>(&slot, 1));
     }
     // Whether a ray through the scene of rays at slot, which finish declares, meets a draw of mask: origin and least
     // length, direction and greatest length.
@@ -940,6 +946,7 @@ sl_result Graph::finish(const ProgramResources& resources, ir::Program* out, Var
     }
     uint32_t textures = 0;
     uint32_t shadows = resources.shadow_textures; // the shadow textures' slots, a bit each, declared or read
+    uint32_t arrays = resources.array_textures;   // the 2D array textures' slots, a bit each, declared or read
     Varyings read{};
     for (size_t i = 0; i < count; ++i) {
         const ir::Instruction& in = nodes_[i];
@@ -951,6 +958,9 @@ sl_result Graph::finish(const ProgramResources& resources, ir::Program* out, Var
         }
         if (in.op == Op::sample_compare && in.literals[0] < 32) {
             shadows |= 1u << in.literals[0];
+        }
+        if (in.op == Op::sample_array_level && in.literals[0] < 32) {
+            arrays |= 1u << in.literals[0];
         }
         for (uint32_t k = 0; k < in.operand_count; ++k) {
             const ir::Instruction& v = nodes_[in.operands[k]];
@@ -965,13 +975,18 @@ sl_result Graph::finish(const ProgramResources& resources, ir::Program* out, Var
         }
     }
     ir::Builder builder(stage_);
-    // Every slot to the last read or the last shadow texture's, read or not, in order: each shadow texture at its own.
+    // Every slot to the last read or the last shadow/array texture's, read or not, in order.
     if (shadows != 0) {
         textures = std::max(textures, 32u - static_cast<uint32_t>(std::countl_zero(shadows)));
+    }
+    if (arrays != 0) {
+        textures = std::max(textures, 32u - static_cast<uint32_t>(std::countl_zero(arrays)));
     }
     for (uint32_t t = 0; t < textures; ++t) {
         if (t < 32 && (shadows >> t & 1u) != 0) {
             builder.declare_shadow_texture();
+        } else if (t < 32 && (arrays >> t & 1u) != 0) {
+            builder.declare_array_texture();
         } else {
             builder.declare_texture();
         }
@@ -1276,6 +1291,7 @@ class ChannelLighting {
         has_prelit_shadow_ = true;
     }
     Value key_row() const { return key_row_; }
+    Value key_vis() const { return has_key_visibility_ ? key_visibility_ : (shadowed_ ? visibility_ : g_.cf(1.0f)); }
     bool has_shine_f0() const { return has_shine_f0_; }
     const F3& shine_f0() const { return shine_f0_; }
     // The draw's measured paint busyness (0 for smooth panels/signs or unmeasured draws, up to 1 for rough natural
@@ -2406,7 +2422,8 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     // each shadowed tap checks the full-resolution blocker map on the receiver's own tangent plane without half-res
     // bleed, binary curb cutouts, or grazing-angle ceiling leaks.
     struct MapPoint {
-        Value u, v, depth, layer, radius, dz_du, dz_dv, max_dd, slope_trust, roof_slope_trust, margin, texel_depth;
+        Value u, v, depth, layer, radius, dz_du, dz_dv, max_dd, slope_trust, roof_slope_trust, margin, texel_depth,
+            uv_per_eye, depth_per_eye;
     };
     const auto map_point = [&](Value c) {
         const Value texel = pick(texels, c);
@@ -2419,6 +2436,7 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         const Value u_len2 = g.max(len2_row(r_u), g.cf(1e-20f));
         const Value v_len2 = g.max(len2_row(r_v), g.cf(1e-20f));
         const Value d_len2 = len2_row(r_d);
+        const Value uv_per_eye = g.sqrt(u_len2);
         const Value depth_per_eye = g.sqrt(g.max(d_len2, g.cf(1e-20f)));
         const Value texel_depth = g.mul(texel, depth_per_eye);
         const Value nu = dot3_row(r_u, normal);
@@ -2444,7 +2462,7 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         Value margin = base_margin;
         if (self_blocks) {
             slope_trust = roof_slope_trust;
-            const Value u_texel = g.mul(texel, g.sqrt(u_len2));
+            const Value u_texel = g.mul(texel, uv_per_eye);
             const Value v_texel = g.mul(texel, g.sqrt(v_len2));
             const Value bilinear_slope =
                 g.mul(g.add(g.mul(g.abs(dz_du), u_texel), g.mul(g.abs(dz_dv), v_texel)), g.cf(0.5f));
@@ -2462,7 +2480,9 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
                         slope_trust,
                         roof_slope_trust,
                         margin,
-                        texel_depth};
+                        texel_depth,
+                        uv_per_eye,
+                        depth_per_eye};
     };
     // Tap k of the disc, turned, at a point of a map, with a caller-specified radius, reference depth, and optional
     // per-tap blocker test. Only taps that actually hit a caster (c_open < 1) sample the blocker map, comparing on the
@@ -2510,112 +2530,191 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     };
     const auto outer = [&](const MapPoint& m) { return outer_at(m, m.radius, m.depth, true); };
     const MapPoint here = map_point(cascade);
-    // Issue all 4 outer shadow fetches unrolled in parallel inside a 0-or-1 active guard so back-facing pixels skip
-    // every shadow texture fetch, while front-facing pixels keep full parallel latency hiding.
     const Value outer_radius = level >= 2 ? g.mul(here.radius, g.cf(1.15f)) : here.radius;
-    TapCoords outer_tc[4];
-    Value outer_c_depth[4];
-    for (uint32_t k = 0; k < 4; ++k) {
-        const Value r = row(g.add(g.cu(shadow_disc_row), g.shr(g.cu(k), g.cu(1))));
-        const Value odd = g.ne(g.band(g.cu(k), g.cu(1)), g.cu(0));
-        const Value ox = g.mul(g.sel(odd, g.extract(r, 2), g.extract(r, 0)), outer_radius);
-        const Value oy = g.mul(g.sel(odd, g.extract(r, 3), g.extract(r, 1)), outer_radius);
-        const Value du = g.sub(g.mul(ox, cs), g.mul(oy, sn)), dv = g.add(g.mul(ox, sn), g.mul(oy, cs));
-        outer_tc[k].u_tap = g.add(here.u, du);
-        outer_tc[k].v_tap = g.add(here.v, dv);
-        outer_tc[k].dd = g.clamp(g.add(g.mul(here.dz_du, du), g.mul(here.dz_dv, dv)), g.neg(here.max_dd), here.max_dd);
-        outer_c_depth[k] = g.add(here.depth, g.min(outer_tc[k].dd, zero));
-    }
-    g.loop_begin(g.sel(has_cascades, g.cu(1), g.cu(0)));
-    const Value oc0 = g.loop_carry(one);
-    const Value oc1 = g.loop_carry(one);
-    const Value oc2 = g.loop_carry(one);
-    const Value oc3 = g.loop_carry(one);
-    {
-        g.loop_next(oc0, g.sample_compare(shadow_texture_slot,
-                                          g.construct({outer_tc[0].u_tap, outer_tc[0].v_tap, here.layer}),
-                                          outer_c_depth[0]));
-        g.loop_next(oc1, g.sample_compare(shadow_texture_slot,
-                                          g.construct({outer_tc[1].u_tap, outer_tc[1].v_tap, here.layer}),
-                                          outer_c_depth[1]));
-        g.loop_next(oc2, g.sample_compare(shadow_texture_slot,
-                                          g.construct({outer_tc[2].u_tap, outer_tc[2].v_tap, here.layer}),
-                                          outer_c_depth[2]));
-        g.loop_next(oc3, g.sample_compare(shadow_texture_slot,
-                                          g.construct({outer_tc[3].u_tap, outer_tc[3].v_tap, here.layer}),
-                                          outer_c_depth[3]));
-    }
-    g.loop_end();
-    outer_tc[0].c_open = oc0;
-    outer_tc[1].c_open = oc1;
-    outer_tc[2].c_open = oc2;
-    outer_tc[3].c_open = oc3;
-    const Value raw4 =
-        g.add(g.add(outer_tc[0].c_open, outer_tc[1].c_open), g.add(outer_tc[2].c_open, outer_tc[3].c_open));
-    const Value need_outer_blocker = g.land(has_cascades, g.land(drawn, g.lt(raw4, g.cf(4.0f))));
-    g.loop_begin(g.sel(need_outer_blocker, g.cu(1), g.cu(0)));
-    const Value sum4 = g.loop_carry(raw4);
-    {
-        Value bsum = tap_blocker(here, outer_tc[0], here.depth);
-        for (uint32_t k = 1; k < 4; ++k) {
-            bsum = g.add(bsum, tap_blocker(here, outer_tc[k], here.depth));
-        }
-        g.loop_next(sum4, bsum);
-    }
-    g.loop_end();
     Value visibility;
     if (level >= 2) {
-        // 3-tier blocker-distance PCSS contact hardening: razor-sharp contact right where a caster meets a surface
-        // (0.28x radius), smoothly diffusing wider into a soft gradient penumbra as distance from the blocker grows
-        // (up to 1.65x radius). Reuses raw4 from the unrolled outer probe so fully lit and deep shadow interiors skip
-        // the 16-tap filter entirely.
-        const Value agree = g.lor(g.lnot(has_cascades), g.lor(g.le(sum4, zero), g.ge(sum4, g.cf(4.0f))));
-        const Value d_contact = g.mul(here.texel_depth, g.cf(3.0f));
-        const Value d_mid = g.mul(here.texel_depth, g.cf(12.0f));
-        const Value d_far = g.mul(here.texel_depth, g.cf(36.0f));
-        g.loop_begin(g.sel(agree, g.cu(0), g.cu(1)));
-        const Value scaled_radius = g.loop_carry(here.radius);
-        const Value center_blocked = g.loop_carry(zero);
+        // True continuous physical Percentage-Closer Soft Shadows (PCSS):
+        // 1. Center-anchored golden-angle Vogel-disk blocker search reading exact raw shadow map depths
+        //    (shadow_depth_slot), skipping PCF immediately on fully sunlit pixels with zero blockers.
+        // 2. Continuous contact-hardening penumbra proportional to physical blocker-to-receiver eye distance
+        //    (dz_eye * tan_theta), clamped from razor-sharp contact (1.15 texels) up to a wide smooth penumbra,
+        //    plus physical distance umbra falloff (ambient wrap) for high/distant casters.
+        // 3. Smooth Epanechnikov-weighted IGN-rotated Vogel-disk PCF (16 taps at Medium, 24 taps at High) with
+        //    adaptive per-tap roof/overhang blocker-map isolation only where a blocker is present.
+        const uint32_t map_side = shadow_map_size(level);
+        const uint32_t search_taps = level >= 3 ? 12u : 8u;
+        const uint32_t pcf_taps = level >= 3 ? 24u : 16u;
+        const Value texel_uv = g.cf(1.0f / static_cast<float>(map_side));
+        const Value texel_eye = g.div(texel_uv, here.uv_per_eye);
+        const Value texel_depth_raw = g.mul(texel_eye, here.depth_per_eye);
+        const Value is_sky = g.gt(g.extract(info, 1), g.cf(0.001f));
+        const Value tan_theta = g.sel(is_sky, g.cf(0.28f), g.cf(0.058f));
+        const Value max_texels = g.cf(level >= 3 ? 26.0f : 16.0f);
+        const Value raw_search = g.mul(here.radius, g.sel(is_sky, g.cf(2.2f), g.cf(5.5f)));
+        const Value search_radius = g.clamp(raw_search, g.mul(texel_uv, g.cf(3.0f)), g.mul(texel_uv, max_texels));
+        const Value min_penumbra = g.mul(texel_uv, g.cf(1.15f));
+        const Value blocker_eps = g.mul(texel_depth_raw, g.cf(0.5f));
+        const Value max_dd_pcss = g.mul(here.texel_depth, g.cf(10.0f));
+        const Value cos_g = g.cf(-0.73736888f), sin_g = g.cf(0.67549029f);
+        const Value inv_search = g.cf(1.0f / static_cast<float>(search_taps));
+        const Value sk = g.loop_begin(g.sel(has_cascades, g.cu(search_taps), g.cu(0)));
+        const Value s_rx = g.loop_carry(cs);
+        const Value s_ry = g.loop_carry(sn);
+        const Value blocker_sum = g.loop_carry(zero);
+        const Value blocker_cnt = g.loop_carry(zero);
         {
-            const Value uv0 = g.construct({outer_tc[0].u_tap, outer_tc[0].v_tap, here.layer});
-            Value contact_open = g.sample_compare(shadow_texture_slot, uv0, g.sub(outer_c_depth[0], d_contact));
-            Value mid_open = g.sample_compare(shadow_texture_slot, uv0, g.sub(outer_c_depth[0], d_mid));
-            Value far_open = g.sample_compare(shadow_texture_slot, uv0, g.sub(outer_c_depth[0], d_far));
-            for (uint32_t k = 1; k < 4; ++k) {
-                const Value uv = g.construct({outer_tc[k].u_tap, outer_tc[k].v_tap, here.layer});
-                contact_open =
-                    g.add(contact_open, g.sample_compare(shadow_texture_slot, uv, g.sub(outer_c_depth[k], d_contact)));
-                mid_open = g.add(mid_open, g.sample_compare(shadow_texture_slot, uv, g.sub(outer_c_depth[k], d_mid)));
-                far_open = g.add(far_open, g.sample_compare(shadow_texture_slot, uv, g.sub(outer_c_depth[k], d_far)));
-            }
-            const Value blocked = g.max(g.sub(g.cf(4.0f), raw4), g.cf(1.0e-4f));
-            const Value not_contact = g.max(g.sub(g.cf(4.0f), contact_open), zero);
-            const Value is_mid = g.max(g.sub(g.cf(4.0f), mid_open), zero);
-            const Value is_far = g.max(g.sub(g.cf(4.0f), far_open), zero);
-            const Value bands = g.add(g.add(not_contact, is_mid), is_far);
-            const Value farness = g.clamp(g.div(g.mul(g.cf(1.0f / 3.0f), bands), blocked), zero, one);
-            const Value far2 = g.mul(farness, farness);
-            const Value scale = g.add(g.cf(0.20f), g.add(g.mul(g.cf(0.55f), farness), g.mul(g.cf(0.90f), far2)));
-            g.loop_next(scaled_radius, g.mul(here.radius, scale));
-            const Value b_c = g.sample_compare(blocker_texture_slot, g.construct({here.u, here.v, here.layer}),
-                                               g.sub(here.depth, here.margin));
-            g.loop_next(center_blocked, g.sel(drawn, g.sub(one, b_c), zero));
+            const Value u_frac = g.mul(g.to(sk, f32), inv_search);
+            const Value r_norm = g.sqrt(g.mul(u_frac, g.sqrt(u_frac)));
+            const Value r_uv = g.mul(r_norm, search_radius);
+            const Value du = g.mul(s_rx, r_uv), dv = g.mul(s_ry, r_uv);
+            const Value u_tap = g.add(here.u, du), v_tap = g.add(here.v, dv);
+            const Value inside =
+                g.land(g.land(g.ge(u_tap, zero), g.le(u_tap, one)), g.land(g.ge(v_tap, zero), g.le(v_tap, one)));
+            const Value dd =
+                g.clamp(g.add(g.mul(here.dz_du, du), g.mul(here.dz_dv, dv)), g.neg(max_dd_pcss), max_dd_pcss);
+            const Value z_recv = g.add(here.depth, g.min(dd, zero));
+            const Value z_raw =
+                g.extract(g.sample_array_level(shadow_depth_slot, g.construct({u_tap, v_tap, here.layer}), zero), 0);
+            const Value is_blocker =
+                g.land(inside, g.land(g.lt(z_raw, g.cf(0.9999f)), g.lt(z_raw, g.sub(z_recv, blocker_eps))));
+            g.loop_next(s_rx, g.sub(g.mul(s_rx, cos_g), g.mul(s_ry, sin_g)));
+            g.loop_next(s_ry, g.add(g.mul(s_rx, sin_g), g.mul(s_ry, cos_g)));
+            g.loop_next(blocker_sum, g.add(blocker_sum, g.sel(is_blocker, z_raw, zero)));
+            g.loop_next(blocker_cnt, g.add(blocker_cnt, g.sel(is_blocker, one, zero)));
         }
         g.loop_end();
-        const Value need_pcss_blocker =
-            g.land(drawn, g.lor(g.gt(g.sub(sum4, raw4), g.cf(1.0e-4f)), g.gt(center_blocked, g.cf(1.0e-4f))));
-        const Value j_nb = g.loop_begin(g.sel(g.lor(agree, need_pcss_blocker), g.cu(0), g.cu(shadow_disc_taps)));
-        const Value pcss_nb = g.loop_carry(zero);
-        g.loop_next(pcss_nb, g.add(pcss_nb, tap_at(here, j_nb, scaled_radius, here.depth, false)));
+
+        const Value has_blockers = g.land(has_cascades, g.gt(blocker_cnt, g.cf(0.5f)));
+        const Value avg_blocker = g.div(blocker_sum, g.max(blocker_cnt, one));
+        const Value dz_depth = g.max(g.sub(here.depth, avg_blocker), zero);
+        const Value dz_eye = g.div(dz_depth, here.depth_per_eye);
+        const Value penumbra_eye = g.mul(dz_eye, tan_theta);
+        const Value penumbra_uv = g.clamp(g.mul(penumbra_eye, here.uv_per_eye), min_penumbra, search_radius);
+
+        // Scale-invariant physical umbra distance attenuation (ambient wrap): keeps contact shadows grounded and dark
+        // near the surface while gently softening and lifting shadows from high/distant casters.
+        const Value ref_h = g.max(g.mul(g.div(here.radius, here.uv_per_eye), g.sel(is_sky, g.cf(2.2f), g.cf(20.0f))),
+                                  g.mul(texel_eye, g.cf(8.0f)));
+        const Value dist_ratio = g.div(dz_eye, ref_h);
+        const Value fall_start = g.sel(is_sky, g.cf(0.5f), g.cf(1.5f));
+        const Value fall_rate = g.sel(is_sky, g.cf(-0.42f), g.cf(-0.16f));
+        const Value fall_floor = g.sel(is_sky, g.cf(0.25f), g.cf(0.55f));
+        const Value falloff =
+            g.clamp(g.exp2(g.mul(fall_rate, g.max(g.sub(dist_ratio, fall_start), zero))), fall_floor, one);
+
+        // Check Pass 2's blocker map at center + 4 corners of the penumbra footprint only when casters exist and the
+        // blocker map was drawn; open-air receivers skip per-tap blocker comparisons in the PCF loop completely.
+        g.loop_begin(g.sel(g.land(has_blockers, drawn), g.cu(1), g.cu(0)));
+        const Value any_blocker = g.loop_carry(zero);
+        {
+            const Value probe_r = g.mul(penumbra_uv, g.cf(0.75f));
+            const auto probe_b = [&](Value du, Value dv) {
+                const Value u_t = g.add(here.u, du), v_t = g.add(here.v, dv);
+                const Value dd =
+                    g.clamp(g.add(g.mul(here.dz_du, du), g.mul(here.dz_dv, dv)), g.neg(max_dd_pcss), max_dd_pcss);
+                const Value b_dd = self_blocks ? g.mul(dd, here.slope_trust) : g.min(g.mul(dd, here.slope_trust), zero);
+                const Value b_depth = g.sub(g.add(here.depth, b_dd), here.margin);
+                return g.sample_compare(blocker_texture_slot, g.construct({u_t, v_t, here.layer}), b_depth);
+            };
+            Value b_min = probe_b(zero, zero);
+            b_min = g.min(b_min, probe_b(probe_r, probe_r));
+            b_min = g.min(b_min, probe_b(g.neg(probe_r), probe_r));
+            b_min = g.min(b_min, probe_b(probe_r, g.neg(probe_r)));
+            b_min = g.min(b_min, probe_b(g.neg(probe_r), g.neg(probe_r)));
+            g.loop_next(any_blocker, g.sub(one, b_min));
+        }
         g.loop_end();
-        const Value j_b =
-            g.loop_begin(g.sel(g.land(g.lnot(agree), need_pcss_blocker), g.cu(shadow_disc_taps), g.cu(0)));
-        const Value pcss_b = g.loop_carry(zero);
-        g.loop_next(pcss_b, g.add(pcss_b, tap_at(here, j_b, scaled_radius, here.depth, true)));
-        g.loop_end();
-        const Value pcss_sum = g.sel(need_pcss_blocker, pcss_b, pcss_nb);
-        visibility = g.sel(agree, g.mul(sum4, quarter), g.mul(pcss_sum, g.cf(1.0f / shadow_disc_taps)));
+
+        const Value need_pcss_blocker = g.land(drawn, g.gt(any_blocker, g.cf(1.0e-4f)));
+        // Decorrelate PCF Vogel orientation from the blocker search angle.
+        const Value pcf_cs = g.sub(g.mul(cs, g.cf(0.45359612f)), g.mul(sn, g.cf(0.89120736f)));
+        const Value pcf_sn = g.add(g.mul(cs, g.cf(0.89120736f)), g.mul(sn, g.cf(0.45359612f)));
+        const Value inv_pcf = g.cf(1.0f / static_cast<float>(pcf_taps));
+        const auto run_pcf = [&](Value run_cond, bool check_blocker) {
+            const Value pk = g.loop_begin(g.sel(run_cond, g.cu(pcf_taps), g.cu(0)));
+            const Value p_rx = g.loop_carry(pcf_cs);
+            const Value p_ry = g.loop_carry(pcf_sn);
+            const Value vis_sum = g.loop_carry(zero);
+            const Value w_sum = g.loop_carry(zero);
+            {
+                const Value r2 = g.mul(g.add(g.to(pk, f32), g.cf(0.5f)), inv_pcf);
+                const Value r_uv = g.mul(g.sqrt(r2), penumbra_uv);
+                const Value du = g.mul(p_rx, r_uv), dv = g.mul(p_ry, r_uv);
+                const Value u_tap = g.add(here.u, du), v_tap = g.add(here.v, dv);
+                const Value dd =
+                    g.clamp(g.add(g.mul(here.dz_du, du), g.mul(here.dz_dv, dv)), g.neg(max_dd_pcss), max_dd_pcss);
+                const Value c_depth = g.add(here.depth, g.min(dd, zero));
+                const Value c_open =
+                    g.sample_compare(shadow_texture_slot, g.construct({u_tap, v_tap, here.layer}), c_depth);
+                const TapCoords tc{u_tap, v_tap, dd, c_open};
+                const Value tap_v = check_blocker ? tap_blocker(here, tc, here.depth) : c_open;
+                const Value w_tap = g.sub(one, g.mul(g.cf(0.35f), r2));
+                g.loop_next(p_rx, g.sub(g.mul(p_rx, cos_g), g.mul(p_ry, sin_g)));
+                g.loop_next(p_ry, g.add(g.mul(p_rx, sin_g), g.mul(p_ry, cos_g)));
+                g.loop_next(vis_sum, g.add(vis_sum, g.mul(tap_v, w_tap)));
+                g.loop_next(w_sum, g.add(w_sum, w_tap));
+            }
+            g.loop_end();
+            return g.div(vis_sum, g.max(w_sum, g.cf(1.0e-4f)));
+        };
+        const Value pcf_nb = run_pcf(g.land(has_blockers, g.lnot(need_pcss_blocker)), false);
+        const Value pcf_b = run_pcf(g.land(has_blockers, need_pcss_blocker), true);
+        const Value raw_vis = g.sel(need_pcss_blocker, pcf_b, pcf_nb);
+        const Value atten_vis = g.sub(one, g.mul(g.sub(one, raw_vis), falloff));
+        visibility = g.sel(has_blockers, atten_vis, one);
     } else {
+        // Low shadows: 4-tap unrolled outer PCF with optional blocker-map isolation.
+        TapCoords outer_tc[4];
+        Value outer_c_depth[4];
+        for (uint32_t k = 0; k < 4; ++k) {
+            const Value r = row(g.add(g.cu(shadow_disc_row), g.shr(g.cu(k), g.cu(1))));
+            const Value odd = g.ne(g.band(g.cu(k), g.cu(1)), g.cu(0));
+            const Value ox = g.mul(g.sel(odd, g.extract(r, 2), g.extract(r, 0)), outer_radius);
+            const Value oy = g.mul(g.sel(odd, g.extract(r, 3), g.extract(r, 1)), outer_radius);
+            const Value du = g.sub(g.mul(ox, cs), g.mul(oy, sn)), dv = g.add(g.mul(ox, sn), g.mul(oy, cs));
+            outer_tc[k].u_tap = g.add(here.u, du);
+            outer_tc[k].v_tap = g.add(here.v, dv);
+            outer_tc[k].dd =
+                g.clamp(g.add(g.mul(here.dz_du, du), g.mul(here.dz_dv, dv)), g.neg(here.max_dd), here.max_dd);
+            outer_c_depth[k] = g.add(here.depth, g.min(outer_tc[k].dd, zero));
+        }
+        g.loop_begin(g.sel(has_cascades, g.cu(1), g.cu(0)));
+        const Value oc0 = g.loop_carry(one);
+        const Value oc1 = g.loop_carry(one);
+        const Value oc2 = g.loop_carry(one);
+        const Value oc3 = g.loop_carry(one);
+        {
+            g.loop_next(oc0, g.sample_compare(shadow_texture_slot,
+                                              g.construct({outer_tc[0].u_tap, outer_tc[0].v_tap, here.layer}),
+                                              outer_c_depth[0]));
+            g.loop_next(oc1, g.sample_compare(shadow_texture_slot,
+                                              g.construct({outer_tc[1].u_tap, outer_tc[1].v_tap, here.layer}),
+                                              outer_c_depth[1]));
+            g.loop_next(oc2, g.sample_compare(shadow_texture_slot,
+                                              g.construct({outer_tc[2].u_tap, outer_tc[2].v_tap, here.layer}),
+                                              outer_c_depth[2]));
+            g.loop_next(oc3, g.sample_compare(shadow_texture_slot,
+                                              g.construct({outer_tc[3].u_tap, outer_tc[3].v_tap, here.layer}),
+                                              outer_c_depth[3]));
+        }
+        g.loop_end();
+        outer_tc[0].c_open = oc0;
+        outer_tc[1].c_open = oc1;
+        outer_tc[2].c_open = oc2;
+        outer_tc[3].c_open = oc3;
+        const Value raw4 =
+            g.add(g.add(outer_tc[0].c_open, outer_tc[1].c_open), g.add(outer_tc[2].c_open, outer_tc[3].c_open));
+        const Value need_outer_blocker = g.land(has_cascades, g.land(drawn, g.lt(raw4, g.cf(4.0f))));
+        g.loop_begin(g.sel(need_outer_blocker, g.cu(1), g.cu(0)));
+        const Value sum4 = g.loop_carry(raw4);
+        {
+            Value bsum = tap_blocker(here, outer_tc[0], here.depth);
+            for (uint32_t k = 1; k < 4; ++k) {
+                bsum = g.add(bsum, tap_blocker(here, outer_tc[k], here.depth));
+            }
+            g.loop_next(sum4, bsum);
+        }
+        g.loop_end();
         visibility = g.mul(sum4, quarter);
     }
     // Over a cascade's last tenth, toward the next cascade's, or toward 1 over the last's.
@@ -3131,7 +3230,23 @@ Value FragmentLowering::prelit(Value color) {
     if (!has_prelit_ || prelit_in_channel_) {
         return color;
     }
-    return floats_ ? g_.mul(color, prelit_) : g_.to(g_.round_even(g_.mul(g_.to(color, f32), prelit_)), i32);
+    if (!floats_) {
+        return g_.to(g_.round_even(g_.mul(g_.to(color, f32), prelit_)), i32);
+    }
+    // Preserve glowing emissive panels, floor light strips, and bright chromatic light pools on prelit surfaces so
+    // dynamic shadows blend naturally with self-illuminated features instead of stamping muddy dark bands over them.
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const Value r = g_.extract(color, 0), gv = g_.extract(color, 1), b = g_.extract(color, 2);
+    const Value peak = g_.max(r, g_.max(gv, b));
+    const Value lo = g_.min(r, g_.min(gv, b));
+    const Value chroma = g_.div(g_.sub(peak, lo), g_.max(peak, g_.cf(1.0e-4f)));
+    const Value pt = g_.clamp(g_.mul(g_.sub(peak, g_.cf(0.76f)), g_.cf(1.0f / 0.22f)), zero, one);
+    const Value ps = g_.mul(g_.mul(pt, pt), g_.sub(g_.cf(3.0f), g_.mul(pt, g_.cf(2.0f))));
+    const Value ct = g_.clamp(g_.mul(g_.sub(chroma, g_.cf(0.20f)), g_.cf(1.0f / 0.35f)), zero, one);
+    const Value cs = g_.mul(g_.mul(ct, ct), g_.sub(g_.cf(3.0f), g_.mul(ct, g_.cf(2.0f))));
+    const Value self_lit = g_.mul(ps, g_.add(g_.cf(0.30f), g_.mul(g_.cf(0.70f), cs)));
+    const Value keep = g_.add(prelit_, g_.mul(g_.sub(one, prelit_), g_.mul(self_lit, g_.cf(0.72f))));
+    return g_.mul(color, keep);
 }
 
 Value FragmentLowering::relieve_detail(Value color) {
@@ -4553,34 +4668,51 @@ F3 FragmentLowering::water_wave_tilt(const F3& eye, const F3& face, bool compute
     const Value hx = g_.mul(raw_hx, h_inv);
     const Value hz = g_.mul(raw_hz, h_inv);
 
-    // Six deep-water dispersion wave trains (omega = sqrt(g * k) in meters, L = 1.40m down to 0.19m, peak slope 0.075),
-    // each anti-aliased against the pixel footprint so close ripples are crisp and distant water never shimmers.
+    // Gentle two-swell organic domain warp before evaluating wave trains: bends every wave crest continuously across
+    // world space so water never forms straight parallel zebra bands or grid patterns.
+    const Value sw1 =
+        g_.sin(g_.sub(g_.add(g_.mul(u, g_.cf(0.85f)), g_.mul(v, g_.cf(0.52f))), g_.mul(time, g_.cf(1.10f))));
+    const Value sw2 =
+        g_.sin(g_.sub(g_.add(g_.mul(u, g_.cf(-0.48f)), g_.mul(v, g_.cf(0.91f))), g_.mul(time, g_.cf(0.85f))));
+    const Value u_w = g_.add(u, g_.mul(sw2, g_.cf(0.24f)));
+    const Value v_w = g_.add(v, g_.mul(sw1, g_.cf(0.24f)));
+
+    // Eight irrational-angle deep-water dispersion wave trains (omega = sqrt(g * k) in meters, L = 2.10m down to 0.16m)
+    // with Phillips-like slope roll-off (RMS slope ~0.075, matching pso-rewritten) and subtle second-harmonic Gerstner
+    // crest shaping, smoothly anti-aliased against the pixel footprint so close ripples sparkle cleanly and distant
+    // water stays calm with zero shimmer.
     struct Wave {
-        float length, k, omega, ca, sa;
+        float length, k, omega, ca, sa, slope;
     };
-    static constexpr Wave waves[6] = {
-        {1.40f, 4.48799f, 6.63417f, 1.00000f, 0.00000f},    {0.90f, 6.98132f, 8.27426f, 0.76484f, 0.64422f},
-        {0.60f, 10.47198f, 10.13386f, 0.85252f, -0.52269f}, {0.42f, 14.95997f, 12.11228f, 0.16997f, 0.98545f},
-        {0.28f, 22.43995f, 14.83444f, 0.36236f, -0.93204f}, {0.19f, 33.06940f, 18.00833f, -0.66628f, 0.74571f},
+    static constexpr Wave waves[8] = {
+        {2.10f, 2.99199f, 5.41771f, 0.98384f, 0.17903f, 0.030f},
+        {1.45f, 4.33323f, 6.51923f, 0.43568f, 0.90010f, 0.028f},
+        {1.02f, 6.15999f, 7.77294f, 0.73847f, -0.67429f, 0.026f},
+        {0.71f, 8.84956f, 9.31741f, -0.46109f, 0.88735f, 0.024f},
+        {0.49f, 12.82283f, 11.21562f, -0.10900f, -0.99404f, 0.022f},
+        {0.34f, 18.47996f, 13.46442f, 0.81388f, 0.58103f, 0.020f},
+        {0.23f, 27.31820f, 16.37043f, -0.67360f, -0.73910f, 0.018f},
+        {0.16f, 39.26991f, 19.62739f, -0.91652f, 0.40000f, 0.015f},
     };
     Value gx = zero, gz = zero;
     for (const Wave& w : waves) {
         const Value ux = g_.sub(g_.mul(hx, g_.cf(w.ca)), g_.mul(hz, g_.cf(w.sa)));
         const Value uz = g_.add(g_.mul(hx, g_.cf(w.sa)), g_.mul(hz, g_.cf(w.ca)));
-        const Value dot_uv = g_.add(g_.mul(ux, u), g_.mul(uz, v));
+        const Value dot_uv = g_.add(g_.mul(ux, u_w), g_.mul(uz, v_w));
         const Value phase = g_.sub(g_.mul(dot_uv, g_.cf(w.k)), g_.mul(time, g_.cf(w.omega)));
-        const Value vis_raw = g_.sub(g_.div(g_.cf(w.length), four_px), g_.cf(0.5f));
-        const Value vis = g_.clamp(vis_raw, zero, one);
-        const Value w_slope = g_.mul(g_.cos(phase), g_.mul(vis, g_.cf(0.175f)));
+        const Value vis_t = g_.clamp(g_.sub(g_.div(g_.cf(w.length), four_px), g_.cf(0.5f)), zero, one);
+        const Value vis = g_.mul(g_.mul(vis_t, vis_t), g_.sub(g_.cf(3.0f), g_.mul(vis_t, g_.cf(2.0f))));
+        const Value crest = g_.add(g_.cos(phase), g_.mul(g_.cos(g_.mul(phase, g_.cf(2.0f))), g_.cf(0.16f)));
+        const Value w_slope = g_.mul(crest, g_.mul(vis, g_.cf(w.slope)));
         const Value dgx = g_.mul(w_slope, ux);
         const Value dgz = g_.mul(w_slope, uz);
         gx = g_.add(gx, dgx);
         gz = g_.add(gz, dgz);
     }
 
-    // Dual-scale animated Worley Voronoi cellular caustics on horizontal/sloped water (matching pso-rewritten
-    // SurfaceDetail.hlsli — zero grid-line artifacting, domain-warped by the live wave gradient, gated so glass
-    // mirrors, waterfalls, and distant pixels pay zero ALU).
+    // Smooth domain-warped dual-scale Worley cellular caustics on horizontal/sloped liquids (matching pso-rewritten
+    // SurfaceDetail.hlsli — soft dappled ribbons instead of harsh white wireframe webs, gated so glass mirrors,
+    // waterfalls, and distant pixels pay zero ALU).
     if (compute_caustic) {
         const Value cvis_raw = g_.sub(g_.div(g_.cf(1.85f), four_px), g_.cf(0.5f));
         const Value cvis = g_.clamp(cvis_raw, zero, one);
@@ -4593,7 +4725,7 @@ F3 FragmentLowering::water_wave_tilt(const F3& eye, const F3& face, bool compute
                 return g_.sel(g_.gt(r, x), g_.sub(r, one), r);
             };
             const auto fract_f = [&](Value x) { return g_.sub(x, floor_f(x)); };
-            const auto worley_net = [&](Value px, Value py, Value t, float speed, float sharp) {
+            const auto worley_net = [&](Value px, Value py, Value t, float speed) {
                 const Value ix = floor_f(px), iy = floor_f(py);
                 const Value fx = g_.sub(px, ix), fy = g_.sub(py, iy);
                 Value d1 = g_.cf(8.0f), d2 = g_.cf(8.0f);
@@ -4617,24 +4749,27 @@ F3 FragmentLowering::water_wave_tilt(const F3& eye, const F3& face, bool compute
                         d1 = g_.sel(closer, d, d1);
                     }
                 }
-                const Value edge = g_.sub(g_.sqrt(d2), g_.sqrt(d1));
-                const Value ridge = g_.clamp(g_.sub(one, g_.mul(edge, g_.cf(sharp))), zero, one);
-                const Value r2 = g_.mul(ridge, ridge);
-                return g_.mul(r2, ridge);
+                const Value f1 = g_.min(g_.sqrt(d1), one);
+                const Value f1_2 = g_.mul(f1, f1);
+                return g_.mul(f1_2, f1);
             };
-            // Advect gently along the water flow heading and refract with the live wave slope so cells shimmer
-            // organically with the ripples above.
-            const Value flow_u = g_.sub(u, g_.mul(g_.mul(hx, time), g_.cf(0.22f)));
-            const Value flow_v = g_.sub(v, g_.mul(g_.mul(hz, time), g_.cf(0.22f)));
-            const Value wu = g_.add(flow_u, g_.mul(gx, g_.cf(0.28f)));
-            const Value wv = g_.add(flow_v, g_.mul(gz, g_.cf(0.28f)));
-            const Value n1 = worley_net(g_.mul(wu, g_.cf(1.55f)), g_.mul(wv, g_.cf(1.55f)), time, 1.35f, 2.5f);
-            // Second finer octave rotated by 0.78 rad (~45 deg) so the two cellular webs never align into lines.
-            const Value u2 = g_.sub(g_.mul(wu, g_.cf(1.768f)), g_.mul(wv, g_.cf(1.750f)));
-            const Value v2 = g_.add(g_.mul(wu, g_.cf(1.750f)), g_.mul(wv, g_.cf(1.768f)));
-            const Value n2 = worley_net(u2, v2, time, 1.75f, 2.8f);
-            const Value net = g_.add(g_.mul(n1, g_.cf(0.65f)),
-                                     g_.add(g_.mul(n2, g_.cf(0.45f)), g_.mul(g_.mul(n1, n2), g_.cf(0.95f))));
+            // Sinusoidal domain warp + live wave refraction so underwater caustics form soft organic sunlit dapples
+            // with zero rigid wireframe lines.
+            const Value flow_u = g_.sub(u, g_.mul(g_.mul(hx, time), g_.cf(0.18f)));
+            const Value flow_v = g_.sub(v, g_.mul(g_.mul(hz, time), g_.cf(0.18f)));
+            const Value cw_u =
+                g_.mul(g_.sin(g_.add(g_.mul(flow_v, g_.cf(1.40f)), g_.mul(time, g_.cf(0.90f)))), g_.cf(0.28f));
+            const Value cw_v =
+                g_.mul(g_.sin(g_.sub(g_.mul(flow_u, g_.cf(1.30f)), g_.mul(time, g_.cf(0.80f)))), g_.cf(0.28f));
+            const Value wu = g_.add(g_.add(flow_u, cw_u), g_.mul(gx, g_.cf(0.45f)));
+            const Value wv = g_.add(g_.add(flow_v, cw_v), g_.mul(gz, g_.cf(0.45f)));
+            const Value n1 = worley_net(g_.mul(wu, g_.cf(1.25f)), g_.mul(wv, g_.cf(1.25f)), time, 1.05f);
+            // Second finer octave rotated by ~45 deg so the two cellular fields blend into smooth organic pools.
+            const Value u2 = g_.sub(g_.mul(wu, g_.cf(1.485f)), g_.mul(wv, g_.cf(1.470f)));
+            const Value v2 = g_.add(g_.mul(wu, g_.cf(1.470f)), g_.mul(wv, g_.cf(1.485f)));
+            const Value n2 = worley_net(u2, v2, time, 1.38f);
+            const Value raw_net = g_.add(g_.mul(n1, g_.cf(0.60f)), g_.mul(n2, g_.cf(0.40f)));
+            const Value net = g_.clamp(g_.sub(g_.mul(raw_net, g_.cf(1.35f)), g_.cf(0.20f)), zero, one);
             g_.loop_next(c_carry, g_.mul(c_gate, net));
         }
         g_.loop_end();
@@ -4668,20 +4803,6 @@ F3 FragmentLowering::water_wave_tilt(const F3& eye, const F3& face, bool compute
         const Value t1 = g_.mul(g_.extract(wrows[1], c), dw[1]);
         const Value t2 = g_.mul(g_.extract(wrows[2], c), dw[2]);
         tilt[c] = g_.add(g_.add(t0, t1), t2);
-    }
-
-    // Combine the water texture's own painted/scrolling ripple relief with the procedural waves when surface detail is
-    // on (gated by active so flat glass mirrors receive zero tilt).
-    if (variant_.relief && !lights_channels(special_) && special_.channel_count != 0) {
-        bool paint_found = false;
-        const F3 paint_n = relief(face, eye, paint_found);
-        if (paint_found) {
-            const Value paint_w = g_.mul(active, g_.cf(0.55f));
-            for (uint32_t c = 0; c < 3; ++c) {
-                const Value dt = g_.sub(paint_n[c], face[c]);
-                tilt[c] = g_.add(tilt[c], g_.mul(dt, paint_w));
-            }
-        }
     }
     return tilt;
 }
@@ -4920,8 +5041,8 @@ Value FragmentLowering::reflected(Value color) {
             const Value wave = row(reflect_wave_row);
             const Value inv_m = g_.extract(wave, 1);
             const Value dist_m = g_.mul(distance, inv_m);
-            const Value near_w = g_.min(one, g_.div(g_.cf(8.0f), g_.max(dist_m, g_.cf(0.5f))));
-            move = g_.mul(near_w, g_.cf(0.22f));
+            const Value near_w = g_.min(one, g_.div(g_.cf(5.0f), g_.max(dist_m, g_.cf(0.6f))));
+            move = g_.mul(near_w, g_.cf(0.095f));
         } else {
             const Value near = g_.min(one, g_.div(g_.cf(reflect_relief_near), g_.max(distance, one)));
             move = g_.mul(near, g_.cf(reflect_relief_move));
@@ -4933,7 +5054,7 @@ Value FragmentLowering::reflected(Value color) {
     const Value frag = g_.frag_coord();
     std::array<Value, 2> base_place{};
     std::array<Value, 2> mirror_place{};
-    const float max_shift = !rough ? 1.0f / 32.0f : 1.0f / 64.0f;
+    const float max_shift = !rough ? 1.0f / 80.0f : 1.0f / 64.0f;
     for (uint32_t k = 0; k < 2; ++k) {
         const Value per_pixel = g_.extract(mirror, k);
         base_place[k] = g_.mul(g_.extract(frag, k), per_pixel);
@@ -4998,36 +5119,119 @@ Value FragmentLowering::reflected(Value color) {
     Value caustic_boost = one;
     Value caustic_add = zero;
     Value water_depth_tint = one;
+    Value water_sat_boost = zero;
+    Value water_glint_scalar = zero;
     if (has_water_caustic_) {
-        Value c_weight = g_.cf(1.45f);
-        Value c_shimmer = g_.cf(0.08f);
+        const Value is_water = g_.sel(g_.gt(g_.shr(word(reflect_shine_word), g_.cu(16)), g_.cu(0)), one, zero);
+        // Attenuate underwater caustics by downward transmission (nv * (1 - share)) so caustics softly dapple the
+        // sunlit bed when looking down into the water and disappear cleanly at grazing angles.
+        const Value under_vis = g_.mul(g_.mul(nv, g_.sub(one, share)), is_water);
+        Value c_weight = g_.cf(0.42f);
         if (has_prelit_) {
             const Value key_s = g_.extract(prelit_key_, 3);
-            const Value base_w = g_.add(g_.cf(0.75f), g_.mul(key_s, g_.cf(1.45f)));
+            const Value base_w = g_.add(g_.cf(0.22f), g_.mul(key_s, g_.cf(0.42f)));
             c_weight = g_.mul(base_w, prelit_seen_);
-            c_shimmer = g_.mul(g_.add(g_.cf(0.04f), g_.mul(key_s, g_.cf(0.11f))), prelit_seen_);
         }
-        caustic_boost = g_.add(one, g_.mul(water_caustic_, c_weight));
-        caustic_add = g_.mul(water_caustic_, c_shimmer);
-        // Beer-Lambert optical path deepening at grazing angles while looking straight down reveals the sunlit bed.
-        const Value is_water = g_.sel(g_.gt(g_.shr(word(reflect_shine_word), g_.cu(16)), g_.cu(0)), one, zero);
-        const Value depth_curve = g_.add(g_.cf(0.68f), g_.mul(nv, g_.cf(0.32f)));
+        const Value soft_c = g_.mul(water_caustic_, under_vis);
+        caustic_boost = g_.add(one, g_.mul(soft_c, c_weight));
+        // Beer-Lambert optical path deepening at grazing angles + hue-preserving chroma enrichment so every liquid
+        // (emerald forest streams, cerulean seabed, molten lava, amber energy canals) reads clean and vibrant.
+        const Value depth_curve = g_.add(g_.cf(0.74f), g_.mul(nv, g_.cf(0.26f)));
         water_depth_tint = g_.add(one, g_.mul(g_.sub(depth_curve, one), is_water));
+        water_sat_boost = g_.mul(is_water, g_.cf(0.26f));
+
+        // Dual-lobe GGX sun/sky sparkle glints directly on wave-tilted sharp liquids, active on ALL presets including
+        // Ultra (even when added_lights is off), masked by key shadow visibility so shaded water never falsely glints.
+        // Exaggerate the wave normal slightly for micro-glint orientation so individual wave facets sparkle crisply
+        // across the surface instead of forming a flat specular disk at the plane reflection point.
+        const Value wave_u = row(reflect_wave_row);
+        const Value wave_on = g_.sel(g_.gt(g_.extract(wave_u, 1), zero), one, zero);
+        const Value glint_gate = g_.mul(is_water, wave_on);
+        F3 n_raw{};
+        for (uint32_t k = 0; k < 3; ++k) {
+            n_raw[k] = g_.add(reflect_face_[k], g_.mul(reflect_tilt_[k], g_.cf(2.4f)));
+        }
+        const Value nr_inv = g_.rsqrt(g_.max(dot3(n_raw, n_raw), g_.cf(1e-20f)));
+        const F3 n_wave{g_.mul(n_raw[0], nr_inv), g_.mul(n_raw[1], nr_inv), g_.mul(n_raw[2], nr_inv)};
+        const F3 v_eye{g_.neg(g_.mul(eye[0], inverse_distance)), g_.neg(g_.mul(eye[1], inverse_distance)),
+                       g_.neg(g_.mul(eye[2], inverse_distance))};
+        // World +Y in eye space (row 1 of world_from_eye) serves as fallback zenith light when no key light is bound.
+        const Value wy_row = row(reflect_world_row + 1);
+        const F3 w_up{g_.extract(wy_row, 0), g_.extract(wy_row, 1), g_.extract(wy_row, 2)};
+        const Value up_inv = g_.rsqrt(g_.max(dot3(w_up, w_up), g_.cf(1e-20f)));
+        F3 l_dir{g_.mul(w_up[0], up_inv), g_.mul(w_up[1], up_inv), g_.mul(w_up[2], up_inv)};
+        Value key_vis = one;
+        if (has_prelit_) {
+            const F3 k_dir{g_.extract(prelit_key_, 0), g_.extract(prelit_key_, 1), g_.extract(prelit_key_, 2)};
+            const Value has_k = g_.gt(dot3(k_dir, k_dir), g_.cf(0.25f));
+            for (uint32_t k = 0; k < 3; ++k) {
+                l_dir[k] = g_.sel(has_k, k_dir[k], l_dir[k]);
+            }
+            key_vis = g_.sel(has_k, prelit_seen_, one);
+        } else if (lighting_ && lighting_->has_key_specular()) {
+            const Value kr = lighting_->key_row();
+            const F3 k_dir{g_.extract(kr, 0), g_.extract(kr, 1), g_.extract(kr, 2)};
+            const Value has_k = g_.gt(dot3(k_dir, k_dir), g_.cf(0.25f));
+            for (uint32_t k = 0; k < 3; ++k) {
+                l_dir[k] = g_.sel(has_k, k_dir[k], l_dir[k]);
+            }
+            key_vis = g_.sel(has_k, lighting_->key_vis(), one);
+        }
+        const F3 h_sum{g_.add(l_dir[0], v_eye[0]), g_.add(l_dir[1], v_eye[1]), g_.add(l_dir[2], v_eye[2])};
+        const Value h_inv = g_.rsqrt(g_.max(dot3(h_sum, h_sum), g_.cf(1e-20f)));
+        const F3 h_dir{g_.mul(h_sum[0], h_inv), g_.mul(h_sum[1], h_inv), g_.mul(h_sum[2], h_inv)};
+        const Value ndh = g_.clamp(dot3(n_wave, h_dir), zero, one);
+        const Value ndl = g_.clamp(dot3(n_wave, l_dir), zero, one);
+        const Value vdh = g_.clamp(dot3(v_eye, h_dir), zero, one);
+        const Value ndh2 = g_.mul(ndh, ndh);
+        // Pinpoint sun sparkle microfacet lobe (alpha = 0.015) + delicate sheen lobe (alpha = 0.10).
+        const Value d1_den = g_.add(g_.mul(ndh2, g_.cf(0.000225f - 1.0f)), one);
+        const Value d1 =
+            g_.min(g_.div(g_.cf(0.000225f * 0.00065f), g_.max(g_.mul(d1_den, d1_den), g_.cf(1e-7f))), g_.cf(0.55f));
+        const Value d2_den = g_.add(g_.mul(ndh2, g_.cf(0.0100f - 1.0f)), one);
+        const Value d2 =
+            g_.min(g_.div(g_.cf(0.0100f * 0.0020f), g_.max(g_.mul(d2_den, d2_den), g_.cf(1e-6f))), g_.cf(0.06f));
+        const Value omv = g_.sub(one, vdh);
+        const Value omv2 = g_.mul(omv, omv);
+        const Value f_h = g_.add(g_.cf(0.02f), g_.mul(g_.cf(0.98f), g_.mul(g_.mul(omv2, omv2), omv)));
+        const Value ndl_t = g_.clamp(g_.mul(ndl, g_.cf(1.0f / 0.18f)), zero, one);
+        const Value ndl_s = g_.mul(g_.mul(ndl_t, ndl_t), g_.sub(g_.cf(3.0f), g_.mul(ndl_t, g_.cf(2.0f))));
+        water_glint_scalar = g_.mul(g_.add(d1, d2), g_.mul(g_.add(g_.cf(0.25f), g_.mul(g_.cf(0.75f), f_h)),
+                                                           g_.mul(ndl_s, g_.mul(key_vis, glint_gate))));
     }
-    const bool surface_glint =
-        variant_.reflects != reflects_none && !rough && lighting_ && lighting_->has_added_lights();
-    F3 glint{};
+    const bool added_glint = variant_.reflects != reflects_none && !rough && lighting_ && lighting_->has_added_lights();
+    const bool surface_glint = added_glint || has_water_caustic_;
+    F3 glint{zero, zero, zero};
     Value glint_max = zero;
     if (surface_glint) {
+        static constexpr float sun_tint[3] = {1.00f, 0.97f, 0.91f};
         for (uint32_t k = 0; k < 3; ++k) {
-            glint[k] = lighting_->specular_light(k);
-            glint_max = k == 0 ? glint[k] : g_.max(glint_max, glint[k]);
+            Value g_k = added_glint ? lighting_->specular_light(k) : zero;
+            if (has_water_caustic_) {
+                g_k = g_.add(g_k, g_.mul(water_glint_scalar, g_.cf(sun_tint[k])));
+            }
+            glint[k] = g_k;
+            glint_max = k == 0 ? g_k : g_.max(glint_max, g_k);
         }
         // Apply the same hue-preserving highlight shoulder as add_specular so flat glass panels and water catch crisp
         // specular glints without blowing out into flat white sheets.
         const Value glint_shoulder = g_.div(one, g_.add(one, g_.mul(g_.cf(0.50f), glint_max)));
         for (uint32_t k = 0; k < 3; ++k) {
             glint[k] = g_.mul(glint[k], glint_shoulder);
+        }
+    }
+    // Precompute linear underwater color with hue-preserving optical saturation enrichment on liquids.
+    std::array<Value, 3> base_lin_rgb{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        base_lin_rgb[k] = g_.mul(to_linear(g_.extract(color, k)), water_depth_tint);
+    }
+    if (has_water_caustic_) {
+        const Value luma =
+            g_.add(g_.add(g_.mul(base_lin_rgb[0], g_.cf(0.2126f)), g_.mul(base_lin_rgb[1], g_.cf(0.7152f))),
+                   g_.mul(base_lin_rgb[2], g_.cf(0.0722f)));
+        for (uint32_t k = 0; k < 3; ++k) {
+            base_lin_rgb[k] =
+                g_.max(g_.add(base_lin_rgb[k], g_.mul(g_.sub(base_lin_rgb[k], luma), water_sat_boost)), zero);
         }
     }
     const Value keep = g_.sub(one, share);
@@ -5041,8 +5245,7 @@ Value FragmentLowering::reflected(Value color) {
         const Value inverse = g_.div(one, g_.max(alpha, g_.cf(1e-6f)));
         const Value glint_inv = g_.div(one, g_.max(alpha, g_.cf(0.35f)));
         for (uint32_t k = 0; k < 3; ++k) {
-            const Value base_lin = g_.mul(to_linear(g_.extract(color, k)), water_depth_tint);
-            const Value c_lin = g_.add(g_.mul(base_lin, caustic_boost), caustic_add);
+            const Value c_lin = g_.add(g_.mul(base_lin_rgb[k], caustic_boost), caustic_add);
             const Value kept_share = g_.mul(a, g_.sub(one, share_rgb[k]));
             Value blended = g_.mul(g_.add(g_.mul(c_lin, kept_share), g_.mul(m[k], share_rgb[k])), inverse);
             if (surface_glint) {
@@ -5053,8 +5256,7 @@ Value FragmentLowering::reflected(Value color) {
         out[3] = alpha;
     } else {
         for (uint32_t k = 0; k < 3; ++k) {
-            const Value base_lin = g_.mul(to_linear(g_.extract(color, k)), water_depth_tint);
-            const Value c_lin = g_.add(g_.mul(base_lin, caustic_boost), caustic_add);
+            const Value c_lin = g_.add(g_.mul(base_lin_rgb[k], caustic_boost), caustic_add);
             Value blended = g_.add(g_.mul(c_lin, g_.sub(one, share_rgb[k])), g_.mul(m[k], share_rgb[k]));
             if (surface_glint) {
                 blended = g_.add(blended, glint[k]);
@@ -6353,9 +6555,39 @@ bool plan_hoist(const Graph& fs, Hoisted* plan) {
     if (!live.resize(count) || !invariant.resize(count) || !wanted.resize(count) || !cost.resize(count)) {
         return false;
     }
+    bool loop_live = false;
+    uint32_t if_depth_live = 0;
+    std::array<bool, ir::max_if_depth> if_live{};
     for (size_t i = count; i-- > 0;) {
         const ir::Instruction& in = fs.at(static_cast<uint32_t>(i));
-        if (makes_no_value(in.op)) {
+        if (in.op == Op::loop_end) {
+            loop_live = false;
+            for (size_t j = i; j-- > 0 && fs.at(static_cast<uint32_t>(j)).op != Op::loop_begin && !loop_live;) {
+                const Op jop = fs.at(static_cast<uint32_t>(j)).op;
+                loop_live =
+                    (jop == Op::loop_carry && live[j] != 0) || (makes_no_value(jop) && !is_loop(jop) && !is_if(jop));
+            }
+        }
+        if (in.op == Op::if_end) {
+            bool needed = false;
+            for (size_t j = i + 1; j < count && fs.at(static_cast<uint32_t>(j)).op == Op::if_merge; ++j) {
+                if (live[j] != 0) {
+                    needed = true;
+                    break;
+                }
+            }
+            if (if_depth_live < ir::max_if_depth) {
+                if_live[if_depth_live++] = needed;
+            }
+            if (needed) {
+                live[i] = 1;
+            }
+        } else if (in.op == Op::if_begin) {
+            const bool needed = if_depth_live > 0 ? if_live[--if_depth_live] : false;
+            if (needed) {
+                live[i] = 1;
+            }
+        } else if (is_loop(in.op) ? loop_live : makes_no_value(in.op)) {
             live[i] = 1;
         }
         if (live[i] != 0) {
@@ -6656,12 +6888,14 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     // that place whether or not it reads it, then the cut-outs' records and words.
     const bool eye_point = reads_eye_point(special, variant);
     const uint32_t fragment_buffers = rays ? ray_receiver_buffers : adds_lights(variant) && eye_point ? 2 : 1;
-    // The maps and the blocker map; a blocker reads the maps alone.
+    // The maps and the blocker map; a blocker reads the maps alone. Medium/high shadow receivers also read raw
+    // non-compare shadow depth at shadow_depth_slot for continuous PCSS blocker search.
     const uint32_t shadow_textures = receiver && !rays ? (1u << shadow_texture_slot | 1u << blocker_texture_slot)
                                      : variant.blocker ? 1u << shadow_texture_slot
                                                        : 0u;
-    sl_result result =
-        fs->finish({fragment_buffers, fragment_rows, shadow_textures, rays}, &lowered.fragment, &varyings, error);
+    const uint32_t array_textures = receiver && !rays && variant.shadows >= 2 ? (1u << shadow_depth_slot) : 0u;
+    sl_result result = fs->finish({fragment_buffers, fragment_rows, shadow_textures, rays, array_textures},
+                                  &lowered.fragment, &varyings, error);
     if (result != SL_OK) {
         return result;
     }

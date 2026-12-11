@@ -651,6 +651,19 @@ void MslWriter::emit_expr(uint32_t index) {
         put_val(in.operands[1]);
         put(", level(0))");
         break;
+    case Op::sample_array_level:
+        put("sl_t");
+        put_u32(in.literals[0]);
+        put(".sample(sl_s");
+        put_u32(in.literals[0]);
+        put(", ");
+        put_val(in.operands[0]);
+        put(".xy, uint(rint(");
+        put_val(in.operands[0]);
+        put(".z)), level(");
+        put_val(in.operands[1]);
+        put("))");
+        break;
     default: break;
     }
 }
@@ -976,9 +989,12 @@ bool MslWriter::write(Vector<char>* out) {
     }
     // Sampled textures: [[texture(n)]] and [[sampler(n)]].
     const uint32_t shadows = program_.shadow_textures();
+    const uint32_t arrays = program_.array_textures();
     for (uint32_t slot = 0; slot < program_.textures(); ++slot) {
         comma();
-        put(((shadows >> slot) & 1u) != 0 ? "depth2d_array<float> sl_t" : "texture2d<float> sl_t");
+        put(((shadows >> slot) & 1u) != 0  ? "depth2d_array<float> sl_t"
+            : ((arrays >> slot) & 1u) != 0 ? "texture2d_array<float> sl_t"
+                                           : "texture2d<float> sl_t");
         put_u32(slot);
         put(" [[texture(");
         put_u32(slot);

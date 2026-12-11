@@ -127,8 +127,10 @@ enum class Op : uint8_t {
     // Math: the depth slices of the added lights' grid are spaced by ratio.
     log2, // F×n
     // A shadow texture's comparison: level 0, so it may stand in a loop or after a discard_if.
-    sample_compare, // F×3 (u, v, layer), reference F → F: the share of the bilinear footprint whose depth passes the
-                    // sampler's comparison with the reference. Literals: the shadow texture's slot.
+    sample_compare,     // F×3 (u, v, layer), reference F → F: the share of the bilinear footprint whose depth passes
+                        // the sampler's comparison with the reference. Literals: the shadow texture's slot.
+    sample_array_level, // F×3 (u, v, layer), level F → F×4: explicit-LOD read of a 2D array texture (e.g. raw shadow
+                        // depth for PCSS blocker search). Literals: the array texture's slot.
     // An output: the fragment's samples in a multisampled target.
     coverage_out, // U → none; fragment: bit n keeps the pixel's sample n, and a clear one leaves it as it was, color
                   // and depth. Without multisampling bit 0 alone counts. With early fragment tests a sample's depth
@@ -165,7 +167,7 @@ enum class Op : uint8_t {
     if_merge, // S×n before, S×n inside → same: directly after if_end or another if_merge; selects `before` (made
               // before the if_begin) when skipped or `inside` (made in or before the body) when taken
 };
-inline constexpr uint32_t op_count = 77;
+inline constexpr uint32_t op_count = 78;
 
 enum class Interpolation : uint32_t { smooth, flat };
 
@@ -257,6 +259,7 @@ class Program {
     std::span<const Instruction> instructions() const { return {instructions_.data(), instructions_.size()}; }
     uint32_t textures() const { return textures_; }
     uint32_t shadow_textures() const { return shadow_textures_; } // a bit for each slot that is a shadow texture
+    uint32_t array_textures() const { return array_textures_; }   // a bit for each slot that is a 2D array texture
     uint32_t storage_buffers() const { return storage_buffers_; }
     uint32_t ray_scenes() const { return ray_scenes_; }
     std::span<const uint32_t> uniform_rows() const { return {uniform_rows_.data(), uniform_count_}; } // per slot
@@ -268,6 +271,7 @@ class Program {
     std::array<uint32_t, max_uniform_buffers> uniform_rows_{};
     uint32_t textures_ = 0, storage_buffers_ = 0, uniform_count_ = 0;
     uint32_t shadow_textures_ = 0;
+    uint32_t array_textures_ = 0;
     uint32_t ray_scenes_ = 0;
     Stage stage_ = Stage::vertex;
     bool early_fragment_tests_ = false;
@@ -287,6 +291,8 @@ class Builder {
     // A depth texture array read only by sample_compare, through a comparison sampler; its slot is among the
     // textures'.
     uint32_t declare_shadow_texture();
+    // A 2D texture array read only by sample_array_level, through a regular sampler; its slot is among the textures'.
+    uint32_t declare_array_texture();
     uint32_t declare_storage_buffer();
     // A top level read by ray_blocked and ray_candidates: a fragment program's, bound after its storage buffers.
     uint32_t declare_ray_scene();
@@ -311,6 +317,7 @@ class Builder {
     uint32_t unstored_ = no_instruction; // the first instruction an allocation failed for
     uint32_t textures_ = 0, storage_buffers_ = 0, uniform_count_ = 0;
     uint32_t shadow_textures_ = 0;
+    uint32_t array_textures_ = 0;
     uint32_t ray_scenes_ = 0;
     Stage stage_;
     bool early_fragment_tests_ = false;

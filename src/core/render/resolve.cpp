@@ -1322,8 +1322,17 @@ sl_result Renderer::present(float alpha, sl_resolved_frame* out) {
         has_presented_ = true;
         if (cur.serial > copied_serial_.load(std::memory_order_relaxed))
             copied_serial_.store(cur.serial, std::memory_order_release);
-        if (out)
+        if (out) {
             *out = r;
+        } else {
+            // Direct-present consoles draw each submitted frame once; release the presented slot immediately so
+            // collect() on the game thread can synchronously reclaim evicted meshes instead of piling them in pending_.
+            std::lock_guard lock(mutex_);
+            held_[0] = none;
+            held_[1] = none;
+            if (latest_[1] == cur_slot && !WindowSystem::overlay_visible())
+                latest_[1] = none;
+        }
         return SL_OK;
     }
     if (matched_[0] != (prev ? prev->serial : 0) || matched_[1] != cur.serial) {

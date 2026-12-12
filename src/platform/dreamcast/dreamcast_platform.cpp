@@ -50,11 +50,11 @@ char g_clipboard[256] = {};
 #if defined(_arch_dreamcast) || defined(__DREAMCAST__)
 
 // Stereo int16 ring buffer feeding KOS snd_stream callback.
-// Use a 16 KiB stereo AICA hardware buffer (4096 frames = 128 ms total, 64 ms per half-buffer) serviced by a
-// dedicated lightweight KOS thread so AICA never loops stale PCM during disc I/O or heavy frames.
-constexpr uint32_t audio_ring_frames = 8192;
-constexpr uint32_t audio_stream_frames = 4096;
-constexpr uint32_t audio_chunk_frames = 2048;
+// Use an 8 KiB stereo AICA hardware buffer (2048 frames = 64 ms total, 32 ms per half-buffer) backed by a 128 ms
+// ring buffer serviced by a dedicated lightweight KOS thread so AICA never loops stale PCM during disc I/O.
+constexpr uint32_t audio_ring_frames = 4096;
+constexpr uint32_t audio_stream_frames = 2048;
+constexpr uint32_t audio_chunk_frames = 1024;
 int16_t g_audio_ring[audio_ring_frames * 2] = {};
 int16_t g_audio_out[audio_chunk_frames * 2] = {};
 std::atomic<uint32_t> g_audio_read{0};

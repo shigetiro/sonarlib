@@ -557,12 +557,24 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
         !valid_ginja(*model, *desc))
         return SL_ERROR_INVALID_ARGUMENT;
     const sl_ninja_ginja_desc& d = *desc;
-    Given given;
-    if (!given_of(d, given))
+    static constexpr Given empty_given{};
+    Given local_given;
+    const bool has_given = (d.stage_count != 0 || d.texgen_count != 0 || d.indirect_count != 0);
+    if (has_given && !given_of(d, local_given))
         return SL_ERROR_INVALID_ARGUMENT;
+    const Given& given = has_given ? local_given : empty_given;
     sl_mat34 inverse = identity;
-    if (d.view && !invert(*d.view, inverse))
-        return SL_ERROR_INVALID_ARGUMENT;
+    if (d.view) {
+        if (draw->has_cached_view && std::memcmp(&draw->cached_view, d.view, sizeof(sl_mat34)) == 0) {
+            inverse = draw->cached_view_inv;
+        } else {
+            if (!invert(*d.view, inverse))
+                return SL_ERROR_INVALID_ARGUMENT;
+            draw->cached_view = *d.view;
+            draw->cached_view_inv = inverse;
+            draw->has_cached_view = true;
+        }
+    }
     const Ginja& g = *model->ginja;
     const bool shadow = (d.ginja_flags & SL_NINJA_GINJA_SHADOW) != 0;
     // Through the queue (draw_ginja_model_with_motion), a motion walk loads each node's matrix as its normal matrix
@@ -868,7 +880,8 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
     std::memcpy(e.alpha_reference, gx.alpha_reference, sizeof e.alpha_reference);
     e.alpha_op = gx.alpha_op;
 
-    if (g.sections.empty()) {
+    const size_t section_count = model->counts.sections;
+    if (section_count == 0) {
         if (result)
             SL_SIZED_WRITE_GROWN(sl_ninja_ginja_result, hidden_sections, result, out);
         return SL_OK;
@@ -947,7 +960,6 @@ sl_result sl_ninja_draw_ginja(sl_ninja_draw* draw, sl_frame* frame, sl_view view
 
     // The texture matrices and normal matrices the drawn visits read, each set once.
     sl_xform matrices[texture_matrices] = {};
-    const size_t section_count = g.sections.size();
     if (!grow(draw->sections, section_count))
         return SL_ERROR_OUT_OF_MEMORY;
     for (size_t i = 0; i < section_count; ++i) {
@@ -1081,11 +1093,35 @@ bool make_ginja_meshes(sl_ninja_model& m) {
                 return false;
     }
     sort_textures(m.textures);
-    if (g.sections.empty())
+    if (g.sections.empty() || !g.layouts)
         return true;
+#if defined(SL_PLATFORM_DREAMCAST)
+    // Unlit static Ginja map geometry without normal/binormal/tangent texgens never reads normals on Dreamcast;
+    // omitting the unused SL_VERTEX_NORMAL attribute saves 3 bytes/vertex in FixedSink::MeshEntry.
+    bool ginja_needs_normals = false;
+    for (const Snapshot& sn : g.snapshots) {
+        if ((sn.set & snapshot_counts) && (sn.counts & 3u) != 0 && !(sn.counts & channel_unlit)) {
+            ginja_needs_normals = true;
+            break;
+        }
+        for (uint32_t t = 0; t < 8u; ++t) {
+            if (sn.texgen_set & (1u << t)) {
+                const uint32_t src = texgen_source(sn.texgens[t]);
+                if (src >= 1u && src <= 3u) {
+                    ginja_needs_normals = true;
+                    break;
+                }
+            }
+        }
+        if (ginja_needs_normals)
+            break;
+    }
+#else
+    constexpr bool ginja_needs_normals = true;
+#endif
     uint32_t mesh_of[ginja_layouts] = {};
     for (uint32_t l = 0; l < ginja_layouts; ++l) {
-        const Vector<uint32_t>& indices = g.layout_indices[l];
+        const Vector<uint32_t>& indices = g.layouts->layout_indices[l];
         if (indices.empty())
             continue;
         const uint32_t normals = l / 4;
@@ -1099,17 +1135,25 @@ bool make_ginja_meshes(sl_ninja_model& m) {
             stride += size;
         };
         add(SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 12);
-        if (normals >= 1)
-            add(SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12);
+        if (normals >= 1) {
+            if (ginja_needs_normals)
+                add(SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12);
+            else
+                stride += 12;
+        }
         if (normals == 2) {
-            add(SL_VERTEX_BINORMAL, SL_VERTEX_FLOAT3, 12);
-            add(SL_VERTEX_TANGENT, SL_VERTEX_FLOAT3, 12);
+            if (ginja_needs_normals) {
+                add(SL_VERTEX_BINORMAL, SL_VERTEX_FLOAT3, 12);
+                add(SL_VERTEX_TANGENT, SL_VERTEX_FLOAT3, 12);
+            } else {
+                stride += 24;
+            }
         }
         if (color)
             add(SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 4);
         if (texcoord)
             add(SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 8);
-        const auto vertex_count = static_cast<uint32_t>(g.layout_vertices[l].size() / stride);
+        const auto vertex_count = static_cast<uint32_t>(g.layouts->layout_vertices[l].size() / stride);
         const auto index_count = static_cast<uint32_t>(indices.size());
 
         sl_mesh_desc mesh{};
@@ -1119,7 +1163,7 @@ bool make_ginja_meshes(sl_ninja_model& m) {
         mesh.attribute_count = attribute_count;
         mesh.index_count = index_count;
         mesh.primitive = SL_PRIMITIVE_TRIANGLES;
-        mesh.vertices = g.layout_vertices[l].data();
+        mesh.vertices = g.layouts->layout_vertices[l].data();
         mesh.debug_name = "ginja model";
         Vector<uint16_t> narrow;
         if (vertex_count <= 65536) {
@@ -1138,10 +1182,16 @@ bool make_ginja_meshes(sl_ninja_model& m) {
             for (uint32_t i = 0; i < g.mesh_count; ++i)
                 sl_mesh_release(g.meshes[i]);
             g.mesh_count = 0;
-            return true;
+            return sl_render_is_initialized() ? false : true;
         }
         mesh_of[l] = g.mesh_count;
         g.meshes[g.mesh_count++] = created;
+#if defined(SL_PLATFORM_CONSOLE)
+        // Release this layout's source vertices/indices immediately before uploading the next layout so multi-layout
+        // Ginja stage/boss models never hold duplicate source and packed geometry at peak.
+        g.layouts->layout_vertices[l] = Vector<uint8_t>();
+        g.layouts->layout_indices[l] = Vector<uint32_t>();
+#endif
     }
 
     Vector<sl_model_section> sections;
@@ -1165,12 +1215,27 @@ bool make_ginja_meshes(sl_ninja_model& m) {
     model.joint_count = static_cast<uint32_t>(m.nodes.size());
     model.debug_name = "ginja model";
     g.model = sl_model_create(&model);
+    if (g.model.id == 0 && sl_render_is_initialized()) {
+        for (uint32_t i = 0; i < g.mesh_count; ++i)
+            sl_mesh_release(g.meshes[i]);
+        g.mesh_count = 0;
+        return false;
+    }
+#if defined(SL_PLATFORM_CONSOLE)
+    // Renderer::model_create() copied all section definitions and joint indices; release the duplicate vectors now.
+    g.node_ids = Vector<uint32_t>();
+    g.sections = Vector<GinjaSection>();
+#endif
     return true;
 }
 
 void destroy_ginja(Ginja* ginja) {
     if (!ginja)
         return;
+    if (ginja->layouts) {
+        mem_delete(ginja->layouts);
+        ginja->layouts = nullptr;
+    }
     sl_model_release(ginja->model);
     for (uint32_t i = 0; i < ginja->mesh_count; ++i)
         sl_mesh_release(ginja->meshes[i]);

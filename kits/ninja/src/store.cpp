@@ -92,23 +92,41 @@ class Out {
 // A reader that never passes its size: past it, every read gives 0 and the reader is failed.
 class In {
   public:
-    In(const uint8_t* data, size_t size) : p_(data), size_(size) {}
+    In(const uint8_t* data, size_t size) : p_(data), size_(size), end_(size) {}
+    In(sl_ninja_read_fn read_fn, void* user, size_t size) : p_(buf_), size_(size), read_fn_(read_fn), user_(user) {}
     bool ok() const { return ok_; }
-    bool done() const { return ok_ && at_ == size_; }
+    bool done() const { return ok_ && at() == size_; }
     bool fail() { return ok_ = false; }
 
     uint32_t u8() {
-        if (!ok_ || at_ >= size_) {
+        if (!ok_)
+            return 0;
+        if (pos_ >= end_ && !refill()) {
             fail();
             return 0;
         }
-        return p_[at_++];
+        return p_[pos_++];
     }
     uint32_t u16() {
+        if (ok_ && end_ - pos_ >= 2) {
+            const uint32_t v = static_cast<uint32_t>(p_[pos_]) | (static_cast<uint32_t>(p_[pos_ + 1]) << 8);
+            pos_ += 2;
+            return v;
+        }
         const uint32_t lo = u8();
         return lo | u8() << 8;
     }
     uint32_t u32() {
+        if (ok_ && end_ - pos_ >= 4) {
+            uint32_t v;
+            std::memcpy(&v, p_ + pos_, 4);
+            pos_ += 4;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+            v = ((v & 0x000000FFu) << 24) | ((v & 0x0000FF00u) << 8) | ((v & 0x00FF0000u) >> 8) |
+                ((v & 0xFF000000u) >> 24);
+#endif
+            return v;
+        }
         const uint32_t lo = u16();
         return lo | u16() << 16;
     }
@@ -123,13 +141,23 @@ class In {
             f[i] = f32();
     }
     void bytes(uint8_t* b, uint32_t n) {
-        for (uint32_t i = 0; i < n; ++i)
-            b[i] = static_cast<uint8_t>(u8());
+        while (n > 0 && ok_) {
+            if (pos_ >= end_ && !refill()) {
+                fail();
+                return;
+            }
+            const size_t avail = end_ - pos_;
+            const size_t take = n < avail ? n : avail;
+            std::memcpy(b, p_ + pos_, take);
+            pos_ += take;
+            b += take;
+            n -= static_cast<uint32_t>(take);
+        }
     }
     // A list's count, whose records of each bytes must fit in what is left: false, failed, otherwise.
     bool count(uint32_t& n, uint64_t each) {
         n = u32();
-        if (ok_ && static_cast<uint64_t>(n) * each > size_ - at_)
+        if (ok_ && static_cast<uint64_t>(n) * each > size_ - at())
             fail();
         return ok_;
     }
@@ -149,7 +177,7 @@ class In {
     }
     // Whether bytes more are left: false, failed, otherwise.
     bool need(uint64_t bytes) {
-        if (ok_ && bytes > size_ - at_)
+        if (ok_ && bytes > size_ - at())
             fail();
         return ok_;
     }
@@ -160,11 +188,34 @@ class In {
     }
 
   private:
+    size_t at() const { return buf_off_ + pos_; }
+    bool refill() {
+        if (!read_fn_)
+            return false;
+        buf_off_ += pos_;
+        pos_ = 0;
+        end_ = 0;
+        const size_t left = size_ - buf_off_;
+        if (left == 0)
+            return false;
+        const size_t want = left < sizeof(buf_) ? left : sizeof(buf_);
+        const size_t got = read_fn_(user_, buf_, want);
+        if (got == 0 || got > want)
+            return false;
+        end_ = got;
+        return true;
+    }
+
     const uint8_t* p_;
     size_t size_;
-    size_t at_ = 0;
+    size_t buf_off_ = 0;
+    size_t pos_ = 0;
+    size_t end_ = 0;
+    sl_ninja_read_fn read_fn_ = nullptr;
+    void* user_ = nullptr;
     bool ok_ = true;
     bool oom_ = false;
+    uint8_t buf_[4096];
 };
 
 // ---- The records, each written and read in one order ----
@@ -562,8 +613,15 @@ void put_model(Out& o, const sl_ninja_model& m, uint32_t size) {
         put_list(o, g->sections);
         put_list(o, g->node_uvs);
         o.u32(g->uv_arrays);
-        for (uint32_t l = 0; l < ginja_layouts; ++l)
-            put_layout(o, l, g->layout_vertices[l], g->layout_indices[l]);
+        for (uint32_t l = 0; l < ginja_layouts; ++l) {
+            if (g->layouts)
+                put_layout(o, l, g->layouts->layout_vertices[l], g->layouts->layout_indices[l]);
+            else {
+                static const Vector<uint8_t> empty_v;
+                static const Vector<uint32_t> empty_i;
+                put_layout(o, l, empty_v, empty_i);
+            }
+        }
         return;
     }
     o.u32(m.joint_count);
@@ -738,9 +796,11 @@ bool check_ginja(const sl_ninja_model& m) {
         if (s >= sections)
             return false;
     uint32_t vertices = 0;
+    if (!g.layouts)
+        return false;
     for (uint32_t l = 0; l < ginja_layouts; ++l) {
-        const auto count = static_cast<uint32_t>(g.layout_vertices[l].size() / ginja_stride(l));
-        const Vector<uint32_t>& indices = g.layout_indices[l];
+        const auto count = static_cast<uint32_t>(g.layouts->layout_vertices[l].size() / ginja_stride(l));
+        const Vector<uint32_t>& indices = g.layouts->layout_indices[l];
         if (indices.size() % 3 != 0 || (indices.empty() && count != 0))
             return false;
         for (uint32_t i : indices)
@@ -751,8 +811,8 @@ bool check_ginja(const sl_ninja_model& m) {
     uint32_t triangles = 0;
     for (uint32_t k = 0; k < sections; ++k) {
         const GinjaSection& s = g.sections[k];
-        if (s.node >= nodes || g.layout_indices[s.layout].empty() ||
-            static_cast<uint64_t>(s.first_index) + s.index_count > g.layout_indices[s.layout].size())
+        if (s.node >= nodes || g.layouts->layout_indices[s.layout].empty() ||
+            static_cast<uint64_t>(s.first_index) + s.index_count > g.layouts->layout_indices[s.layout].size())
             return false;
         if (k > 0) { // sorted, each once (sort_sections)
             const GinjaSection& p = g.sections[k - 1];
@@ -786,12 +846,17 @@ bool read_body(In& in, sl_ninja_model& m) {
             n.array = in.u32();
         });
         g->uv_arrays = in.u32();
+        g->layouts = sonar::mem_new<GinjaLayouts>();
+        if (!g->layouts) {
+            in.set_out_of_memory();
+            return false;
+        }
         for (uint32_t l = 0; l < ginja_layouts && in.ok(); ++l) {
             const uint32_t stride = ginja_stride(l);
             uint32_t vertices = 0, indices = 0;
             if (!in.count(vertices, stride) || !in.count(indices, 4))
                 break;
-            Vector<uint8_t>& bytes = g->layout_vertices[l];
+            Vector<uint8_t>& bytes = g->layouts->layout_vertices[l];
             if (!bytes.resize(static_cast<size_t>(vertices) * stride)) {
                 in.set_out_of_memory();
                 break;
@@ -805,7 +870,7 @@ bool read_body(In& in, sl_ninja_model& m) {
                     std::memcpy(bytes.data() + at, &w, 4);
                 }
             }
-            Vector<uint32_t>& list = g->layout_indices[l];
+            Vector<uint32_t>& list = g->layouts->layout_indices[l];
             if (in.ok() && !list.resize(indices)) {
                 in.set_out_of_memory();
                 break;
@@ -860,55 +925,125 @@ size_t sl_ninja_model_write(const sl_ninja_model* model, void* out, size_t capac
     return static_cast<size_t>(size);
 }
 
-sl_result sl_ninja_model_read(const void* data, size_t size, sl_ninja_model** out) {
+namespace {
+
+sl_result model_read_from_in(sonar::ninja::In& in, size_t size, void (*release_raw)(void*), void* release_ctx,
+                             bool create_meshes, sl_ninja_model** out) {
     using namespace sonar::ninja;
-    if (!out)
-        return SL_ERROR_INVALID_ARGUMENT;
-    *out = nullptr;
-    if (!data)
-        return SL_ERROR_INVALID_ARGUMENT;
-    In in(static_cast<const uint8_t*>(data), size);
+    auto do_release = [&]() {
+        if (release_raw)
+            release_raw(release_ctx);
+    };
     const uint32_t m = in.u32(), version = in.u32();
-    if (!in.ok() || m != magic)
+    if (!in.ok() || m != magic) {
+        do_release();
         return SL_ERROR_IO;
-    if (version != compile_version)
+    }
+    if (version != compile_version) {
+        do_release();
         return SL_ERROR_VERSION_MISMATCH;
+    }
     const uint32_t total = in.u32(), kind = in.u32(), flags = in.u32(), reserved = in.u32();
     const uint64_t key = in.u64();
-    if (!in.ok() || total != size || kind > kind_ginja || (flags & ~compile_flags) != 0 || reserved != 0)
+    if (!in.ok() || total != size || kind > kind_ginja || (flags & ~compile_flags) != 0 || reserved != 0) {
+        do_release();
         return SL_ERROR_IO;
+    }
 
     auto* model = sonar::mem_new<sl_ninja_model>();
-    if (!model)
+    if (!model) {
+        do_release();
         return SL_ERROR_OUT_OF_MEMORY;
+    }
     model->flags = flags;
     model->key = key;
     if (kind == kind_ginja && !(model->ginja = sonar::mem_new<Ginja>())) {
         sonar::mem_delete(model);
+        do_release();
         return SL_ERROR_OUT_OF_MEMORY;
     }
     if (!read_body(in, *model)) {
         sonar::mem_delete(model);
+        do_release();
         return in.out_of_memory() ? SL_ERROR_OUT_OF_MEMORY : SL_ERROR_IO;
+    }
+    // Free raw serialized bytes BEFORE allocating core GPU meshes so peak transient RAM never doubles.
+    do_release();
+    if (!create_meshes) {
+        if (!model->ginja) {
+            model->vertices = sonar::Vector<Vertex>();
+            model->parts = sonar::Vector<Part>();
+            model->indices = sonar::Vector<uint32_t>();
+            model->sections = sonar::Vector<Section>();
+        }
+        *out = model;
+        return SL_OK;
     }
     if (!(model->ginja ? make_ginja_meshes(*model) : make_chunk_mesh(*model))) {
         sonar::mem_delete(model);
         return SL_ERROR_OUT_OF_MEMORY;
     }
 #if defined(SL_PLATFORM_CONSOLE)
-    // On low-RAM consoles, compiled models loaded from storage are never re-serialized: make_ginja_meshes() has already
-    // uploaded Ginja layout geometry into core meshes, so release the duplicate layout copies immediately. Chunk
-    // models keep their CPU arrays until the caller explicitly calls sl_ninja_model_release_source() (proportion blends
-    // and shape motions still read chunk vertices/terms/indices).
-    if (model->ginja) {
-        for (uint32_t l = 0; l < ginja_layouts; ++l) {
-            model->ginja->layout_vertices[l] = sonar::Vector<uint8_t>();
-            model->ginja->layout_indices[l] = sonar::Vector<uint32_t>();
-        }
+    if (model->ginja && model->ginja->layouts) {
+        sonar::mem_delete(model->ginja->layouts);
+        model->ginja->layouts = nullptr;
     }
+#endif
+#if defined(SL_PLATFORM_DREAMCAST)
+    if (model->ginja)
+        model->ginja->visits[static_cast<uint32_t>(GinjaRun::shadow)] = sonar::Vector<Visit>();
 #endif
     *out = model;
     return SL_OK;
+}
+
+sl_result model_read_impl(void* data, size_t size, void (*free_fn)(void*), bool create_meshes, sl_ninja_model** out) {
+    struct ReleaseCtx {
+        void* data;
+        void (*free_fn)(void*);
+    } ctx{data, free_fn};
+    auto release_fn = [](void* p) {
+        auto* c = static_cast<ReleaseCtx*>(p);
+        if (c->free_fn && c->data) {
+            c->free_fn(c->data);
+            c->data = nullptr;
+        }
+    };
+    if (!out) {
+        release_fn(&ctx);
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    *out = nullptr;
+    if (!data) {
+        release_fn(&ctx);
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    sonar::ninja::In in(static_cast<const uint8_t*>(data), size);
+    return model_read_from_in(in, size, release_fn, &ctx, create_meshes, out);
+}
+
+} // namespace
+
+sl_result sl_ninja_model_read(const void* data, size_t size, sl_ninja_model** out) {
+    return model_read_impl(const_cast<void*>(data), size, nullptr, true, out);
+}
+
+sl_result sl_ninja_model_read_owned(void* data, size_t size, void (*free_fn)(void*), sl_ninja_model** out) {
+    return model_read_impl(data, size, free_fn, true, out);
+}
+
+sl_result sl_ninja_model_read_stream(sl_ninja_read_fn read_fn, void* user, size_t size, sl_ninja_model** out) {
+    if (!out)
+        return SL_ERROR_INVALID_ARGUMENT;
+    *out = nullptr;
+    if (!read_fn)
+        return SL_ERROR_INVALID_ARGUMENT;
+    sonar::ninja::In in(read_fn, user, size);
+    return model_read_from_in(in, size, nullptr, nullptr, true, out);
+}
+
+sl_result sl_ninja_model_read_source_only(void* data, size_t size, void (*free_fn)(void*), sl_ninja_model** out) {
+    return model_read_impl(data, size, free_fn, false, out);
 }
 
 void sl_ninja_model_release_source(sl_ninja_model* model) {

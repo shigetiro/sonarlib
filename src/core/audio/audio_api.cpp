@@ -159,6 +159,7 @@ sl_result Engine::init(const sl_audio_desc& desc) {
             ? static_cast<uint32_t>((uint64_t{desc_.frame_samples} * 2 * desc_.output_rate + desc_.console_rate - 1) /
                                     desc_.console_rate)
             : desc_.frame_samples * 2;
+#if !defined(SL_PLATFORM_CONSOLE)
     for (AuxBus& bus : aux_) {
         if (!bus.sends.resize(size_t{max_count_} * 2 * aux_channels))
             return SL_ERROR_OUT_OF_MEMORY;
@@ -166,6 +167,9 @@ sl_result Engine::init(const sl_audio_desc& desc) {
             if (!delay.init(aux_lag, max_count_))
                 return SL_ERROR_OUT_OF_MEMORY;
     }
+#else
+    (void)aux_lag;
+#endif
     if (!surround_.init(max_count_, max_count_) || !rear_[0].init(max_count_, max_count_) ||
         !rear_[1].init(max_count_, max_count_))
         return SL_ERROR_OUT_OF_MEMORY;
@@ -746,6 +750,22 @@ void Engine::set_aux(uint32_t bus, sl_audio_aux_fn fn, void* user) {
     if (!in_aux)
         lock.lock();
     AuxBus& b = aux_[bus];
+#if defined(SL_PLATFORM_CONSOLE)
+    if (fn && b.sends.empty()) {
+        const uint32_t aux_lag =
+            setup_.liberty ? static_cast<uint32_t>(
+                                 (uint64_t{desc_.frame_samples} * 2 * desc_.output_rate + desc_.console_rate - 1) /
+                                 desc_.console_rate)
+                           : desc_.frame_samples * 2;
+        bool ok = b.sends.resize(size_t{max_count_} * 2 * aux_channels);
+        for (Delay& delay : b.returns)
+            ok = ok && delay.init(aux_lag, max_count_);
+        if (!ok) {
+            b.sends.clear();
+            return;
+        }
+    }
+#endif
     if (!b.fn && fn)
         effects_.fetch_add(1);
     else if (b.fn && !fn)
@@ -771,8 +791,10 @@ void Engine::mix_buses(uint64_t frame, uint32_t count, uint32_t mode, const bool
         if (!on || !bus.live) {
             bus.sent[0] = bus.sent[1] = false;
             bus.return_active = 0;
-            for (Delay& delay : bus.returns)
-                delay.reset();
+            if (!bus.sends.empty()) {
+                for (Delay& delay : bus.returns)
+                    delay.reset();
+            }
         }
         bus.live = on;
         if (!on)

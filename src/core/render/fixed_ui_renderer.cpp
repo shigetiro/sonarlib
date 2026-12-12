@@ -261,7 +261,7 @@ void FixedUiRenderer::draw(const ui::UiDrawData& data) {
 
     for (uint32_t i = 0; i < data.vertex_count; ++i) {
         const ui::UiVertex& v = data.vertices[i];
-        vertices_[i] = gpu::FixedVertex{v.x, v.y, 0.0f, v.u, v.v, v.color, 0.0f, 0.0f};
+        vertices_[i] = gpu::FixedVertex{.x = v.x, .y = v.y, .z = 0.0f, .u = v.u, .v = v.v, .color = v.color};
     }
 
     // Bake gradient colors into vertices on CPU so fixed-function hardware renders gradients without shaders.

@@ -171,7 +171,7 @@ class DreamcastVmuStorage final : public SaveStorage {
         char orig_name[SL_SAVE_NAME_MAX_LEN + 32];
         sl_result r = SL_ERROR_NOT_FOUND;
         for (int i = 0; i < vmu_count; ++i) {
-            r = read_vmu_blocks(devs[i], short_name, orig_name, sizeof orig_name, &out);
+            r = read_vmu_blocks(devs, vmu_count, devs[i], name, short_name, orig_name, sizeof orig_name, &out);
             if (r != SL_ERROR_NOT_FOUND)
                 break;
         }
@@ -276,8 +276,14 @@ class DreamcastVmuStorage final : public SaveStorage {
         make_vmu_short_name(name, short_name, sizeof short_name);
         bool removed = false;
         for (int i = 0; i < vmu_count; ++i) {
-            if (vmu_dev_has_entry(devs[i], short_name) && vmufs_delete(devs[i], short_name) == 0)
+            if (delete_vmu_entry(devs[i], short_name))
                 removed = true;
+            for (uint32_t p = 1; p < kMaxSpanParts; ++p) {
+                char part_name[16];
+                make_vmu_part_short_name(name, p, part_name, sizeof part_name);
+                if (delete_vmu_entry(devs[i], part_name))
+                    removed = true;
+            }
         }
         return removed ? SL_OK : SL_ERROR_NOT_FOUND;
     }
@@ -289,36 +295,38 @@ class DreamcastVmuStorage final : public SaveStorage {
         Vector<size_t> offsets;
         {
             VmuTokenGuard token_guard;
+            vmufs_mutex_lock();
             for (int i = 0; i < vmu_count; ++i) {
-                maple_device_t* dev = devs[i];
-                vmufs_mutex_lock();
-                vmu_root_t root{};
-                vmu_dir_t* dir = nullptr;
-                uint16_t* fat = nullptr;
-                if (vmufs_root_read(dev, &root) == 0) {
-                    const int dir_bytes = vmufs_dir_blocks(&root);
-                    const int fat_bytes = vmufs_fat_blocks(&root);
-                    dir = static_cast<vmu_dir_t*>(std::malloc(static_cast<size_t>(dir_bytes)));
-                    fat = static_cast<uint16_t*>(std::malloc(static_cast<size_t>(fat_bytes)));
-                    if (dir && fat && vmufs_dir_read(dev, &root, dir) == 0 && vmufs_fat_read(dev, &root, fat) == 0) {
-                        const size_t entry_count = static_cast<size_t>(dir_bytes) / sizeof(vmu_dir_t);
-                        for (size_t j = 0; j < entry_count; ++j) {
-                            if (dir[j].filetype == 0 || std::memcmp(dir[j].filename, "SL_", 3) != 0)
-                                continue;
-                            char orig_name[SL_SAVE_NAME_MAX_LEN + 32];
-                            if (read_vmu_entry_locked(dev, root, fat, dir[j], orig_name, sizeof orig_name, nullptr) !=
-                                SL_OK)
-                                continue;
-                            const size_t off = names_buf.size();
-                            if (names_buf.append(orig_name, std::strlen(orig_name) + 1))
-                                (void)offsets.push_back(off);
-                        }
+                VmuMeta* meta = load_vmu_meta_locked(devs[i]);
+                if (!meta)
+                    continue;
+                if (!meta->list_valid) {
+                    meta->list_names.clear();
+                    meta->list_offsets.clear();
+                    const vmu_dir_t* dir = meta->dir();
+                    const size_t entry_count = meta->dir_buf.size() / sizeof(vmu_dir_t);
+                    for (size_t j = 0; j < entry_count; ++j) {
+                        if (dir[j].filetype == 0 || std::memcmp(dir[j].filename, "SL_", 3) != 0)
+                            continue;
+                        char orig_name[SL_SAVE_NAME_MAX_LEN + 32];
+                        if (read_vmu_entry_locked(devs, vmu_count, devs[i], meta->root, meta->fat(), dir[j], nullptr,
+                                                  orig_name, sizeof orig_name, nullptr) != SL_OK)
+                            continue;
+                        const size_t off = meta->list_names.size();
+                        if (meta->list_names.append(orig_name, std::strlen(orig_name) + 1))
+                            (void)meta->list_offsets.push_back(off);
                     }
+                    meta->list_valid = true;
                 }
-                std::free(fat);
-                std::free(dir);
-                vmufs_mutex_unlock();
+                const char* cached_base = reinterpret_cast<const char*>(meta->list_names.data());
+                for (size_t coff : meta->list_offsets) {
+                    const char* nm = cached_base + coff;
+                    const size_t off = names_buf.size();
+                    if (names_buf.append(nm, std::strlen(nm) + 1))
+                        (void)offsets.push_back(off);
+                }
             }
+            vmufs_mutex_unlock();
         }
         const char* base = reinterpret_cast<const char*>(names_buf.data());
         for (size_t off : offsets) {
@@ -339,58 +347,51 @@ class DreamcastVmuStorage final : public SaveStorage {
         make_vmu_short_name(name, short_name, sizeof short_name);
         for (int i = 0; i < vmu_count; ++i) {
             vmufs_mutex_lock();
-            vmu_root_t root{};
-            vmu_dir_t* dir = nullptr;
-            uint16_t* fat = nullptr;
             sl_result r = SL_ERROR_NOT_FOUND;
-            if (vmufs_root_read(devs[i], &root) == 0) {
-                const int dir_bytes = vmufs_dir_blocks(&root);
-                const int fat_bytes = vmufs_fat_blocks(&root);
-                dir = static_cast<vmu_dir_t*>(std::malloc(static_cast<size_t>(dir_bytes)));
-                fat = static_cast<uint16_t*>(std::malloc(static_cast<size_t>(fat_bytes)));
-                if (dir && fat && vmufs_dir_read(devs[i], &root, dir) == 0 &&
-                    vmufs_fat_read(devs[i], &root, fat) == 0) {
-                    const int idx = vmufs_dir_find(&root, dir, short_name);
-                    if (idx >= 0) {
-                        const vmu_dir_t& ent = dir[idx];
-                        const size_t total = size_t{ent.filesize} * 512u;
-                        BlockReader reader{devs[i], fat, root.blk_cnt, ent.firstblk, ent.filesize, 512, {}};
-                        uint8_t vms_hdr[128];
-                        if (total >= 138 && reader.read(vms_hdr, sizeof vms_hdr)) {
-                            const uint16_t icon_cnt = static_cast<uint16_t>(vms_hdr[0x40]) |
-                                                      static_cast<uint16_t>(static_cast<uint16_t>(vms_hdr[0x41]) << 8);
-                            const uint32_t data_len = static_cast<uint32_t>(vms_hdr[0x48]) |
-                                                      (static_cast<uint32_t>(vms_hdr[0x49]) << 8) |
-                                                      (static_cast<uint32_t>(vms_hdr[0x4A]) << 16) |
-                                                      (static_cast<uint32_t>(vms_hdr[0x4B]) << 24);
-                            const size_t icon_bytes = size_t{icon_cnt} * 512u;
-                            uint8_t slvm_hdr[10];
-                            if (data_len >= 10 && 128u + icon_bytes + size_t{data_len} <= total &&
-                                (icon_bytes == 0 || reader.skip(icon_bytes)) &&
-                                reader.read(slvm_hdr, sizeof slvm_hdr) && std::memcmp(slvm_hdr, slvm_magic, 4) == 0) {
-                                const uint32_t raw_word = static_cast<uint32_t>(slvm_hdr[4]) |
-                                                          (static_cast<uint32_t>(slvm_hdr[5]) << 8) |
-                                                          (static_cast<uint32_t>(slvm_hdr[6]) << 16) |
-                                                          (static_cast<uint32_t>(slvm_hdr[7]) << 24);
+            if (VmuMeta* meta = load_vmu_meta_locked(devs[i])) {
+                const int idx = vmufs_dir_find(&meta->root, meta->dir(), short_name);
+                if (idx >= 0) {
+                    const vmu_dir_t& ent = meta->dir()[idx];
+                    const size_t total = size_t{ent.filesize} * 512u;
+                    BlockReader reader{devs[i], meta->fat(), meta->root.blk_cnt, ent.firstblk, ent.filesize, 512, {}};
+                    uint8_t vms_hdr[128];
+                    if (total >= 138 && reader.read(vms_hdr, sizeof vms_hdr)) {
+                        const uint16_t icon_cnt = static_cast<uint16_t>(vms_hdr[0x40]) |
+                                                  static_cast<uint16_t>(static_cast<uint16_t>(vms_hdr[0x41]) << 8);
+                        const uint32_t data_len =
+                            static_cast<uint32_t>(vms_hdr[0x48]) | (static_cast<uint32_t>(vms_hdr[0x49]) << 8) |
+                            (static_cast<uint32_t>(vms_hdr[0x4A]) << 16) | (static_cast<uint32_t>(vms_hdr[0x4B]) << 24);
+                        const size_t icon_bytes = size_t{icon_cnt} * 512u;
+                        uint8_t sl_hdr[12];
+                        if (data_len >= 10 && 128u + icon_bytes + size_t{data_len} <= total &&
+                            (icon_bytes == 0 || reader.skip(icon_bytes)) && reader.read(sl_hdr, 10)) {
+                            const bool is_slvm = std::memcmp(sl_hdr, slvm_magic, 4) == 0;
+                            const bool is_slvs = std::memcmp(sl_hdr, slvs_magic, 4) == 0 && data_len >= 12 &&
+                                                 reader.read(sl_hdr + 10, 2);
+                            const size_t base_hdr_len = is_slvs ? 12u : 10u;
+                            if (is_slvm || is_slvs) {
+                                const uint32_t raw_word =
+                                    static_cast<uint32_t>(sl_hdr[4]) | (static_cast<uint32_t>(sl_hdr[5]) << 8) |
+                                    (static_cast<uint32_t>(sl_hdr[6]) << 16) | (static_cast<uint32_t>(sl_hdr[7]) << 24);
                                 const bool compressed = (raw_word & flag_lz4) != 0;
                                 const uint32_t orig_size = raw_word & ~flag_lz4;
-                                const uint16_t name_len =
-                                    static_cast<uint16_t>(slvm_hdr[8]) |
-                                    static_cast<uint16_t>(static_cast<uint16_t>(slvm_hdr[9]) << 8);
-                                if (size_t{10} + name_len <= size_t{data_len} && reader.skip(name_len)) {
+                                const uint16_t name_len = static_cast<uint16_t>(sl_hdr[8]) |
+                                                          static_cast<uint16_t>(static_cast<uint16_t>(sl_hdr[9]) << 8);
+                                if (base_hdr_len + name_len <= size_t{data_len} && reader.skip(name_len)) {
+                                    const size_t body_len = size_t{data_len} - (base_hdr_len + name_len);
                                     const size_t want = std::min(cap, static_cast<size_t>(orig_size));
                                     if (want == 0) {
                                         *out_got = 0;
                                         r = SL_OK;
                                     } else if (!compressed) {
-                                        if (reader.read(out, want)) {
-                                            *out_got = want;
+                                        const size_t read_want = std::min(want, body_len);
+                                        if (reader.read(out, read_want)) {
+                                            *out_got = read_want;
                                             r = SL_OK;
                                         } else {
                                             r = SL_ERROR_IO;
                                         }
                                     } else {
-                                        const size_t body_len = size_t{data_len} - (size_t{10} + name_len);
                                         uint8_t comp_buf[512];
                                         const size_t chunk = std::min(body_len, sizeof comp_buf);
                                         if (chunk > 0 && reader.read(comp_buf, chunk)) {
@@ -412,10 +413,10 @@ class DreamcastVmuStorage final : public SaveStorage {
                             }
                         }
                     }
+                    if (r == SL_ERROR_IO)
+                        invalidate_meta_locked(devs[i]);
                 }
             }
-            std::free(fat);
-            std::free(dir);
             vmufs_mutex_unlock();
             if (r != SL_ERROR_NOT_FOUND)
                 return r;
@@ -448,7 +449,85 @@ class DreamcastVmuStorage final : public SaveStorage {
 
   private:
     static constexpr uint8_t slvm_magic[4] = {'S', 'L', 'V', 'M'};
+    static constexpr uint8_t slvs_magic[4] = {'S', 'L', 'V', 'S'};
+    static constexpr uint8_t slvp_magic[4] = {'S', 'L', 'V', 'P'};
     static constexpr uint32_t flag_lz4 = 0x80000000u;
+    static constexpr uint32_t kMaxSpanParts = 8u;
+
+    struct VmuMeta {
+        maple_device_t* dev = nullptr;
+        uint8_t port = 0;
+        uint8_t unit = 0;
+        bool valid = false;
+        bool list_valid = false;
+        vmu_root_t root{};
+        ByteBuffer dir_buf;
+        ByteBuffer fat_buf;
+        ByteBuffer list_names;
+        Vector<size_t> list_offsets;
+
+        vmu_dir_t* dir() { return reinterpret_cast<vmu_dir_t*>(dir_buf.data()); }
+        const vmu_dir_t* dir() const { return reinterpret_cast<const vmu_dir_t*>(dir_buf.data()); }
+        uint16_t* fat() { return reinterpret_cast<uint16_t*>(fat_buf.data()); }
+        const uint16_t* fat() const { return reinterpret_cast<const uint16_t*>(fat_buf.data()); }
+    };
+
+    void invalidate_meta_locked(maple_device_t* dev) {
+        for (VmuMeta& slot : meta_cache_) {
+            if (slot.dev == dev) {
+                slot.valid = false;
+                slot.list_valid = false;
+            }
+        }
+    }
+
+    void invalidate_all_meta_locked() {
+        for (VmuMeta& slot : meta_cache_) {
+            slot.valid = false;
+            slot.list_valid = false;
+        }
+    }
+
+    VmuMeta* load_vmu_meta_locked(maple_device_t* dev) {
+        if (!dev)
+            return nullptr;
+        VmuMeta* target = nullptr;
+        for (VmuMeta& slot : meta_cache_) {
+            if (slot.dev == dev && slot.port == dev->port && slot.unit == dev->unit) {
+                if (slot.valid)
+                    return &slot;
+                target = &slot;
+                break;
+            }
+        }
+        if (!target) {
+            for (VmuMeta& slot : meta_cache_) {
+                if (!slot.dev) {
+                    target = &slot;
+                    break;
+                }
+            }
+        }
+        if (!target)
+            target = &meta_cache_[0];
+        target->valid = false;
+        target->list_valid = false;
+        target->dev = dev;
+        target->port = dev->port;
+        target->unit = dev->unit;
+        if (vmufs_root_read(dev, &target->root) != 0)
+            return nullptr;
+        const int dir_bytes = vmufs_dir_blocks(&target->root);
+        const int fat_bytes = vmufs_fat_blocks(&target->root);
+        if (dir_bytes <= 0 || fat_bytes <= 0 || !target->dir_buf.resize(static_cast<size_t>(dir_bytes)) ||
+            !target->fat_buf.resize(static_cast<size_t>(fat_bytes)))
+            return nullptr;
+        if (vmufs_dir_read(dev, &target->root, target->dir()) != 0 ||
+            vmufs_fat_read(dev, &target->root, target->fat()) != 0)
+            return nullptr;
+        target->valid = true;
+        return target;
+    }
 
     // Releases the OS CPU token while blocking on slow Maple VMU flash reads/writes so VI and audio keep running.
     struct VmuTokenGuard {
@@ -566,32 +645,104 @@ class DreamcastVmuStorage final : public SaveStorage {
         return count;
     }
 
-    static void make_vmu_short_name(const char* name, char* out, size_t cap) {
+    static uint32_t vmu_name_hash(const char* name) {
         uint32_t h = 2166136261u;
         for (const unsigned char* p = reinterpret_cast<const unsigned char*>(name); *p; ++p)
             h = (h ^ *p) * 16777619u;
-        std::snprintf(out, cap, "SL_%08X", static_cast<unsigned>(h));
+        return h;
     }
 
-    static bool vmu_dev_has_entry(maple_device_t* dev, const char* short_name) {
+    static void make_vmu_short_name(const char* name, char* out, size_t cap) {
+        std::snprintf(out, cap, "SL_%08X", static_cast<unsigned>(vmu_name_hash(name)));
+    }
+
+    static void make_vmu_part_short_name(const char* name, uint32_t part, char* out, size_t cap) {
+        if (part == 0)
+            make_vmu_short_name(name, out, cap);
+        else
+            std::snprintf(out, cap, "S%u_%08X", static_cast<unsigned>(part),
+                          static_cast<unsigned>(vmu_name_hash(name)));
+    }
+
+    bool vmu_dev_has_entry(maple_device_t* dev, const char* short_name) {
         vmufs_mutex_lock();
-        vmu_root_t root{};
         bool found = false;
-        if (vmufs_root_read(dev, &root) == 0) {
-            const int dir_bytes = vmufs_dir_blocks(&root);
-            if (auto* dir = static_cast<vmu_dir_t*>(std::malloc(static_cast<size_t>(dir_bytes)))) {
-                if (vmufs_dir_read(dev, &root, dir) == 0)
-                    found = vmufs_dir_find(&root, dir, short_name) >= 0;
-                std::free(dir);
-            }
-        }
+        if (VmuMeta* meta = load_vmu_meta_locked(dev))
+            found = vmufs_dir_find(&meta->root, meta->dir(), short_name) >= 0;
         vmufs_mutex_unlock();
         return found;
     }
 
-    static sl_result read_vmu_entry_locked(maple_device_t* dev, const vmu_root_t& root, const uint16_t* fat,
-                                           const vmu_dir_t& ent, char* name_out, size_t name_cap,
-                                           ByteBuffer* payload_out) {
+    bool delete_vmu_entry(maple_device_t* dev, const char* short_name) {
+        if (!vmu_dev_has_entry(dev, short_name))
+            return false;
+        const int r = vmufs_delete(dev, short_name);
+        vmufs_mutex_lock();
+        invalidate_meta_locked(dev);
+        vmufs_mutex_unlock();
+        return r == 0;
+    }
+
+    bool read_spanned_part_locked(maple_device_t* const devs[8], int vmu_count, uint32_t name_hash,
+                                  const char* part_name, uint8_t part_idx, uint8_t part_count, uint8_t* dst,
+                                  size_t& io_offset, size_t dst_cap) {
+        for (int i = 0; i < vmu_count; ++i) {
+            VmuMeta* meta = load_vmu_meta_locked(devs[i]);
+            if (!meta)
+                continue;
+            const int idx = vmufs_dir_find(&meta->root, meta->dir(), part_name);
+            if (idx < 0)
+                continue;
+            const vmu_dir_t& ent = meta->dir()[idx];
+            const size_t total = size_t{ent.filesize} * 512u;
+            if (total < 140)
+                return false;
+            BlockReader reader{devs[i], meta->fat(), meta->root.blk_cnt, ent.firstblk, ent.filesize, 512, {}};
+            uint8_t vms_hdr[128];
+            if (!reader.read(vms_hdr, sizeof vms_hdr)) {
+                invalidate_meta_locked(devs[i]);
+                return false;
+            }
+            const uint16_t icon_cnt =
+                static_cast<uint16_t>(vms_hdr[0x40]) | static_cast<uint16_t>(static_cast<uint16_t>(vms_hdr[0x41]) << 8);
+            const uint32_t data_len =
+                static_cast<uint32_t>(vms_hdr[0x48]) | (static_cast<uint32_t>(vms_hdr[0x49]) << 8) |
+                (static_cast<uint32_t>(vms_hdr[0x4A]) << 16) | (static_cast<uint32_t>(vms_hdr[0x4B]) << 24);
+            const size_t icon_bytes = size_t{icon_cnt} * 512u;
+            if (data_len < 12 || 128u + icon_bytes + size_t{data_len} > total)
+                return false;
+            if (icon_bytes > 0 && !reader.skip(icon_bytes)) {
+                invalidate_meta_locked(devs[i]);
+                return false;
+            }
+            uint8_t slvp_hdr[12];
+            if (!reader.read(slvp_hdr, sizeof slvp_hdr)) {
+                invalidate_meta_locked(devs[i]);
+                return false;
+            }
+            const uint32_t got_hash = static_cast<uint32_t>(slvp_hdr[4]) | (static_cast<uint32_t>(slvp_hdr[5]) << 8) |
+                                      (static_cast<uint32_t>(slvp_hdr[6]) << 16) |
+                                      (static_cast<uint32_t>(slvp_hdr[7]) << 24);
+            if (std::memcmp(slvp_hdr, slvp_magic, 4) != 0 || got_hash != name_hash || slvp_hdr[8] != part_idx ||
+                slvp_hdr[9] != part_count)
+                return false;
+            const size_t chunk_len = size_t{data_len} - 12u;
+            if (io_offset + chunk_len > dst_cap)
+                return false;
+            if (chunk_len > 0 && !reader.read(dst + io_offset, chunk_len)) {
+                invalidate_meta_locked(devs[i]);
+                return false;
+            }
+            io_offset += chunk_len;
+            return true;
+        }
+        return false;
+    }
+
+    sl_result read_vmu_entry_locked(maple_device_t* const devs[8], int vmu_count, maple_device_t* dev,
+                                    const vmu_root_t& root, const uint16_t* fat, const vmu_dir_t& ent,
+                                    const char* expected_name, char* name_out, size_t name_cap,
+                                    ByteBuffer* payload_out) {
         const size_t total = size_t{ent.filesize} * 512u;
         if (total < 138)
             return SL_ERROR_IO;
@@ -610,78 +761,120 @@ class DreamcastVmuStorage final : public SaveStorage {
             return SL_ERROR_IO;
         if (icon_bytes > 0 && !reader.skip(icon_bytes))
             return SL_ERROR_IO;
-        uint8_t slvm_hdr[10];
-        if (!reader.read(slvm_hdr, sizeof slvm_hdr) || std::memcmp(slvm_hdr, slvm_magic, 4) != 0)
+        uint8_t sl_hdr[12];
+        if (!reader.read(sl_hdr, 10))
             return SL_ERROR_IO;
-        const uint32_t raw_word = static_cast<uint32_t>(slvm_hdr[4]) | (static_cast<uint32_t>(slvm_hdr[5]) << 8) |
-                                  (static_cast<uint32_t>(slvm_hdr[6]) << 16) |
-                                  (static_cast<uint32_t>(slvm_hdr[7]) << 24);
+        const bool is_slvm = std::memcmp(sl_hdr, slvm_magic, 4) == 0;
+        const bool is_slvs = std::memcmp(sl_hdr, slvs_magic, 4) == 0 && data_len >= 12 && reader.read(sl_hdr + 10, 2);
+        if (!is_slvm && !is_slvs)
+            return SL_ERROR_IO;
+        const size_t base_hdr_len = is_slvs ? 12u : 10u;
+        const uint32_t raw_word = static_cast<uint32_t>(sl_hdr[4]) | (static_cast<uint32_t>(sl_hdr[5]) << 8) |
+                                  (static_cast<uint32_t>(sl_hdr[6]) << 16) | (static_cast<uint32_t>(sl_hdr[7]) << 24);
         const bool compressed = (raw_word & flag_lz4) != 0;
         const uint32_t orig_size = raw_word & ~flag_lz4;
         const uint16_t name_len =
-            static_cast<uint16_t>(slvm_hdr[8]) | static_cast<uint16_t>(static_cast<uint16_t>(slvm_hdr[9]) << 8);
-        if (size_t{10} + name_len > size_t{data_len} || name_len == 0 || name_len >= name_cap)
+            static_cast<uint16_t>(sl_hdr[8]) | static_cast<uint16_t>(static_cast<uint16_t>(sl_hdr[9]) << 8);
+        if (base_hdr_len + name_len > size_t{data_len} || name_len == 0 || name_len >= name_cap)
             return SL_ERROR_IO;
         if (!reader.read(name_out, name_len))
             return SL_ERROR_IO;
         name_out[name_len] = '\0';
         if (!payload_out)
             return SL_OK;
-        const size_t body_len = size_t{data_len} - (size_t{10} + name_len);
-        if (orig_size == 0) {
-            payload_out->clear();
-            return SL_OK;
-        }
-        if (compressed) {
-            ByteBuffer comp;
-            if (!comp.resize(body_len))
-                return SL_ERROR_OUT_OF_MEMORY;
-            if (!reader.read(comp.data(), body_len))
+
+        const size_t chunk0_len = size_t{data_len} - (base_hdr_len + name_len);
+        if (!is_slvs) {
+            if (orig_size == 0) {
+                payload_out->clear();
+                return SL_OK;
+            }
+            if (compressed) {
+                ByteBuffer comp;
+                if (!comp.resize(chunk0_len))
+                    return SL_ERROR_OUT_OF_MEMORY;
+                if (!reader.read(comp.data(), chunk0_len))
+                    return SL_ERROR_IO;
+                if (!payload_out->resize(orig_size))
+                    return SL_ERROR_OUT_OF_MEMORY;
+                if (!package::lz4_decompress_block(comp.data(), chunk0_len, payload_out->data(), orig_size)) {
+                    payload_out->clear();
+                    return SL_ERROR_IO;
+                }
+                return SL_OK;
+            }
+            if (chunk0_len != orig_size)
                 return SL_ERROR_IO;
             if (!payload_out->resize(orig_size))
                 return SL_ERROR_OUT_OF_MEMORY;
-            if (!package::lz4_decompress_block(comp.data(), body_len, payload_out->data(), orig_size)) {
+            if (!reader.read(payload_out->data(), orig_size)) {
                 payload_out->clear();
                 return SL_ERROR_IO;
             }
             return SL_OK;
         }
-        if (body_len != orig_size)
+
+        const uint8_t part_count = sl_hdr[10];
+        const uint8_t part_idx = sl_hdr[11];
+        if (part_idx != 0 || part_count < 2 || part_count > kMaxSpanParts || chunk0_len > orig_size)
             return SL_ERROR_IO;
-        if (!payload_out->resize(orig_size))
+        if (orig_size == 0) {
+            payload_out->clear();
+            return SL_OK;
+        }
+        ByteBuffer comp;
+        ByteBuffer* dst_buf = compressed ? &comp : payload_out;
+        if (!dst_buf->resize(orig_size))
             return SL_ERROR_OUT_OF_MEMORY;
-        if (!reader.read(payload_out->data(), orig_size)) {
+        if (chunk0_len > 0 && !reader.read(dst_buf->data(), chunk0_len)) {
+            dst_buf->clear();
+            return SL_ERROR_IO;
+        }
+        size_t total_got = chunk0_len;
+        const char* hash_key = expected_name ? expected_name : name_out;
+        const uint32_t name_hash = vmu_name_hash(hash_key);
+        for (uint8_t p = 1; p < part_count; ++p) {
+            char part_name[16];
+            make_vmu_part_short_name(hash_key, p, part_name, sizeof part_name);
+            if (!read_spanned_part_locked(devs, vmu_count, name_hash, part_name, p, part_count, dst_buf->data(),
+                                          total_got, dst_buf->size())) {
+                dst_buf->clear();
+                return SL_ERROR_IO;
+            }
+        }
+        if (compressed) {
+            if (!payload_out->resize(orig_size))
+                return SL_ERROR_OUT_OF_MEMORY;
+            if (!package::lz4_decompress_block(comp.data(), total_got, payload_out->data(), orig_size)) {
+                payload_out->clear();
+                return SL_ERROR_IO;
+            }
+            return SL_OK;
+        }
+        if (total_got != orig_size) {
             payload_out->clear();
             return SL_ERROR_IO;
         }
         return SL_OK;
     }
 
-    static sl_result read_vmu_blocks(maple_device_t* dev, const char* short_name, char* name_out, size_t name_cap,
-                                     ByteBuffer* payload_out) {
+    sl_result read_vmu_blocks(maple_device_t* const devs[8], int vmu_count, maple_device_t* dev,
+                              const char* expected_name, const char* short_name, char* name_out, size_t name_cap,
+                              ByteBuffer* payload_out) {
         VmuTokenGuard token_guard;
         vmufs_mutex_lock();
-        vmu_root_t root{};
-        vmu_dir_t* dir = nullptr;
-        uint16_t* fat = nullptr;
         sl_result r = SL_ERROR_IO;
-        if (vmufs_root_read(dev, &root) == 0) {
-            const int dir_bytes = vmufs_dir_blocks(&root);
-            const int fat_bytes = vmufs_fat_blocks(&root);
-            dir = static_cast<vmu_dir_t*>(std::malloc(static_cast<size_t>(dir_bytes)));
-            fat = static_cast<uint16_t*>(std::malloc(static_cast<size_t>(fat_bytes)));
-            if (!dir || !fat) {
-                r = SL_ERROR_OUT_OF_MEMORY;
-            } else if (vmufs_dir_read(dev, &root, dir) == 0 && vmufs_fat_read(dev, &root, fat) == 0) {
-                const int idx = vmufs_dir_find(&root, dir, short_name);
-                if (idx < 0)
-                    r = SL_ERROR_NOT_FOUND;
-                else
-                    r = read_vmu_entry_locked(dev, root, fat, dir[idx], name_out, name_cap, payload_out);
+        if (VmuMeta* meta = load_vmu_meta_locked(dev)) {
+            const int idx = vmufs_dir_find(&meta->root, meta->dir(), short_name);
+            if (idx < 0)
+                r = SL_ERROR_NOT_FOUND;
+            else {
+                r = read_vmu_entry_locked(devs, vmu_count, dev, meta->root, meta->fat(), meta->dir()[idx],
+                                          expected_name, name_out, name_cap, payload_out);
+                if (r == SL_ERROR_IO)
+                    invalidate_meta_locked(dev);
             }
         }
-        std::free(fat);
-        std::free(dir);
         vmufs_mutex_unlock();
         return r;
     }
@@ -704,84 +897,78 @@ class DreamcastVmuStorage final : public SaveStorage {
         }
     }
 
-    static int write_vmu_blocks(maple_device_t* dev, const char* short_name, const uint8_t* vms_hdr, size_t vms_len,
-                                const uint8_t* slvm_hdr, size_t slvm_len, const uint8_t* body0, size_t body0_len,
-                                const uint8_t* body1, size_t body1_len) {
+    int write_vmu_blocks(maple_device_t* dev, const char* short_name, const uint8_t* vms_hdr, size_t vms_len,
+                         const uint8_t* sl_hdr, size_t sl_len, const uint8_t* body0, size_t body0_len,
+                         const uint8_t* body1, size_t body1_len) {
         VmuTokenGuard token_guard;
-        const size_t total_bytes = vms_len + slvm_len + body0_len + body1_len;
+        const size_t total_bytes = vms_len + sl_len + body0_len + body1_len;
         const int blocks_needed = std::max(1, static_cast<int>((total_bytes + 511u) / 512u));
         vmufs_mutex_lock();
-        vmu_root_t root{};
-        vmu_dir_t* dir = nullptr;
-        uint16_t* fat = nullptr;
         int rv = -1;
-        if (vmufs_root_read(dev, &root) == 0) {
-            const int dir_bytes = vmufs_dir_blocks(&root);
-            const int fat_bytes = vmufs_fat_blocks(&root);
-            dir = static_cast<vmu_dir_t*>(std::malloc(static_cast<size_t>(dir_bytes)));
-            fat = static_cast<uint16_t*>(std::malloc(static_cast<size_t>(fat_bytes)));
-            if (dir && fat && vmufs_dir_read(dev, &root, dir) == 0 && vmufs_fat_read(dev, &root, fat) == 0) {
-                const int existing = vmufs_dir_find(&root, dir, short_name);
-                const int avail =
-                    vmufs_fat_free(&root, fat) + (existing >= 0 ? static_cast<int>(dir[existing].filesize) : 0);
-                if (avail < blocks_needed) {
-                    rv = -7;
-                } else {
-                    bool ok = true;
-                    if (existing >= 0 && vmufs_file_delete(&root, fat, dir, short_name) < 0)
-                        ok = false;
-                    if (ok && vmufs_dir_free(&root, dir) <= 0)
-                        ok = false;
-                    auto find_free = [&]() -> int {
-                        for (int i = static_cast<int>(root.blk_cnt) - 1; i >= 0; --i) {
-                            if (fat[i] == 0xfffcu)
-                                return i;
-                        }
-                        return -1;
-                    };
-                    int curblk = ok ? find_free() : -1;
-                    if (curblk < 0)
-                        ok = false;
-                    vmu_dir_t nd{};
-                    if (ok) {
-                        nd.filetype = 0x33;
-                        nd.copyprotect = 0x00;
-                        nd.firstblk = static_cast<uint16_t>(curblk);
-                        const size_t fn_len = std::min(std::strlen(short_name), size_t{12});
-                        std::memcpy(nd.filename, short_name, fn_len);
-                        vmufs_dir_fill_time(&nd);
-                        nd.filesize = static_cast<uint16_t>(blocks_needed);
-                        nd.hdroff = 0;
-                        nd.dirty = 1;
+        if (VmuMeta* meta = load_vmu_meta_locked(dev)) {
+            vmu_root_t& root = meta->root;
+            vmu_dir_t* const dir = meta->dir();
+            uint16_t* const fat = meta->fat();
+            const int existing = vmufs_dir_find(&root, dir, short_name);
+            const int avail =
+                vmufs_fat_free(&root, fat) + (existing >= 0 ? static_cast<int>(dir[existing].filesize) : 0);
+            if (avail < blocks_needed) {
+                rv = -7;
+            } else {
+                bool ok = true;
+                if (existing >= 0 && vmufs_file_delete(&root, fat, dir, short_name) < 0)
+                    ok = false;
+                if (ok && vmufs_dir_free(&root, dir) <= 0)
+                    ok = false;
+                auto find_free = [&]() -> int {
+                    for (int i = static_cast<int>(root.blk_cnt) - 1; i >= 0; --i) {
+                        if (fat[i] == 0xfffcu)
+                            return i;
                     }
-                    uint8_t blk[512];
-                    for (int b = 0; ok && b < blocks_needed; ++b) {
-                        copy_four_slices(static_cast<size_t>(b) * 512u, blk, sizeof blk, vms_hdr, vms_len, slvm_hdr,
-                                         slvm_len, body0, body0_len, body1, body1_len);
-                        if (vmu_block_write(dev, static_cast<uint16_t>(curblk), blk) != 0) {
+                    return -1;
+                };
+                int curblk = ok ? find_free() : -1;
+                if (curblk < 0)
+                    ok = false;
+                vmu_dir_t nd{};
+                if (ok) {
+                    nd.filetype = 0x33;
+                    nd.copyprotect = 0x00;
+                    nd.firstblk = static_cast<uint16_t>(curblk);
+                    const size_t fn_len = std::min(std::strlen(short_name), size_t{12});
+                    std::memcpy(nd.filename, short_name, fn_len);
+                    vmufs_dir_fill_time(&nd);
+                    nd.filesize = static_cast<uint16_t>(blocks_needed);
+                    nd.hdroff = 0;
+                    nd.dirty = 1;
+                }
+                uint8_t blk[512];
+                for (int b = 0; ok && b < blocks_needed; ++b) {
+                    copy_four_slices(static_cast<size_t>(b) * 512u, blk, sizeof blk, vms_hdr, vms_len, sl_hdr, sl_len,
+                                     body0, body0_len, body1, body1_len);
+                    if (vmu_block_write(dev, static_cast<uint16_t>(curblk), blk) != 0) {
+                        ok = false;
+                        break;
+                    }
+                    fat[curblk] = 0xfffau;
+                    if (b + 1 < blocks_needed) {
+                        const int next = find_free();
+                        if (next < 0) {
                             ok = false;
                             break;
                         }
-                        fat[curblk] = 0xfffau;
-                        if (b + 1 < blocks_needed) {
-                            const int next = find_free();
-                            if (next < 0) {
-                                ok = false;
-                                break;
-                            }
-                            fat[curblk] = static_cast<uint16_t>(next);
-                            curblk = next;
-                        }
+                        fat[curblk] = static_cast<uint16_t>(next);
+                        curblk = next;
                     }
-                    if (ok && vmufs_dir_add(&root, dir, &nd) == 0 && vmufs_fat_write(dev, &root, fat) == 0 &&
-                        vmufs_dir_write(dev, &root, dir) == 0) {
-                        rv = 0;
-                    }
+                }
+                if (ok && vmufs_dir_add(&root, dir, &nd) == 0 && vmufs_fat_write(dev, &root, fat) == 0 &&
+                    vmufs_dir_write(dev, &root, dir) == 0) {
+                    rv = 0;
+                } else {
+                    meta->valid = false;
                 }
             }
         }
-        std::free(fat);
-        std::free(dir);
         vmufs_mutex_unlock();
         return rv;
     }
@@ -917,17 +1104,154 @@ class DreamcastVmuStorage final : public SaveStorage {
             if (write_vmu_blocks(devs[idx], short_name, vms_hdr, sizeof vms_hdr, slvm_hdr, slvm_hdr_len, body0,
                                  body0_len, body1, body1_len) == 0) {
                 if (existing_idx >= 0 && existing_idx != idx)
-                    (void)vmufs_delete(devs[existing_idx], short_name);
+                    (void)delete_vmu_entry(devs[existing_idx], short_name);
+                for (int i = 0; i < vmu_count; ++i) {
+                    for (uint32_t p = 1; p < kMaxSpanParts; ++p) {
+                        char part_name[16];
+                        make_vmu_part_short_name(name, p, part_name, sizeof part_name);
+                        (void)delete_vmu_entry(devs[i], part_name);
+                    }
+                }
                 SL_INFO("fs", "VMU save '%s' -> /vmu/%c%d/%s (%u B raw -> %u B VMU, %u blocks)", name,
                         'a' + devs[idx]->port, devs[idx]->unit, short_name, static_cast<unsigned>(raw_size),
                         static_cast<unsigned>(pkg_len), static_cast<unsigned>((pkg_len + 511) / 512));
                 return SL_OK;
             }
         }
+
+        // No single VMU had enough free blocks; transparently stripe across multiple attached VMUs when available.
+        const size_t total_body = body0_len + body1_len;
+        if (vmu_count >= 2 && total_body > 0) {
+            struct SpanPart {
+                int dev_idx = -1;
+                size_t body_off = 0;
+                size_t body_len = 0;
+            };
+            SpanPart parts[kMaxSpanParts];
+            uint32_t part_count = 0;
+            size_t assigned = 0;
+            vmufs_mutex_lock();
+            for (int k = 0; k < order_count && assigned < total_body && part_count < kMaxSpanParts; ++k) {
+                const int idx = order[k];
+                VmuMeta* meta = load_vmu_meta_locked(devs[idx]);
+                if (!meta)
+                    continue;
+                char want_name[16];
+                make_vmu_part_short_name(name, part_count, want_name, sizeof want_name);
+                const int ex_slot = vmufs_dir_find(&meta->root, meta->dir(), want_name);
+                const int avail_blocks =
+                    vmufs_fat_free(&meta->root, meta->fat()) + (ex_slot >= 0 ? meta->dir()[ex_slot].filesize : 0);
+                const int dir_avail = vmufs_dir_free(&meta->root, meta->dir()) + (ex_slot >= 0 ? 1 : 0);
+                if (avail_blocks <= 0 || dir_avail <= 0)
+                    continue;
+                const size_t part_hdr_len = (part_count == 0) ? (12u + name_len) : 12u;
+                const size_t overhead = sizeof vms_hdr + part_hdr_len;
+                const size_t dev_cap_bytes = static_cast<size_t>(avail_blocks) * 512u;
+                if (dev_cap_bytes <= overhead)
+                    continue;
+                const size_t chunk = std::min(total_body - assigned, dev_cap_bytes - overhead);
+                parts[part_count++] = SpanPart{idx, assigned, chunk};
+                assigned += chunk;
+            }
+            vmufs_mutex_unlock();
+
+            if (assigned == total_body && part_count >= 2) {
+                const uint32_t name_hash = vmu_name_hash(name);
+                bool ok = true;
+                uint32_t written_parts = 0;
+                for (uint32_t p = 0; p < part_count && ok; ++p) {
+                    const SpanPart& sp = parts[p];
+                    char part_name[16];
+                    make_vmu_part_short_name(name, p, part_name, sizeof part_name);
+
+                    const size_t p_off = sp.body_off;
+                    const size_t p_end = p_off + sp.body_len;
+                    const uint8_t* s0 = nullptr;
+                    size_t l0 = 0;
+                    const uint8_t* s1 = nullptr;
+                    size_t l1 = 0;
+                    if (p_off < body0_len) {
+                        s0 = body0 + p_off;
+                        l0 = std::min(body0_len - p_off, sp.body_len);
+                    }
+                    if (p_end > body0_len) {
+                        const size_t b1_start = p_off > body0_len ? (p_off - body0_len) : 0;
+                        const size_t b1_end = p_end - body0_len;
+                        s1 = body1 + b1_start;
+                        l1 = b1_end - b1_start;
+                    }
+
+                    uint8_t part_hdr[12 + 256];
+                    size_t part_hdr_len = 12;
+                    if (p == 0) {
+                        std::memcpy(part_hdr, slvs_magic, 4);
+                        std::memcpy(part_hdr + 4, slvm_hdr + 4, 6);
+                        part_hdr[10] = static_cast<uint8_t>(part_count);
+                        part_hdr[11] = 0;
+                        std::memcpy(part_hdr + 12, name, name_len);
+                        part_hdr_len = 12 + name_len;
+                    } else {
+                        std::memcpy(part_hdr, slvp_magic, 4);
+                        part_hdr[4] = static_cast<uint8_t>(name_hash & 0xFFu);
+                        part_hdr[5] = static_cast<uint8_t>((name_hash >> 8) & 0xFFu);
+                        part_hdr[6] = static_cast<uint8_t>((name_hash >> 16) & 0xFFu);
+                        part_hdr[7] = static_cast<uint8_t>((name_hash >> 24) & 0xFFu);
+                        part_hdr[8] = static_cast<uint8_t>(p);
+                        part_hdr[9] = static_cast<uint8_t>(part_count);
+                        part_hdr[10] = 0;
+                        part_hdr[11] = 0;
+                    }
+
+                    const uint32_t part_data_len = static_cast<uint32_t>(part_hdr_len + sp.body_len);
+                    vms_hdr[0x48] = static_cast<uint8_t>(part_data_len & 0xFFu);
+                    vms_hdr[0x49] = static_cast<uint8_t>((part_data_len >> 8) & 0xFFu);
+                    vms_hdr[0x4A] = static_cast<uint8_t>((part_data_len >> 16) & 0xFFu);
+                    vms_hdr[0x4B] = static_cast<uint8_t>((part_data_len >> 24) & 0xFFu);
+                    vms_hdr[0x46] = 0;
+                    vms_hdr[0x47] = 0;
+                    uint16_t pcrc = vmu_crc16_update(0, vms_hdr, sizeof vms_hdr);
+                    pcrc = vmu_crc16_update(pcrc, part_hdr, part_hdr_len);
+                    if (l0 > 0)
+                        pcrc = vmu_crc16_update(pcrc, s0, l0);
+                    if (l1 > 0)
+                        pcrc = vmu_crc16_update(pcrc, s1, l1);
+                    vms_hdr[0x46] = static_cast<uint8_t>(pcrc & 0xFFu);
+                    vms_hdr[0x47] = static_cast<uint8_t>((pcrc >> 8) & 0xFFu);
+
+                    if (write_vmu_blocks(devs[sp.dev_idx], part_name, vms_hdr, sizeof vms_hdr, part_hdr, part_hdr_len,
+                                         s0, l0, s1, l1) != 0) {
+                        ok = false;
+                    } else {
+                        ++written_parts;
+                    }
+                }
+                if (ok) {
+                    for (uint32_t p = 0; p < kMaxSpanParts; ++p) {
+                        char part_name[16];
+                        make_vmu_part_short_name(name, p, part_name, sizeof part_name);
+                        const int keep_dev = p < part_count ? parts[p].dev_idx : -1;
+                        for (int i = 0; i < vmu_count; ++i) {
+                            if (i != keep_dev)
+                                (void)delete_vmu_entry(devs[i], part_name);
+                        }
+                    }
+                    SL_INFO("fs", "VMU spanned save '%s' across %u VMUs (%u B)", name,
+                            static_cast<unsigned>(part_count), static_cast<unsigned>(total_body));
+                    return SL_OK;
+                }
+                for (uint32_t p = 0; p < written_parts; ++p) {
+                    char part_name[16];
+                    make_vmu_part_short_name(name, p, part_name, sizeof part_name);
+                    (void)delete_vmu_entry(devs[parts[p].dev_idx], part_name);
+                }
+            }
+        }
         SL_WARN("fs", "VMU save '%s' failed across %d VMU(s) (%u B VMU, %u blocks needed)", name, order_count,
                 static_cast<unsigned>(pkg_len), static_cast<unsigned>((pkg_len + 511) / 512));
         return SL_ERROR_IO;
     }
+
+    VmuMeta meta_cache_[8];
 
     char root_[24] = {};
     char pending_tmp_name_[SL_SAVE_NAME_MAX_LEN + 32] = {};

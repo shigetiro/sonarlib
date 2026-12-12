@@ -1273,6 +1273,24 @@ SL_API size_t sl_ninja_model_write(const sl_ninja_model* model, void* out, size_
     SL_ERROR_OUT_OF_MEMORY. *out is NULL on failure. Allocates. Game thread: it creates core resources. */
 SL_API sl_result sl_ninja_model_read(const void* data, size_t size, sl_ninja_model** out);
 
+/** Like sl_ninja_model_read, taking ownership of `data` (freed via `free_fn` right after parsing its body, before
+    creating GPU/core meshes) so memory-constrained consoles avoid holding both raw bytes and uploaded meshes at peak.
+    Always invokes `free_fn(data)` when non-NULL, even on failure. Game thread. */
+SL_API sl_result sl_ninja_model_read_owned(void* data, size_t size, void (*free_fn)(void*), sl_ninja_model** out);
+
+/** Streaming byte reader for `sl_ninja_model_read_stream`: reads up to `bytes` sequential bytes into `dst` and returns
+    the byte count read (0 on EOF or error). */
+typedef size_t (*sl_ninja_read_fn)(void* user, void* dst, size_t bytes);
+
+/** Like sl_ninja_model_read, streaming `size` serialized bytes sequentially through `read_fn` using a small stack
+    buffer so large models never require a whole-file heap allocation alongside decoded tables. Game thread. */
+SL_API sl_result sl_ninja_model_read_stream(sl_ninja_read_fn read_fn, void* user, size_t size, sl_ninja_model** out);
+
+/** Reads only a chunk model's CPU morph source tables (nodes, terms, values) without creating any core GPU meshes or
+    retaining vertices/indices/sections, for proportion-blend sample keys that are never drawn directly. Always invokes
+    `free_fn(data)` when non-NULL. Any thread. */
+SL_API sl_result sl_ninja_model_read_source_only(void* data, size_t size, void (*free_fn)(void*), sl_ninja_model** out);
+
 /** Releases the compiled chunk model's CPU source geometry and morph tables (terms, values, vertices, parts, indices)
     once its core meshes have been uploaded, reclaiming RAM on memory-constrained consoles for models that will never
     be morphed, re-serialized, or checked. Safe to call on Ginja models or NULL (no-op). Game thread. */

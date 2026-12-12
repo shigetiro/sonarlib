@@ -10,6 +10,7 @@
 
 #include <gpu/types.hpp>
 
+#include <sonar/base/config.h>
 #include <sonar/result.h>
 
 #include <cstddef>
@@ -17,7 +18,17 @@
 
 namespace sonar::gpu {
 
-// 32-byte aligned vertex layout matching PowerVR2 TA 32-byte vertex bursts and SH-4/MIPS/Gekko cache lines.
+#if defined(SL_PLATFORM_DREAMCAST)
+// Compact 24-byte vertex layout on Dreamcast (single-unit PowerVR2 never uses a second UV pair), saving 25% of vertex
+// RAM across all loaded stage/character meshes and scratch buffers.
+struct FixedVertex {
+    float x, y, z;
+    float u, v;
+    uint32_t color; // RGBA8, red in the low byte
+};
+static_assert(sizeof(FixedVertex) == 24);
+#else
+// 32-byte aligned vertex layout matching fixed-function hardware bursts and cache lines.
 struct alignas(32) FixedVertex {
     float x, y, z;
     float u, v;
@@ -25,6 +36,7 @@ struct alignas(32) FixedVertex {
     float u1, v1;
 };
 static_assert(sizeof(FixedVertex) == 32);
+#endif
 
 enum class FixedTexFormat : uint8_t {
     rgba8 = 0,

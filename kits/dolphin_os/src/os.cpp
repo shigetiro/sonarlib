@@ -147,11 +147,32 @@ int put(sl_dolphin_os_message_queue* queue, void* message, int32_t flags, bool f
         SL_ERROR("dolphin_os", "%s on a queue that was never initialized", front ? "OSJamMessage" : "OSSendMessage");
         return 0;
     }
+    // Update the game-visible ring metadata before sl_os_queue_send/jam wakes a higher-priority receiver:
+    // the receiver may preempt inside send/jam, receive the message, and immediately free the struct holding queue.
+    const int32_t count = queue->msg_count;
+    const uint32_t cur = sl_os_queue_count(handle);
+    if (count > 0 && cur < static_cast<uint32_t>(count)) {
+        if (front) {
+            queue->first_index = (queue->first_index - 1 + count) % count;
+        }
+        queue->used_count = static_cast<int32_t>(cur + 1);
+        const sl_result result =
+            front ? sl_os_queue_jam(handle, message, SL_OS_NOBLOCK) : sl_os_queue_send(handle, message, SL_OS_NOBLOCK);
+        if (result == SL_OK) {
+            return 1;
+        }
+        if (flags != SL_DOLPHIN_OS_MESSAGE_BLOCK) {
+            queue->used_count = static_cast<int32_t>(sl_os_queue_count(handle));
+            return 0;
+        }
+    }
     const sl_result result =
         front ? sl_os_queue_jam(handle, message, block_of(flags)) : sl_os_queue_send(handle, message, block_of(flags));
     if (result != SL_OK)
         return 0;
-    step(queue, handle, front ? -1 : 0);
+    if (sl_os_queue_count(handle) > 0) {
+        step(queue, handle, front ? -1 : 0);
+    }
     return 1;
 }
 

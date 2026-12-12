@@ -101,6 +101,11 @@ struct GinjaSection {
     uint32_t index_count = 0;
 };
 
+struct GinjaLayouts {
+    Vector<uint8_t> layout_vertices[ginja_layouts];
+    Vector<uint32_t> layout_indices[ginja_layouts];
+};
+
 struct Ginja {
     Vector<Snapshot> snapshots;
     Vector<Visit> visits[ginja_runs];
@@ -110,9 +115,9 @@ struct Ginja {
     Vector<NodeUv> node_uvs;   // in the nodes' order
     uint32_t uv_arrays = 0;    // the arrays Visit::uv_array numbers
     // Per layout, empty for one no section draws with: its mesh's vertices as the mesh holds them, ginja_stride bytes
-    // each, and its triangles' indices into them.
-    Vector<uint8_t> layout_vertices[ginja_layouts];
-    Vector<uint32_t> layout_indices[ginja_layouts];
+    // each, and its triangles' indices into them. Held in a separate allocation so low-RAM consoles can drop all 24
+    // Vectors (~288 B/model) immediately after core meshes are uploaded.
+    GinjaLayouts* layouts = nullptr;
     sl_mesh meshes[ginja_layouts] = {};
     uint32_t mesh_count = 0;
     sl_model model{};

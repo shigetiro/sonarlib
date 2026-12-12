@@ -14,11 +14,17 @@
 #include <mutex>
 #include <string_view>
 
+struct sl_memcard_storage_codec;
+
 namespace sonar::card {
 
 constexpr const char* log_module = "card";
 constexpr const char* gci_section = "card.gci";
 constexpr const char* header_section = "card.header";
+constexpr uint32_t gci_raw_section_version = 1;
+constexpr uint32_t gci_codec_section_version = 2;
+
+void set_storage_codec(const sl_memcard_storage_codec* codec);
 
 // A card's header save: what formatting gave it.
 struct Header {
@@ -68,6 +74,8 @@ bool list_file_saves(sl_save_store store, const char* card, sonar::Vector<uint32
 // caller once `section` is no longer read.
 bool read_file_save(sl_save_store store, const char* name, sl_save* save, sl_save_section* section,
                     sl_card_dir_entry* entry);
+// Reads a file save (handling both raw v1 and codec-transformed v2 sections) into `gci_out` and `*entry`.
+bool read_file_gci(sl_save_store store, const char* name, sl_card_dir_entry* entry, sonar::Vector<uint8_t>& gci_out);
 
 // Reads file save `file_no` of `card` into files[file_no], with the checks an insert makes: a save past slot 126,
 // damaged or not a card file, a second file of a name already loaded, or past the card's `data_blocks` is left out,
@@ -81,31 +89,27 @@ bool load_file(sl_save_store store, const char* card, uint32_t file_no, uint32_t
         SL_WARN(log_module, "%s: directory slot %u is past the card's last", name, static_cast<unsigned>(file_no));
         return false;
     }
-    sl_save save;
-    sl_save_section section;
     sl_card_dir_entry entry;
-    if (!read_file_save(store, name, &save, &section, &entry))
+    sonar::Vector<uint8_t> gci;
+    if (!read_file_gci(store, name, &entry, gci))
         return false;
-    bool loaded = false;
     bool taken = false;
     for (const File& other : files)
         taken = taken || (other.used && sl_card_dir_entry_same_file(&other.entry, &entry));
     File& f = files[file_no];
     if (taken) {
         SL_WARN(log_module, "%s: the card has another file of its name", name);
-    } else if (used_blocks + entry.block_count > data_blocks) {
-        SL_WARN(log_module, "%s: %u blocks do not fit the card", name, static_cast<unsigned>(entry.block_count));
-    } else if (!f.gci.resize(section.size)) {
-        SL_WARN(log_module, "%s: out of memory", name);
-    } else {
-        std::memcpy(f.gci.data(), section.data, section.size);
-        f.entry = entry;
-        f.used = true;
-        used_blocks += entry.block_count;
-        loaded = true;
+        return false;
     }
-    sl_save_release(save);
-    return loaded;
+    if (used_blocks + entry.block_count > data_blocks) {
+        SL_WARN(log_module, "%s: %u blocks do not fit the card", name, static_cast<unsigned>(entry.block_count));
+        return false;
+    }
+    f.gci.swap(gci);
+    f.entry = entry;
+    f.used = true;
+    used_blocks += entry.block_count;
+    return true;
 }
 
 // The kit's lock (memcard.cpp), which the store API holds while it changes a card.

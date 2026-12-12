@@ -858,6 +858,12 @@ bool GinjaCompiler::build() {
     if (g_.sections.empty())
         return true;
 
+    if (!g_.layouts) {
+        g_.layouts = mem_new<GinjaLayouts>();
+        if (!g_.layouts)
+            return fail();
+    }
+
     for (uint32_t l = 0; l < ginja_layouts; ++l) {
         const sl_gx_vertex* from = nullptr;
         const uint32_t* indices = nullptr;
@@ -869,11 +875,11 @@ bool GinjaCompiler::build() {
         const uint32_t normals = l / 4;
         const bool color = (l & 2) != 0, texcoord = (l & 1) != 0;
         const uint32_t stride = ginja_stride(l);
-        Vector<uint8_t>& bytes = g_.layout_vertices[l];
+        Vector<uint8_t>& bytes = g_.layouts->layout_vertices[l];
         if (!bytes.resize(static_cast<size_t>(vertex_count) * stride, uint8_t{0}) ||
-            !g_.layout_indices[l].resize(index_count))
+            !g_.layouts->layout_indices[l].resize(index_count))
             return fail();
-        std::memcpy(g_.layout_indices[l].data(), indices, static_cast<size_t>(index_count) * sizeof(uint32_t));
+        std::memcpy(g_.layouts->layout_indices[l].data(), indices, static_cast<size_t>(index_count) * sizeof(uint32_t));
         for (uint32_t i = 0; i < vertex_count; ++i) {
             uint8_t* to = bytes.data() + static_cast<size_t>(i) * stride;
             const sl_gx_vertex& v = from[i];

@@ -1278,9 +1278,9 @@ bool make_chunk_core(const sl_ninja_model& m, const MeshMorph* morph, sl_mesh* m
         }
         set_indices(mesh, indices[k], narrow);
         const sl_mesh made = sl_mesh_create(&mesh);
-        if (made.id == 0) { // the render module is stopped
+        if (made.id == 0) { // the render module is stopped, or pool/memory exhausted
             release();
-            return true;
+            return sl_render_is_initialized() ? false : true;
         }
         meshes[mesh_of[k]] = made;
         made_count = mesh_of[k] + 1 > made_count ? mesh_of[k] + 1 : made_count;
@@ -1310,6 +1310,12 @@ bool make_chunk_core(const sl_ninja_model& m, const MeshMorph* morph, sl_mesh* m
     model.joint_count = m.joint_count;
     model.debug_name = targets ? "ninja chunk morph" : "ninja chunk model";
     core = sl_model_create(&model);
+    if (core.id == 0 && sl_render_is_initialized()) {
+        for (uint32_t i = 0; i < made_count; ++i)
+            sl_mesh_release(meshes[i]);
+        made_count = 0;
+        return false;
+    }
     return true;
 }
 

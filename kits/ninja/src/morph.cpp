@@ -253,9 +253,15 @@ sl_result make_morph_core(sl_ninja_morph& morph, Vector<float>& deltas, Vector<u
             counts.spread_vertices += inexact ? 1u : 0u;
         }
     }
+    Vector<uint32_t>{}.swap(chain);
+    Vector<Recipe>{}.swap(recipes);
+    Vector<Share>{}.swap(shares);
     if (any_cpu) {
         morph.term_deltas.swap(deltas);
         morph.moved.swap(moved);
+    } else {
+        Vector<float>{}.swap(deltas);
+        Vector<uint8_t>{}.swap(moved);
     }
 
     if (!base->sections.empty()) {
@@ -319,51 +325,53 @@ sl_result sl_ninja_morph_create(const sl_ninja_morph_desc* desc, sl_ninja_morph*
     const auto nodes = static_cast<uint32_t>(base->nodes.size());
     Vector<float> deltas;
     Vector<uint8_t> moved, turns; // per write: 1 where a key moves it, and where a key turns its normal
-    Writes from, to;
-    if (!deltas.resize(static_cast<size_t>(desc->key_count) * terms * 6, 0.0f) || !moved.resize(terms, uint8_t{0}) ||
-        !turns.resize(terms, uint8_t{0}) || !from.make(*base))
-        return fail(SL_ERROR_OUT_OF_MEMORY);
-    for (uint32_t k = 0; k < desc->key_count; ++k) {
-        const sl_ninja_model& key = *desc->keys[k];
-        if (!to.make(key))
+    {
+        Writes from, to;
+        if (!deltas.resize(static_cast<size_t>(desc->key_count) * terms * 6, 0.0f) ||
+            !moved.resize(terms, uint8_t{0}) || !turns.resize(terms, uint8_t{0}) || !from.make(*base))
             return fail(SL_ERROR_OUT_OF_MEMORY);
-        float* d = deltas.data() + static_cast<size_t>(k) * terms * 6;
-        // Node n pairs with the key's node n, in the walk's order, as a blend pairs a table of the trees' nodes; a
-        // node one tree has past the other's last pairs with none, and so matches only if it writes nothing.
-        const auto key_nodes = static_cast<uint32_t>(key.nodes.size());
-        for (uint32_t n = nodes; n < key_nodes; ++n)
-            if (to.count(n) != 0)
-                ++counts.unmatched_nodes;
-        for (uint32_t n = 0; n < nodes; ++n) {
-            if (desc->moved_nodes && (desc->moved_nodes[n / 32] >> (n % 32) & 1u) == 0)
-                continue;
-            const uint32_t count = from.count(n);
-            bool match = count == (n < key_nodes ? to.count(n) : 0u);
-            for (uint32_t i = 0; match && i < count; ++i)
-                match = alike(*base, from, from.order[from.first[n] + i], key, to, to.order[to.first[n] + i]);
-            if (!match) {
-                ++counts.unmatched_nodes;
-                continue;
-            }
-            for (uint32_t i = 0; i < count; ++i) {
-                const uint32_t t = from.order[from.first[n] + i];
-                const Term& a = base->terms[t];
-                const Term& b = key.terms[to.order[to.first[n] + i]];
-                if (a.kind == Kind::weighted && std::memcmp(&a.weight, &b.weight, sizeof a.weight) != 0)
-                    ++counts.weight_changes;
-                float* move = d + static_cast<size_t>(t) * 6;
-                for (int c = 0; c < 3; ++c) {
-                    move[c] = b.position[c] - a.position[c];
-                    move[3 + c] = a.kind == Kind::colour ? 0.0f : b.normal[c] - a.normal[c];
+        for (uint32_t k = 0; k < desc->key_count; ++k) {
+            const sl_ninja_model& key = *desc->keys[k];
+            if (!to.make(key))
+                return fail(SL_ERROR_OUT_OF_MEMORY);
+            float* d = deltas.data() + static_cast<size_t>(k) * terms * 6;
+            // Node n pairs with the key's node n, in the walk's order, as a blend pairs a table of the trees' nodes; a
+            // node one tree has past the other's last pairs with none, and so matches only if it writes nothing.
+            const auto key_nodes = static_cast<uint32_t>(key.nodes.size());
+            for (uint32_t n = nodes; n < key_nodes; ++n)
+                if (to.count(n) != 0)
+                    ++counts.unmatched_nodes;
+            for (uint32_t n = 0; n < nodes; ++n) {
+                if (desc->moved_nodes && (desc->moved_nodes[n / 32] >> (n % 32) & 1u) == 0)
+                    continue;
+                const uint32_t count = from.count(n);
+                bool match = count == (n < key_nodes ? to.count(n) : 0u);
+                for (uint32_t i = 0; match && i < count; ++i)
+                    match = alike(*base, from, from.order[from.first[n] + i], key, to, to.order[to.first[n] + i]);
+                if (!match) {
+                    ++counts.unmatched_nodes;
+                    continue;
                 }
-                bool any = false;
-                for (int c = 0; c < 6; ++c) {
-                    if (!std::isfinite(move[c]))
-                        move[c] = 0.0f;
-                    any = any || move[c] != 0.0f;
+                for (uint32_t i = 0; i < count; ++i) {
+                    const uint32_t t = from.order[from.first[n] + i];
+                    const Term& a = base->terms[t];
+                    const Term& b = key.terms[to.order[to.first[n] + i]];
+                    if (a.kind == Kind::weighted && std::memcmp(&a.weight, &b.weight, sizeof a.weight) != 0)
+                        ++counts.weight_changes;
+                    float* move = d + static_cast<size_t>(t) * 6;
+                    for (int c = 0; c < 3; ++c) {
+                        move[c] = b.position[c] - a.position[c];
+                        move[3 + c] = a.kind == Kind::colour ? 0.0f : b.normal[c] - a.normal[c];
+                    }
+                    bool any = false;
+                    for (int c = 0; c < 6; ++c) {
+                        if (!std::isfinite(move[c]))
+                            move[c] = 0.0f;
+                        any = any || move[c] != 0.0f;
+                    }
+                    moved[t] = moved[t] || any;
+                    turns[t] = turns[t] || move[3] != 0.0f || move[4] != 0.0f || move[5] != 0.0f;
                 }
-                moved[t] = moved[t] || any;
-                turns[t] = turns[t] || move[3] != 0.0f || move[4] != 0.0f || move[5] != 0.0f;
             }
         }
     }

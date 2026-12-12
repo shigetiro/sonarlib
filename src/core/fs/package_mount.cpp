@@ -17,7 +17,11 @@ using package::Index;
 // allocates per-file buffers, while keeping concurrent streams (music, tiered SFX, foreground loads) from evicting
 // each other on real optical media.
 struct SharedBlockCache {
+#if defined(SL_PLATFORM_DREAMCAST)
     static constexpr uint32_t kSlots = 2;
+#else
+    static constexpr uint32_t kSlots = 4;
+#endif
     struct Slot {
         ByteBuffer block_buf;
         const Index::File* entry = nullptr;

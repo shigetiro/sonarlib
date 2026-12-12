@@ -48,16 +48,16 @@ enum OutCode : uint8_t {
     OUT_BOTTOM = 1u << 4,
 };
 
-inline uint32_t rgba_to_pvr_argb(uint32_t c) {
+__attribute__((always_inline)) inline uint32_t rgba_to_pvr_argb(uint32_t c) {
     return (c & 0xFF00FF00u) | ((c & 0x000000FFu) << 16) | ((c & 0x00FF0000u) >> 16);
 }
 
-inline uint32_t mul_u8_exact(uint32_t a, uint32_t b) {
+__attribute__((always_inline)) inline uint32_t mul_u8_exact(uint32_t a, uint32_t b) {
     const uint32_t t = a * b + 128u;
     return (t + (t >> 8)) >> 8;
 }
 
-inline uint32_t modulate_rgba_to_pvr_argb(uint32_t c, uint32_t tint_rgba) {
+__attribute__((always_inline)) inline uint32_t modulate_rgba_to_pvr_argb(uint32_t c, uint32_t tint_rgba) {
     if (tint_rgba == 0xFFFFFFFFu)
         return rgba_to_pvr_argb(c);
     const uint32_t r = mul_u8_exact(c & 0xFFu, tint_rgba & 0xFFu);
@@ -434,7 +434,7 @@ class PvrDriver final : public FixedDriver {
         params.opb_sizes[2] = PVR_BINSIZE_16; // Translucent polygons
         params.opb_sizes[3] = PVR_BINSIZE_0;  // Translucent modifiers (unused)
         params.opb_sizes[4] = PVR_BINSIZE_8;  // Punch-through polygons
-        params.vertex_buf_size = 512 * 1024;
+        params.vertex_buf_size = 768 * 1024;
         params.dma_enabled = 0;
         params.fsaa_enabled = fsaa_ ? 1 : 0;
         params.autosort_disabled = 1; // Exact submission-order Z-tested translucency (matches GX / FixedSink)
@@ -479,8 +479,7 @@ class PvrDriver final : public FixedDriver {
         caps_.has_framebuffer_copy = false;
         caps_.software_lighting = true;
 
-        // Reserve one 128 KiB aligned twiddle scratch buffer at boot before heap fragmentation.
-        (void)tex16_scratch_.reserve(65536u + 16u);
+        // Allocate twiddle scratch on demand and release >32 KiB buffers after uploads to preserve Main RAM.
 
         SL_INFO(log_module, "PowerVR2 PvrDriver ready: %ux%u (FSAA=%u, free VRAM=%u KiB)", static_cast<unsigned>(w),
                 static_cast<unsigned>(h), fsaa_ ? 2u : 1u, static_cast<unsigned>(pvr_mem_available() >> 10));
@@ -526,14 +525,15 @@ class PvrDriver final : public FixedDriver {
         hdr_dirty_ = true;
         userclip_dirty_ = false;
         mvp_dirty_ = true;
+        smvp_loaded_ = false;
         pt_alpha_ref_ = 0x80u;
         return true;
     }
 
     void end_frame() override {
-        if (tex16_scratch_.capacity() > 65536u + 16u)
+        if (tex16_scratch_.capacity() > 16384u + 16u)
             Vector<uint16_t>{}.swap(tex16_scratch_);
-        if (vq_out_scratch_.capacity() > 16384u)
+        if (vq_out_scratch_.capacity() > 8192u)
             Vector<uint8_t>{}.swap(vq_out_scratch_);
     }
 
@@ -649,10 +649,13 @@ class PvrDriver final : public FixedDriver {
             hdr_dirty_ = true;
         if (fog.enabled) {
             const bool params_changed = !fog_table_valid_ || fog.exp != fog_.exp || fog.exp2 != fog_.exp2 ||
-                                        fog.start != fog_.start || fog.end != fog_.end || fog.density != fog_.density;
-            const bool color_changed = !fog_table_valid_ || fog.color[0] != fog_.color[0] ||
-                                       fog.color[1] != fog_.color[1] || fog.color[2] != fog_.color[2] ||
-                                       fog.color[3] != fog_.color[3];
+                                        std::fabs(fog.start - fog_.start) > 1e-3f ||
+                                        std::fabs(fog.end - fog_.end) > 1e-3f ||
+                                        std::fabs(fog.density - fog_.density) > 1e-6f;
+            const bool color_changed = !fog_table_valid_ || std::fabs(fog.color[0] - fog_.color[0]) > 1e-3f ||
+                                       std::fabs(fog.color[1] - fog_.color[1]) > 1e-3f ||
+                                       std::fabs(fog.color[2] - fog_.color[2]) > 1e-3f ||
+                                       std::fabs(fog.color[3] - fog_.color[3]) > 1e-3f;
             if (color_changed)
                 pvr_fog_table_color(fog.color[3], fog.color[0], fog.color[1], fog.color[2]);
             if (params_changed) {
@@ -824,9 +827,9 @@ class PvrDriver final : public FixedDriver {
             pvr_txr_load(twiddled, ptr, static_cast<uint32_t>(need_bytes));
         }
 
-        if (tex16_scratch_.capacity() > 65536u + 16u)
+        if (tex16_scratch_.capacity() > 16384u + 16u)
             Vector<uint16_t>{}.swap(tex16_scratch_);
-        if (vq_out_scratch_.capacity() > 16384u)
+        if (vq_out_scratch_.capacity() > 8192u)
             Vector<uint8_t>{}.swap(vq_out_scratch_);
 
         PvrTex& t = textures_[handle];
@@ -1113,19 +1116,13 @@ class PvrDriver final : public FixedDriver {
     }
 
     void rebuild_smvp() {
-        // Compute MVP = proj_ * mv_ (column-major).
-        float mvp[16];
-        for (int c = 0; c < 4; ++c) {
-            const float m0 = mv_[c * 4 + 0];
-            const float m1 = mv_[c * 4 + 1];
-            const float m2 = mv_[c * 4 + 2];
-            const float m3 = mv_[c * 4 + 3];
-            for (int r = 0; r < 4; ++r)
-                mvp[c * 4 + r] =
-                    proj_[0 * 4 + r] * m0 + proj_[1 * 4 + r] * m1 + proj_[2 * 4 + r] * m2 + proj_[3 * 4 + r] * m3;
-        }
+        // Compute MVP = proj_ * mv_ using SH-4 hardware XMTRX (16 ftrv ops vs 64 scalar FMAs), then fold viewport
+        // into rows 0/1 and (cz + cw) into row 2 for single-ftrv perspective clipping.
+        mat_load(reinterpret_cast<const matrix_t*>(proj_));
+        mat_apply(reinterpret_cast<const matrix_t*>(mv_));
+        mat_store(&mvp_scratch_);
         is_ortho_ = (std::fabs(proj_[11]) < 1e-6f && std::fabs(proj_[15]) > 1e-6f);
-        // Fold viewport into rows 0 and 1, and (cz + cw) into row 2 for single-ftrv perspective clipping.
+        const float* const mvp = &mvp_scratch_[0][0];
         for (int c = 0; c < 4; ++c) {
             const float cx = mvp[c * 4 + 0];
             const float cy = mvp[c * 4 + 1];
@@ -1137,6 +1134,7 @@ class PvrDriver final : public FixedDriver {
             smvp_[c][3] = cw;
         }
         mvp_dirty_ = false;
+        smvp_loaded_ = false;
     }
 
     bool prepare_draw(pvr_dr_state_t& dr) {
@@ -1163,16 +1161,22 @@ class PvrDriver final : public FixedDriver {
                 return false;
             list_phase_ = want_phase;
             hdr_dirty_ = true;
+            smvp_loaded_ = false;
             if (scissor_enabled_)
                 userclip_dirty_ = true;
         }
 
         if (mvp_dirty_)
             rebuild_smvp();
-        mat_load(&smvp_);
+        if (!smvp_loaded_) {
+            mat_load(&smvp_);
+            smvp_loaded_ = true;
+        }
 
         depth_bias_scale_ =
             (raster_.depth_offset != 0.0f) ? std::clamp(1.0f - raster_.depth_offset * 4.0f, 0.5f, 2.0f) : 1.0f;
+        const int hw_cull = map_cull(raster_.cull, raster_.front_face);
+        cull_sign_ = (hw_cull == PVR_CULLING_CW) ? 1.0f : (hw_cull == PVR_CULLING_CCW ? -1.0f : 0.0f);
 
         pvr_dr_init(&dr);
 
@@ -1356,8 +1360,8 @@ class PvrDriver final : public FixedDriver {
         dst.outcode = oc;
     }
 
-    inline void emit_pvr_vert(pvr_dr_state_t& dr, uint32_t cmd, float x, float y, float z, float u, float v,
-                              uint32_t argb) const {
+    __attribute__((always_inline)) inline void emit_pvr_vert(pvr_dr_state_t& dr, uint32_t cmd, float x, float y,
+                                                             float z, float u, float v, uint32_t argb) const {
         pvr_vertex_t* out = pvr_dr_target(dr);
         out->flags = cmd;
         out->x = x;
@@ -1370,7 +1374,7 @@ class PvrDriver final : public FixedDriver {
         pvr_dr_commit(out);
     }
 
-    inline void emit_cv(pvr_dr_state_t& dr, uint32_t cmd, const ClipVert& v) const {
+    __attribute__((always_inline)) inline void emit_cv(pvr_dr_state_t& dr, uint32_t cmd, const ClipVert& v) const {
         emit_pvr_vert(dr, cmd, v.sx, v.sy, v.sz, v.u, v.v, v.argb);
     }
 
@@ -1426,6 +1430,11 @@ class PvrDriver final : public FixedDriver {
         if ((v0.outcode & v1.outcode & v2.outcode) != 0)
             return;
         if (((v0.outcode | v1.outcode | v2.outcode) & OUT_NEAR) == 0) {
+            if (cull_sign_ != 0.0f) {
+                const float cross = (v1.sx - v0.sx) * (v2.sy - v0.sy) - (v1.sy - v0.sy) * (v2.sx - v0.sx);
+                if (cross * cull_sign_ >= 0.0f)
+                    return;
+            }
             emit_cv(dr, PVR_CMD_VERTEX, v0);
             emit_cv(dr, PVR_CMD_VERTEX, v1);
             emit_cv(dr, PVR_CMD_VERTEX_EOL, v2);
@@ -1469,14 +1478,25 @@ class PvrDriver final : public FixedDriver {
         // Streaming 3-vertex sliding window: emits unbroken native PowerVR2 strips whenever vertices are in front of
         // the near plane, and seamlessly falls back to clipped triangles only when straddling near plane.
         ClipVert ring[3];
-        transform_vertex(verts[0], ring[0]);
-        transform_vertex(verts[1], ring[1]);
+        const bool fast_3d = !is_ortho_ && tex_mtx_identity_ && !const_color_enabled_ &&
+                             vertex_tint_rgba_ == 0xFFFFFFFFu && depth_bias_scale_ == 1.0f;
+        if (fast_3d) {
+            transform_vertex_fast3d(verts[0], ring[0]);
+            transform_vertex_fast3d(verts[1], ring[1]);
+        } else {
+            transform_vertex(verts[0], ring[0]);
+            transform_vertex(verts[1], ring[1]);
+        }
         bool in_strip = false;
+        uint32_t idx_p2 = 0u, idx_p1 = 1u, idx_cur = 2u;
         for (uint32_t i = 2u; i < count; ++i) {
-            ClipVert& cur = ring[i % 3u];
-            transform_vertex(verts[i], cur);
-            const ClipVert& p2 = ring[(i - 2u) % 3u];
-            const ClipVert& p1 = ring[(i - 1u) % 3u];
+            ClipVert& cur = ring[idx_cur];
+            if (fast_3d)
+                transform_vertex_fast3d(verts[i], cur);
+            else
+                transform_vertex(verts[i], cur);
+            const ClipVert& p2 = ring[idx_p2];
+            const ClipVert& p1 = ring[idx_p1];
             const uint8_t all_oc = static_cast<uint8_t>(p2.outcode & p1.outcode & cur.outcode);
             const uint8_t any_near = static_cast<uint8_t>((p2.outcode | p1.outcode | cur.outcode) & OUT_NEAR);
             if (all_oc != 0 || any_near != 0) {
@@ -1491,26 +1511,30 @@ class PvrDriver final : public FixedDriver {
                     else
                         emit_triangle(dr, p1, p2, cur);
                 }
-                continue;
-            }
-            const bool is_last = (i + 1u == count);
-            if (!in_strip) {
-                if ((i & 1u) == 0u) {
-                    emit_cv(dr, PVR_CMD_VERTEX, p2);
-                    emit_cv(dr, PVR_CMD_VERTEX, p1);
-                } else {
-                    // Preserve odd-triangle winding when starting a fresh strip mid-stream.
-                    emit_cv(dr, PVR_CMD_VERTEX, p2);
-                    emit_cv(dr, PVR_CMD_VERTEX, p2);
-                    emit_cv(dr, PVR_CMD_VERTEX, p1);
-                }
-                emit_cv(dr, is_last ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, cur);
-                in_strip = !is_last;
             } else {
-                emit_cv(dr, is_last ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, cur);
-                if (is_last)
-                    in_strip = false;
+                const bool is_last = (i + 1u == count);
+                if (!in_strip) {
+                    if ((i & 1u) == 0u) {
+                        emit_cv(dr, PVR_CMD_VERTEX, p2);
+                        emit_cv(dr, PVR_CMD_VERTEX, p1);
+                    } else {
+                        // Preserve odd-triangle winding when starting a fresh strip mid-stream.
+                        emit_cv(dr, PVR_CMD_VERTEX, p2);
+                        emit_cv(dr, PVR_CMD_VERTEX, p2);
+                        emit_cv(dr, PVR_CMD_VERTEX, p1);
+                    }
+                    emit_cv(dr, is_last ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, cur);
+                    in_strip = !is_last;
+                } else {
+                    emit_cv(dr, is_last ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, cur);
+                    if (is_last)
+                        in_strip = false;
+                }
             }
+            const uint32_t next_p2 = idx_p1;
+            idx_p1 = idx_cur;
+            idx_cur = idx_p2;
+            idx_p2 = next_p2;
         }
     }
 
@@ -1599,15 +1623,22 @@ class PvrDriver final : public FixedDriver {
             }
         } else if (primitive == Primitive::triangle_strip) {
             // Pointer ring avoids 44-byte ClipVert copies whenever consecutive strip vertices occupy distinct cache
-            // slots; falls back to a tiny 3-slot spill buffer only on a 128-stride hash collision.
+            // slots; falls back to a tiny 3-slot spill buffer only on a 128-stride hash collision. Zero % 3u divides.
+            const bool fast_3d = !is_ortho_ && tex_mtx_identity_ && !const_color_enabled_ &&
+                                 vertex_tint_rgba_ == 0xFFFFFFFFu && depth_bias_scale_ == 1.0f;
+            auto get_fast = [&](uint32_t idx, uint32_t slot) -> const ClipVert& {
+                if (vcache_slot_gen_[slot] != gen || vcache_tag_[slot] != idx) {
+                    transform_vertex_fast3d(vertices[idx], vcache_[slot]);
+                    vcache_tag_[slot] = idx;
+                    vcache_slot_gen_[slot] = gen;
+                }
+                return vcache_[slot];
+            };
             ClipVert spill[3];
             const ClipVert* ring[3] = {nullptr, nullptr, nullptr};
             uint32_t ring_slot[3] = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
-            auto load_strip_slot = [&](uint32_t pos, uint32_t idx) {
+            auto load_strip_slot = [&](uint32_t pos, uint32_t prev_a, uint32_t prev_b, uint32_t idx) {
                 const uint32_t slot = idx & kVertCacheMask;
-                // If an earlier active ring entry points straight into this cache slot, spill it before overwrite.
-                const uint32_t prev_a = (pos + 1u) % 3u;
-                const uint32_t prev_b = (pos + 2u) % 3u;
                 if (ring_slot[prev_a] == slot && ring[prev_a] == &vcache_[slot]) {
                     spill[prev_a] = *ring[prev_a];
                     ring[prev_a] = &spill[prev_a];
@@ -1616,60 +1647,64 @@ class PvrDriver final : public FixedDriver {
                     spill[prev_b] = *ring[prev_b];
                     ring[prev_b] = &spill[prev_b];
                 }
-                ring[pos] = &get_vert(idx);
+                ring[pos] = fast_3d ? &get_fast(idx, slot) : &get_vert(idx);
                 ring_slot[pos] = slot;
             };
-            load_strip_slot(0u, indices[0]);
-            load_strip_slot(1u, indices[1]);
+            load_strip_slot(0u, 1u, 2u, indices[0]);
+            load_strip_slot(1u, 2u, 0u, indices[1]);
             bool in_strip = false;
+            uint32_t idx_p2 = 0u, idx_p1 = 1u, idx_cur = 2u;
             for (uint32_t i = 2u; i < index_count; ++i) {
                 const uint32_t i0 = indices[i - 2u];
                 const uint32_t i1 = indices[i - 1u];
                 const uint32_t i2 = indices[i];
-                const uint32_t pos = i % 3u;
-                load_strip_slot(pos, i2);
-                const ClipVert& cur = *ring[pos];
-                const ClipVert& p2 = *ring[(i - 2u) % 3u];
-                const ClipVert& p1 = *ring[(i - 1u) % 3u];
+                load_strip_slot(idx_cur, idx_p2, idx_p1, i2);
+                const ClipVert& cur = *ring[idx_cur];
+                const ClipVert& p2 = *ring[idx_p2];
+                const ClipVert& p1 = *ring[idx_p1];
                 if (i0 == i1 || i1 == i2 || i0 == i2) {
                     if (in_strip) {
                         emit_cv(dr, PVR_CMD_VERTEX_EOL, p1);
                         in_strip = false;
                     }
-                    continue;
-                }
-                const uint8_t all_oc = static_cast<uint8_t>(p2.outcode & p1.outcode & cur.outcode);
-                const uint8_t any_near = static_cast<uint8_t>((p2.outcode | p1.outcode | cur.outcode) & OUT_NEAR);
-                if (all_oc != 0 || any_near != 0) {
-                    if (in_strip) {
-                        emit_cv(dr, PVR_CMD_VERTEX_EOL, p1);
-                        in_strip = false;
-                    }
-                    if (all_oc == 0) {
-                        if ((i & 1u) == 0u)
-                            emit_triangle(dr, p2, p1, cur);
-                        else
-                            emit_triangle(dr, p1, p2, cur);
-                    }
-                    continue;
-                }
-                const bool is_last = (i + 1u == index_count);
-                if (!in_strip) {
-                    if ((i & 1u) == 0u) {
-                        emit_cv(dr, PVR_CMD_VERTEX, p2);
-                        emit_cv(dr, PVR_CMD_VERTEX, p1);
-                    } else {
-                        emit_cv(dr, PVR_CMD_VERTEX, p2);
-                        emit_cv(dr, PVR_CMD_VERTEX, p2);
-                        emit_cv(dr, PVR_CMD_VERTEX, p1);
-                    }
-                    emit_cv(dr, is_last ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, cur);
-                    in_strip = !is_last;
                 } else {
-                    emit_cv(dr, is_last ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, cur);
-                    if (is_last)
-                        in_strip = false;
+                    const uint8_t all_oc = static_cast<uint8_t>(p2.outcode & p1.outcode & cur.outcode);
+                    const uint8_t any_near = static_cast<uint8_t>((p2.outcode | p1.outcode | cur.outcode) & OUT_NEAR);
+                    if (all_oc != 0 || any_near != 0) {
+                        if (in_strip) {
+                            emit_cv(dr, PVR_CMD_VERTEX_EOL, p1);
+                            in_strip = false;
+                        }
+                        if (all_oc == 0) {
+                            if ((i & 1u) == 0u)
+                                emit_triangle(dr, p2, p1, cur);
+                            else
+                                emit_triangle(dr, p1, p2, cur);
+                        }
+                    } else {
+                        const bool is_last = (i + 1u == index_count);
+                        if (!in_strip) {
+                            if ((i & 1u) == 0u) {
+                                emit_cv(dr, PVR_CMD_VERTEX, p2);
+                                emit_cv(dr, PVR_CMD_VERTEX, p1);
+                            } else {
+                                emit_cv(dr, PVR_CMD_VERTEX, p2);
+                                emit_cv(dr, PVR_CMD_VERTEX, p2);
+                                emit_cv(dr, PVR_CMD_VERTEX, p1);
+                            }
+                            emit_cv(dr, is_last ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, cur);
+                            in_strip = !is_last;
+                        } else {
+                            emit_cv(dr, is_last ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX, cur);
+                            if (is_last)
+                                in_strip = false;
+                        }
+                    }
                 }
+                const uint32_t next_p2 = idx_p1;
+                idx_p1 = idx_cur;
+                idx_cur = idx_p2;
+                idx_p2 = next_p2;
             }
         } else if (primitive == Primitive::line_list || primitive == Primitive::line_strip) {
             const uint32_t step = (primitive == Primitive::line_list) ? 2u : 1u;
@@ -1760,10 +1795,12 @@ class PvrDriver final : public FixedDriver {
     bool scissor_enabled_ = false;
     int32_t sc_x_ = 0, sc_y_ = 0, sc_w_ = 0, sc_h_ = 0;
 
-    float proj_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    float mv_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    alignas(32) float proj_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    alignas(32) float mv_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    alignas(32) matrix_t mvp_scratch_{};
     alignas(32) matrix_t smvp_{};
     float depth_bias_scale_ = 1.0f;
+    float cull_sign_ = 0.0f;
 
     bool tex_mtx_identity_ = true;
     float tm00_ = 1.0f, tm10_ = 0.0f, tm01_ = 0.0f, tm11_ = 1.0f, tm03_ = 0.0f, tm13_ = 0.0f;
@@ -1795,6 +1832,7 @@ class PvrDriver final : public FixedDriver {
     uint32_t vcache_tag_[kVertCacheSize]{};
     uint16_t vcache_slot_gen_[kVertCacheSize]{};
     uint16_t vcache_gen_ = 0;
+    bool smvp_loaded_ = false;
 };
 
 } // namespace

@@ -21,6 +21,14 @@ constexpr uint32_t section_version = 1;
 constexpr size_t header_bytes = 32 + 2 + 2 + 2; // serial, device ID, size in megabits, encoding
 static_assert(SL_MEMCARD_CARD_NAME_MAX_LEN == SL_SAVE_NAME_MAX_LEN - 5, "a card's saves add \"-f<slot>\" to its name");
 
+std::mutex g_codec_mutex;
+sl_memcard_storage_codec g_codec{};
+
+sl_memcard_storage_codec get_codec() {
+    std::lock_guard<std::mutex> lock(g_codec_mutex);
+    return g_codec;
+}
+
 bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
 struct NameList {
@@ -193,6 +201,14 @@ HeaderRead read_header(sl_save_store store, const char* card, Header* out) {
     return HeaderRead::ok;
 }
 
+void set_storage_codec(const sl_memcard_storage_codec* codec) {
+    std::lock_guard<std::mutex> lock(g_codec_mutex);
+    if (codec)
+        g_codec = *codec;
+    else
+        g_codec = sl_memcard_storage_codec{};
+}
+
 bool write_file(sl_save_store store, const char* card, uint32_t file_no, const sl_card_dir_entry& entry,
                 const void* gci, size_t size, bool keep_backups) {
     char name[SL_SAVE_NAME_MAX_LEN + 1];
@@ -209,7 +225,28 @@ bool write_file(sl_save_store store, const char* card, uint32_t file_no, const s
         metadata.image_height = banner_height;
     }
 #endif
-    const sl_save_section section{gci_section, section_version, gci, size};
+    const void* sec_data = gci;
+    size_t sec_size = size;
+    uint32_t sec_ver = gci_raw_section_version;
+    sonar::Vector<uint8_t> encoded;
+    const sl_memcard_storage_codec codec = get_codec();
+    if (codec.encode && size > SL_CARD_GCI_HEADER_SIZE) {
+        const size_t raw_size = size - SL_CARD_GCI_HEADER_SIZE;
+        const size_t out_cap = raw_size + 64u;
+        if (encoded.resize(SL_CARD_GCI_HEADER_SIZE + out_cap)) {
+            std::memcpy(encoded.data(), gci, SL_CARD_GCI_HEADER_SIZE);
+            size_t enc_size = 0;
+            const auto* raw_blocks = static_cast<const uint8_t*>(gci) + SL_CARD_GCI_HEADER_SIZE;
+            if (codec.encode(codec.user, &entry, raw_blocks, raw_size, encoded.data() + SL_CARD_GCI_HEADER_SIZE,
+                             out_cap, &enc_size) != 0 &&
+                enc_size <= out_cap) {
+                sec_data = encoded.data();
+                sec_size = SL_CARD_GCI_HEADER_SIZE + enc_size;
+                sec_ver = gci_codec_section_version;
+            }
+        }
+    }
+    const sl_save_section section{gci_section, sec_ver, sec_data, sec_size};
     sl_save_write_desc desc{};
     desc.name = name;
     desc.metadata = &metadata;
@@ -257,13 +294,68 @@ bool read_file_save(sl_save_store store, const char* name, sl_save* save, sl_sav
         SL_WARN(log_module, "%s: the save is damaged", name);
         return false;
     }
-    if (sl_save_find_section(*save, gci_section, section) != SL_OK ||
+    if (sl_save_find_section(*save, gci_section, section) != SL_OK || section->version != gci_raw_section_version ||
         sl_card_gci_read(section->data, section->size, entry) != SL_CARD_OK) {
         SL_WARN(log_module, "%s: not a card file", name);
         sl_save_release(*save);
         return false;
     }
     return true;
+}
+
+bool read_file_gci(sl_save_store store, const char* name, sl_card_dir_entry* entry, sonar::Vector<uint8_t>& gci_out) {
+    sl_save save;
+    sl_result r;
+    {
+        OsTokenReleaseGuard guard;
+        r = sl_save_load(store, name, &save, nullptr);
+    }
+    if (r != SL_OK) {
+        SL_WARN(log_module, "%s: the save is damaged", name);
+        return false;
+    }
+    sl_save_section section;
+    if (sl_save_find_section(save, gci_section, &section) != SL_OK || !section.data ||
+        section.size < SL_CARD_GCI_HEADER_SIZE) {
+        SL_WARN(log_module, "%s: not a card file", name);
+        sl_save_release(save);
+        return false;
+    }
+    bool ok = false;
+    if (section.version == gci_raw_section_version) {
+        if (sl_card_gci_read(section.data, section.size, entry) != SL_CARD_OK) {
+            SL_WARN(log_module, "%s: not a card file", name);
+        } else if (!gci_out.resize(section.size)) {
+            SL_WARN(log_module, "%s: out of memory", name);
+        } else {
+            std::memcpy(gci_out.data(), section.data, section.size);
+            ok = true;
+        }
+    } else if (section.version == gci_codec_section_version) {
+        sl_card_dir_entry_decode(section.data, entry);
+        const size_t raw_size = size_t{entry->block_count} * SL_CARD_BLOCK_SIZE;
+        const sl_memcard_storage_codec codec = get_codec();
+        if (sl_card_dir_entry_is_free(entry) || entry->block_count == 0 || !codec.decode) {
+            SL_WARN(log_module, "%s: not a decodable card file", name);
+        } else if (!gci_out.resize(SL_CARD_GCI_HEADER_SIZE + raw_size)) {
+            SL_WARN(log_module, "%s: out of memory", name);
+        } else {
+            std::memcpy(gci_out.data(), section.data, SL_CARD_GCI_HEADER_SIZE);
+            const auto* stored = static_cast<const uint8_t*>(section.data) + SL_CARD_GCI_HEADER_SIZE;
+            const size_t stored_size = section.size - SL_CARD_GCI_HEADER_SIZE;
+            if (codec.decode(codec.user, entry, stored, stored_size, gci_out.data() + SL_CARD_GCI_HEADER_SIZE,
+                             raw_size) != 0) {
+                ok = true;
+            } else {
+                SL_WARN(log_module, "%s: storage decode failed", name);
+                gci_out.clear();
+            }
+        }
+    } else {
+        SL_WARN(log_module, "%s: unsupported card file version %u", name, static_cast<unsigned>(section.version));
+    }
+    sl_save_release(save);
+    return ok;
 }
 
 } // namespace sonar::card

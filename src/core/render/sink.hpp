@@ -21,7 +21,11 @@
 
 namespace sonar::render {
 
+#if defined(SL_PLATFORM_DREAMCAST)
+constexpr uint32_t debug_name_max = 4; // compact on 16 MB Dreamcast
+#else
 constexpr uint32_t debug_name_max = 32; // including the NUL
+#endif
 
 // Bytes of one attribute of an sl_vertex_format; 0 for an unknown format.
 inline uint32_t vertex_format_size(uint32_t format) {
@@ -124,7 +128,13 @@ struct Mesh {
     sl_index_format index_format = SL_INDEX_NONE;
     sl_primitive primitive = SL_PRIMITIVE_TRIANGLES;
     uint32_t attribute_count = 0;
+#if defined(SL_PLATFORM_DREAMCAST)
+    // Embedded console builds lower meshes once in FixedSink::mesh_created() and never replay or capture raw
+    // attributes afterward; avoid keeping 192 B of dead attributes per pooled mesh slot.
+    const sl_vertex_attribute* attributes_create = nullptr;
+#else
     sl_vertex_attribute attributes[SL_MESH_MAX_ATTRIBUTES] = {};
+#endif
     char name[debug_name_max] = {};
     // The highest joint its vertices name: SL_VERTEX_JOINTS' x, or with weights each joint of nonzero weight, or with
     // terms each term's joint of nonzero weight; 0 without joints or terms, or with NULL vertices and no terms.
@@ -169,6 +179,14 @@ struct Mesh {
     // What ranges count: indices, or vertices for an unindexed mesh.
     uint32_t element_count() const { return index_format == SL_INDEX_NONE ? vertex_count : index_count; }
 };
+
+inline const sl_vertex_attribute* mesh_attributes(const Mesh& m) {
+#if defined(SL_PLATFORM_DREAMCAST)
+    return m.attributes_create;
+#else
+    return m.attributes;
+#endif
+}
 
 // Bytes of one level of a texture: width x height texels, or for a BC format the 4 x 4 blocks that cover them.
 inline uint64_t texture_level_bytes(sl_texture_format format, uint32_t width, uint32_t height) {
@@ -333,7 +351,9 @@ inline const sl_combiner_desc& material_combiner(const Material& m) {
 
 // Block size for resource handle pools: tighter on low-RAM consoles so crossing 256 materials/meshes does not allocate
 // another 256-slot block at once.
-#if defined(SL_PLATFORM_CONSOLE)
+#if defined(SL_PLATFORM_DREAMCAST)
+constexpr uint32_t resource_pool_block = 16;
+#elif defined(SL_PLATFORM_CONSOLE)
 constexpr uint32_t resource_pool_block = 64;
 #else
 constexpr uint32_t resource_pool_block = 256;

@@ -99,6 +99,8 @@ struct File : sonar::card::StoredFile {
     bool has_block_writes = false;
     bool dirty = false;
     bool dirty_keep_backups = true;
+    bool flush_failed = false;
+    bool bg_flushing = false;
 #endif
 };
 
@@ -138,7 +140,7 @@ struct Kit {
     char prefixes[SL_MEMCARD_MAX_VIEWS][SL_CARD_NAME_MAX_LEN + 1] = {};
     Slot slots[SL_MEMCARD_SLOTS];
 #if defined(SL_PLATFORM_CONSOLE)
-    enum class JobKind : uint8_t { none = 0, flush = 1, read = 2 };
+    enum class JobKind : uint8_t { none = 0, flush = 1, read = 2, bg_flush = 3 };
     struct ConsoleJob {
         JobKind kind = JobKind::none;
         uint32_t slot = 0;
@@ -293,6 +295,7 @@ sl_memcard_result commit_entry(const Slot& s, uint32_t file_no, File& f, const s
         sl_card_dir_entry_encode(&f.entry, f.gci.data());
         f.dirty_keep_backups = f.dirty ? (f.dirty_keep_backups && keep_backups) : keep_backups;
         f.dirty = true;
+        f.flush_failed = false;
         return SL_MEMCARD_READY;
     }
 #endif
@@ -333,49 +336,53 @@ bool load_header(Slot& s, uint16_t size_mbits, uint64_t now) {
 }
 
 #if defined(SL_PLATFORM_CONSOLE)
-bool console_can_keep_clean_cache() {
-    const size_t free_ram = sl_mem_platform_free_bytes();
-    return free_ram == 0 || free_ram > (3u << 20);
+size_t clean_cache_bytes() {
+    size_t total = 0;
+    for (const Slot& s : kit().slots) {
+        if (!s.inserted)
+            continue;
+        for (const File& f : s.files) {
+            if (f.used && !f.dirty)
+                total += f.gci.size();
+        }
+    }
+    return total;
 }
 
-// On low-RAM consoles (e.g. 16 MB Dreamcast), a card's files are backed by the save store, so keeping every
-// idle file's 24-100 KiB GCI bytes resident in RAM under memory pressure wastes RAM and fragments C-heap. Keep clean
-// GCI bytes cached while ample RAM headroom exists (avoiding multi-second redundant Maple VMU reads across boot and
-// frontend menus) and evict them automatically whenever RAM tightens or sl_memcard_trim_cache() is called.
+bool console_can_keep_clean_cache() {
+    const size_t free_ram = sl_mem_platform_free_bytes();
+    if (free_ram != 0 && free_ram <= (768u << 10))
+        return false;
+    return clean_cache_bytes() <= (256u << 10);
+}
+
+// On low-RAM consoles (e.g. 16 MB Dreamcast), a card's files are backed by the save store. Keep clean
+// GCI bytes cached up to 256 KiB while RAM headroom remains (>768 KiB free), avoiding multi-second
+// redundant Maple VMU reads across boot and frontend menus, and evict when RAM tightens or trim is needed.
 bool ensure_gci(const Slot& s, uint32_t file_no, File& f) {
     if (!f.gci.empty() || !has_store())
         return true;
     char name[SL_SAVE_NAME_MAX_LEN + 1];
     sonar::card::file_save_name(s.name, file_no, name);
-    sl_save save;
-    sl_save_section section;
     sl_card_dir_entry entry;
-    if (!sonar::card::read_file_save(kit().desc.store, name, &save, &section, &entry))
-        return false;
-    const bool ok = f.gci.resize(section.size);
-    if (ok)
-        std::memcpy(f.gci.data(), section.data, section.size);
-    sl_save_release(save);
-    return ok;
+    return sonar::card::read_file_gci(kit().desc.store, name, &entry, f.gci);
 }
 
 void evict_gci(File& f) {
-    if (has_store() && !f.dirty)
+    if (has_store() && !f.dirty && !f.bg_flushing)
         f.gci = sonar::Vector<uint8_t>();
 }
 
 void evict_other_clean(Slot& s, uint32_t keep_file_no) {
-    if (!has_store())
+    if (!has_store() || console_can_keep_clean_cache())
         return;
-    const bool keep_clean = console_can_keep_clean_cache();
     for (uint32_t i = 0; i < SL_CARD_MAX_FILES; ++i) {
         if (i == keep_file_no)
             continue;
         File& other = s.files[i];
-        if (!other.dirty) {
+        if (!other.dirty && !other.bg_flushing) {
             other.host.reset();
-            if (!keep_clean)
-                other.gci = sonar::Vector<uint8_t>();
+            other.gci = sonar::Vector<uint8_t>();
         }
     }
 }
@@ -383,11 +390,16 @@ void evict_other_clean(Slot& s, uint32_t keep_file_no) {
 bool flush_dirty_file(const Slot& s, uint32_t file_no, File& f) {
     if (!f.dirty)
         return true;
+    if (f.flush_failed)
+        return false;
     const bool ok = write_file(s, file_no, f, f.dirty_keep_backups);
     if (ok) {
         f.dirty = false;
         f.dirty_keep_backups = true;
         f.has_block_writes = false;
+        f.flush_failed = false;
+    } else {
+        f.flush_failed = true;
     }
     return ok;
 }
@@ -401,6 +413,8 @@ void flush_all_dirty(Slot& s, bool evict_clean) {
         f.has_block_writes = false;
         f.dirty = false;
         f.dirty_keep_backups = true;
+        f.flush_failed = false;
+        f.bg_flushing = false;
         f.host.reset();
         if (evict_clean)
             evict_gci(f);
@@ -440,24 +454,21 @@ void console_worker_main() {
         sonar::Vector<uint8_t> loaded_gci;
         bool loaded_ok = false;
 
-        if (job.kind == Kit::JobKind::flush) {
+        if (job.kind == Kit::JobKind::flush || job.kind == Kit::JobKind::bg_flush) {
             const bool ok = sonar::card::write_file(job.store, job.card_name, job.file_no, job.entry, job.gci_data,
                                                     job.gci_size, job.keep_backups);
             res = ok ? SL_MEMCARD_READY : SL_MEMCARD_IO_ERROR;
         } else if (job.kind == Kit::JobKind::read) {
             char save_name[SL_SAVE_NAME_MAX_LEN + 1];
             sonar::card::file_save_name(job.card_name, job.file_no, save_name);
-            sl_save save;
-            sl_save_section section;
             sl_card_dir_entry entry;
-            if (!sonar::card::read_file_save(job.store, save_name, &save, &section, &entry)) {
+            if (!sonar::card::read_file_gci(job.store, save_name, &entry, loaded_gci) ||
+                loaded_gci.size() < SL_CARD_GCI_HEADER_SIZE + size_t{job.read_off} + job.read_len) {
+                loaded_gci.clear();
                 res = SL_MEMCARD_IO_ERROR;
             } else {
-                const auto* gci_blocks = static_cast<const uint8_t*>(section.data) + SL_CARD_GCI_HEADER_SIZE;
-                if (job.file_open && loaded_gci.resize(section.size)) {
-                    std::memcpy(loaded_gci.data(), section.data, section.size);
-                    loaded_ok = true;
-                }
+                const auto* gci_blocks = loaded_gci.data() + SL_CARD_GCI_HEADER_SIZE;
+                loaded_ok = job.file_open;
                 if (job.view != no_view) {
                     const sl_memcard_view& v = job.view_desc;
                     if (job.read_off == 0 && job.read_len == job.file_bytes &&
@@ -476,7 +487,8 @@ void console_worker_main() {
                 } else {
                     std::memcpy(job.read_buf, gci_blocks + job.read_off, job.read_len);
                 }
-                sl_save_release(save);
+                if (!loaded_ok)
+                    loaded_gci = sonar::Vector<uint8_t>();
             }
         }
 
@@ -487,23 +499,31 @@ void console_worker_main() {
                 Slot& s = k.slots[slot];
                 if (s.inserted && job.file_no < SL_CARD_MAX_FILES) {
                     File& f = s.files[job.file_no];
-                    if (job.kind == Kit::JobKind::flush) {
+                    if (job.kind == Kit::JobKind::flush || job.kind == Kit::JobKind::bg_flush) {
+                        f.bg_flushing = false;
                         if (res == SL_MEMCARD_READY) {
                             f.dirty = false;
                             f.dirty_keep_backups = true;
                             f.has_block_writes = false;
-                            if (job.evict_after || !console_can_keep_clean_cache())
+                            f.flush_failed = false;
+                            if (job.evict_after || !f.open) {
+                                if (!console_can_keep_clean_cache())
+                                    evict_gci(f);
+                            }
+                        } else {
+                            f.flush_failed = true;
+                            if (job.evict_after && !f.open && !f.dirty)
                                 evict_gci(f);
-                        } else if (job.evict_after && !f.open) {
-                            evict_gci(f);
                         }
                     } else if (job.kind == Kit::JobKind::read && res == SL_MEMCARD_READY && loaded_ok && f.open &&
                                f.gci.empty() && console_can_keep_clean_cache()) {
                         f.gci = std::move(loaded_gci);
                     }
                 }
-                s.op = Delivery{true, job.callback, job.user, res};
-                irq = k.irq;
+                if (job.kind != Kit::JobKind::bg_flush) {
+                    s.op = Delivery{true, job.callback, job.user, res};
+                    irq = k.irq;
+                }
             }
         }
         {
@@ -534,6 +554,21 @@ void wait_console_slot(uint32_t slot) {
     Kit& k = kit();
     std::unique_lock<std::mutex> wl(k.worker_m);
     k.worker_cv.wait(wl, [&] { return !k.job_active[slot]; });
+}
+
+void wait_bg_flush_slot(uint32_t slot) {
+    if (slot >= SL_MEMCARD_SLOTS)
+        return;
+    bool bg = false;
+    {
+        std::lock_guard<std::mutex> lock(kit().m);
+        if (kit().started && !kit().slots[slot].busy) {
+            for (const File& f : kit().slots[slot].files)
+                bg = bg || f.bg_flushing;
+        }
+    }
+    if (bg)
+        wait_console_slot(slot);
 }
 
 void stop_console_worker() {
@@ -979,6 +1014,20 @@ void deliver(void*) {
             detached.fn(detached.user, slot, detached.result);
     }
     bool marked[SL_MEMCARD_SLOTS] = {};
+    bool any_marked = false;
+    {
+        std::lock_guard<std::mutex> lock(k.m);
+        for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot)
+            any_marked = any_marked || k.slots[slot].marked;
+    }
+#if defined(SL_PLATFORM_CONSOLE)
+    if (any_marked) {
+        for (uint32_t slot = 0; slot < SL_MEMCARD_SLOTS; ++slot)
+            wait_console_slot(slot);
+    }
+#else
+    (void)any_marked;
+#endif
     Delivery detached[SL_MEMCARD_SLOTS];
     const uint64_t now = sl_os_get_ticks(); // a card put in may be formatted
     {
@@ -1039,6 +1088,8 @@ bool memcard_holds(sl_save_store store, const char* card) {
 } // namespace sonar::card
 
 extern "C" {
+
+void sl_memcard_set_storage_codec(const sl_memcard_storage_codec* codec) { sonar::card::set_storage_codec(codec); }
 
 sl_result sl_memcard_init(const sl_memcard_desc* desc) {
     Kit& k = kit();
@@ -1296,6 +1347,10 @@ sl_memcard_result sl_memcard_check(uint32_t slot, sl_memcard_callback callback, 
 }
 
 sl_memcard_result sl_memcard_format(uint32_t slot, sl_memcard_callback callback, void* user) {
+#if defined(SL_PLATFORM_CONSOLE)
+    if (slot < SL_MEMCARD_SLOTS)
+        wait_bg_flush_slot(slot);
+#endif
     const uint64_t now = sl_os_get_ticks();
     return run(slot, callback, user, [now](Slot& s, bool*) -> sl_memcard_result {
         if (has_store()) {
@@ -1365,11 +1420,12 @@ sl_memcard_result sl_memcard_open(uint32_t slot, const char* name, sl_memcard_fi
         if (out) {
             *out = sl_memcard_file{slot, file_no, s.files[file_no].entry.block_count * SL_CARD_BLOCK_SIZE};
 #if defined(SL_PLATFORM_CONSOLE)
-            // Flush any other dirty file before switching active handles so unmatched CARDOpen calls can never strand
-            // pending writes in RAM.
-            for (uint32_t i = 0; i < SL_CARD_MAX_FILES; ++i) {
-                if (i != file_no && s.files[i].used && s.files[i].dirty)
-                    (void)flush_dirty_file(s, i, s.files[i]);
+            if (sl_os_is_deterministic()) {
+                for (uint32_t i = 0; i < SL_CARD_MAX_FILES; ++i) {
+                    if (i != file_no && s.files[i].used && s.files[i].dirty && !s.files[i].bg_flushing &&
+                        !s.files[i].flush_failed)
+                        (void)flush_dirty_file(s, i, s.files[i]);
+                }
             }
             s.files[file_no].open = true;
 #endif
@@ -1390,9 +1446,12 @@ sl_memcard_result sl_memcard_open_slot(uint32_t slot, uint32_t file_no, sl_memca
         if (out) {
             *out = sl_memcard_file{slot, file_no, f.entry.block_count * SL_CARD_BLOCK_SIZE};
 #if defined(SL_PLATFORM_CONSOLE)
-            for (uint32_t i = 0; i < SL_CARD_MAX_FILES; ++i) {
-                if (i != file_no && s.files[i].used && s.files[i].dirty)
-                    (void)flush_dirty_file(s, i, s.files[i]);
+            if (sl_os_is_deterministic()) {
+                for (uint32_t i = 0; i < SL_CARD_MAX_FILES; ++i) {
+                    if (i != file_no && s.files[i].used && s.files[i].dirty && !s.files[i].bg_flushing &&
+                        !s.files[i].flush_failed)
+                        (void)flush_dirty_file(s, i, s.files[i]);
+                }
             }
             f.open = true;
 #endif
@@ -1404,6 +1463,59 @@ sl_memcard_result sl_memcard_open_slot(uint32_t slot, uint32_t file_no, sl_memca
 sl_memcard_result sl_memcard_close(const sl_memcard_file* file) {
     if (!file || file->file_no >= SL_CARD_MAX_FILES)
         return SL_MEMCARD_FATAL_ERROR;
+#if defined(SL_PLATFORM_CONSOLE)
+    if (!sl_os_is_deterministic() && has_store()) {
+        deliver_if_busy(file->slot);
+        bool need_wait = false;
+        bool queued = false;
+        Kit::ConsoleJob job{};
+        {
+            std::lock_guard<std::mutex> lock(kit().m);
+            sl_memcard_result immediate = SL_MEMCARD_READY;
+            Slot* s = ready_slot(file->slot, &immediate);
+            if (!s)
+                return immediate;
+            File& f = s->files[file->file_no];
+            if (!f.used)
+                return SL_MEMCARD_READY;
+            f.open = false;
+            f.host.reset();
+            if (f.bg_flushing || f.flush_failed || !f.dirty) {
+                if (!f.dirty && !f.bg_flushing && !console_can_keep_clean_cache())
+                    evict_gci(f);
+                return f.flush_failed ? SL_MEMCARD_IO_ERROR : SL_MEMCARD_READY;
+            }
+            need_wait = true;
+        }
+        if (need_wait) {
+            wait_bg_flush_slot(file->slot);
+            std::lock_guard<std::mutex> lock(kit().m);
+            sl_memcard_result immediate = SL_MEMCARD_READY;
+            Slot* s = ready_slot(file->slot, &immediate);
+            if (!s)
+                return immediate;
+            File& f = s->files[file->file_no];
+            if (f.used && f.dirty && !f.bg_flushing && !f.flush_failed) {
+                sl_card_dir_entry_encode(&f.entry, f.gci.data());
+                f.bg_flushing = true;
+                job.kind = Kit::JobKind::bg_flush;
+                job.slot = file->slot;
+                job.file_no = file->file_no;
+                job.store = kit().desc.store;
+                std::memcpy(job.card_name, s->name, sizeof job.card_name);
+                job.entry = f.entry;
+                job.gci_data = f.gci.data();
+                job.gci_size = f.gci.size();
+                job.keep_backups = f.dirty_keep_backups;
+                job.evict_after = true;
+                queued = true;
+            }
+        }
+        if (queued)
+            (void)enqueue_console_job(file->slot, job);
+        return SL_MEMCARD_READY;
+    }
+#endif
     return run(file->slot, nullptr, nullptr, [&](Slot& s, bool*) -> sl_memcard_result {
 #if defined(SL_PLATFORM_CONSOLE)
         File& f = s.files[file->file_no];
@@ -1426,6 +1538,9 @@ sl_memcard_result sl_memcard_close(const sl_memcard_file* file) {
 
 void sl_memcard_trim_cache(void) {
 #if defined(SL_PLATFORM_CONSOLE)
+    const size_t free_ram = sl_mem_platform_free_bytes();
+    if (free_ram != 0 && free_ram > (1536u << 10))
+        return;
     Kit& k = kit();
     std::lock_guard<std::mutex> lock(k.m);
     if (!k.started || !has_store())
@@ -1435,9 +1550,7 @@ void sl_memcard_trim_cache(void) {
             continue;
         for (uint32_t i = 0; i < SL_CARD_MAX_FILES; ++i) {
             File& f = s.files[i];
-            if (f.used && f.dirty)
-                (void)flush_dirty_file(s, i, f);
-            if (!f.dirty && !f.open) {
+            if (!f.dirty && !f.open && !f.bg_flushing) {
                 f.host.reset();
                 f.gci = sonar::Vector<uint8_t>();
             }
@@ -1448,6 +1561,10 @@ void sl_memcard_trim_cache(void) {
 
 sl_memcard_result sl_memcard_create(uint32_t slot, const char* name, uint32_t size, sl_memcard_file* out,
                                     sl_memcard_callback callback, void* user) {
+#if defined(SL_PLATFORM_CONSOLE)
+    if (slot < SL_MEMCARD_SLOTS)
+        wait_bg_flush_slot(slot);
+#endif
     const uint32_t time = now_seconds();
     return run(slot, callback, user, [&](Slot& s, bool* started) -> sl_memcard_result {
         *started = false;
@@ -1483,9 +1600,11 @@ sl_memcard_result sl_memcard_create(uint32_t slot, const char* name, uint32_t si
         f.view = view_of(entry);
 #if defined(SL_PLATFORM_CONSOLE)
         if (out && has_store()) {
-            for (uint32_t i = 0; i < SL_CARD_MAX_FILES; ++i) {
-                if (i != file_no && s.files[i].used && s.files[i].dirty)
-                    (void)flush_dirty_file(s, i, s.files[i]);
+            if (sl_os_is_deterministic()) {
+                for (uint32_t i = 0; i < SL_CARD_MAX_FILES; ++i) {
+                    if (i != file_no && s.files[i].used && s.files[i].dirty && !s.files[i].flush_failed)
+                        (void)flush_dirty_file(s, i, s.files[i]);
+                }
             }
             evict_other_clean(s, file_no);
             sl_card_dir_entry_encode(&f.entry, f.gci.data());
@@ -1493,6 +1612,8 @@ sl_memcard_result sl_memcard_create(uint32_t slot, const char* name, uint32_t si
             f.has_block_writes = false;
             f.dirty = true;
             f.dirty_keep_backups = false;
+            f.flush_failed = false;
+            f.bg_flushing = false;
         } else {
             if (!write_file(s, file_no, f, false)) {
                 f.gci = sonar::Vector<uint8_t>();
@@ -1547,6 +1668,10 @@ sl_memcard_result own_file(Slot& s, uint32_t file_no) {
 } // namespace
 
 sl_memcard_result sl_memcard_delete(uint32_t slot, const char* name, sl_memcard_callback callback, void* user) {
+#if defined(SL_PLATFORM_CONSOLE)
+    if (slot < SL_MEMCARD_SLOTS)
+        wait_bg_flush_slot(slot);
+#endif
     return run(slot, callback, user, [&](Slot& s, bool* started) -> sl_memcard_result {
         sl_card_dir_entry key;
         const uint32_t file_no = name_entry(s, name, &key) ? find_file(s, key) : SL_CARD_MAX_FILES;
@@ -1559,11 +1684,19 @@ sl_memcard_result sl_memcard_delete(uint32_t slot, const char* name, sl_memcard_
 }
 
 sl_memcard_result sl_memcard_delete_slot(uint32_t slot, uint32_t file_no, sl_memcard_callback callback, void* user) {
+#if defined(SL_PLATFORM_CONSOLE)
+    if (slot < SL_MEMCARD_SLOTS)
+        wait_bg_flush_slot(slot);
+#endif
     return run(slot, callback, user, [&](Slot& s, bool* started) { return delete_file(s, file_no, started); });
 }
 
 sl_memcard_result sl_memcard_rename(uint32_t slot, const char* old_name, const char* new_name,
                                     sl_memcard_callback callback, void* user) {
+#if defined(SL_PLATFORM_CONSOLE)
+    if (slot < SL_MEMCARD_SLOTS)
+        wait_bg_flush_slot(slot);
+#endif
     const uint32_t time = now_seconds();
     return run(slot, callback, user, [&](Slot& s, bool* started) -> sl_memcard_result {
         *started = false;
@@ -1614,6 +1747,16 @@ sl_memcard_result sl_memcard_read(const sl_memcard_file* file, void* buffer, uin
 #if defined(SL_PLATFORM_CONSOLE)
     if (callback && !sl_os_is_deterministic() && has_store()) {
         deliver_if_busy(file->slot);
+        bool need_worker_wait = false;
+        {
+            std::lock_guard<std::mutex> lock(kit().m);
+            sl_memcard_result chk = SL_MEMCARD_READY;
+            Slot* s = ready_slot(file->slot, &chk);
+            if (s && file->file_no < SL_CARD_MAX_FILES && s->files[file->file_no].gci.empty())
+                need_worker_wait = true;
+        }
+        if (need_worker_wait)
+            wait_bg_flush_slot(file->slot);
         bool queued = false;
         Kit::ConsoleJob job{};
         sl_memcard_result immediate = SL_MEMCARD_READY;
@@ -1703,15 +1846,15 @@ sl_memcard_result sl_memcard_read(const sl_memcard_file* file, void* buffer, uin
             return SL_MEMCARD_READY;
         }
         if (f->gci.empty() && has_store()) {
-            // Read directly from the loaded save section without duplicating a 90+ KiB f.gci buffer in RAM.
+            // Read directly from the store into a temporary buffer without keeping a 90+ KiB f.gci resident in RAM.
             char save_name[SL_SAVE_NAME_MAX_LEN + 1];
             sonar::card::file_save_name(s.name, file->file_no, save_name);
-            sl_save save;
-            sl_save_section section;
+            sonar::Vector<uint8_t> tmp_gci;
             sl_card_dir_entry entry;
-            if (!sonar::card::read_file_save(kit().desc.store, save_name, &save, &section, &entry))
+            if (!sonar::card::read_file_gci(kit().desc.store, save_name, &entry, tmp_gci) ||
+                tmp_gci.size() < SL_CARD_GCI_HEADER_SIZE + size_t{offset} + length)
                 return SL_MEMCARD_IO_ERROR;
-            const auto* gci_blocks = static_cast<const uint8_t*>(section.data) + SL_CARD_GCI_HEADER_SIZE;
+            const auto* gci_blocks = tmp_gci.data() + SL_CARD_GCI_HEADER_SIZE;
             if (f->view != no_view) {
                 const sl_memcard_view& v = kit().views[f->view];
                 const uint32_t total = file_bytes(*f);
@@ -1720,10 +1863,8 @@ sl_memcard_result sl_memcard_read(const sl_memcard_file* file, void* buffer, uin
                     std::memset(buffer, 0, total);
                     v.to_host(v.user, &f->entry, gci_blocks, buffer, total);
                 } else {
-                    if (!f->host.make(total)) {
-                        sl_save_release(save);
+                    if (!f->host.make(total))
                         return SL_MEMCARD_IO_ERROR;
-                    }
                     v.to_host(v.user, &f->entry, gci_blocks, f->host.data(), total);
                     std::memcpy(buffer, f->host.data() + offset, length);
                     f->host.reset();
@@ -1731,7 +1872,6 @@ sl_memcard_result sl_memcard_read(const sl_memcard_file* file, void* buffer, uin
             } else {
                 std::memcpy(buffer, gci_blocks + offset, length);
             }
-            sl_save_release(save);
             return SL_MEMCARD_READY;
         }
 #endif
@@ -1765,8 +1905,13 @@ sl_memcard_result sl_memcard_write(const sl_memcard_file* file, const void* buff
         return SL_MEMCARD_FATAL_ERROR;
     const uint32_t time = now_seconds();
 #if defined(SL_PLATFORM_CONSOLE)
+    if (has_store()) {
+        if (file->slot < SL_MEMCARD_SLOTS) {
+            deliver_if_busy(file->slot);
+            wait_bg_flush_slot(file->slot);
+        }
+    }
     if (callback && !sl_os_is_deterministic() && has_store()) {
-        deliver_if_busy(file->slot);
         bool queued = false;
         Kit::ConsoleJob job{};
         sl_memcard_result immediate = SL_MEMCARD_READY;
@@ -1813,11 +1958,12 @@ sl_memcard_result sl_memcard_write(const sl_memcard_file* file, const void* buff
                     }
                 }
                 if (res == SL_MEMCARD_READY && f->dirty && offset + length == file_bytes(*f) &&
-                    f->entry.icon_address != SL_CARD_ADDRESS_NONE) {
+                    f->entry.icon_address != SL_CARD_ADDRESS_NONE && !f->flush_failed) {
                     sl_card_dir_entry_encode(&f->entry, f->gci.data());
                     s->busy = true;
                     s->result = SL_MEMCARD_BUSY;
                     s->op = Delivery{};
+                    f->bg_flushing = true;
                     job.kind = Kit::JobKind::flush;
                     job.slot = file->slot;
                     job.file_no = file->file_no;
@@ -1938,8 +2084,11 @@ sl_memcard_result sl_memcard_set_graphics(uint32_t slot, uint32_t file_no, const
                                           sl_memcard_callback callback, void* user) {
     const uint32_t time = now_seconds();
 #if defined(SL_PLATFORM_CONSOLE)
-    if (callback && !sl_os_is_deterministic() && has_store()) {
+    if (slot < SL_MEMCARD_SLOTS && has_store()) {
         deliver_if_busy(slot);
+        wait_bg_flush_slot(slot);
+    }
+    if (!sl_os_is_deterministic() && has_store()) {
         bool queued = false;
         Kit::ConsoleJob job{};
         sl_memcard_result immediate = SL_MEMCARD_READY;
@@ -1974,12 +2123,19 @@ sl_memcard_result sl_memcard_set_graphics(uint32_t slot, uint32_t file_no, const
             } else {
                 cr = change_entry(*s, file_no, f, changed);
             }
-            if (cr == SL_MEMCARD_READY && f.dirty && f.has_block_writes) {
+            if (cr == SL_MEMCARD_READY && f.dirty && f.has_block_writes && !f.flush_failed) {
                 sl_card_dir_entry_encode(&f.entry, f.gci.data());
-                s->busy = true;
-                s->result = SL_MEMCARD_BUSY;
-                s->op = Delivery{};
-                job.kind = Kit::JobKind::flush;
+                f.bg_flushing = true;
+                f.has_block_writes = false;
+                if (callback) {
+                    s->busy = true;
+                    s->result = SL_MEMCARD_BUSY;
+                    s->op = Delivery{};
+                    job.kind = Kit::JobKind::flush;
+                } else {
+                    s->result = SL_MEMCARD_READY;
+                    job.kind = Kit::JobKind::bg_flush;
+                }
                 job.slot = slot;
                 job.file_no = file_no;
                 job.store = kit().desc.store;
@@ -2045,6 +2201,10 @@ sl_memcard_result sl_memcard_set_graphics(uint32_t slot, uint32_t file_no, const
 
 sl_memcard_result sl_memcard_set_entry(uint32_t slot, uint32_t file_no, const sl_card_dir_entry* entry,
                                        sl_memcard_callback callback, void* user) {
+#if defined(SL_PLATFORM_CONSOLE)
+    if (slot < SL_MEMCARD_SLOTS)
+        wait_bg_flush_slot(slot);
+#endif
     return run(slot, callback, user, [&](Slot& s, bool* started) -> sl_memcard_result {
         *started = false;
         if (!entry || sl_card_dir_entry_is_free(entry))
@@ -2066,6 +2226,10 @@ sl_memcard_result sl_memcard_set_entry(uint32_t slot, uint32_t file_no, const sl
 
 sl_memcard_result sl_memcard_set_permissions(uint32_t slot, uint32_t file_no, uint8_t permissions,
                                              sl_memcard_callback callback, void* user) {
+#if defined(SL_PLATFORM_CONSOLE)
+    if (slot < SL_MEMCARD_SLOTS)
+        wait_bg_flush_slot(slot);
+#endif
     return run(slot, callback, user, [&](Slot& s, bool* started) -> sl_memcard_result {
         *started = false;
         if (permissions & ~settable_permissions)

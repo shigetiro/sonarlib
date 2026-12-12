@@ -1752,3 +1752,122 @@ TEST_CASE("sl_memcard_close and sl_memcard_trim_cache preserve written data acro
     CHECK_EQ(readback[SL_CARD_BLOCK_SIZE - 1], 0x42);
     CHECK_EQ(sl_memcard_close(&reopened), SL_MEMCARD_READY);
 }
+
+TEST_CASE("sl_memcard_set_storage_codec round-trips encoded files and falls back cleanly") {
+    struct CodecGuard {
+        ~CodecGuard() { sl_memcard_set_storage_codec(nullptr); }
+    } guard;
+    struct CodecStats {
+        int encode_calls = 0;
+        int decode_calls = 0;
+    } stats{};
+
+    const sl_memcard_storage_codec codec{
+        &stats,
+        [](void* user, const sl_card_dir_entry* entry, const uint8_t* raw_blocks, size_t raw_size, uint8_t* out,
+           size_t out_cap, size_t* out_size) -> int {
+            auto* st = static_cast<CodecStats*>(user);
+            ++st->encode_calls;
+            const char* tag = reinterpret_cast<const char*>(entry->file_name);
+            if (std::strncmp(tag, "CODEC_FILE", SL_CARD_NAME_MAX_LEN) != 0 || out_cap < raw_size)
+                return 0;
+            for (size_t i = 0; i < raw_size; ++i)
+                out[i] = static_cast<uint8_t>(raw_blocks[i] ^ 0xA5u);
+            *out_size = raw_size;
+            return 1;
+        },
+        [](void* user, const sl_card_dir_entry* entry, const uint8_t* stored, size_t stored_size, uint8_t* out,
+           size_t raw_size) -> int {
+            auto* st = static_cast<CodecStats*>(user);
+            ++st->decode_calls;
+            const char* tag = reinterpret_cast<const char*>(entry->file_name);
+            if (std::strncmp(tag, "CODEC_FILE", SL_CARD_NAME_MAX_LEN) != 0 || stored_size != raw_size)
+                return 0;
+            for (size_t i = 0; i < raw_size; ++i)
+                out[i] = static_cast<uint8_t>(stored[i] ^ 0xA5u);
+            return 1;
+        },
+    };
+    sl_memcard_set_storage_codec(&codec);
+
+    Boot boot;
+    REQUIRE(boot.kit_ok);
+    REQUIRE(boot.mount());
+
+    sl_memcard_file cf{};
+    REQUIRE_EQ(sl_memcard_create(0, "CODEC_FILE", SL_CARD_BLOCK_SIZE, &cf, nullptr, nullptr), SL_MEMCARD_READY);
+    std::vector<uint8_t> payload(SL_CARD_BLOCK_SIZE);
+    for (size_t i = 0; i < payload.size(); ++i)
+        payload[i] = static_cast<uint8_t>((i * 17u + 3u) & 0xFFu);
+    REQUIRE_EQ(sl_memcard_write(&cf, payload.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_close(&cf), SL_MEMCARD_READY);
+
+    sl_memcard_file pf{};
+    REQUIRE_EQ(sl_memcard_create(0, "PLAIN_FILE", SL_CARD_BLOCK_SIZE, &pf, nullptr, nullptr), SL_MEMCARD_READY);
+    std::vector<uint8_t> plain(SL_CARD_BLOCK_SIZE, 0x5Au);
+    REQUIRE_EQ(sl_memcard_write(&pf, plain.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_close(&pf), SL_MEMCARD_READY);
+
+    // Underlying save store holds version 2 XOR'd bytes for CODEC_FILE and version 1 raw bytes for PLAIN_FILE.
+    sl_save save{};
+    REQUIRE_EQ(sl_save_load(boot.store, "card-a-f000", &save, nullptr), SL_OK);
+    sl_save_section sec{};
+    REQUIRE_EQ(sl_save_find_section(save, "card.gci", &sec), SL_OK);
+    CHECK_EQ(sec.version, 2u);
+    CHECK_EQ(static_cast<const uint8_t*>(sec.data)[SL_CARD_GCI_HEADER_SIZE], static_cast<uint8_t>(payload[0] ^ 0xA5u));
+    sl_save_release(save);
+
+    REQUIRE_EQ(sl_save_load(boot.store, "card-a-f001", &save, nullptr), SL_OK);
+    REQUIRE_EQ(sl_save_find_section(save, "card.gci", &sec), SL_OK);
+    CHECK_EQ(sec.version, 1u);
+    CHECK_EQ(static_cast<const uint8_t*>(sec.data)[SL_CARD_GCI_HEADER_SIZE], 0x5Au);
+    sl_save_release(save);
+
+    // Restarting card kit decodes both back to exact original GCI payloads.
+    REQUIRE_EQ(boot.restart(), SL_OK);
+    REQUIRE(boot.mount());
+    sl_memcard_file opened{};
+    REQUIRE_EQ(sl_memcard_open(0, "CODEC_FILE", &opened), SL_MEMCARD_READY);
+    std::vector<uint8_t> got(SL_CARD_BLOCK_SIZE, 0);
+    REQUIRE_EQ(sl_memcard_read(&opened, got.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK(got == payload);
+    CHECK_EQ(sl_memcard_close(&opened), SL_MEMCARD_READY);
+
+    REQUIRE_EQ(sl_memcard_open(0, "PLAIN_FILE", &opened), SL_MEMCARD_READY);
+    REQUIRE_EQ(sl_memcard_read(&opened, got.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK(got == plain);
+    CHECK_EQ(sl_memcard_close(&opened), SL_MEMCARD_READY);
+
+    // sl_memcard_store_files also exposes exact decoded original GCI bytes.
+    struct Seen {
+        int count = 0;
+        std::vector<uint8_t> codec_gci;
+    } seen;
+    CHECK_EQ(sl_memcard_store_files(
+                 boot.store, "card-a",
+                 [](void* u, uint32_t, const sl_card_dir_entry* entry, const void* gci, size_t size) -> int {
+                     auto* s = static_cast<Seen*>(u);
+                     ++s->count;
+                     if (std::strncmp(reinterpret_cast<const char*>(entry->file_name), "CODEC_FILE",
+                                      SL_CARD_NAME_MAX_LEN) == 0) {
+                         const auto* b = static_cast<const uint8_t*>(gci);
+                         s->codec_gci.assign(b, b + size);
+                     }
+                     return 0;
+                 },
+                 &seen),
+             SL_MEMCARD_READY);
+    CHECK_EQ(seen.count, 2);
+    REQUIRE_EQ(seen.codec_gci.size(), SL_CARD_GCI_HEADER_SIZE + SL_CARD_BLOCK_SIZE);
+    CHECK(std::equal(payload.begin(), payload.end(), seen.codec_gci.begin() + SL_CARD_GCI_HEADER_SIZE));
+    CHECK(stats.encode_calls > 0);
+    CHECK(stats.decode_calls > 0);
+
+    // Clearing codec refuses undecodable v2 files cleanly while keeping v1 PLAIN_FILE intact.
+    sl_memcard_set_storage_codec(nullptr);
+    REQUIRE_EQ(boot.restart(), SL_OK);
+    REQUIRE(boot.mount());
+    CHECK_EQ(sl_memcard_open(0, "CODEC_FILE", &opened), SL_MEMCARD_NO_FILE);
+    REQUIRE_EQ(sl_memcard_open(0, "PLAIN_FILE", &opened), SL_MEMCARD_READY);
+    CHECK_EQ(sl_memcard_close(&opened), SL_MEMCARD_READY);
+}

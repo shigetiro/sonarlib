@@ -464,7 +464,7 @@ uint64_t hash_frame(const Frame& f, sl_hash_state& state) {
     w.u64s(f.snaps.data(), f.snap_count);
     w.u64s(f.forgets.data(), f.forget_count);
     // Only a frame with instance draws has this, so the hash of a frame without them does not depend on instancing.
-    for (uint32_t d = 0; f.instance_draws && d < f.draw_count; ++d) {
+    for (uint32_t d = 0; f.instance_draws && !f.draw_instances.empty() && d < f.draw_count; ++d) {
         const DrawInstance& from = f.draw_instances[d];
         w.u64(from.id);
         w.u32(from.model);
@@ -558,7 +558,8 @@ void NullSink::submitted(Frame& f, const Resources& resources) {
             // A mesh with joints or terms needs a transform for each joint its vertices name: a model's section
             // drawn from its own mesh, each its range's vertices name, by its own joint map.
             const bool joints = mesh && mesh->has_joints;
-            const uint32_t section_joint = f.draw_instances[i].highest_joint;
+            const uint32_t section_joint =
+                !f.draw_instances.empty() ? f.draw_instances[i].highest_joint : DrawInstance::mesh_joints;
             const uint32_t highest =
                 mesh && section_joint == DrawInstance::mesh_joints ? mesh->highest_joint : section_joint;
             if (joints && d.xform_count <= highest) {

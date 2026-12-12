@@ -869,6 +869,34 @@ class Mpeg1Decoder {
 
     static void yuv_to_rgb565(const detail::PlaneFrame& f, uint32_t src_w, uint32_t src_h, uint32_t mb_w, uint16_t* out,
                               uint32_t dst_w, uint32_t dst_h) {
+        // Precomputed BT.601 fixed-point LUTs + clamp tables eliminate 5 multiplies and 6 clamp branches per pixel.
+        struct YuvLut {
+            int16_t y[256];
+            int16_t rv[256];
+            int16_t gu[256];
+            int16_t gv[256];
+            int16_t bu[256];
+            uint16_t r5[1024];
+            uint16_t g6[1024];
+            uint16_t b5[1024];
+            YuvLut() {
+                for (int i = 0; i < 256; ++i) {
+                    y[i] = static_cast<int16_t>((298 * (i - 16) + 128) >> 8);
+                    rv[i] = static_cast<int16_t>((409 * (i - 128)) >> 8);
+                    gu[i] = static_cast<int16_t>((-100 * (i - 128)) >> 8);
+                    gv[i] = static_cast<int16_t>((-208 * (i - 128)) >> 8);
+                    bu[i] = static_cast<int16_t>((516 * (i - 128)) >> 8);
+                }
+                for (int i = 0; i < 1024; ++i) {
+                    const int v = i - 384;
+                    const uint32_t c = v < 0 ? 0u : (v > 255 ? 255u : static_cast<uint32_t>(v));
+                    r5[i] = static_cast<uint16_t>((c & 0xF8u) << 8);
+                    g6[i] = static_cast<uint16_t>((c & 0xFCu) << 3);
+                    b5[i] = static_cast<uint16_t>(c >> 3);
+                }
+            }
+        };
+        static const YuvLut lut;
         const uint32_t y_stride = mb_w * 16u;
         const uint32_t c_stride = mb_w * 8u;
         const uint8_t* const yp = f.y.data();
@@ -884,14 +912,12 @@ class Mpeg1Decoder {
             uint16_t* dst = out + size_t{dy} * dst_w;
             for (uint32_t dx = 0, sx_fp = 0; dx < dst_w; ++dx, sx_fp += step_x) {
                 const uint32_t sx = sx_fp >> 16;
-                const int32_t c = static_cast<int32_t>(yrow[sx]) - 16;
-                const int32_t d = static_cast<int32_t>(cbrow[sx >> 1]) - 128;
-                const int32_t e = static_cast<int32_t>(crrow[sx >> 1]) - 128;
-                const int32_t y298 = 298 * c + 128;
-                const uint32_t r = detail::clamp_u8((y298 + 409 * e) >> 8);
-                const uint32_t g = detail::clamp_u8((y298 - 100 * d - 208 * e) >> 8);
-                const uint32_t b = detail::clamp_u8((y298 + 516 * d) >> 8);
-                dst[dx] = static_cast<uint16_t>(((r & 0xF8u) << 8) | ((g & 0xFCu) << 3) | (b >> 3));
+                const uint32_t cx = sx >> 1;
+                const int yv = lut.y[yrow[sx]] + 384;
+                const uint8_t cb = cbrow[cx];
+                const uint8_t cr = crrow[cx];
+                dst[dx] = static_cast<uint16_t>(lut.r5[yv + lut.rv[cr]] | lut.g6[yv + lut.gu[cb] + lut.gv[cr]] |
+                                                lut.b5[yv + lut.bu[cb]]);
             }
         }
     }

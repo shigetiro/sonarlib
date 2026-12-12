@@ -374,6 +374,30 @@ struct sl_ninja_draw {
     sonar::Vector<uint32_t> written_nodes; // per uv offset, then per texture write or list write: its written_node
     sonar::Vector<uint8_t> taken;          // the chunk draw's, per list write: the bits of its mask it followed
     sonar::Vector<uint32_t> headers;       // the chunk draw's, per section: its strips' flags after the list writes
+    // Cached view inverse across consecutive draws sharing the same camera matrix.
+    bool has_cached_view = false;
+    sl_mat34 cached_view{};
+    sl_mat34 cached_view_inv{};
+    // Tiny MRU cache for GinjaKey lookups to avoid hashing 141-byte keys on repeated prop/map draws.
+    struct GinjaMru {
+        sonar::ninja::GinjaKey key{};
+        sl_material material{};
+        uint32_t frame = 0;
+        uint32_t sig = 0;
+    };
+    static constexpr uint32_t kGinjaMruSlots = 4u;
+    GinjaMru ginja_mru[kGinjaMruSlots] = {};
+    uint32_t ginja_mru_next = 0;
+
+    static inline uint32_t ginja_key_sig(const sonar::ninja::GinjaKey& k) {
+        uint32_t w0, w1, w2;
+        std::memcpy(&w0, &k.stage_count, 4);
+        std::memcpy(&w1, &k.stages[0][0], 4);
+        std::memcpy(&w2, &k.lit, 4);
+        return w0 ^ (w1 * 2654435761u) ^ (w2 * 2246822519u) ^ (static_cast<uint32_t>(k.fog) << 24) ^
+               (static_cast<uint32_t>(k.cull) << 16) ^ (static_cast<uint32_t>(k.alpha_test) << 8) ^
+               static_cast<uint32_t>(k.flags);
+    }
 
     sl_ninja_draw() = default;
     sl_ninja_draw(const sl_ninja_draw&) = delete;
@@ -382,7 +406,22 @@ struct sl_ninja_draw {
 
     // The material for a key: found in the cache once a frame, so that the cache keeps it.
     sl_material material(const sonar::ninja::Key& key) { return find(memo, key); }
-    sl_material material(const sonar::ninja::GinjaKey& key) { return find(ginja_memo, key); }
+    sl_material material(const sonar::ninja::GinjaKey& key) {
+        const uint32_t sig = ginja_key_sig(key);
+        for (uint32_t i = 0; i < kGinjaMruSlots; ++i) {
+            if (ginja_mru[i].frame == frame && ginja_mru[i].sig == sig && ginja_mru[i].key == key)
+                return ginja_mru[i].material;
+        }
+        const sl_material m = find(ginja_memo, key);
+        if (m.id != 0) {
+            GinjaMru& slot = ginja_mru[ginja_mru_next++ & (kGinjaMruSlots - 1u)];
+            slot.key = key;
+            slot.material = m;
+            slot.frame = frame;
+            slot.sig = sig;
+        }
+        return m;
+    }
     sl_material material(const sonar::ninja::IndirectKey& key) { return find(indirect_memo, key); }
 
   private:

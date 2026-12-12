@@ -27,17 +27,22 @@
 #include <iterator>
 #include <type_traits>
 
+#if defined(SL_PLATFORM_DREAMCAST)
+constexpr uint32_t frame_mesh_attr_stride = 6;
+#else
+constexpr uint32_t frame_mesh_attr_stride = SL_MESH_MAX_ATTRIBUTES;
+#endif
+
 bool sl_frame::allocate(const sonar::render::Capacities& caps) {
     // Optional per-frame tables (combiner_params, labels, owner_spans, particle_sorted, scene_lights, normals, phases)
     // allocate lazily on first use so frames without them keep memory tight across all targets.
     if (!views.resize(caps.views) || !cut.resize(caps.views) || !xforms.resize(caps.xforms) ||
-        !draws.resize(caps.draws) || !draw_instances.resize(caps.draws) || !refs.resize(caps.xform_refs) ||
-        !texture_refs.resize(caps.texture_refs) || !snaps.resize(caps.snaps) || !owner_snaps.resize(caps.snaps) ||
-        !forgets.resize(caps.snaps) || !owners.resize(caps.owner_depth) || !order.resize(caps.draws) ||
-        !batch.resize(caps.draws) || !draw_keys.resize(caps.draws) || !view_first.resize(caps.views + 1) ||
-        !draw_ok.resize(caps.draws) || !copies.resize(caps.copies) || !copy_ok.resize(caps.copies) ||
-        !mesh_descs.resize(caps.frame_meshes) ||
-        !mesh_attributes.resize(size_t{caps.frame_meshes} * SL_MESH_MAX_ATTRIBUTES) ||
+        !draws.resize(caps.draws) || !refs.resize(caps.xform_refs) || !texture_refs.resize(caps.texture_refs) ||
+        !snaps.resize(caps.snaps) || !owner_snaps.resize(caps.snaps) || !forgets.resize(caps.snaps) ||
+        !owners.resize(caps.owner_depth) || !order.resize(caps.draws) || !batch.resize(caps.draws) ||
+        !view_first.resize(caps.views + 1) || !draw_ok.resize(caps.draws) || !copies.resize(caps.copies) ||
+        !copy_ok.resize(caps.copies) || !mesh_descs.resize(caps.frame_meshes) ||
+        !mesh_attributes.resize(size_t{caps.frame_meshes} * frame_mesh_attr_stride) ||
         !mesh_ids.resize(caps.frame_meshes) || !mesh_smooth.resize(caps.frame_meshes) ||
         !mesh_data.resize(caps.frame_mesh_bytes) || !mesh_particles.resize(caps.frame_meshes) ||
         !lights.resize(caps.lights) || !light_refs.resize(caps.light_refs) || !unseen.resize(caps.draws) ||
@@ -45,10 +50,11 @@ bool sl_frame::allocate(const sonar::render::Capacities& caps) {
         return false;
     // Direct-present consoles (frame_slots <= 2) never interpolate between frames, so skip TRS/matching arrays.
     if constexpr (sonar::render::frame_slots > 2) {
-        if (!trs.resize(caps.xforms) || !local.resize(caps.xforms) || !snap_cause.resize(caps.xforms) ||
-            !places.resize(caps.xforms) || !sorted.resize(caps.xforms) || !xform_draw.resize(caps.xforms) ||
-            !next_draw.resize(caps.draws) || !instance_sorted.resize(caps.draws) ||
-            !mesh_snap_cause.resize(caps.frame_meshes) || !mesh_sorted.resize(caps.frame_meshes))
+        if (!draw_keys.resize(caps.draws) || !draw_instances.resize(caps.draws) || !trs.resize(caps.xforms) ||
+            !local.resize(caps.xforms) || !snap_cause.resize(caps.xforms) || !places.resize(caps.xforms) ||
+            !sorted.resize(caps.xforms) || !xform_draw.resize(caps.xforms) || !next_draw.resize(caps.draws) ||
+            !instance_sorted.resize(caps.draws) || !mesh_snap_cause.resize(caps.frame_meshes) ||
+            !mesh_sorted.resize(caps.frame_meshes))
             return false;
     }
     return true;
@@ -212,7 +218,7 @@ bool valid_lighting(const sl_combiner_lighting& l) {
 // of nonzero weight, or with terms each term's joint of nonzero weight. 0 without joints or terms, or without vertices
 // and terms. With joints and vertices, or terms, each element's into elements (Mesh::element_joints): each index's
 // vertex's, or each vertex's unindexed, NULL indices naming vertex 0; false when memory for them runs out.
-bool highest_joint(const sl_mesh_desc& desc, uint32_t& highest, Vector<uint8_t>& elements) {
+bool highest_joint(const sl_mesh_desc& desc, uint32_t& highest, Vector<uint8_t>& elements, bool keep_elements) {
     highest = 0;
     elements.clear();
     const sl_vertex_attribute* joints = mesh_attribute(desc.attributes, desc.attribute_count, SL_VERTEX_JOINTS);
@@ -220,7 +226,7 @@ bool highest_joint(const sl_mesh_desc& desc, uint32_t& highest, Vector<uint8_t>&
         return true;
     const sl_vertex_attribute* weights = mesh_attribute(desc.attributes, desc.attribute_count, SL_VERTEX_WEIGHTS);
     Vector<uint8_t> vertex_joints;
-    if (!vertex_joints.resize(desc.vertex_count))
+    if (keep_elements && !vertex_joints.resize(desc.vertex_count))
         return false;
     for (uint32_t v = 0; v < desc.vertex_count; ++v) {
         uint8_t high = 0;
@@ -237,9 +243,12 @@ bool highest_joint(const sl_mesh_desc& desc, uint32_t& highest, Vector<uint8_t>&
                 if (w[i] != 0.0f)
                     high = std::max(high, vertex[joints->offset + i]);
         }
-        vertex_joints[v] = high;
+        if (keep_elements)
+            vertex_joints[v] = high;
         highest = std::max<uint32_t>(highest, high);
     }
+    if (!keep_elements)
+        return true;
     if (raw(desc.index_format) == SL_INDEX_NONE) {
         elements = std::move(vertex_joints);
         return true;
@@ -680,7 +689,27 @@ void sort_kept(T* keys, uint32_t n, PrepareMemo::Sort<T>* kept, Less less) {
 // state, then by index: a group binds its pipeline and textures once, draws of one state are next to each other, the
 // groups keep the game's order, and every host orders them alike. With the memo held, the views' first places and
 // each place's input to the sorts the same as the kept ones take the kept order.
+void order_draws_by_view(Frame& f) {
+    uint32_t* first = f.view_first.data();
+    uint32_t* order = f.order.data();
+    std::fill(first, first + f.view_count + 1, 0u);
+    for (uint32_t d = 0; d < f.draw_count; ++d)
+        ++first[f.draws[d].view.id];
+    for (uint32_t v = 1; v <= f.view_count; ++v)
+        first[v] += first[v - 1];
+    for (uint32_t d = 0; d < f.draw_count; ++d)
+        order[first[f.draws[d].view.id - 1]++] = d;
+    for (uint32_t v = f.view_count; v > 0; --v)
+        first[v] = first[v - 1];
+    first[0] = 0;
+    std::fill(f.batch.data(), f.batch.data() + f.draw_count, 1u);
+}
+
 void order_draws(Frame& f, PrepareMemo* memo) {
+    if (f.draw_keys.size() < f.draw_count && !f.draw_keys.resize(f.draw_count)) {
+        order_draws_by_view(f);
+        return;
+    }
     uint32_t* first = f.view_first.data();
     uint32_t* order = f.order.data();
     std::fill(first, first + f.view_count + 1, 0u);
@@ -1199,8 +1228,17 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     }
 #endif
     const uint32_t id = resources_.meshes.create();
-    if (!id)
+    if (!id) {
+        static bool mesh_full_logged = false;
+        if (!mesh_full_logged) {
+            mesh_full_logged = true;
+            SL_WARN("render", "mesh pool full/oom (live=%u slots=%u max_meshes=%u pend=%u)",
+                    static_cast<unsigned>(resources_.meshes.size()),
+                    static_cast<unsigned>(resources_.meshes.slot_count()), static_cast<unsigned>(max_meshes_),
+                    static_cast<unsigned>(pending_count_));
+        }
         return {0};
+    }
     Mesh& m = *resources_.meshes.get(id);
     m.data = std::move(data);
     m.terms = desc.term_starts != nullptr;
@@ -1213,7 +1251,11 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     m.index_format = desc.index_format;
     m.primitive = desc.primitive;
     m.attribute_count = desc.attribute_count;
+#if defined(SL_PLATFORM_DREAMCAST)
+    m.attributes_create = desc.attributes;
+#else
     std::memcpy(m.attributes, desc.attributes, sizeof(sl_vertex_attribute) * desc.attribute_count);
+#endif
     bool has_joints = m.terms;
     for (uint32_t a = 0; a < desc.attribute_count; ++a)
         has_joints = has_joints || desc.attributes[a].semantic == SL_VERTEX_JOINTS;
@@ -1224,12 +1266,15 @@ sl_mesh Renderer::mesh_create(const sl_mesh_desc& desc) {
     m.morph_normals = morph_normals != nullptr;
     m.morph = std::move(morph);
     m.used_serial = serial_;
-    if (!highest_joint(desc, m.highest_joint, m.element_joints)) {
+    if (!highest_joint(desc, m.highest_joint, m.element_joints, slot_count > 2)) {
         (void)resources_.meshes.destroy(id);
         return {0};
     }
     sink_->mesh_created(id, m, desc.vertices, desc.indices, desc.term_starts, desc.term_count ? desc.terms : nullptr,
                         targets ? desc.morph_positions : nullptr, morph_normals);
+#if defined(SL_PLATFORM_DREAMCAST)
+    m.attributes_create = nullptr;
+#endif
     meshes_.fetch_add(1, std::memory_order_relaxed);
     return {id};
 }
@@ -1251,8 +1296,17 @@ sl_material Renderer::material_create(const sl_material_desc& desc) {
     const std::shared_lock sink_lock(sink_mutex_);
     collect();
     const uint32_t id = resources_.materials.create();
-    if (!id)
+    if (!id) {
+        static bool mat_full_logged = false;
+        if (!mat_full_logged) {
+            mat_full_logged = true;
+            SL_WARN("render", "material pool full/oom (live=%u slots=%u max_materials=%u pend=%u)",
+                    static_cast<unsigned>(resources_.materials.size()),
+                    static_cast<unsigned>(resources_.materials.slot_count()), static_cast<unsigned>(max_materials_),
+                    static_cast<unsigned>(pending_count_));
+        }
         return {0};
+    }
     Material& m = *resources_.materials.get(id);
     m.blend = desc.blend;
     m.cull = desc.cull;
@@ -1456,8 +1510,16 @@ sl_model Renderer::model_create(const sl_model_desc& desc) {
     const std::shared_lock sink_lock(sink_mutex_);
     collect();
     const uint32_t id = models_.create();
-    if (!id)
+    if (!id) {
+        static bool model_full_logged = false;
+        if (!model_full_logged) {
+            model_full_logged = true;
+            SL_WARN("render", "model pool full/oom (live=%u slots=%u max_models=%u pend=%u)",
+                    static_cast<unsigned>(models_.size()), static_cast<unsigned>(models_.slot_count()),
+                    static_cast<unsigned>(init_desc_.max_models), static_cast<unsigned>(pending_count_));
+        }
         return {0};
+    }
     Model& m = *models_.get(id);
     if (!m.meshes.assign(desc.meshes, desc.mesh_count) || !m.sections.assign(desc.sections, desc.section_count) ||
         !m.textures.resize(textures) || !m.joints.resize(joints) || !m.combiner_params.resize(params)) {
@@ -1488,13 +1550,15 @@ sl_model Renderer::model_create(const sl_model_desc& desc) {
         }
     }
     m.joint_count = desc.joint_count;
-    if (!m.highest_joints.resize(desc.section_count)) {
-        (void)models_.destroy(id);
-        return {0};
+    if constexpr (slot_count > 2) {
+        if (!m.highest_joints.resize(desc.section_count)) {
+            (void)models_.destroy(id);
+            return {0};
+        }
+        for (uint32_t s = 0; s < desc.section_count; ++s)
+            m.highest_joints[s] =
+                range_joint(resources_.meshes, desc.meshes[desc.sections[s].mesh].id, desc.sections[s].range);
     }
-    for (uint32_t s = 0; s < desc.section_count; ++s)
-        m.highest_joints[s] =
-            range_joint(resources_.meshes, desc.meshes[desc.sections[s].mesh].id, desc.sections[s].range);
     copy_name(m.name, desc.debug_name);
     m.used_serial = serial_;
     live_models_.fetch_add(1, std::memory_order_relaxed);
@@ -1896,9 +1960,11 @@ sl_result Renderer::instance(Frame* frame, sl_view view, const sl_instance_desc&
             continue;
         // A section drawn from its own mesh names the joints of its range; one an instance gives a mesh, that mesh's.
         const bool own_mesh = !desc.sections || desc.sections[s].mesh.id == 0;
-        store_draw(frame, view, section_draw(*model, s, stored), model->sections[s].joints,
-                   {id, desc.model.id, s, instance, own_mesh ? model->highest_joints[s] : DrawInstance::mesh_joints},
-                   true);
+        store_draw(
+            frame, view, section_draw(*model, s, stored), model->sections[s].joints,
+            {id, desc.model.id, s, instance,
+             own_mesh && s < model->highest_joints.size() ? model->highest_joints[s] : DrawInstance::mesh_joints},
+            true);
         ++frame->instance_draws;
     }
     return SL_OK;
@@ -2002,7 +2068,8 @@ void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, 
         const sl_combiner_params* const want = desc.combiner_params;
         for (uint32_t p = count; p > min_p; --p) {
             sl_combiner_params& cand = frame->combiner_params[p - 1];
-            if (cand.fog_a == want->fog_a && cand.fog_c == want->fog_c &&
+            if (cand.fog_a == want->fog_a && cand.fog_c == want->fog_c && cand.material[0][0] == want->material[0][0] &&
+                cand.material[0][3] == want->material[0][3] && cand.ambient[0][0] == want->ambient[0][0] &&
                 cand.registers[0][0] == want->registers[0][0] &&
                 std::memcmp(&cand, want, sizeof(sl_combiner_params)) == 0) {
                 params = &cand;
@@ -2038,7 +2105,8 @@ void Renderer::store_draw(Frame* frame, sl_view view, const sl_draw_desc& desc, 
         frame->morph_weight_count += desc.morph_weight_count;
         weights = to;
     }
-    frame->draw_instances[frame->draw_count] = from;
+    if constexpr (slot_count > 2)
+        frame->draw_instances[frame->draw_count] = from;
     if (capture_frames_ || frame->label != 0 || !frame->labels.empty()) {
         if (frame->labels.empty())
             (void)frame->labels.resize(caps_.draws, uint64_t{0});
@@ -2166,9 +2234,11 @@ sl_mesh Renderer::frame_particles(Frame* frame, uint64_t id, const sl_particle* 
     desc.index_format = SL_INDEX_NONE;
     desc.primitive = SL_PRIMITIVE_PARTICLES;
     desc.vertices = particles;
-    if (frame->particle_sorted.empty()) {
-        if (!frame->particle_sorted.resize(caps_.frame_mesh_bytes / sizeof(sl_particle)))
-            return {0};
+    if constexpr (slot_count > 2) {
+        if (frame->particle_sorted.empty()) {
+            if (!frame->particle_sorted.resize(caps_.frame_mesh_bytes / sizeof(sl_particle)))
+                return {0};
+        }
     }
     return store_frame_mesh(frame, id, desc);
 }
@@ -2180,7 +2250,8 @@ sl_mesh Renderer::store_frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc
     const uint64_t vertex_bytes = uint64_t{desc.vertex_count} * desc.vertex_stride;
     const uint64_t index_bytes = uint64_t{desc.index_count} * (raw(desc.index_format) == SL_INDEX_U32 ? 4 : 2);
     const uint64_t bytes = aligned(vertex_bytes) + aligned(index_bytes);
-    if (frame->mesh_count == caps_.frame_meshes || bytes > caps_.frame_mesh_bytes - frame->mesh_data_bytes) {
+    if (frame->mesh_count == caps_.frame_meshes || bytes > caps_.frame_mesh_bytes - frame->mesh_data_bytes ||
+        desc.attribute_count > frame_mesh_attr_stride) {
         count_overflow(frame->mesh_count == caps_.frame_meshes ? Limit::frame_meshes : Limit::frame_mesh_bytes);
         return {0};
     }
@@ -2196,7 +2267,7 @@ sl_mesh Renderer::store_frame_mesh(Frame* frame, uint64_t id, const sl_mesh_desc
     std::memset(indices + index_bytes, 0, aligned(index_bytes) - index_bytes);
     frame->mesh_data_bytes += static_cast<uint32_t>(bytes);
     const uint32_t i = frame->mesh_count++;
-    sl_vertex_attribute* attributes = frame->mesh_attributes.data() + size_t{i} * SL_MESH_MAX_ATTRIBUTES;
+    sl_vertex_attribute* attributes = frame->mesh_attributes.data() + size_t{i} * frame_mesh_attr_stride;
     std::memcpy(attributes, desc.attributes, sizeof(sl_vertex_attribute) * desc.attribute_count);
     sl_mesh_desc& m = frame->mesh_descs[i];
     m = desc;
@@ -2432,7 +2503,10 @@ sl_result Renderer::forget(uint64_t owner) {
 void Renderer::prepare(Frame& f) {
     const uint64_t start = sl_time_now_ns();
     if constexpr (slot_count <= 2) {
-        order_draws(f, nullptr);
+        if (on_gpu_ && !hash_)
+            order_draws_by_view(f);
+        else
+            order_draws(f, nullptr);
         sink_->prepare(f);
         prepare_ns_.fetch_add(sl_time_now_ns() - start, std::memory_order_relaxed);
         return;

@@ -126,6 +126,27 @@ typedef struct sl_memcard_view {
     void* user; /**< handed to both functions */
 } sl_memcard_view;
 
+/** Optional lossless storage codec that transforms raw block bytes when persisting files to the save store and
+    restores them on load, leaving GCI bytes in memory and exports bit-exact. Useful on space-constrained targets
+    (e.g. Dreamcast VMU) when a game stores encrypted incompressible blocks.
+
+    - `encode` returns nonzero when it wrote `*out_size` bytes (`<= out_cap`) into `out`, or 0 to store raw bytes
+      unchanged.
+    - `decode` returns nonzero when it reconstructed exact `raw_size` bytes into `out`, or 0 on failure. */
+typedef struct sl_memcard_storage_codec {
+    void* user; /**< caller context pointer handed to `encode` and `decode` */
+    /** Converts `raw_size` unencrypted/raw card block bytes into compressible `out` bytes (`*out_size <= out_cap`). */
+    int (*encode)(void* user, const sl_card_dir_entry* entry, const uint8_t* raw_blocks, size_t raw_size, uint8_t* out,
+                  size_t out_cap, size_t* out_size);
+    /** Reconstructs exact `raw_size` raw card block bytes into `out` from `stored` (`stored_size` bytes). */
+    int (*decode)(void* user, const sl_card_dir_entry* entry, const uint8_t* stored, size_t stored_size, uint8_t* out,
+                  size_t raw_size);
+} sl_memcard_storage_codec;
+
+/** Registers or clears (`codec == NULL`) the process-wide storage codec used by the card kit and store API. Any
+    thread. */
+SL_API void sl_memcard_set_storage_codec(const sl_memcard_storage_codec* codec);
+
 /** The card library's setup (sl_memcard_init): where cards persist, the running game, the console's encoding and the
     views of the game's files. */
 typedef struct sl_memcard_desc {

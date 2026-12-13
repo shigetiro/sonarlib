@@ -2614,3 +2614,76 @@ TEST_CASE("improved_effects variants lower cleanly across emissive, volumetric, 
     bad.caster = true;
     CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
 }
+
+TEST_CASE("effect_shadows and sky enhancement variants lower and pass spirv-val") {
+    for (uint8_t fx : {uint8_t{1}, uint8_t{2}, uint8_t{3}}) {
+        for (uint8_t esh : {uint8_t{1}, uint8_t{2}}) {
+            for (bool use_lights : {false, true}) {
+                if (use_lights && fx < 2)
+                    continue;
+                Specialization s = modulated();
+                Lowered c{"effect_shadows", s, variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)};
+                c.variant.floats = true;
+                c.variant.effect_fx = fx;
+                c.variant.effect_lights = use_lights;
+                c.variant.effect_shadows = esh;
+                c.variant.soft_particle = 1;
+                LoweredPrograms programs;
+                REQUIRE(lower(c, &programs));
+                const ir::Program& f = programs.fragment;
+                if (esh == 2) {
+                    CHECK_EQ(f.ray_scenes(), 1u);
+                    CHECK_EQ(f.storage_buffers(), 4u);
+                } else {
+                    CHECK_EQ(f.ray_scenes(), 0u);
+                    CHECK_EQ(f.shadow_textures(), 1u << 8 | 1u << 9);
+                }
+                if (fx == 2)
+                    CHECK(f.textures() >= sonar::render::march_result_slot + 1);
+                LoweredShaders shaders;
+                ir::Error err{};
+                REQUIRE_EQ(lower_material(c.special, c.variant, &shaders, &err), SL_OK);
+                CHECK(!shaders.vertex.words.empty());
+                CHECK(!shaders.fragment.words.empty());
+            }
+        }
+    }
+    for (bool sky_hd : {false, true}) {
+        Specialization s = modulated();
+        Lowered c{"sky_enhance", s, variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)};
+        c.variant.floats = true;
+        c.variant.sky = true;
+        c.variant.sky_hd = sky_hd;
+        LoweredPrograms programs;
+        REQUIRE(lower(c, &programs));
+        LoweredShaders shaders;
+        ir::Error err{};
+        REQUIRE_EQ(lower_material(c.special, c.variant, &shaders, &err), SL_OK);
+        CHECK(!shaders.vertex.words.empty());
+        CHECK(!shaders.fragment.words.empty());
+    }
+    // Invalid effect_shadows and sky combinations are rejected.
+    Specialization s = modulated();
+    ShaderVariant bad = variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh);
+    LoweredPrograms out;
+    ir::Error err{};
+    bad.effect_shadows = 3;
+    bad.effect_fx = 1;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad.effect_shadows = 1;
+    bad.effect_fx = 0;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad.effect_fx = 2;
+    bad.effect_subtractive = true;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad = variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh);
+    bad.sky_hd = true;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad.sky = true;
+    bad.sky_hd = false;
+    bad.made_normals = true;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad.made_normals = false;
+    bad.shadows = 1;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+}

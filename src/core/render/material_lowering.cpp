@@ -1141,7 +1141,9 @@ bool reads_eye_point(const Specialization& special, const ShaderVariant& variant
 
 // Whether a variant's draws receive the key light's shadow by rays (SL_SHADOWS_RAYS), and so read the scene of rays.
 bool ray_receiver(const ShaderVariant& variant) {
-    return variant.shadows == shadow_rays && !variant.caster && !variant.particles;
+    return (variant.shadows == shadow_rays && !variant.caster && !variant.particles) ||
+           (variant.effect_shadows == 2 && variant.effect_fx != 0 && !variant.effect_subtractive && !variant.caster &&
+            !variant.particles);
 }
 
 // Whether any combiner stage of special reads rasterized channel 0 color (SL_COLOR0A0 / channel 4, input 10).
@@ -3024,15 +3026,27 @@ class FragmentLowering {
     // A surface variant's outputs for the march (reflects_surface): whether it is on the plane, from the block's.
     void surface();
     // Soft-particle depth fade against the opaque scene depth bound at reflect_texture_slot (mutually exclusive with
-    // reflects != reflects_none).
+    // reflects != reflects_none). sample_soft_depth() evaluates the depth delta once so improved_effect() can reuse
+    // it for physical floor/wall contact grounding without a second depth read.
+    void sample_soft_depth();
     Value soft_faded(Value color);
     // Improved-effects shader pass (SL_LIGHTING_IMPROVED_EFFECTS): 4-tap B-spline smooth upsampling + gutter-safe
-    // micro-advection at stage 0, pre-discard luminance/alpha derivatives, and art-faithful archetype shading
-    // (emissive edge-sharpen + 3D Fresnel + linear HDR bloom; volumetric 2.5D normals + dual-lobe Henyey-Greenstein +
-    // binned point lights; subtractive dark-magic pass-through; untextured raindrop light glints & chromatic trails).
+    // micro-advection at stage 0, pre-discard luminance/alpha derivatives, soft volumetric scene-shadow receiving
+    // (CSM or ray-traced cone query), 360-degree probe irradiance fill, depth-proximity contact grounding, and
+    // art-faithful archetype shading (emissive edge-sharpen + 3D Fresnel + linear HDR bloom; volumetric 2.5D normals
+    // + 2-octave Wrenninge/Nubis multi-scattering + Beer-Lambert + powder-sugar + binned point lights; subtractive
+    // dark-magic pass-through; untextured raindrop shadow/light glints & chromatic trails).
     Value advect_effect_sample(uint32_t map, Value at, Value s0, Value du, Value dv);
+    Value effect_shadow_visibility(const F3& eye, Value frag, const F3& key_dir_eye);
+    F3 sample_effect_probe(const F3& eye_dir, Value row0_word, Value& valid_out);
     void capture_effect_derivs(Value out_value);
     Value improved_effect(Value color);
+    // Enhanced skybox shader pass (SL_DRAW_CLASS_SKY with improved_effects): magnification-gated 4-tap C2 cubic
+    // B-Spline upsampling + pole-pinch filtering (preserving native sharpness on HD sky packs), spherical aerial
+    // perspective & horizon haze blending from the scene's own fog/key colors, subtle directional Mie sun/moon glow,
+    // and IGN triangular anti-banding dithering.
+    Value sample_sky_bspline(uint32_t map, Value at, Value s0, Value du, Value dv);
+    Value enhance_sky(Value color);
     // The alpha, 0 to 255, at which a test's edge is: half a step over the reference of a GREATER, half a step under
     // that of a GEQUAL, as float_compares rounds them; of two, the higher under AND and the lower under OR. w is the
     // block's word of references.
@@ -3084,8 +3098,8 @@ class FragmentLowering {
     uint32_t early_relief_map_ = 8, early_relief_coord_ = 0;
     Value early_relief_dims_{}, early_relief_logical_{}, early_relief_at_{}, early_relief_du_{}, early_relief_dv_{};
     Value effect_uv_{}, effect_luma_dx_{}, effect_luma_dy_{}, effect_alpha_dx_{}, effect_alpha_dy_{};
-    Value effect_hdr_glow_{};
-    bool has_effect_uv_ = false, has_effect_derivs_ = false, has_effect_hdr_ = false;
+    Value effect_hdr_glow_{}, effect_soft_fade_{}, effect_contact_t_{};
+    bool has_effect_uv_ = false, has_effect_derivs_ = false, has_effect_hdr_ = false, has_soft_depth_ = false;
 };
 
 Value FragmentLowering::test_threshold(TestEdge edge, uint32_t alpha_test, Value w) {
@@ -3657,7 +3671,7 @@ void FragmentLowering::read_row_early(bool defer_heavy) {
                                   g_.div(g_.extract(depth, 0), g_.extract(depth, 1)), g_.extract(frag, 3)});
     }
     const bool prelit = prelit_receiver(special_, variant_);
-    const bool has_effect_view = variant_.soft_particle != 0 || variant_.effect_fx != 0;
+    const bool has_effect_view = variant_.soft_particle != 0 || variant_.effect_fx != 0 || variant_.sky;
     if (!reads_eye_point(special_, variant_)) {
         if (has_effect_view) {
             const Value rows = g_.varying(row_location, of(u32, 2), Interpolation::flat);
@@ -4268,7 +4282,7 @@ void FragmentLowering::run() {
             const uint32_t bump_alpha = (ind >> 7) & 3, mtx = (ind >> 9) & 15;
             Value offset = g_.zero(of(i32, 2));
             bool moved = ((ind >> 13) & 7) != 0 || ((ind >> 16) & 7) != 0 || ((ind >> 19) & 1) != 0;
-            if (lookup < indirect_count) {
+            if (!variant_.sky_hd && lookup < indirect_count) {
                 const Value l = lookups[lookup];
                 if (bump_alpha != 0) {
                     const int32_t up = format == 0 ? 0 : 6 - static_cast<int32_t>(format);
@@ -4449,7 +4463,7 @@ void FragmentLowering::run() {
             const uint32_t bump_alpha = (ind >> 7) & 3, mtx = (ind >> 9) & 15;
             Value offset = g_.zero(of(i32, 2));
             bool moved = ((ind >> 13) & 7) != 0 || ((ind >> 16) & 7) != 0 || ((ind >> 19) & 1) != 0;
-            if (lookup < indirect_count) {
+            if (!variant_.sky_hd && lookup < indirect_count) {
                 const Value l = lookups[lookup];
                 if (bump_alpha != 0) {
                     const int32_t up = format == 0 ? 0 : 6 - static_cast<int32_t>(format);
@@ -5594,6 +5608,345 @@ Value FragmentLowering::advect_effect_sample(uint32_t map, Value at, Value s0, V
     return g_.add(s_smooth, g_.mul(g_.sub(s_adv, s_smooth), adv_blend));
 }
 
+Value FragmentLowering::effect_shadow_visibility(const F3& eye, Value frag, const F3& key_dir_eye) {
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const auto row = [this](uint32_t r) { return g_.cast(g_.uniform_load(0, g_.cu(r)), f32); };
+    const auto row_dyn = [this](Value r) { return g_.cast(g_.uniform_load(0, r), f32); };
+    const auto [cs, sn] = disc_turn(g_, frag);
+
+    if (variant_.effect_shadows == 2) {
+        // Volumetric 4-tap IGN-rotated ray-traced shadow cone (wide angular spread = 2.8x key spread so billboards
+        // integrate smoothly into shadowed doorways, tree canopies, and roofs with zero hard clipping lines).
+        const Value has_key = g_.ne(g_.extract(row(shadow_info_row), 0), zero);
+        const Value lift = row(ray_lift_row);
+        const Value toward = row(ray_toward_row), across = row(ray_across_row), up = row(ray_up_row);
+        const Value reach = g_.extract(lift, 2);
+        const Value origin_lift =
+            g_.max(g_.mul(g_.abs(eye[2]), g_.cf(0.004f)), g_.mul(g_.extract(lift, 1), g_.cf(1.5f)));
+        std::array<Value, 4> from{};
+        for (uint32_t r = 0; r < 3; ++r) {
+            const Value m = row(ray_world_row + r);
+            Value sum = g_.add(g_.mul(g_.extract(m, 0), eye[0]), g_.mul(g_.extract(m, 1), eye[1]));
+            const Value wp = g_.add(g_.add(sum, g_.mul(g_.extract(m, 2), eye[2])), g_.extract(m, 3));
+            from[r] = g_.add(wp, g_.mul(g_.extract(toward, r), origin_lift));
+        }
+        from[3] = zero;
+        const Value from_v = g_.construct(from);
+        const Value both_mask = g_.cu(SL_RAY_MASK_CASTS_SHADOWS | SL_RAY_MASK_OCCLUDES);
+        const Value spread = g_.cf(2.8f);
+        const Value k = g_.loop_begin(g_.sel(has_key, g_.cu(4), g_.cu(0)));
+        const Value hits = g_.loop_carry(zero);
+        {
+            const Value dr = row_dyn(g_.add(g_.cu(shadow_disc_row), g_.shr(k, g_.cu(1))));
+            const Value odd = g_.ne(g_.band(k, g_.cu(1)), g_.cu(0));
+            const Value ox = g_.mul(g_.sel(odd, g_.extract(dr, 2), g_.extract(dr, 0)), spread);
+            const Value oy = g_.mul(g_.sel(odd, g_.extract(dr, 3), g_.extract(dr, 1)), spread);
+            const Value du = g_.sub(g_.mul(ox, cs), g_.mul(oy, sn));
+            const Value dv = g_.add(g_.mul(ox, sn), g_.mul(oy, cs));
+            std::array<Value, 4> d{};
+            for (uint32_t c = 0; c < 3; ++c) {
+                d[c] = g_.add(g_.add(g_.extract(toward, c), g_.mul(g_.extract(across, c), du)),
+                              g_.mul(g_.extract(up, c), dv));
+            }
+            d[3] = reach;
+            const Value cand = g_.ray_candidates(ray_scene_slot, from_v, g_.construct(d), both_mask);
+            const Value hit = g_.ray_candidates_end(cand, cutout_candidate_passes(g_, cand));
+            g_.loop_next(hits, g_.add(hits, g_.sel(hit, one, zero)));
+        }
+        g_.loop_end();
+        return g_.sel(has_key, g_.clamp(g_.sub(one, g_.mul(hits, g_.cf(0.25f))), zero, one), one);
+    }
+
+    // Volumetric 4-tap IGN-rotated wide PCF on CSM shadow maps (slot 8) + prelit roof depth (slot 9).
+    const auto dot_point = [this](Value m, const F3& p) {
+        Value sum = g_.mul(g_.extract(m, 0), p[0]);
+        for (uint32_t c = 1; c < 3; ++c) {
+            sum = g_.add(sum, g_.mul(g_.extract(m, c), p[c]));
+        }
+        return g_.add(sum, g_.extract(m, 3));
+    };
+    const auto pick = [this](Value v, Value i) {
+        return g_.sel(g_.eq(i, g_.cu(0)), g_.extract(v, 0),
+                      g_.sel(g_.eq(i, g_.cu(1)), g_.extract(v, 1),
+                             g_.sel(g_.eq(i, g_.cu(2)), g_.extract(v, 2), g_.extract(v, 3))));
+    };
+    const Value info = row(shadow_info_row);
+    const Value count = g_.to(g_.extract(info, 0), u32);
+    const Value has_key = g_.ne(count, g_.cu(0));
+    const Value has_roof = g_.gt(g_.extract(info, 2), g_.cf(0.5f));
+    const Value w = dot_point(row(shadow_w_row), eye);
+    const Value ends = row(shadow_ends_row);
+    const Value texels = row(shadow_texels_row), radii = row(shadow_radii_row);
+    Value past = g_.cu(0);
+    for (uint32_t k = 0; k + 1 < max_cascades; ++k) {
+        past = g_.add(past, g_.sel(g_.gt(w, g_.extract(ends, k)), g_.cu(1), g_.cu(0)));
+    }
+    const Value last = g_.sub(g_.max(count, g_.cu(1)), g_.cu(1));
+    const Value cascade = g_.min(past, last);
+    const Value texel = pick(texels, cascade);
+    const Value bias_step = g_.mul(texel, g_.cf(1.5f));
+    const F3 p{g_.add(eye[0], g_.mul(key_dir_eye[0], bias_step)), g_.add(eye[1], g_.mul(key_dir_eye[1], bias_step)),
+               g_.add(eye[2], g_.mul(key_dir_eye[2], bias_step))};
+    const Value base = g_.mul(cascade, g_.cu(3));
+    const Value mu = dot_point(row_dyn(base), p);
+    const Value mv = dot_point(row_dyn(g_.add(base, g_.cu(1))), p);
+    const Value md = dot_point(row_dyn(g_.add(base, g_.cu(2))), p);
+    const Value radius = g_.mul(pick(radii, cascade), g_.cf(2.4f));
+    const Value layer = g_.to(cascade, f32);
+    const Value roof_layer = g_.to(g_.add(cascade, count), f32);
+    const Value k = g_.loop_begin(g_.sel(has_key, g_.cu(4), g_.cu(0)));
+    const Value vis_sum = g_.loop_carry(zero);
+    {
+        const Value dr = row_dyn(g_.add(g_.cu(shadow_disc_row), g_.shr(k, g_.cu(1))));
+        const Value odd = g_.ne(g_.band(k, g_.cu(1)), g_.cu(0));
+        const Value ox = g_.mul(g_.sel(odd, g_.extract(dr, 2), g_.extract(dr, 0)), radius);
+        const Value oy = g_.mul(g_.sel(odd, g_.extract(dr, 3), g_.extract(dr, 1)), radius);
+        const Value du = g_.sub(g_.mul(ox, cs), g_.mul(oy, sn));
+        const Value dv = g_.add(g_.mul(ox, sn), g_.mul(oy, cs));
+        const Value ut = g_.add(mu, du), vt = g_.add(mv, dv);
+        const Value c_open = g_.sample_compare(shadow_texture_slot, g_.construct({ut, vt, layer}), md);
+        const Value inside =
+            g_.land(g_.land(g_.ge(ut, zero), g_.le(ut, one)), g_.land(g_.ge(vt, zero), g_.le(vt, one)));
+        const Value r_open = g_.sample_compare(blocker_texture_slot, g_.construct({ut, vt, roof_layer}), md);
+        const Value tap_vis = g_.sel(g_.land(has_roof, inside), g_.min(c_open, r_open), c_open);
+        g_.loop_next(vis_sum, g_.add(vis_sum, tap_vis));
+    }
+    g_.loop_end();
+    return g_.sel(has_key, g_.clamp(g_.mul(vis_sum, g_.cf(0.25f)), zero, one), one);
+}
+
+F3 FragmentLowering::sample_effect_probe(const F3& eye_dir, Value row0_word, Value& valid_out) {
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const Value eff_f = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(24)), 4), f32);
+    const Value eff_g = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(28)), 4), f32);
+    const Value eff_h = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(32)), 4), f32);
+    const Value eff_i = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(36)), 4), f32);
+    const Value side = g_.extract(eff_i, 0);
+    valid_out = g_.gt(side, g_.cf(0.5f));
+    const Value dx = g_.add(g_.add(g_.mul(g_.extract(eff_f, 0), eye_dir[0]), g_.mul(g_.extract(eff_f, 1), eye_dir[1])),
+                            g_.mul(g_.extract(eff_f, 2), eye_dir[2]));
+    const Value dy = g_.add(g_.add(g_.mul(g_.extract(eff_g, 0), eye_dir[0]), g_.mul(g_.extract(eff_g, 1), eye_dir[1])),
+                            g_.mul(g_.extract(eff_g, 2), eye_dir[2]));
+    const Value dz = g_.add(g_.add(g_.mul(g_.extract(eff_h, 0), eye_dir[0]), g_.mul(g_.extract(eff_h, 1), eye_dir[1])),
+                            g_.mul(g_.extract(eff_h, 2), eye_dir[2]));
+    // Map world direction into the 3x2 pre-convolved hemispherical irradiance atlas (surround.hlsli, surround_place).
+    const Value ax = g_.abs(dx), ay = g_.abs(dy), az = g_.abs(dz);
+    const Value x_dom = g_.land(g_.ge(ax, ay), g_.ge(ax, az));
+    const Value y_dom = g_.land(g_.lnot(x_dom), g_.ge(ay, az));
+    const Value x_pos = g_.ge(dx, zero), y_pos = g_.ge(dy, zero), z_pos = g_.ge(dz, zero);
+    const Value inv_ax = g_.div(one, g_.max(ax, g_.cf(1e-12f)));
+    const Value inv_ay = g_.div(one, g_.max(ay, g_.cf(1e-12f)));
+    const Value inv_az = g_.div(one, g_.max(az, g_.cf(1e-12f)));
+    const Value sx_x = g_.mul(g_.sel(x_pos, g_.neg(dz), dz), inv_ax);
+    const Value sy_x = g_.mul(g_.neg(dy), inv_ax);
+    const Value sx_y = g_.mul(dx, inv_ay);
+    const Value sy_y = g_.mul(g_.sel(y_pos, dz, g_.neg(dz)), inv_ay);
+    const Value sx_z = g_.mul(g_.sel(z_pos, dx, g_.neg(dx)), inv_az);
+    const Value sy_z = g_.mul(g_.neg(dy), inv_az);
+    const Value st_x = g_.sel(x_dom, sx_x, g_.sel(y_dom, sx_y, sx_z));
+    const Value st_y = g_.sel(x_dom, sy_x, g_.sel(y_dom, sy_y, sy_z));
+    const Value col_f = g_.sel(x_dom, g_.sel(x_pos, zero, one),
+                               g_.sel(y_dom, g_.sel(y_pos, g_.cf(2.0f), zero), g_.sel(z_pos, one, g_.cf(2.0f))));
+    const Value row_f = g_.sel(x_dom, zero, g_.sel(y_dom, g_.sel(y_pos, zero, one), one));
+    const Value edge = g_.div(g_.cf(0.5f), g_.max(side, one));
+    const Value lx = g_.clamp(g_.add(g_.mul(st_x, g_.cf(0.5f)), g_.cf(0.5f)), edge, g_.sub(one, edge));
+    const Value ly = g_.clamp(g_.add(g_.mul(st_y, g_.cf(0.5f)), g_.cf(0.5f)), edge, g_.sub(one, edge));
+    const Value uv =
+        g_.construct({g_.mul(g_.add(col_f, lx), g_.cf(1.0f / 3.0f)), g_.mul(g_.add(row_f, ly), g_.cf(0.5f))});
+    const Value irr = g_.sample_level(march_result_slot, uv, zero);
+    return {g_.extract(irr, 0), g_.extract(irr, 1), g_.extract(irr, 2)};
+}
+
+void FragmentLowering::sample_soft_depth() {
+    if (has_soft_depth_) {
+        return;
+    }
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const Value base = g_.mul(g_.add(soft_view_row_, g_.cu(1)), g_.cu(4));
+    const Value soft_a = g_.cast(g_.load(0, base, 4), f32);
+    const Value soft_b = g_.cast(g_.load(0, g_.add(base, g_.cu(4)), 4), f32);
+    const Value range = g_.extract(soft_a, 2);
+    const Value active = g_.gt(range, zero);
+    const Value frag = g_.frag_coord();
+    const Value u = g_.clamp(g_.mul(g_.extract(frag, 0), g_.extract(soft_a, 0)), zero, one);
+    const Value v = g_.clamp(g_.mul(g_.extract(frag, 1), g_.extract(soft_a, 1)), zero, one);
+    const Value sampled = g_.sample_level(reflect_texture_slot, g_.construct({u, v}), zero);
+    const Value scene_z = g_.extract(sampled, 0);
+    const Value ndc = g_.mul(g_.sub(scene_z, g_.extract(soft_b, 3)), g_.extract(soft_a, 3));
+    const Value near_plane = g_.lt(ndc, one);
+    const Value denom = g_.sub(g_.mul(ndc, g_.extract(soft_b, 1)), g_.extract(soft_b, 2));
+    const Value safe_denom = g_.sel(g_.gt(g_.abs(denom), g_.cf(1e-6f)), denom, g_.cf(1e-6f));
+    const Value scene_w = g_.div(g_.extract(soft_b, 0), safe_denom);
+    const Value valid_w = g_.land(near_plane, g_.land(g_.gt(scene_w, zero), g_.lt(scene_w, g_.cf(3.0e38f))));
+    Value frag_w;
+    if (variant_.effect_fx != 0) {
+        const Value f_ndc = g_.mul(g_.sub(g_.extract(frag, 2), g_.extract(soft_b, 3)), g_.extract(soft_a, 3));
+        const Value f_denom = g_.sub(g_.mul(f_ndc, g_.extract(soft_b, 1)), g_.extract(soft_b, 2));
+        const Value safe_fd = g_.sel(g_.gt(g_.abs(f_denom), g_.cf(1e-6f)), f_denom, g_.cf(1e-6f));
+        const Value z_w = g_.div(g_.extract(soft_b, 0), safe_fd);
+        const Value fw = g_.div(one, g_.max(g_.extract(frag, 3), g_.cf(1e-6f)));
+        frag_w = g_.sel(g_.land(g_.lt(f_ndc, one), g_.gt(z_w, zero)), z_w, fw);
+    } else {
+        frag_w = g_.div(one, g_.max(g_.extract(frag, 3), g_.cf(1e-6f)));
+    }
+    const Value diff = g_.sub(scene_w, frag_w);
+    const Value safe_range = g_.max(range, g_.cf(1e-6f));
+    const Value t = g_.clamp(g_.div(diff, safe_range), zero, one);
+    const Value smooth = g_.mul(g_.mul(t, t), g_.sub(g_.cf(3.0f), g_.mul(t, g_.cf(2.0f))));
+    const Value ct = g_.clamp(g_.div(diff, g_.mul(safe_range, g_.cf(1.45f))), zero, one);
+    const Value csmooth = g_.mul(g_.mul(ct, ct), g_.sub(g_.cf(3.0f), g_.mul(ct, g_.cf(2.0f))));
+    const Value ok = g_.land(active, valid_w);
+    effect_soft_fade_ = g_.sel(ok, smooth, one);
+    effect_contact_t_ = g_.sel(ok, csmooth, one);
+    has_soft_depth_ = true;
+}
+
+Value FragmentLowering::sample_sky_bspline(uint32_t map, Value at, Value s0, Value du, Value dv) {
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const auto smooth01 = [this, zero, one](Value lo, Value hi, Value x) {
+        const Value t = g_.clamp(g_.div(g_.sub(x, lo), g_.max(g_.sub(hi, lo), g_.cf(1e-5f))), zero, one);
+        return g_.mul(g_.mul(t, t), g_.sub(g_.cf(3.0f), g_.mul(t, g_.cf(2.0f))));
+    };
+    // Magnification-gated 4-tap strictly positive C2 cubic B-Spline upsampling for stock low-res sky textures
+    // (preserving 100% native sharpness for HD texture packs where texel_step >= 0.75), plus gentle anisotropic
+    // gradient damping near dome poles to smooth UV pole-pinch singularities without breaking UV scrolling.
+    const Value size = g_.to(texture_dims(map), f32);
+    const Value sx = g_.extract(size, 0), sy = g_.extract(size, 1);
+    const Value inv_x = g_.div(one, g_.max(sx, one)), inv_y = g_.div(one, g_.max(sy, one));
+    const Value u = g_.extract(at, 0), v = g_.extract(at, 1);
+    const Value du_tx = g_.mul(g_.add(g_.abs(g_.extract(du, 0)), g_.abs(g_.extract(dv, 0))), sx);
+    const Value dv_tx = g_.mul(g_.add(g_.abs(g_.extract(du, 1)), g_.abs(g_.extract(dv, 1))), sy);
+    const Value max_tx = g_.max(du_tx, dv_tx);
+    const Value min_tx = g_.min(du_tx, dv_tx);
+    const Value mag_w = smooth01(g_.cf(0.75f), g_.cf(0.25f), max_tx);
+    const Value aniso = g_.div(max_tx, g_.max(min_tx, g_.cf(1e-4f)));
+    const Value pole_w =
+        g_.mul(smooth01(g_.cf(3.5f), g_.cf(10.0f), aniso), smooth01(g_.cf(0.35f), g_.cf(1.2f), max_tx));
+    const Value grad_scale = g_.add(one, g_.mul(pole_w, g_.cf(0.65f)));
+    const Value du_p = g_.mul(du, grad_scale), dv_p = g_.mul(dv, grad_scale);
+
+    const auto bspline_axis = [this, one](Value coord, Value extent, Value inv_ext, Value& t0, Value& t1, Value& g0,
+                                          Value& g1) {
+        const Value p = g_.sub(g_.mul(coord, extent), g_.cf(0.5f));
+        const Value pt = g_.to(g_.to(p, i32), f32);
+        const Value pf = g_.sel(g_.lt(p, pt), g_.sub(pt, one), pt);
+        const Value f = g_.sub(p, pf);
+        const Value f2 = g_.mul(f, f);
+        const Value f3 = g_.mul(f2, f);
+        const Value omf = g_.sub(one, f);
+        const Value w0 = g_.mul(g_.mul(omf, g_.mul(omf, omf)), g_.cf(1.0f / 6.0f));
+        const Value w1 =
+            g_.mul(g_.add(g_.sub(g_.mul(f3, g_.cf(3.0f)), g_.mul(f2, g_.cf(6.0f))), g_.cf(4.0f)), g_.cf(1.0f / 6.0f));
+        const Value w2 = g_.mul(
+            g_.add(g_.add(g_.sub(g_.mul(f2, g_.cf(3.0f)), g_.mul(f3, g_.cf(3.0f))), g_.mul(f, g_.cf(3.0f))), one),
+            g_.cf(1.0f / 6.0f));
+        const Value w3 = g_.mul(f3, g_.cf(1.0f / 6.0f));
+        g0 = g_.add(w0, w1);
+        g1 = g_.add(w2, w3);
+        t0 = g_.mul(g_.sub(g_.add(pf, g_.cf(0.5f)), g_.div(w0, g0)), inv_ext);
+        t1 = g_.mul(g_.add(g_.add(pf, g_.cf(1.5f)), g_.div(w3, g1)), inv_ext);
+    };
+    Value tx0{}, tx1{}, gx0{}, gx1{}, ty0{}, ty1{}, gy0{}, gy1{};
+    bspline_axis(u, sx, inv_x, tx0, tx1, gx0, gx1);
+    bspline_axis(v, sy, inv_y, ty0, ty1, gy0, gy1);
+    const Value tap00 = g_.sample_grad(map, g_.construct({tx0, ty0}), du_p, dv_p);
+    const Value tap10 = g_.sample_grad(map, g_.construct({tx1, ty0}), du_p, dv_p);
+    const Value tap01 = g_.sample_grad(map, g_.construct({tx0, ty1}), du_p, dv_p);
+    const Value tap11 = g_.sample_grad(map, g_.construct({tx1, ty1}), du_p, dv_p);
+    const Value s_bspline = g_.add(g_.add(g_.mul(tap00, g_.mul(gx0, gy0)), g_.mul(tap10, g_.mul(gx1, gy0))),
+                                   g_.add(g_.mul(tap01, g_.mul(gx0, gy1)), g_.mul(tap11, g_.mul(gx1, gy1))));
+    const Value mix_w = g_.max(mag_w, g_.mul(pole_w, g_.cf(0.65f)));
+    return g_.add(s0, g_.mul(g_.sub(s_bspline, s0), mix_w));
+}
+
+Value FragmentLowering::enhance_sky(Value color) {
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const auto lerp_v = [this](Value a, Value b, Value t) { return g_.add(a, g_.mul(g_.sub(b, a), t)); };
+    const auto smooth01 = [this, zero, one](Value lo, Value hi, Value x) {
+        const Value t = g_.clamp(g_.div(g_.sub(x, lo), g_.max(g_.sub(hi, lo), g_.cf(1e-5f))), zero, one);
+        return g_.mul(g_.mul(t, t), g_.sub(g_.cf(3.0f), g_.mul(t, g_.cf(2.0f))));
+    };
+    const Value row0_word = g_.mul(soft_view_row_, g_.cu(4));
+    const Value soft_b = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(8)), 4), f32);
+    const Value eff_d = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(16)), 4), f32);
+    const Value eff_e = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(20)), 4), f32);
+    const Value eff_f = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(24)), 4), f32);
+    const Value eff_g = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(28)), 4), f32);
+    const Value eff_h = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(32)), 4), f32);
+    const Value eff_i = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(36)), 4), f32);
+    const Value eff_j = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(40)), 4), f32);
+
+    // Reconstruct per-pixel C-infinity spherical world ray direction from frag_coord (eliminates low-poly 12-16
+    // sided dome faceting in atmospheric haze and directional Mie scattering).
+    const Value frag = g_.frag_coord();
+    const Value fx = g_.extract(frag, 0), fy = g_.extract(frag, 1);
+    const Value ex = g_.add(g_.mul(fx, g_.extract(eff_e, 0)), g_.extract(eff_e, 1));
+    const Value ey = g_.add(g_.mul(fy, g_.extract(eff_e, 2)), g_.extract(eff_e, 3));
+    const Value p32 = g_.extract(soft_b, 1);
+    const Value ez = g_.div(one, g_.sel(g_.gt(g_.abs(p32), g_.cf(1e-6f)), p32, g_.cf(-1.0f)));
+    const Value wx = g_.add(g_.add(g_.mul(g_.extract(eff_f, 0), ex), g_.mul(g_.extract(eff_f, 1), ey)),
+                            g_.mul(g_.extract(eff_f, 2), ez));
+    const Value wy = g_.add(g_.add(g_.mul(g_.extract(eff_g, 0), ex), g_.mul(g_.extract(eff_g, 1), ey)),
+                            g_.mul(g_.extract(eff_g, 2), ez));
+    const Value wz = g_.add(g_.add(g_.mul(g_.extract(eff_h, 0), ex), g_.mul(g_.extract(eff_h, 1), ey)),
+                            g_.mul(g_.extract(eff_h, 2), ez));
+    const Value inv_w = g_.rsqrt(g_.max(g_.add(g_.add(g_.mul(wx, wx), g_.mul(wy, wy)), g_.mul(wz, wz)), g_.cf(1e-8f)));
+    const Value wdx = g_.mul(wx, inv_w), wdy = g_.mul(wy, inv_w), wdz = g_.mul(wz, inv_w);
+
+    Value r = g_.extract(color, 0), gv = g_.extract(color, 1), b = g_.extract(color, 2);
+    const Value a = g_.extract(color, 3);
+    const Value sky_luma =
+        g_.add(g_.add(g_.mul(r, g_.cf(0.2126f)), g_.mul(gv, g_.cf(0.7152f))), g_.mul(b, g_.cf(0.0722f)));
+
+    // 1) Art-faithful spherical horizon aerial perspective derived strictly from the scene's own fog & sky colors.
+    // Gated by active scene fog and luminance so dark unfogged space/starfield domes stay deep black.
+    const Value has_fog = g_.gt(g_.extract(eff_i, 2), g_.cf(0.5f));
+    const Value fr = g_.extract(eff_j, 0), fg = g_.extract(eff_j, 1), fb = g_.extract(eff_j, 2);
+    const Value fog_luma =
+        g_.add(g_.add(g_.mul(fr, g_.cf(0.2126f)), g_.mul(fg, g_.cf(0.7152f))), g_.mul(fb, g_.cf(0.0722f)));
+    const Value h_pos = g_.max(g_.add(wdy, g_.cf(0.03f)), zero);
+    const Value h_exp = g_.exp2(g_.mul(h_pos, g_.cf(-8.5f * 1.442695f)));
+    const Value h_band = g_.mul(h_exp, smooth01(g_.cf(-0.24f), g_.cf(-0.02f), wdy));
+    const Value lit_gate = smooth01(g_.cf(0.03f), g_.cf(0.20f), g_.max(sky_luma, fog_luma));
+    const Value haze_w = g_.sel(has_fog, g_.mul(g_.mul(h_band, lit_gate), g_.cf(0.26f)), zero);
+    const Value hr = lerp_v(fr, r, g_.cf(0.22f));
+    const Value hg = lerp_v(fg, gv, g_.cf(0.22f));
+    const Value hb = lerp_v(fb, b, g_.cf(0.22f));
+    r = lerp_v(r, hr, haze_w);
+    gv = lerp_v(gv, hg, haze_w);
+    b = lerp_v(b, hb, haze_w);
+
+    // 2) Subtle directional Mie sun/moon atmospheric halo when a real directional far key light is above the horizon.
+    const Value has_dir_key = g_.gt(g_.extract(eff_i, 1), g_.cf(0.5f));
+    const Value kx = g_.extract(eff_f, 3), ky = g_.extract(eff_g, 3), kz = g_.extract(eff_h, 3);
+    const Value sun_above = g_.land(has_dir_key, g_.gt(ky, g_.cf(0.08f)));
+    const Value cos_sun = g_.add(g_.add(g_.mul(wdx, kx), g_.mul(wdy, ky)), g_.mul(wdz, kz));
+    constexpr float g_mie = 0.80f;
+    const Value mie_den =
+        g_.max(g_.sub(g_.cf(1.0f + g_mie * g_mie), g_.mul(g_.cf(2.0f * g_mie), cos_sun)), g_.cf(0.04f));
+    const Value mie_raw = g_.div(g_.cf((1.0f - g_mie * g_mie) / 12.5663706f), g_.mul(mie_den, g_.sqrt(mie_den)));
+    const Value mie_norm = g_.clamp(g_.mul(mie_raw, g_.cf(0.32f)), zero, g_.cf(0.65f));
+    const Value sky_up = smooth01(g_.cf(-0.08f), g_.cf(0.14f), wdy);
+    const Value mie_w = g_.sel(sun_above, g_.mul(g_.mul(mie_norm, sky_up), g_.mul(lit_gate, g_.cf(0.22f))), zero);
+    // Decode key_col gently to sRGB-like sky glow without shifting hue.
+    const Value kr = g_.sqrt(g_.max(g_.extract(eff_d, 1), zero));
+    const Value kg = g_.sqrt(g_.max(g_.extract(eff_d, 2), zero));
+    const Value kb = g_.sqrt(g_.max(g_.extract(eff_d, 3), zero));
+    r = g_.clamp(g_.add(r, g_.mul(kr, mie_w)), zero, one);
+    gv = g_.clamp(g_.add(gv, g_.mul(kg, mie_w)), zero, one);
+    b = g_.clamp(g_.add(b, g_.mul(kb, mie_w)), zero, one);
+
+    // 3) Interleaved Gradient Noise (IGN) zero-mean triangular anti-banding dithering (~0.5 LSB).
+    const auto frac_v = [this](Value x) { return g_.sub(x, floor_of(g_, x)); };
+    const Value ign = frac_v(
+        g_.mul(frac_v(g_.add(g_.mul(fx, g_.cf(0.06711056f)), g_.mul(fy, g_.cf(0.00583715f)))), g_.cf(52.9829189f)));
+    const Value dither = g_.mul(g_.sub(ign, g_.cf(0.5f)), g_.cf(1.25f / 255.0f));
+    r = g_.clamp(g_.add(r, dither), zero, one);
+    gv = g_.clamp(g_.add(gv, dither), zero, one);
+    b = g_.clamp(g_.add(b, dither), zero, one);
+    return g_.construct({r, gv, b, a});
+}
+
 void FragmentLowering::capture_effect_derivs(Value out_value) {
     const Value c = floats_ ? out_value : g_.mul(g_.to(out_value, f32), g_.cf(1.0f / 255.0f));
     const Value r = g_.extract(c, 0), gv = g_.extract(c, 1), b = g_.extract(c, 2), a = g_.extract(c, 3);
@@ -5686,9 +6039,8 @@ Value FragmentLowering::improved_effect(Value color) {
     const Value lo_c = g_.min(r, g_.min(gv, b));
     const Value chroma = g_.div(g_.sub(peak, lo_c), g_.max(peak, g_.cf(1e-4f)));
 
-    // Helper: reconstruct eye-space position and accumulate binned dynamic point lights (storage slot 1) when
-    // variant_.effect_lights is set (volumetric 2.5D smoke/mist lighting & raindrop/streak specular glints).
-    const auto sample_point_lights = [&](const F3& surf_n, bool is_streak) -> F3 {
+    // Reconstruct eye-space position once when needed by scene shadow receiving or dynamic point lights.
+    const auto reconstruct_eye = [&]() -> F3 {
         const Value fz = g_.extract(frag, 2);
         const Value ndc_z = g_.mul(g_.sub(fz, g_.extract(soft_b, 3)), g_.extract(soft_a, 3));
         const Value denom = g_.sub(g_.mul(ndc_z, g_.extract(soft_b, 1)), g_.extract(soft_b, 2));
@@ -5703,7 +6055,17 @@ Value FragmentLowering::improved_effect(Value color) {
         const Value p32 = g_.extract(soft_b, 1);
         const Value safe_p32 = g_.sel(g_.gt(g_.abs(p32), g_.cf(1e-6f)), p32, g_.cf(-1.0f));
         const Value ez = g_.div(eye_w, safe_p32);
-        const F3 e{ex, ey, ez};
+        return {ex, ey, ez};
+    };
+    const bool need_eye = variant_.effect_shadows != 0 || variant_.effect_lights;
+    const F3 eye_pos = need_eye ? reconstruct_eye() : F3{zero, zero, g_.cf(-1.0f)};
+    const Value scene_vis = variant_.effect_shadows != 0 ? effect_shadow_visibility(eye_pos, frag, key_dir) : one;
+    const Value contact_t = has_soft_depth_ ? effect_contact_t_ : one;
+
+    // Helper: accumulate binned dynamic point lights (storage slot 1) at eye_pos when variant_.effect_lights is set.
+    const auto sample_point_lights = [&](const F3& surf_n, bool is_streak) -> F3 {
+        const F3& e = eye_pos;
+        const Value ex = e[0], ey = e[1], ez = e[2];
         const Value e_len2 = dot3_v(e, e);
         const Value inv_e = g_.rsqrt(g_.max(e_len2, g_.cf(1e-8f)));
         const F3 to_eye{g_.mul(g_.neg(ex), inv_e), g_.mul(g_.neg(ey), inv_e), g_.mul(g_.neg(ez), inv_e)};
@@ -5828,17 +6190,29 @@ Value FragmentLowering::improved_effect(Value color) {
         const Value cr = g_.mul(sat_r, gain);
         const Value cg = g_.mul(sat_g, gain);
         const Value cb = g_.mul(sat_b, gain);
+        // 5) Soft scene-shadow & contact grounding on translucent non-core wisps so spells physically embed into
+        // shadowed corridors/foliage without dimming bright luminous cores.
+        const Value core_mask = smooth01(g_.cf(0.35f), g_.cf(0.85f), peak);
+        const Value non_core = g_.sub(one, core_mask);
+        const Value fringe_mask = g_.mul(non_core, g_.sub(one, g_.mul(a, g_.cf(0.45f))));
+        const Value shadow_ground =
+            lerp_v(one, g_.add(g_.cf(0.56f), g_.mul(scene_vis, g_.cf(0.44f))), g_.mul(fringe_mask, g_.cf(0.60f)));
+        const Value contact_ground =
+            lerp_v(one, g_.add(g_.cf(0.82f), g_.mul(contact_t, g_.cf(0.18f))), g_.mul(non_core, g_.cf(0.65f)));
+        const Value em_embed = g_.mul(shadow_ground, contact_ground);
         const Value core_heat = smooth01(g_.cf(0.76f), g_.cf(0.99f), peak);
         const Value white_mix = g_.mul(core_heat, g_.cf(0.10f));
-        r = g_.clamp(lerp_v(cr, g_.max(cr, one), white_mix), zero, one);
-        gv = g_.clamp(lerp_v(cg, g_.max(cg, one), white_mix), zero, one);
-        b = g_.clamp(lerp_v(cb, g_.max(cb, one), white_mix), zero, one);
+        r = g_.clamp(g_.mul(lerp_v(cr, g_.max(cr, one), white_mix), em_embed), zero, one);
+        gv = g_.clamp(g_.mul(lerp_v(cg, g_.max(cg, one), white_mix), em_embed), zero, one);
+        b = g_.clamp(g_.mul(lerp_v(cb, g_.max(cb, one), white_mix), em_embed), zero, one);
 
         const Value peak_out = g_.max(r, g_.max(gv, b));
         const Value hdr_gate = smooth01(g_.cf(0.62f), g_.cf(0.98f), peak_out);
         const Value hdr_base = g_.mul(hdr_gate, g_.add(g_.cf(0.55f), g_.mul(chroma, g_.cf(0.75f))));
+        const Value hdr_vis = lerp_v(g_.cf(0.84f), one, g_.max(scene_vis, core_mask));
         const Value alpha_w = g_.mul(a, a);
-        effect_hdr_glow_ = g_.clamp(g_.mul(g_.mul(hdr_base, fresnel_boost), alpha_w), zero, g_.cf(1.45f));
+        effect_hdr_glow_ =
+            g_.clamp(g_.mul(g_.mul(g_.mul(hdr_base, fresnel_boost), hdr_vis), alpha_w), zero, g_.cf(1.45f));
         if (variant_.soft_particle == 2) {
             const Value ratio = g_.div(a, g_.max(old_a, g_.cf(1e-4f)));
             const Value scale = g_.sel(g_.gt(old_a, g_.cf(1e-4f)), ratio, one);
@@ -5873,8 +6247,9 @@ Value FragmentLowering::improved_effect(Value color) {
         const Value inv_n = g_.rsqrt(g_.add(g_.add(g_.mul(gx, gx), g_.mul(gy, gy)), g_.mul(gz, gz)));
         const F3 surf_n{g_.mul(g_.neg(gx), inv_n), g_.mul(gy, inv_n), g_.mul(gz, inv_n)};
 
-        // 3) Energy-balanced 2.5D volumetric wrap shading + dual-lobe Henyey-Greenstein silver lining + clustered
-        // dynamic point lights (mean brightness anchored near 1.0 so original art tone stays faithful).
+        // 3) 2-octave Wrenninge/Nubis multi-scattering + Beer-Lambert self-attenuation + powder-sugar edge scatter,
+        // modulated by soft volumetric scene-shadow visibility (CSM or ray-traced) so light diffuses organically
+        // through smoke/frost/mist volumes and transitions smoothly across shadowed environments.
         const Value ndl_key = dot3_v(surf_n, key_dir);
         const Value wrap_key = g_.clamp(g_.div(g_.add(ndl_key, g_.cf(0.55f)), g_.cf(1.55f)), zero, one);
         const Value cos_t = g_.neg(key_dir[2]);
@@ -5884,27 +6259,62 @@ Value FragmentLowering::improved_effect(Value color) {
             const Value d32 = g_.mul(denom, g_.sqrt(denom));
             return g_.div(g_.cf((1.0f - g2) / 12.5663706f), d32);
         };
-        const Value phase =
-            g_.clamp(g_.add(g_.mul(hg_lobe(cos_t, 0.58f), g_.cf(2.4f)), g_.mul(hg_lobe(cos_t, -0.22f), g_.cf(0.8f))),
+        const Value tau = g_.clamp(g_.mul(g_.mul(a, g_.add(g_.cf(0.75f), g_.mul(fbm, g_.cf(0.65f)))),
+                                          g_.sub(g_.cf(1.25f), g_.mul(g_.max(ndl_key, zero), g_.cf(0.45f)))),
+                                   zero, g_.cf(2.2f));
+        const Value trans0 = g_.exp2(g_.mul(tau, g_.cf(-1.442695f)));
+        const Value trans1 = g_.exp2(g_.mul(tau, g_.cf(-0.42f * 1.442695f)));
+        const Value powder = g_.sub(one, g_.exp2(g_.mul(tau, g_.cf(-2.0f * 1.442695f))));
+        const Value powder_w = lerp_v(one, g_.add(g_.cf(0.76f), g_.mul(powder, g_.cf(0.48f))),
+                                      g_.mul(smooth01(g_.cf(-0.20f), g_.cf(0.80f), cos_t), g_.cf(0.45f)));
+        const Value phase0 =
+            g_.clamp(g_.add(g_.mul(hg_lobe(cos_t, 0.58f), g_.cf(2.2f)), g_.mul(hg_lobe(cos_t, -0.22f), g_.cf(0.7f))),
                      zero, g_.cf(1.4f));
+        const Value phase1 =
+            g_.clamp(g_.add(g_.mul(hg_lobe(cos_t, 0.28f), g_.cf(1.3f)), g_.mul(hg_lobe(cos_t, -0.10f), g_.cf(0.7f))),
+                     zero, g_.cf(1.1f));
         const Value edge_thin = g_.sub(one, g_.mul(a, g_.cf(0.55f)));
-        const Value billow = g_.add(g_.cf(0.90f), g_.mul(fbm, g_.cf(0.20f)));
-        const Value key_mod =
-            g_.mul(billow, g_.add(g_.cf(0.68f), g_.add(g_.mul(wrap_key, g_.cf(0.52f)),
-                                                       g_.mul(g_.mul(phase, edge_thin), g_.cf(0.24f)))));
+        const Value oct0 =
+            g_.mul(trans0, g_.add(g_.mul(wrap_key, g_.cf(0.55f)), g_.mul(g_.mul(phase0, edge_thin), g_.cf(0.32f))));
+        const Value oct1 =
+            g_.mul(g_.mul(trans1, g_.cf(0.50f)), g_.add(g_.mul(wrap_key, g_.cf(0.45f)), g_.mul(phase1, g_.cf(0.24f))));
+        const Value ms_direct = g_.mul(g_.mul(g_.add(oct0, oct1), powder_w), g_.cf(1.18f));
+        const Value dir_lit = g_.mul(scene_vis, ms_direct);
+
+        // 4) Environment-coupled ambient fill from the live 360-degree probe irradiance atlas (slot 11) +
+        // depth-proximity contact grounding where plumes hug opaque floors/walls.
+        const Value hemi =
+            g_.add(g_.cf(0.48f), g_.mul(g_.add(g_.cf(0.5f), g_.mul(surf_n[1], g_.cf(0.5f))), g_.cf(0.14f)));
+        Value probe_ok{};
+        const F3 irr = sample_effect_probe(surf_n, row0_word, probe_ok);
+        const auto amb_channel = [&](Value irr_c) {
+            const Value p_srgb =
+                g_.clamp(g_.mul(g_.sqrt(g_.max(irr_c, zero)), g_.cf(1.18f)), g_.cf(0.28f), g_.cf(1.18f));
+            const Value p_amb = g_.mul(g_.mul(p_srgb, hemi), g_.cf(1.18f));
+            return g_.sel(probe_ok, lerp_v(hemi, p_amb, g_.cf(0.42f)), hemi);
+        };
+        const Value amb_r = amb_channel(irr[0]);
+        const Value amb_g = amb_channel(irr[1]);
+        const Value amb_b = amb_channel(irr[2]);
+        const Value contact_ao = lerp_v(g_.cf(0.76f), one, contact_t);
+        const Value billow = g_.mul(g_.add(g_.cf(0.90f), g_.mul(fbm, g_.cf(0.20f))), contact_ao);
+
         F3 pt_lit{zero, zero, zero};
         if (variant_.effect_lights) {
             pt_lit = sample_point_lights(surf_n, false);
         }
-        const Value key_tint_r = g_.add(one, g_.mul(g_.sub(key_col[0], g_.cf(0.45f)), g_.cf(0.22f)));
-        const Value key_tint_g = g_.add(one, g_.mul(g_.sub(key_col[1], g_.cf(0.45f)), g_.cf(0.22f)));
-        const Value key_tint_b = g_.add(one, g_.mul(g_.sub(key_col[2], g_.cf(0.45f)), g_.cf(0.22f)));
+        const Value key_tint_r = g_.add(one, g_.mul(g_.sub(key_col[0], g_.cf(0.45f)), g_.cf(0.24f)));
+        const Value key_tint_g = g_.add(one, g_.mul(g_.sub(key_col[1], g_.cf(0.45f)), g_.cf(0.24f)));
+        const Value key_tint_b = g_.add(one, g_.mul(g_.sub(key_col[2], g_.cf(0.45f)), g_.cf(0.24f)));
+        const Value mod_r = g_.mul(billow, g_.add(amb_r, g_.mul(dir_lit, key_tint_r)));
+        const Value mod_g = g_.mul(billow, g_.add(amb_g, g_.mul(dir_lit, key_tint_g)));
+        const Value mod_b = g_.mul(billow, g_.add(amb_b, g_.mul(dir_lit, key_tint_b)));
         const Value albedo_floor = g_.add(g_.mul(luma, g_.cf(0.85f)), g_.cf(0.03f));
         const Value a_lit = smooth01(g_.cf(0.06f), g_.cf(0.45f), a);
         const Value pt_scale = g_.mul(albedo_floor, g_.mul(a_lit, g_.cf(1.15f)));
-        r = g_.clamp(g_.add(g_.mul(r, g_.mul(key_mod, key_tint_r)), g_.mul(pt_lit[0], pt_scale)), zero, one);
-        gv = g_.clamp(g_.add(g_.mul(gv, g_.mul(key_mod, key_tint_g)), g_.mul(pt_lit[1], pt_scale)), zero, one);
-        b = g_.clamp(g_.add(g_.mul(b, g_.mul(key_mod, key_tint_b)), g_.mul(pt_lit[2], pt_scale)), zero, one);
+        r = g_.clamp(g_.add(g_.mul(r, mod_r), g_.mul(pt_lit[0], pt_scale)), zero, one);
+        gv = g_.clamp(g_.add(g_.mul(gv, mod_g), g_.mul(pt_lit[1], pt_scale)), zero, one);
+        b = g_.clamp(g_.add(g_.mul(b, mod_b), g_.mul(pt_lit[2], pt_scale)), zero, one);
         // Bright smoke/mist strongly illuminated by nearby explosions/spells catches subtle warm HDR scatter bloom.
         const Value pt_peak = g_.max(pt_lit[0], g_.max(pt_lit[1], pt_lit[2]));
         effect_hdr_glow_ = g_.clamp(g_.mul(g_.max(g_.sub(pt_peak, g_.cf(0.85f)), zero), g_.mul(pt_scale, g_.cf(0.45f))),
@@ -5919,20 +6329,22 @@ Value FragmentLowering::improved_effect(Value color) {
     if (variant_.effect_lights) {
         pt_glint = sample_point_lights({zero, zero, one}, true);
     }
-    // Neutral weather streaks (rain, snow, speed lines): keep exact original vertex color hue, add subtle optical
-    // sheen and real-time dynamic point-light specular glints from nearby lamps, spells, explosions, and sabers.
+    // Neutral weather streaks (rain, snow, speed lines): keep exact original vertex color hue, dim naturally in
+    // shadowed overhangs/roofs via scene_vis, and catch real-time dynamic point-light specular glints.
     const Value shimmer = g_.add(g_.cf(0.92f), g_.mul(fbm, g_.cf(0.16f)));
     const Value key_luma = g_.add(g_.add(g_.mul(key_col[0], g_.cf(0.2126f)), g_.mul(key_col[1], g_.cf(0.7152f))),
                                   g_.mul(key_col[2], g_.cf(0.0722f)));
-    const Value sky_sheen = g_.mul(g_.add(g_.cf(0.94f), g_.mul(key_luma, g_.cf(0.16f))), shimmer);
+    const Value rain_vis = g_.add(g_.cf(0.56f), g_.mul(scene_vis, g_.cf(0.44f)));
+    const Value sky_sheen = g_.mul(g_.mul(g_.add(g_.cf(0.94f), g_.mul(key_luma, g_.cf(0.16f))), shimmer), rain_vis);
     const Value nr = g_.clamp(g_.add(g_.mul(r, sky_sheen), g_.mul(pt_glint[0], g_.cf(1.65f))), zero, one);
     const Value ng = g_.clamp(g_.add(g_.mul(gv, sky_sheen), g_.mul(pt_glint[1], g_.cf(1.65f))), zero, one);
     const Value nb = g_.clamp(g_.add(g_.mul(b, sky_sheen), g_.mul(pt_glint[2], g_.cf(1.65f))), zero, one);
 
     // Vivid chromatic trails, lightning bolts & energy arcs: hue-preserving core vibrancy + calibrated HDR bloom.
     const Value pulse = g_.add(g_.cf(0.92f), g_.mul(fbm, g_.cf(0.18f)));
+    const Value trail_vis = g_.add(g_.cf(0.86f), g_.mul(scene_vis, g_.cf(0.14f)));
     const Value trail_sat = g_.add(one, g_.mul(chroma, g_.cf(0.32f)));
-    const Value trail_boost = g_.mul(g_.add(g_.cf(1.06f), g_.mul(peak, g_.cf(0.24f))), pulse);
+    const Value trail_boost = g_.mul(g_.mul(g_.add(g_.cf(1.06f), g_.mul(peak, g_.cf(0.24f))), pulse), trail_vis);
     const Value er_base = g_.mul(g_.max(lerp_v(luma, r, trail_sat), zero), trail_boost);
     const Value eg_base = g_.mul(g_.max(lerp_v(luma, gv, trail_sat), zero), trail_boost);
     const Value eb_base = g_.mul(g_.max(lerp_v(luma, b, trail_sat), zero), trail_boost);
@@ -5955,45 +6367,8 @@ Value FragmentLowering::improved_effect(Value color) {
 }
 
 Value FragmentLowering::soft_faded(Value color) {
-    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
-    const Value base = g_.mul(g_.add(soft_view_row_, g_.cu(1)), g_.cu(4));
-    const Value soft_a = g_.cast(g_.load(0, base, 4), f32);
-    const Value soft_b = g_.cast(g_.load(0, g_.add(base, g_.cu(4)), 4), f32);
-    const Value range = g_.extract(soft_a, 2);
-    const Value active = g_.gt(range, zero);
-    const Value frag = g_.frag_coord();
-    const Value fx = g_.extract(frag, 0);
-    const Value fy = g_.extract(frag, 1);
-    const Value u = g_.clamp(g_.mul(fx, g_.extract(soft_a, 0)), zero, one);
-    const Value v = g_.clamp(g_.mul(fy, g_.extract(soft_a, 1)), zero, one);
-    const Value uv = g_.construct({u, v});
-    const Value sampled = g_.sample_level(reflect_texture_slot, uv, zero);
-    const Value scene_z = g_.extract(sampled, 0);
-    const Value ndc = g_.mul(g_.sub(scene_z, g_.extract(soft_b, 3)), g_.extract(soft_a, 3));
-    const Value near_plane = g_.lt(ndc, one);
-    const Value denom = g_.sub(g_.mul(ndc, g_.extract(soft_b, 1)), g_.extract(soft_b, 2));
-    const Value safe_denom = g_.sel(g_.gt(g_.abs(denom), g_.cf(1e-6f)), denom, g_.cf(1e-6f));
-    const Value scene_w = g_.div(g_.extract(soft_b, 0), safe_denom);
-    const Value valid_w = g_.land(near_plane, g_.land(g_.gt(scene_w, zero), g_.lt(scene_w, g_.cf(3.0e38f))));
-    Value frag_w;
-    if (variant_.effect_fx != 0) {
-        // Linearize frag_coord.z through the same DepthToW as scene_z so soft-particle fade is mathematically exact
-        // for both main-scene 3D effects and SL_VIEW_OVER_SCENE projected particle sprites sharing the depth buffer.
-        const Value f_ndc = g_.mul(g_.sub(g_.extract(frag, 2), g_.extract(soft_b, 3)), g_.extract(soft_a, 3));
-        const Value f_denom = g_.sub(g_.mul(f_ndc, g_.extract(soft_b, 1)), g_.extract(soft_b, 2));
-        const Value safe_fd = g_.sel(g_.gt(g_.abs(f_denom), g_.cf(1e-6f)), f_denom, g_.cf(1e-6f));
-        const Value z_w = g_.div(g_.extract(soft_b, 0), safe_fd);
-        const Value fw = g_.div(one, g_.max(g_.extract(frag, 3), g_.cf(1e-6f)));
-        frag_w = g_.sel(g_.land(g_.lt(f_ndc, one), g_.gt(z_w, zero)), z_w, fw);
-    } else {
-        const Value fw = g_.max(g_.extract(frag, 3), g_.cf(1e-6f));
-        frag_w = g_.div(one, fw);
-    }
-    const Value diff = g_.sub(scene_w, frag_w);
-    const Value safe_range = g_.max(range, g_.cf(1e-6f));
-    const Value t = g_.clamp(g_.div(diff, safe_range), zero, one);
-    const Value smooth = g_.mul(g_.mul(t, t), g_.sub(g_.cf(3.0f), g_.mul(t, g_.cf(2.0f))));
-    const Value fade = g_.sel(g_.land(active, valid_w), smooth, one);
+    sample_soft_depth();
+    const Value fade = effect_soft_fade_;
     const Value c0 = g_.extract(color, 0);
     const Value c1 = g_.extract(color, 1);
     const Value c2 = g_.extract(color, 2);
@@ -6045,11 +6420,17 @@ void FragmentLowering::finish(Value color, Value z) {
     if (variant_.reflects != reflects_none) {
         color = reflected(color);
     }
+    if (variant_.soft_particle != 0) {
+        sample_soft_depth();
+    }
     if (variant_.effect_fx != 0) {
         color = improved_effect(color);
     }
     if (variant_.soft_particle != 0) {
         color = soft_faded(color);
+    }
+    if (variant_.sky) {
+        color = enhance_sky(color);
     }
     g_.color_out(color, 0);
     if (variant_.motion) {
@@ -6221,6 +6602,8 @@ void FragmentLowering::run_floats() {
                         effect_uv_ = at;
                         has_effect_uv_ = true;
                         s = advect_effect_sample(map, at, s, g_.mul(du, b), g_.mul(dv, b));
+                    } else if (variant_.sky) {
+                        s = sample_sky_bspline(map, at, s, g_.mul(du, b), g_.mul(dv, b));
                     }
                 } else {
                     s = g_.sample_bias(map, at, bias);
@@ -6230,6 +6613,10 @@ void FragmentLowering::run_floats() {
                         const Value du = g_.ddx(at), dv = g_.ddy(at);
                         const Value b = g_.exp2(bias);
                         s = advect_effect_sample(map, at, s, g_.mul(du, b), g_.mul(dv, b));
+                    } else if (variant_.sky) {
+                        const Value du = g_.ddx(at), dv = g_.ddy(at);
+                        const Value b = g_.exp2(bias);
+                        s = sample_sky_bspline(map, at, s, g_.mul(du, b), g_.mul(dv, b));
                     }
                 }
                 tex_ = swapped(texel(map, s), (misc >> 28) & 3);
@@ -6349,6 +6736,8 @@ void FragmentLowering::run_floats() {
                         effect_uv_ = at;
                         has_effect_uv_ = true;
                         s = advect_effect_sample(map, at, s, g_.mul(du, b), g_.mul(dv, b));
+                    } else if (variant_.sky) {
+                        s = sample_sky_bspline(map, at, s, g_.mul(du, b), g_.mul(dv, b));
                     }
                 } else {
                     s = g_.sample_bias(map, at, bias);
@@ -6358,6 +6747,10 @@ void FragmentLowering::run_floats() {
                         const Value du = g_.ddx(at), dv = g_.ddy(at);
                         const Value b = g_.exp2(bias);
                         s = advect_effect_sample(map, at, s, g_.mul(du, b), g_.mul(dv, b));
+                    } else if (variant_.sky) {
+                        const Value du = g_.ddx(at), dv = g_.ddy(at);
+                        const Value b = g_.exp2(bias);
+                        s = sample_sky_bspline(map, at, s, g_.mul(du, b), g_.mul(dv, b));
                     }
                 }
                 tex_ = swapped(texel(map, s), (misc >> 28) & 3);
@@ -6596,6 +6989,10 @@ F3 MeshVertex::generate(uint32_t n, const std::array<F3, 8>& earlier) {
     const uint32_t type = gen & 3, source = (gen >> 2) & 15;
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
     if (type == 1) {
+        const F3 e = source < n ? earlier[source] : F3{zero, zero, one};
+        if (variant_.sky_hd) {
+            return e;
+        }
         // The unit direction to the light, along the unnormalized tangent and binormal.
         const F4 at = lighting_.light(((gen >> 9) & 7) * 5);
         const F3& eye = lighting_.eye_position;
@@ -6605,7 +7002,6 @@ F3 MeshVertex::generate(uint32_t n, const std::array<F3, 8>& earlier) {
         for (Value& v : ldir) {
             v = g_.sel(none, zero, v);
         }
-        const F3 e = source < n ? earlier[source] : F3{zero, zero, one};
         return {g_.add(e[0], dot3(ldir, eye_tangent_)), g_.add(e[1], dot3(ldir, eye_binormal_)), g_.add(e[2], zero)};
     }
     if (type != 0) {
@@ -7055,7 +7451,7 @@ void MeshVertex::run() {
         out(10, current);
         out(11, previous);
     }
-    const bool has_effect_view = variant_.soft_particle != 0 || variant_.effect_fx != 0;
+    const bool has_effect_view = variant_.soft_particle != 0 || variant_.effect_fx != 0 || variant_.sky;
     if (per_pixel || kept) {
         out(13, eye_position);
         out(14, eye_normal_unnormalized);
@@ -7571,9 +7967,15 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
         return SL_ERROR_INVALID_ARGUMENT;
     }
     if (variant.effect_fx > 3 || (variant.effect_lights && (variant.effect_fx < 2 || variant.effect_subtractive)) ||
-        (variant.effect_subtractive && variant.effect_fx == 0) ||
+        (variant.effect_subtractive && variant.effect_fx == 0) || variant.effect_shadows > 2 ||
+        (variant.effect_shadows != 0 && (variant.effect_fx == 0 || variant.effect_subtractive)) ||
         (variant.effect_fx != 0 && (variant.caster || variant.mirrored || variant.reflects != reflects_none ||
-                                    variant.particles || variant.combiner == combiner_writes_depth))) {
+                                    variant.particles || variant.combiner == combiner_writes_depth)) ||
+        (variant.sky_hd && !variant.sky) ||
+        (variant.sky &&
+         (variant.caster || variant.mirrored || variant.reflects != reflects_none || variant.shadows != 0 ||
+          variant.effect_fx != 0 || variant.soft_particle != 0 || variant.particles || variant.made_normals ||
+          variant.relief || variant.lighting != lighting_vertices || variant.combiner == combiner_writes_depth))) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
     Graph fragment(Stage::fragment);
@@ -7599,14 +8001,15 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     LoweredPrograms lowered;
     Varyings varyings{};
     // A receiver's block and maps, which the sink binds for every mesh that has a level of shadows: one lit per pixel
-    // and a prelit one read them.
-    const bool receiver = variant.shadows != 0 && !variant.caster && !variant.particles;
+    // and a prelit one read them, as do shadow-receiving improved effects.
+    const bool receiver =
+        (variant.shadows != 0 || variant.effect_shadows != 0) && !variant.caster && !variant.particles;
     // A reflects variant's block follows the receiver's, whether or not it receives: the sink pushes both.
     const uint32_t fragment_rows = variant.reflects != reflects_none ? reflect_uniform_rows
                                    : receiver                        ? shadow_uniform_rows
                                    : variant.blocker                 ? sizeof(BlockerRow) / 16
                                                                      : 0;
-    // At SL_SHADOWS_RAYS no maps, but the scene of rays.
+    // At SL_SHADOWS_RAYS (or ray-traced effect shadows) no maps, but the scene of rays.
     const bool rays = ray_receiver(variant);
     // The records, and the added lights' buffer for a variant that adds them (lights.hpp); a ray receiver's declares
     // that place whether or not it reads it, then the cut-outs' records and words.
@@ -7614,12 +8017,13 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     const uint32_t fragment_buffers = rays ? ray_receiver_buffers
                                       : ((adds_lights(variant) && eye_point) || variant.effect_lights) ? 2
                                                                                                        : 1;
-    // The maps and the blocker map; a blocker reads the maps alone. Medium/high shadow receivers also read raw
+    // The maps and the blocker map; a blocker reads the maps alone. Medium/high surface shadow receivers also read raw
     // non-compare shadow depth at shadow_depth_slot for continuous PCSS blocker search.
     const uint32_t shadow_textures = receiver && !rays ? (1u << shadow_texture_slot | 1u << blocker_texture_slot)
                                      : variant.blocker ? 1u << shadow_texture_slot
                                                        : 0u;
-    const uint32_t array_textures = receiver && !rays && variant.shadows >= 2 ? (1u << shadow_depth_slot) : 0u;
+    const uint32_t array_textures =
+        variant.shadows >= 2 && !variant.caster && !variant.particles && !rays ? (1u << shadow_depth_slot) : 0u;
     sl_result result = fs->finish({fragment_buffers, fragment_rows, shadow_textures, rays, array_textures},
                                   &lowered.fragment, &varyings, error);
     if (result != SL_OK) {
@@ -7834,6 +8238,9 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->effect_fx = 0;
     variant->effect_lights = false;
     variant->effect_subtractive = false;
+    variant->effect_shadows = 0;
+    variant->sky = false;
+    variant->sky_hd = false;
     return true;
 }
 

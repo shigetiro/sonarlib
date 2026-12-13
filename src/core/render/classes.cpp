@@ -1934,31 +1934,39 @@ void Classes::classify(Frame& f, Resources& r) {
                 if (comb.lighting[c].lit || comb.lighting[c + 2].lit)
                     flags |= SL_DRAW_LIT;
         }
-        const bool solid = cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER;
-        // A giant unfogged shell enclosing the camera (such as a static starfield or sky dome that writes depth) is
-        // sky backdrop rather than a solid shadow caster or prelit occluder that would block overhead ships/sunlight.
+        // A giant unfogged or non-depth-writing shell enclosing the camera (such as a static starfield, distant sky
+        // dome, or cloud canopy) is sky backdrop rather than world geometry, so promote it cleanly to
+        // SL_DRAW_CLASS_SKY (preventing dynamic lights, procedural relief/bump, reflections, or shadows from leaking
+        // onto painted sky domes).
         bool sky_shell = false;
-        if (cls == SL_DRAW_CLASS_WORLD && shape.ok && material && material->has_combiner &&
-            material_combiner(*material).fog == SL_FOG_NONE) {
-            const float scale = xf ? largest_scale(xf->world) : 1.0f;
-            const float radius = shape.largest * scale;
-            if (radius >= 1200.0f) {
-                float cx = shape.center[0], cy = shape.center[1], cz = shape.center[2];
-                if (xf) {
-                    const float x =
-                        xf->world.m[0][0] * cx + xf->world.m[0][1] * cy + xf->world.m[0][2] * cz + xf->world.m[0][3];
-                    const float y =
-                        xf->world.m[1][0] * cx + xf->world.m[1][1] * cy + xf->world.m[1][2] * cz + xf->world.m[1][3];
-                    const float z =
-                        xf->world.m[2][0] * cx + xf->world.m[2][1] * cy + xf->world.m[2][2] * cz + xf->world.m[2][3];
-                    cx = x, cy = y, cz = z;
+        if (cls == SL_DRAW_CLASS_WORLD && shape.ok && material &&
+            (rule_index == UINT32_MAX || s.rules.rules[rule_index].cls == SL_DRAW_CLASS_UNKNOWN)) {
+            const bool unfogged_combiner = material->has_combiner && material_combiner(*material).fog == SL_FOG_NONE;
+            if (unfogged_combiner || (no_depth_write && !flat)) {
+                const float scale = xf ? largest_scale(xf->world) : 1.0f;
+                const float radius = shape.largest * scale;
+                const float min_sky_radius = world_meter_ > 0.0f ? std::min(1200.0f, 100.0f * world_meter_) : 1200.0f;
+                if (radius >= min_sky_radius) {
+                    float cx = shape.center[0], cy = shape.center[1], cz = shape.center[2];
+                    if (xf) {
+                        const float x = xf->world.m[0][0] * cx + xf->world.m[0][1] * cy + xf->world.m[0][2] * cz +
+                                        xf->world.m[0][3];
+                        const float y = xf->world.m[1][0] * cx + xf->world.m[1][1] * cy + xf->world.m[1][2] * cz +
+                                        xf->world.m[1][3];
+                        const float z = xf->world.m[2][0] * cx + xf->world.m[2][1] * cy + xf->world.m[2][2] * cz +
+                                        xf->world.m[2][3];
+                        cx = x, cy = y, cz = z;
+                    }
+                    const float dx = cx - s.view_camera[size_t{v} * 3 + 0];
+                    const float dy = cy - s.view_camera[size_t{v} * 3 + 1];
+                    const float dz = cz - s.view_camera[size_t{v} * 3 + 2];
+                    sky_shell = dx * dx + dy * dy + dz * dz < radius * radius;
                 }
-                const float dx = cx - s.view_camera[size_t{v} * 3 + 0];
-                const float dy = cy - s.view_camera[size_t{v} * 3 + 1];
-                const float dz = cz - s.view_camera[size_t{v} * 3 + 2];
-                sky_shell = dx * dx + dy * dy + dz * dz < radius * radius;
             }
         }
+        if (sky_shell)
+            cls = SL_DRAW_CLASS_SKY;
+        const bool solid = cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER;
         // A character casts, and of the world what the game lights or moves (excluding flat level static floor slabs
         // whose own coplanar quads would self-shadow adjacent floor tiles). A prelit part of the world, whose material
         // lights no channel, has its shade in its colors: it would cast on the world its maker shaded already. One the

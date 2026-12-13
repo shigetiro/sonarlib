@@ -4002,3 +4002,64 @@ TEST_CASE("classes: improved effects classify archetypes and emit universal dyna
     CHECK_EQ(by_draw[7], 0u);
     classes_want(classes_want_improved_effects, false);
 }
+
+TEST_CASE("classes: giant camera-enclosing unfogged sky shell promotes cleanly to SL_DRAW_CLASS_SKY") {
+    Scene scene("classes_sky_shell", "GAFE01", 10.0f);
+    // A giant 3000-unit static dome enclosing the camera with SL_FOG_NONE (like a space station starfield dome).
+    const float dome_verts[6 * 3] = {
+        -1500.0f, -1500.0f, -1500.0f, 1500.0f, -1500.0f, -1500.0f, 0.0f, 1500.0f, -1500.0f,
+        -1500.0f, -1500.0f, 1500.0f,  1500.0f, -1500.0f, 1500.0f,  0.0f, 1500.0f, 1500.0f,
+    };
+    const sl_vertex_attribute attr = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+    sl_mesh_desc md{};
+    md.primitive = SL_PRIMITIVE_TRIANGLES;
+    md.vertex_count = 6;
+    md.vertex_stride = 3 * sizeof(float);
+    md.attributes = &attr;
+    md.attribute_count = 1;
+    md.vertices = dome_verts;
+    const sl_mesh dome = make_mesh(md);
+
+    sl_combiner_desc comb{};
+    comb.stage_count = 1;
+    comb.stages[0].color = {SL_CC_ZERO, SL_CC_TEXC,    SL_CC_RASC, SL_CC_ZERO, SL_TEV_ADD,
+                            SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    comb.stages[0].alpha = {SL_CA_ZERO, SL_CA_TEXA,    SL_CA_RASA, SL_CA_ZERO, SL_TEV_ADD,
+                            SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    comb.stages[0].texture = 0;
+    comb.stages[0].texcoord = 0;
+    comb.stages[0].channel = SL_COLOR0A0;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t ch = 0; ch < 4; ++ch)
+            comb.swap[t][ch] = ch;
+    comb.channel_count = 1;
+    comb.lighting[0].material_source = comb.lighting[2].material_source = SL_CHANNEL_FROM_VERTEX;
+    comb.fog = SL_FOG_NONE;
+    sl_material_desc matd{};
+    matd.blend = SL_BLEND_OPAQUE;
+    matd.combiner = &comb;
+    const sl_material sky_mat = sl_material_create(&matd);
+    REQUIRE(sky_mat.id != 0);
+
+    const uint8_t texels[16] = {200, 200, 200, 255, 40, 40, 40, 255, 200, 200, 200, 255, 40, 40, 40, 255};
+    const sl_texture_binding bind[1] = {binding(make_texels(texels, 2))};
+
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    const sl_xform xf[1] = {r.place(xid(950), 0.0f, 0.0f, 0.0f)};
+    sl_draw_desc d = draw_of(dome, sky_mat, xf, 1);
+    d.cls = SL_DRAW_CLASS_WORLD;
+    d.textures = bind;
+    d.texture_count = 1;
+    r.draw_at(0, w, d);
+    classes_want(classes_want_page, true);
+    r.submit();
+    classes_want(classes_want_page, false);
+    REQUIRE(r.f->classes.size() >= size_t{1});
+    CHECK_EQ(r.f->classes[0].cls, SL_DRAW_CLASS_SKY);
+    CHECK((r.f->classes[0].flags & SL_DRAW_CASTS_SHADOWS) == 0);
+    CHECK((r.f->classes[0].flags & SL_DRAW_RECEIVES_SHADOWS) == 0);
+    CHECK((r.f->classes[0].flags & SL_DRAW_REFLECTIVE) == 0);
+    CHECK((r.f->classes[0].flags & SL_DRAW_GIVES_LIGHT) == 0);
+    CHECK_EQ(r.f->classes[0].occludes, uint8_t{0});
+}

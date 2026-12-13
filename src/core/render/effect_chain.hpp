@@ -149,6 +149,8 @@ class EffectChain {
                          bool depth_sampled, float near_plane, float far_plane, bool finish_cube, bool cut = false);
     // The surroundings the last update drew, which march() and march_rays() read; null where there are none.
     gpu::Texture* surroundings() const { return surround_valid_ ? surround_[surround_at_] : nullptr; }
+    // The pre-convolved 3x2 linear hemispherical irradiance atlas (effects_probe_irradiance.frag); null when unready.
+    gpu::Texture* irradiance() const { return irradiance_valid_ ? irradiance_[irradiance_at_] : nullptr; }
     // Records the march (effects_reflect.frag) in cmd, outside any pass, into the top-left width x height of `into`,
     // rgba16_float, cleared to 0 first: for each texel the surface pass covered in depth, its surfaces' eye position
     // and face at that texel of eye and face, through the scene history() keeps, and the surroundings() where the

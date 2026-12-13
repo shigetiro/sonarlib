@@ -174,6 +174,17 @@ struct ShaderVariant {
     // With effect_fx != 0, marks subtractive/darkening blends (dark magic, void clouds, inverse bursts) so they get
     // smooth B-spline upsampling and soft depth without artificial brightening or HDR glow.
     bool effect_subtractive;
+    // With effect_fx != 0 and !effect_subtractive, scene shadow receiving for volumetric/emissive/streak effects:
+    // 0 none; 1 wide volumetric CSM shadow maps (slots 8 & 9); 2 wide volumetric ray-traced cone query (ray scene).
+    uint8_t effect_shadows;
+    // Skybox enhancement variant (SL_DRAW_CLASS_SKY with improved_effects): magnification-gated 4-tap cubic B-Spline
+    // upsampling, IGN anti-banding dithering, pole-pinch mitigation, procedural relief/bump isolation, and spherical
+    // art-faithful horizon aerial perspective + subtle directional Mie glow. Mutually exclusive with shadows,
+    // reflects, caster, mirrored, effect_fx, soft_particle, made_normals, and relief.
+    bool sky;
+    // With sky, marks HD-replaced sky textures so legacy indirect/emboss bump distortion is suppressed on painted HD
+    // sky art.
+    bool sky_hd;
     // A blended variant's color 0 blends with the previous frame's as its position does, read at color 1's location,
     // 3, and color 1 is 0: a combiner's frame mesh with no color 1 that a kit marks SL_DRAW_SMOOTH_2D, while smooth
     // motion is on (gpu_sink.cpp, PipelineKey::vertex_blend 2). Never skinned, a particle set's or a point list's.

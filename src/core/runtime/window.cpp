@@ -1243,6 +1243,8 @@ uint32_t window_msaa_chosen() {
 
 bool window_smooth_cutouts_chosen() { return settings_chosen_bool(video_key::smooth_cutouts, true); }
 
+bool window_bounce_chosen() { return settings_chosen_bool(video_key::bounce_lighting); }
+
 bool window_display(WindowDisplay* out) {
     const uint64_t display = g_display.load(std::memory_order_acquire);
     if (!(display & display_set))

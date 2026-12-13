@@ -367,7 +367,10 @@ gpu::GraphicsPipeline* EffectChain::pipeline(Stage stage, gpu::Format format, bo
     if (add) {
         gpu::ColorTarget& t = d.color_targets[0];
         t.blend = true;
-        t.src_color = t.dst_color = t.src_alpha = t.dst_alpha = gpu::BlendFactor::one;
+        t.src_color = gpu::BlendFactor::src_alpha;
+        t.dst_color = gpu::BlendFactor::one_minus_src_alpha;
+        t.src_alpha = gpu::BlendFactor::one;
+        t.dst_alpha = gpu::BlendFactor::zero;
         t.color_op = t.alpha_op = gpu::BlendOp::add;
     }
     d.debug_name = add ? "effects tent added" : names[stage];
@@ -502,7 +505,7 @@ bool EffectChain::surround(gpu::CommandBuffer* cmd, const SurroundUniforms& unif
 }
 
 bool EffectChain::pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::Texture* color, gpu::Texture* depth,
-                                  bool depth_sampled, float near_plane, float far_plane, bool finish_cube) {
+                                  bool depth_sampled, float near_plane, float far_plane, bool finish_cube, bool cut) {
     if (!ready_ || !color || face >= 6 || probe_pack_failed_)
         return false;
     if (!probe_pack_pipeline_) {
@@ -544,6 +547,8 @@ bool EffectChain::pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::T
         surround_at_ = into;
         surround_valid_ = true;
         irradiance_dirty_ = true;
+        if (cut)
+            irradiance_valid_ = false;
     }
     return true;
 }
@@ -1123,7 +1128,11 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         u.threshold = t.bloom_threshold;
         u.knee = t.bloom_knee;
         u.scene_bloom = scene_bloom_on ? 1.0f : 0.0f;
-        u.effect_bloom = effect_bloom_on ? (scene_bloom_on ? 0.55f : 0.90f) : 0.0f;
+        const float eff_scale = !scene_bloom_on                    ? 0.30f
+                                : effects.bloom == SL_BLOOM_STRONG ? 0.70f
+                                : effects.bloom == SL_BLOOM_FAINT  ? 0.35f
+                                                                   : 0.50f;
+        u.effect_bloom = effect_bloom_on ? eff_scale : 0.0f;
         gpu::Texture* const cover_tex = target.cover ? target.cover : target.color;
         const gpu::TextureSamplerBinding bright_in[] = {{target.color, linear_}, {cover_tex, linear_}};
         if (!record(cmd, {bloom_[0], top_left(lw, lh), false, bright_, bright_in, 2, &u, sizeof u}))
@@ -1150,6 +1159,8 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
             p.high[1] = static_cast<float>(h[from]) - 0.5f;
             p.texel[0] = 1.0f / static_cast<float>(tw[from]);
             p.texel[1] = 1.0f / static_cast<float>(th[from]);
+            p.threshold = add ? 1.35f : 0.0f; // upsample 9-tap tent radius in source texels; 0 = downsample 4-tap
+            p.knee = add ? 0.72f : 0.0f;      // progressive scatter weight across pyramid octaves
             const gpu::TextureSamplerBinding in[] = {{bloom_[from], linear_}};
             return record(
                 cmd, {bloom_[into], top_left(w[into], h[into]), add, add ? tent_add_ : tent_, in, 1, &p, sizeof p});
@@ -1161,11 +1172,11 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
             if (!tent(k, k - 1, true))
                 return false;
         drawn_.bloom = true;
-        const float strength = !scene_bloom_on                    ? t.bloom_faint * 1.15f
+        const float strength = !scene_bloom_on                    ? std::min(t.bloom_faint * 0.75f, 0.45f)
                                : effects.bloom == SL_BLOOM_STRONG ? t.bloom_strong
                                : effects.bloom == SL_BLOOM_FAINT  ? t.bloom_faint
                                                                   : t.bloom_subtle;
-        drawn_.strength = strength / static_cast<float>(levels);
+        drawn_.strength = strength;
     }
 
     if (occlusion || bounce) {

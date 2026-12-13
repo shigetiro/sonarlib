@@ -64,19 +64,19 @@ float4 main(FullscreenVertex v) : SV_Target0 {
         c *= occlusion_texture.Load(int3(px, 0)).rgb;
     if ((flags & 2u) != 0u)
         c = saturate(c + bounce_texture.Load(int3(px, 0)).rgb);
+    // 1. Decode to linear light, apply gentle filmic S-curve contrast, and add linear bloom energy before
+    // tone-mapping so bloom falloff stays physically smooth instead of distorting through sRGB screen blending.
+    float3 lin = decode_srgb(c);
+    lin = pow(max(lin, 0.0), 1.045) * 1.04;
     if ((flags & 4u) != 0u) {
         const float2 at = clamp((v.position.xy - origin) * bloom_ratio, float2(0.5, 0.5), bloom_high) * bloom_texel;
         float3 glow = bloom_texture.SampleLevel(bloom_sampler, at, 0.0).rgb * bloom_strength;
         const float gpeak = max(glow.r, max(glow.g, glow.b));
         if (gpeak > 1.0e-4) {
-            glow *= 1.0 / (1.0 + 0.75 * gpeak);
-            c = saturate(c + glow * (1.0 - c));
+            glow *= 1.0 / (1.0 + 1.15 * gpeak);
+            lin += glow;
         }
     }
-
-    // 1. Decode to linear light and apply gentle filmic S-curve contrast (grounds haze slightly, lifts clarity).
-    float3 lin = decode_srgb(c);
-    lin = pow(max(lin, 0.0), 1.045) * 1.04;
 
     // 2. Saturation-protected adaptive perceptual vibrance: boosts muted/mid-chroma surfaces cleanly while leaving
     // pure greys neutral, protecting deep shadows from noise, and protecting already-vivid neons from clipping.

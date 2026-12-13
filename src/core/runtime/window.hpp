@@ -602,6 +602,7 @@ bool window_mipmaps_chosen();
 uint32_t window_anisotropy_chosen();
 uint32_t window_msaa_chosen();
 bool window_smooth_cutouts_chosen();
+bool window_bounce_chosen();
 // False while window is bound with sonar.video.interpolation off; true with no window system. Main thread.
 bool window_interpolates(sl_window window);
 // True while window presents each frame once: it does not interpolate and the overlay is hidden. Main thread.

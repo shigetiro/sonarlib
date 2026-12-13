@@ -64,8 +64,8 @@ constexpr uint32_t frame_glow_samples = 512; // the same for a frame mesh's, fou
 // a glow wider than that, a flash across the screen, its texture's glow in linear light times its tint as it is (the
 // color it shows over a white texture), as pso-rewritten's particle lights take it. Its coverage is its glow's area
 // against a fifth of its reach squared, so many small sparks light as much as one glow of their area (merge_lights).
-constexpr float fixed_reach_meters = 8.0f, moving_reach_meters = 6.0f;
-constexpr float fixed_intensity = 0.52f, moving_intensity = 1.00f;
+constexpr float fixed_reach_meters = 8.0f, moving_reach_meters = 5.0f;
+constexpr float fixed_intensity = 0.52f, moving_intensity = 0.80f;
 constexpr float fixed_least_peak = 0.01f, fixed_least_reach = 0.4f;
 constexpr float coverage_side = 0.2f;
 // An effect's glow near grey (spray, mist, rain, ripples) shows the light around it rather than giving its own: its
@@ -2470,12 +2470,11 @@ void Classes::classify(Frame& f, Resources& r) {
         }
         const float scale = xf ? largest_scale(xf->world) : 1.0f;
         const bool fixed = cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_STATIC) != 0;
-        const float moving_mult = (improved_fx && !fixed) ? 1.50f : 1.0f;
+        const float moving_mult = (improved_fx && !fixed) ? 0.72f : 1.0f;
         const float intensity =
             fixed ? (opaque_fixture ? 0.75f * fixed_intensity : fixed_intensity) : moving_intensity * moving_mult;
         const bool rule_reach = rule && rule->reach > 0.0f;
-        const float moving_reach = (improved_fx && !fixed) ? 7.0f : moving_reach_meters;
-        const float meter_reach = world_meter_ * (fixed ? fixed_reach_meters : moving_reach);
+        const float meter_reach = world_meter_ * (fixed ? fixed_reach_meters : moving_reach_meters);
         // When improved_effects is active and an over-scene particle/spell draw (SL_VIEW_OVER_SCENE, e.g. projected
         // fireballs, explosions, tech sparks) emits light, map its position into the preceding primary 3D scene view
         // so those effects actively illuminate the 3D terrain, walls, characters, and enemies around them.
@@ -2530,7 +2529,8 @@ void Classes::classify(Frame& f, Resources& r) {
                 if (!(colored > 0.0f))
                     continue;
             }
-            // Its light, linear, at its intensity; a moving one's tint taken as it is.
+            // Its light, linear, at its intensity; a moving one's tint taken as it is, with subtle core-scatter
+            // moderation so saturated blades and spells integrate naturally with surrounding rock and metal.
             const uint32_t tinted = fixed || rule_color ? 0u : tint(own_color ? pieces[p].color : shape_ras);
             float light_color[3];
             float peak = 0.0f;
@@ -2544,35 +2544,44 @@ void Classes::classify(Frame& f, Resources& r) {
                 light_color[k] = intensity * colored * linear;
                 peak = std::max(peak, light_color[k]);
             }
+            if (!fixed && improved_fx && peak > 0.0f) {
+                const float luma = 0.2126f * light_color[0] + 0.7152f * light_color[1] + 0.0722f * light_color[2];
+                for (int k = 0; k < 3; ++k)
+                    light_color[k] = luma + (light_color[k] - luma) * 0.84f;
+            }
             if (fixed && !rule_reach) {
                 if (peak < fixed_least_peak)
                     continue;
                 reach *= std::clamp(std::sqrt(peak / fixed_intensity), fixed_least_reach, 1.0f);
             } else if (!fixed && !rule_reach && meter_reach > 0.0f) {
-                // Reject only massive screen/weather volumes (> 3.5x moving reach); keep wide light-emitting objects
-                // such as teleporters (~6-7m) and laser fence beams (~6-7m), extending their reach past their own
-                // radius.
+                // Reject only massive screen/weather volumes (> 3.5x moving reach); scale compact moving emitters
+                // (blades, sparks, small shots) down smoothly by physical size while wide effects keep full reach.
                 if (side > 3.5f * reach)
                     continue;
+                if (improved_fx && world_meter_ > 0.0f) {
+                    const float meters = side / world_meter_;
+                    const float size_t = std::clamp((meters - 0.6f) / 2.4f, 0.0f, 1.0f);
+                    reach = world_meter_ * (3.0f + 2.2f * size_t);
+                }
                 if (side > 0.5f * reach)
                     reach = std::max(reach, 0.5f * side + 0.75f * meter_reach);
             }
             const float area = pieces == &whole ? side * side : pieces[p].area * scale * scale;
             const float cover = coverage_side * reach;
             const float area_cov = std::isfinite(area) ? std::min(area / (cover * cover), 1.0f) : 1.0f;
-            // Scale compact light fixtures and moving glows by diameter (with a sensible minimum floor) so lamps,
-            // neon strips, wall switches, teleporter rings, and photon bolts cast real, visible colored light instead
-            // of getting crushed by area squared.
+            // Scale compact light fixtures and moving glows gently by emitter size so small blades and sparks cast
+            // proportional localized pools without overpowering room lighting.
             const float root_cov = std::sqrt(area_cov);
-            const float min_moving_cov = improved_fx ? 0.62f : 0.35f;
+            const float min_moving_cov = improved_fx ? 0.28f : 0.35f;
             const float coverage =
-                !fixed ? std::clamp(root_cov, min_moving_cov, 1.0f) : std::clamp(root_cov, 0.28f, 1.0f);
+                !fixed ? std::clamp(improved_fx ? std::pow(area_cov, 0.55f) : root_cov, min_moving_cov, 1.0f)
+                       : std::clamp(root_cov, 0.28f, 1.0f);
             // For elongated single-piece glows (such as laser fence beams, neon light bars, and with improved_effects
             // photon blades and weapon trails), place three lights along the long axis so both ends and the middle
             // illuminate nearby walls, pillars, and ground evenly.
             int long_axis = -1;
             const float elong_min =
-                (improved_fx && !fixed && (cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_CHARACTER)) ? 0.14f
+                (improved_fx && !fixed && (cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_CHARACTER)) ? 0.25f
                                                                                                            : 0.35f;
             if (piece_count == 1 && side > elong_min * reach && world_meter_ > 0.0f) {
                 const float h[3] = {shape.half[0], shape.half[1], shape.half[2]};
@@ -2587,7 +2596,7 @@ void Classes::classify(Frame& f, Resources& r) {
                     long_axis = a0;
             }
             const uint32_t taps = long_axis >= 0 ? 3u : 1u;
-            const float tap_scale = taps > 1u ? 0.68f : 1.0f;
+            const float tap_scale = taps > 1u ? (fixed ? 0.68f : 0.42f) : 1.0f;
             float tap_size =
                 std::max(pieces[p].half_diagonal * scale / static_cast<float>(taps), shape.quad_half_diagonal);
             // Bound an emitter's ray-stop radius so wide strips, counters, or signs never skip solid intervening walls

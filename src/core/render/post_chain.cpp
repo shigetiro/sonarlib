@@ -292,10 +292,10 @@ void PostChain::release_smaa() {
 bool PostChain::record(gpu::CommandBuffer* cmd, gpu::Texture* target, const Pass& p) {
     gpu::RenderPassDesc desc{};
     desc.color[0].texture = p.into;
-    // Only the letterboxed window target needs a clear (for letterbox bars); full-rect intermediate passes overwrite
-    // every pixel and can safely use LoadOp::dont_care to avoid redundant clear bandwidth.
-    const bool full_overwrite = p.into != target;
-    desc.color[0].load = full_overwrite ? gpu::LoadOp::dont_care : gpu::LoadOp::clear;
+    // Clear the letterboxed window target (for letterbox bars) and SMAA edges/weights targets (whose shaders discard
+    // non-edge pixels); full-overwrite intermediate passes safely use LoadOp::dont_care.
+    const bool needs_clear = p.into == target || p.into == smaa_.edges || p.into == smaa_.weights;
+    desc.color[0].load = needs_clear ? gpu::LoadOp::clear : gpu::LoadOp::dont_care;
     desc.color[0].store = gpu::StoreOp::store;
     desc.color[0].clear = p.clear;
     // The chain's own textures, which an earlier present may still read; never the window's image.

@@ -19,10 +19,24 @@ Texture2D<float4> source_texture : register(t0, space2);
 SamplerState source_sampler : register(s0, space2);
 
 float4 main(FullscreenVertex v) : SV_Target0 {
-    // Exact 4-tap bilinear equivalence of the 9-tap (1,2,1)x(1,2,1)/16 tent filter: sampling the four half-texel
-    // diagonal corners (+/-0.5, +/-0.5) with hardware linear filtering produces the identical tent kernel with 2.25x
-    // fewer texture fetches across all 8 bloom levels.
     const float2 s = origin + v.position.xy * ratio;
+    if (threshold > 0.0) {
+        // Upsample pass: wide 9-tap (1,2,1)x(1,2,1)/16 tent filter at radius `threshold` texels, returning the
+        // progressive scatter blend factor in alpha so energy spreads smoothly across all 6 pyramid octaves.
+        const float2 r = float2(threshold, threshold);
+        const float3 c00 = source_texture.SampleLevel(source_sampler, clamp(s + float2(-r.x, -r.y), low, high) * texel, 0.0).rgb;
+        const float3 c10 = source_texture.SampleLevel(source_sampler, clamp(s + float2(0.0, -r.y), low, high) * texel, 0.0).rgb;
+        const float3 c20 = source_texture.SampleLevel(source_sampler, clamp(s + float2(r.x, -r.y), low, high) * texel, 0.0).rgb;
+        const float3 c01 = source_texture.SampleLevel(source_sampler, clamp(s + float2(-r.x, 0.0), low, high) * texel, 0.0).rgb;
+        const float3 c11 = source_texture.SampleLevel(source_sampler, clamp(s, low, high) * texel, 0.0).rgb;
+        const float3 c21 = source_texture.SampleLevel(source_sampler, clamp(s + float2(r.x, 0.0), low, high) * texel, 0.0).rgb;
+        const float3 c02 = source_texture.SampleLevel(source_sampler, clamp(s + float2(-r.x, r.y), low, high) * texel, 0.0).rgb;
+        const float3 c12 = source_texture.SampleLevel(source_sampler, clamp(s + float2(0.0, r.y), low, high) * texel, 0.0).rgb;
+        const float3 c22 = source_texture.SampleLevel(source_sampler, clamp(s + float2(r.x, r.y), low, high) * texel, 0.0).rgb;
+        const float3 sum = (c00 + c20 + c02 + c22) + (c10 + c01 + c21 + c12) * 2.0 + c11 * 4.0;
+        return float4(sum * (1.0 / 16.0), knee);
+    }
+    // Downsample pass: 4-tap bilinear equivalence of the (1,2,1)x(1,2,1)/16 tent filter at half-texel diagonals.
     const float3 c0 = source_texture.SampleLevel(source_sampler, clamp(s + float2(-0.5, -0.5), low, high) * texel, 0.0).rgb;
     const float3 c1 = source_texture.SampleLevel(source_sampler, clamp(s + float2(0.5, -0.5), low, high) * texel, 0.0).rgb;
     const float3 c2 = source_texture.SampleLevel(source_sampler, clamp(s + float2(-0.5, 0.5), low, high) * texel, 0.0).rgb;

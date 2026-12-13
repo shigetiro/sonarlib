@@ -88,6 +88,7 @@ constexpr uint32_t classes_want_lights_chosen = 1024;
 constexpr uint32_t classes_want_improved_effects =
     2048; // the GPU sink draws improved effects (SL_LIGHTING_IMPROVED_EFFECTS)
 constexpr uint32_t classes_want_improved_effects_chosen = 4096; // the player chose improved effects (next present)
+constexpr uint32_t classes_want_bounce_chosen = 8192;           // the player chose bounce lighting (next present)
 
 // Sets or clears one of the bits that want classes.
 void classes_want(uint32_t bit, bool on);

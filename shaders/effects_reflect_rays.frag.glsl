@@ -412,8 +412,9 @@ void main() {
                     const vec3 d = place.xyz - hit;
                     const float d2 = dot(d, d);
                     const float x2 = d2 / (place.w * place.w);
-                    const float window = max(0.0, 1.0 - x2 * x2);
-                    const float falloff = window * window / (1.0 + 10.0 * x2);
+                    const float window = max(0.0, 1.0 - x2);
+                    const float spread_k = given.w == 0.0 ? 16.0 : 10.0;
+                    const float falloff = window * window / (1.0 + spread_k * x2);
                     const float diffuse = d2 > 0.0 ? max(0.0, dot(d, normal) * inversesqrt(d2)) : 1.0;
                     const float contrib = falloff * diffuse;
                     if (shadows_on && contrib > 1e-2 && d2 > 0.0) {
@@ -435,13 +436,16 @@ void main() {
                 if ((flags & hit_lit) == 0u) {
                     const float luma = dot(decode(material), vec3(0.2126, 0.7152, 0.0722));
                     const float headroom = 1.0 / (1.0 + 1.50 * luma);
-                    added = moving + console + steady * (0.60 * headroom * clamp(luma / 0.25, 0.0, 1.0));
+                    const float vis =
+                        clamp(luma / 0.02, 0.0, 1.0) * (0.45 + 0.55 * clamp(luma / 0.25, 0.0, 1.0));
+                    const float seen = 0.60 * headroom * vis;
+                    added = moving * min(seen * 1.45, 0.85) + console + steady * seen;
                 } else {
                     added =
                         (flags & hit_vertex_material) != 0u ? moving + steady : decode(material) * (moving + steady);
                 }
                 const float added_peak = max(added.r, max(added.g, added.b));
-                added *= 1.0 / (1.0 + 0.70 * added_peak);
+                added *= 1.0 / (1.0 + 1.10 * added_peak);
                 const vec3 base_lin = decode(rasterized) * prelit_keep;
                 const vec3 brighter = encode(base_lin + added);
                 const bvec3 moved = prelit_keep < 1.0 ? bvec3(true) : greaterThan(added, vec3(0.0));

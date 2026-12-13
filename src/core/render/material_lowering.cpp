@@ -1350,7 +1350,8 @@ class ChannelLighting {
     // map's relief (relieve()) first.
     Value raw_added_light(Value material, uint32_t k, bool unlit, Value seen, bool painted = false) {
         const Value lit_light = g_.add(moving_[k], fixed_[k]);
-        return unlit     ? g_.add(g_.add(moving_[k], console_[k]), g_.mul(fixed_[k], seen))
+        const Value moving_seen = g_.min(g_.mul(seen, g_.cf(1.45f)), g_.cf(0.85f));
+        return unlit     ? g_.add(g_.add(g_.mul(moving_[k], moving_seen), console_[k]), g_.mul(fixed_[k], seen))
                : painted ? lit_light
                          : g_.mul(decode(material), lit_light);
     }
@@ -1361,7 +1362,7 @@ class ChannelLighting {
         const Value l1 = raw_added_light(material01[1], 1, unlit, seen, painted);
         const Value l2 = raw_added_light(material01[2], 2, unlit, seen, painted);
         const Value peak = g_.max(l0, g_.max(l1, l2));
-        return g_.div(g_.cf(1.0f), g_.add(g_.cf(1.0f), g_.mul(g_.cf(0.70f), peak)));
+        return g_.div(g_.cf(1.0f), g_.add(g_.cf(1.0f), g_.mul(g_.cf(1.10f), peak)));
     }
     Value added_color(Value color, Value material, uint32_t k, bool unlit, Value seen, bool painted = false,
                       bool prelit_chan = false, Value shoulder = Value{}) {
@@ -1555,9 +1556,11 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const Value within = g_.lt(d2, reach2);
     g_.if_begin(within);
     const Value color = row(g_.add(l8, g_.cu(4)));
+    const Value kind = g_.extract(color, 3);
     const Value x2 = g_.div(d2, reach2);
-    const Value window = g_.max(zero, g_.sub(one, g_.mul(x2, x2)));
-    const Value spread = g_.add(one, g_.mul(g_.cf(10.0f), x2));
+    const Value window = g_.max(zero, g_.sub(one, x2));
+    const Value spread_k = g_.sel(g_.eq(kind, zero), g_.cf(16.0f), g_.cf(10.0f));
+    const Value spread = g_.add(one, g_.mul(spread_k, x2));
     const Value falloff = g_.div(g_.mul(window, window), spread);
     const Value near = g_.gt(d2, zero);
     const Value inverse = g_.rsqrt(g_.max(d2, g_.cf(1e-12f)));
@@ -1578,7 +1581,6 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const Value scale = g_.mul(g_.mul(lit, diffuse), diff_energy);
     const Value rgb = g_.construct({g_.extract(color, 0), g_.extract(color, 1), g_.extract(color, 2)});
     const Value given = g_.mul(rgb, scale);
-    const Value kind = g_.extract(color, 3);
     const Value fixed = g_.sel(g_.eq(kind, one), one, zero), console = g_.sel(g_.eq(kind, g_.cf(2.0f)), one, zero);
     const Value moving = g_.sub(g_.sub(one, fixed), console);
     const Value moving_in = g_.add(moving_sum, g_.mul(given, moving));
@@ -5821,22 +5823,22 @@ Value FragmentLowering::improved_effect(Value color) {
         const Value sat_r = g_.max(lerp_v(luma, r, vivid_sat), zero);
         const Value sat_g = g_.max(lerp_v(luma, gv, vivid_sat), zero);
         const Value sat_b = g_.max(lerp_v(luma, b, vivid_sat), zero);
-        const Value shimmer = g_.add(g_.cf(0.92f), g_.mul(fbm, g_.cf(0.18f)));
-        const Value gain = g_.mul(g_.mul(shimmer, fresnel_boost), g_.add(one, g_.mul(peak, g_.cf(0.22f))));
+        const Value shimmer = g_.add(g_.cf(0.94f), g_.mul(fbm, g_.cf(0.14f)));
+        const Value gain = g_.mul(g_.mul(shimmer, fresnel_boost), g_.add(one, g_.mul(peak, g_.cf(0.14f))));
         const Value cr = g_.mul(sat_r, gain);
         const Value cg = g_.mul(sat_g, gain);
         const Value cb = g_.mul(sat_b, gain);
-        const Value core_heat = smooth01(g_.cf(0.72f), g_.cf(0.98f), peak);
-        const Value white_mix = g_.mul(core_heat, g_.cf(0.18f));
+        const Value core_heat = smooth01(g_.cf(0.76f), g_.cf(0.99f), peak);
+        const Value white_mix = g_.mul(core_heat, g_.cf(0.10f));
         r = g_.clamp(lerp_v(cr, g_.max(cr, one), white_mix), zero, one);
         gv = g_.clamp(lerp_v(cg, g_.max(cg, one), white_mix), zero, one);
         b = g_.clamp(lerp_v(cb, g_.max(cb, one), white_mix), zero, one);
 
         const Value peak_out = g_.max(r, g_.max(gv, b));
-        const Value peak_lin = g_.mul(peak_out, g_.mul(peak_out, g_.add(g_.cf(0.75f), g_.mul(peak_out, g_.cf(0.25f)))));
-        const Value hdr_base = g_.mul(peak_lin, g_.add(g_.cf(0.85f), g_.mul(chroma, g_.cf(1.75f))));
-        const Value alpha_w = g_.clamp(g_.mul(a, g_.cf(1.45f)), zero, one);
-        effect_hdr_glow_ = g_.clamp(g_.mul(g_.mul(hdr_base, fresnel_boost), alpha_w), zero, g_.cf(3.2f));
+        const Value hdr_gate = smooth01(g_.cf(0.62f), g_.cf(0.98f), peak_out);
+        const Value hdr_base = g_.mul(hdr_gate, g_.add(g_.cf(0.55f), g_.mul(chroma, g_.cf(0.75f))));
+        const Value alpha_w = g_.mul(a, a);
+        effect_hdr_glow_ = g_.clamp(g_.mul(g_.mul(hdr_base, fresnel_boost), alpha_w), zero, g_.cf(1.45f));
         if (variant_.soft_particle == 2) {
             const Value ratio = g_.div(a, g_.max(old_a, g_.cf(1e-4f)));
             const Value scale = g_.sel(g_.gt(old_a, g_.cf(1e-4f)), ratio, one);
@@ -5905,8 +5907,8 @@ Value FragmentLowering::improved_effect(Value color) {
         b = g_.clamp(g_.add(g_.mul(b, g_.mul(key_mod, key_tint_b)), g_.mul(pt_lit[2], pt_scale)), zero, one);
         // Bright smoke/mist strongly illuminated by nearby explosions/spells catches subtle warm HDR scatter bloom.
         const Value pt_peak = g_.max(pt_lit[0], g_.max(pt_lit[1], pt_lit[2]));
-        effect_hdr_glow_ = g_.clamp(g_.mul(g_.max(g_.sub(pt_peak, g_.cf(0.55f)), zero), g_.mul(pt_scale, g_.cf(0.70f))),
-                                    zero, g_.cf(1.0f));
+        effect_hdr_glow_ = g_.clamp(g_.mul(g_.max(g_.sub(pt_peak, g_.cf(0.85f)), zero), g_.mul(pt_scale, g_.cf(0.45f))),
+                                    zero, g_.cf(0.35f));
         return g_.construct({r, gv, b, a});
     }
 
@@ -5943,11 +5945,12 @@ Value FragmentLowering::improved_effect(Value color) {
     gv = lerp_v(eg, ng, neutral_mask);
     b = lerp_v(eb, nb, neutral_mask);
     const Value pt_glint_peak = g_.max(pt_glint[0], g_.max(pt_glint[1], pt_glint[2]));
-    const Value neutral_hdr = g_.clamp(g_.mul(pt_glint_peak, g_.cf(0.85f)), zero, g_.cf(1.0f));
+    const Value neutral_hdr =
+        g_.clamp(g_.mul(g_.max(g_.sub(pt_glint_peak, g_.cf(0.75f)), zero), g_.cf(0.45f)), zero, g_.cf(0.40f));
+    const Value trail_gate = smooth01(g_.cf(0.66f), g_.cf(0.98f), peak);
     const Value trail_hdr =
-        g_.clamp(g_.mul(g_.add(g_.cf(0.85f), g_.mul(chroma, g_.cf(1.65f))), g_.mul(peak, peak)), zero, g_.cf(2.6f));
-    effect_hdr_glow_ =
-        g_.mul(lerp_v(trail_hdr, neutral_hdr, neutral_mask), g_.clamp(g_.mul(a, g_.cf(1.35f)), zero, one));
+        g_.clamp(g_.mul(g_.add(g_.cf(0.50f), g_.mul(chroma, g_.cf(0.70f))), trail_gate), zero, g_.cf(1.20f));
+    effect_hdr_glow_ = g_.mul(lerp_v(trail_hdr, neutral_hdr, neutral_mask), g_.mul(a, a));
     return g_.construct({r, gv, b, a});
 }
 

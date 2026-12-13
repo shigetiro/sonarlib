@@ -4274,6 +4274,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t shadows_chosen_ = 0;
     uint32_t lighting_chosen_ = 0;
     bool coverage_chosen_ = false;
+    bool bounce_chosen_ = false;
     struct Mirror {
         gpu::Texture* color = nullptr;
         gpu::Texture* depth = nullptr;
@@ -4324,9 +4325,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Texture* depth = nullptr;
         gpu::Format format = gpu::Format::invalid;
         bool ready = false;
+        bool just_started = false;
         uint32_t next_face = 0;
         double pending_center[3] = {};
         double far = 0.0;
+        float draw_distance = 0.0f;
         uint32_t draws = 0;
         uint32_t idle_ticks = 0;
         bool logged = false;
@@ -4416,6 +4419,7 @@ GpuSink::~GpuSink() {
     classes_want(classes_want_lights_chosen, false);
     classes_want(classes_want_improved_effects, false);
     classes_want(classes_want_improved_effects_chosen, false);
+    classes_want(classes_want_bounce_chosen, false);
     classes_want(classes_want_effects, false);
     // The writer finishes a write it runs, so the list written at the end is the last.
     list_writer_.stop();
@@ -6893,6 +6897,7 @@ void GpuSink::use_reflections(uint32_t mode) {
     // scene, not read for up to surround_still_presents more presents while they show another choice's.
     surround_ = {};
     probe_.ready = false;
+    probe_.just_started = false;
     probe_.next_face = 0;
     empty_receiver_uniforms(shadow_.empty); // the block of the views shadows do not fit
 }
@@ -8457,6 +8462,7 @@ void GpuSink::release_probe() {
     probe_.color = probe_.depth = nullptr;
     probe_.format = gpu::Format::invalid;
     probe_.ready = false;
+    probe_.just_started = false;
     probe_.next_face = 0;
 }
 
@@ -8507,13 +8513,18 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
         probe_.next_face = 0;
         surround_ = {};
     }
-    // Full 6-face refresh only on first frame, teleport/jump, or far-plane change; room transitions and doorway draw
-    // count shifts update smoothly incrementally (1 face/frame) instead of spiking all 6 faces in one frame!
+    // Full 6-face refresh on first frame, teleport/jump, far-plane change, or live draw-distance change; room
+    // transitions and doorway draw count shifts update smoothly incrementally (1 face/frame) instead of spiking all 6
+    // faces in one frame.
     const uint32_t max_draws = std::max(frame.draw_count, probe_.draws);
     const uint32_t diff_draws =
         frame.draw_count > probe_.draws ? frame.draw_count - probe_.draws : probe_.draws - frame.draw_count;
+    const bool was_ready = probe_.ready;
     bool full_refresh = !probe_.ready || !surround_.kept || probe_.far <= 0.0 ||
-                        std::fabs(reach.far - probe_.far) > 0.25 * std::max(reach.far, probe_.far);
+                        std::fabs(reach.far - probe_.far) > 0.25 * std::max(reach.far, probe_.far) ||
+                        current.draw_distance != probe_.draw_distance ||
+                        (probe_.just_started && max_draws > 0 && diff_draws * 16u > max_draws);
+    probe_.just_started = false;
     double move_dist = 0.0;
     if (!full_refresh) {
         const double dx = reach.camera[0] - surround_.center[0];
@@ -8745,14 +8756,16 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
         device_->end_render_pass(pass);
         const bool finish = face == 5u;
         if (!effects_chain_->pack_probe_face(cmd, face, probe_.color, probe_.depth, depth_sampled_, near_plane,
-                                             far_plane, finish))
+                                             far_plane, finish, full_refresh))
             return;
         if (finish) {
             surround_.kept = true;
             std::memcpy(surround_.center, center, sizeof surround_.center);
             probe_.ready = true;
+            probe_.just_started = !was_ready;
             probe_.next_face = 0;
             probe_.far = reach.far;
+            probe_.draw_distance = current.draw_distance;
             probe_.draws = frame.draw_count;
         } else {
             probe_.next_face = face + 1;
@@ -9586,6 +9599,7 @@ void GpuSink::claim_sampler(const SamplerKey& key) {
 // ---- Frames ---------------------------------------------------------------------------------------------------
 
 void GpuSink::submitted(Frame& frame, const Resources& resources) {
+    frame.draw_distance = window_draw_distance();
     // Reflections the player chose, which the next present takes: this frame lists its planes as it is classed, and
     // claims their pipelines, so the present that turns them on mirrors it as a start's first present does, not a frame
     // with none.
@@ -9595,10 +9609,12 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         shadows_chosen_ = SL_SHADOWS_MEDIUM;
     lighting_chosen_ = special_ready_ ? window_lighting_chosen() : 0u;
     coverage_chosen_ = special_ready_ && window_msaa_chosen() > 1 && window_smooth_cutouts_chosen();
+    bounce_chosen_ = special_ready_ && window_bounce_chosen();
     classes_want(classes_want_reflections_chosen, reflections_chosen_ != 0);
     classes_want(classes_want_shadows_chosen, shadows_chosen_ != 0);
     classes_want(classes_want_lights_chosen, (lighting_chosen_ & SL_LIGHTING_ADDED) != 0);
     classes_want(classes_want_improved_effects_chosen, (lighting_chosen_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0);
+    classes_want(classes_want_bounce_chosen, bounce_chosen_);
     feed_rays(resources);
     feed_hits();
     checks_.submitted(frame, resources);
@@ -9793,7 +9809,7 @@ void GpuSink::classified(const Frame& frame) {
     std::shared_lock<ChangeLock> lock(change_lock_);
     // Reflections, shadows, and lighting on or chosen for the next present: claim pipelines before it draws.
     const uint32_t reflecting = reflections_ ? reflections_ : reflections_chosen_;
-    const bool probing = reflecting != 0 || effects_bounce_.load(std::memory_order_relaxed);
+    const bool probing = reflecting != 0 || effects_bounce_.load(std::memory_order_relaxed) || bounce_chosen_;
     const uint32_t lighting = lighting_ | lighting_chosen_;
     const uint32_t shadow_level = shadow_level_ ? shadow_level_ : shadows_chosen_;
     if (!(has_dynamic_lights(lighting) || shadow_level || probing) || !specialized_ ||

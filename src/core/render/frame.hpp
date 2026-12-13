@@ -355,6 +355,9 @@ struct sl_frame {
     // The smooth motion the latest present's match took when the frame was submitted: with it, the GPU sink blends
     // the marked frame meshes' colors as well as their positions (gpu_sink.cpp, mirror_frame_meshes()).
     bool smooth_2d = false;
+    // The draw-distance factor active when this frame was recorded (window_draw_distance()): a change triggers a full
+    // environment-probe refresh when the frame is presented.
+    float draw_distance = 1.0f;
 
     // Owners while recording.
     sonar::Vector<sonar::render::OwnerEntry> owners;

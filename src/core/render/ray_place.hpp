@@ -159,7 +159,10 @@ bool place_ray_draws(const sl_resolved_frame& frame, const Frame& current, const
                 if (cls == SL_DRAW_CLASS_CHARACTER || c.sky_casts)
                     mask = static_cast<uint8_t>(mask | SL_RAY_MASK_CHARACTER);
             }
-            if (c.occludes)
+            // Local added-light occlusion stays on world/architectural geometry so walls, floors, ceilings, and
+            // counters stop light bleed without low floor strips or held weapons casting stretched secondary
+            // character shadows on top of the scene's key shadow.
+            if (c.occludes && cls != SL_DRAW_CLASS_CHARACTER)
                 mask = static_cast<uint8_t>(mask | SL_RAY_MASK_OCCLUDES);
         }
         RayDraw* r = out.emplace_back();

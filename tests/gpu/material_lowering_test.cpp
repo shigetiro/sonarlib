@@ -1674,7 +1674,7 @@ struct LampLight {
 LampLight lamp_light(uint32_t color, bool fixed) {
     LampLight out{};
     double peak = 0.0;
-    const double intensity = fixed ? 0.52 : 1.00;
+    const double intensity = fixed ? 0.52 : 0.80;
     for (int k = 0; k < 3; ++k) {
         out.color[k] = intensity * std::pow(lamp_glows[color][k] / 255.0, 2.2);
         peak = std::max(peak, out.color[k]);
@@ -1689,11 +1689,11 @@ LampLight lamp_light(uint32_t color, bool fixed) {
     return out;
 }
 
-// A lamp's light at d^2 from it, by its reach r: w^2 / (1 + 10 x) where x = d^2 / r^2 and w = 1 - x^2, 0 past r.
-double lamp_falloff(double d2, double reach) {
+// A lamp's light at d^2 from it, by its reach r: w^2 / (1 + k x) where x = d^2 / r^2 and w = 1 - x, 0 past r.
+double lamp_falloff(double d2, double reach, bool fixed) {
     const double x = d2 / (reach * reach);
-    const double window = std::max(0.0, 1.0 - x * x);
-    return window * window / (1.0 + 10.0 * x);
+    const double window = std::max(0.0, 1.0 - x);
+    return window * window / (1.0 + (fixed ? 10.0 : 16.0) * x);
 }
 
 // The light the lamps add at the facing quad's pixel (x, y), linear: each lamp's light lamp_falloff by its reach,
@@ -1705,7 +1705,7 @@ std::array<double, 3> lamps_at(double x, double y, const std::vector<Lamp>& lamp
         const LampLight light = lamp_light(lamp.color, fixed);
         const double d[3] = {lamp.at[0] - x, lamp.at[1] - y, lamp.at[2] + 4.0};
         const double d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        const double falloff = lamp_falloff(d2, light.reach);
+        const double falloff = lamp_falloff(d2, light.reach, fixed);
         const double diffuse = d2 > 0.0 ? std::max(0.0, d[2] / std::sqrt(d2)) : 1.0;
         for (size_t k = 0; k < 3; ++k)
             added[k] += light.color[k] * falloff * diffuse * diff_energy;
@@ -1743,7 +1743,7 @@ std::array<double, 3> lamps_specular(double x, double y, const std::vector<Lamp>
         const double fresnel = 0.04 + 0.96 * std::pow(1.0 - vh, 5.0);
         const double specular = sphere2 / (lobe * lobe) * visibility * fresnel * nl * 0.55;
         for (size_t k = 0; k < 3; ++k)
-            added[k] += light.color[k] * lamp_falloff(d2, light.reach) * specular;
+            added[k] += light.color[k] * lamp_falloff(d2, light.reach, fixed) * specular;
     }
     return added;
 }
@@ -1772,7 +1772,7 @@ std::array<int, 4> facing_by_hand(uint32_t px, uint32_t py, const std::vector<La
     const std::array<double, 3> added = lamps_at(x, y, lamps, false);
     const std::array<double, 3> specular = lamps_specular(x, y, lamps, false);
     const double peak = std::max({added[0], added[1], added[2]});
-    const double shoulder = 1.0 / (1.0 + 0.70 * peak);
+    const double shoulder = 1.0 / (1.0 + 1.10 * peak);
     const double spec_peak = std::max({specular[0], specular[1], specular[2]});
     const double spec_shoulder = 1.0 / (1.0 + 0.55 * spec_peak);
     std::array<int, 4> out{0, 0, 0, 255};
@@ -1846,12 +1846,13 @@ std::array<int, 4> prelit_by_hand(uint32_t px, uint32_t py, const std::vector<La
     const std::array<double, 3> specular = lamps_specular(x, y, lamps, baked);
     const double m = options.level / 255.0;
     const double dm = decode(m);
-    const double visibility =
-        baked ? std::clamp(dm / 0.02, 0.0, 1.0) * (0.45 + 0.55 * std::clamp(dm / 0.25, 0.0, 1.0)) : 1.0;
+    const double raw_vis = std::clamp(dm / 0.02, 0.0, 1.0) * (0.45 + 0.55 * std::clamp(dm / 0.25, 0.0, 1.0));
+    const double visibility = baked ? raw_vis : 1.0;
     const double headroom = 1.0 / (1.0 + 1.50 * dm);
-    const double seen = baked ? 0.60 * visibility * headroom : 1.0;
+    const double baked_s = 0.60 * raw_vis * headroom;
+    const double seen = baked ? baked_s : std::min(baked_s * 1.45, 0.85);
     const double peak = std::max({added[0], added[1], added[2]}) * seen;
-    const double shoulder = 1.0 / (1.0 + 0.70 * peak);
+    const double shoulder = 1.0 / (1.0 + 1.10 * peak);
     const double spec_peak = std::max({specular[0], specular[1], specular[2]}) * visibility;
     const double spec_shoulder = 1.0 / (1.0 + 0.55 * spec_peak);
     double totals[3];

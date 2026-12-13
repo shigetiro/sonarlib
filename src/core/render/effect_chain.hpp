@@ -143,9 +143,10 @@ class EffectChain {
     // nothing kept, or their textures, shader, pipeline or pass cannot be made, the surroundings then as they were.
     bool surround(gpu::CommandBuffer* cmd, const SurroundUniforms& uniforms);
     // Packs one rendered face (0..5) of the live 6-face environment probe into its tile of the back surroundings atlas
-    // (effects_probe_pack.frag), flipping it to live when finish_cube is true.
+    // (effects_probe_pack.frag), flipping it to live when finish_cube is true. When cut is true on finish_cube, drops
+    // prior irradiance history so the next convolution takes the fresh probe at full weight.
     bool pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::Texture* color, gpu::Texture* depth,
-                         bool depth_sampled, float near_plane, float far_plane, bool finish_cube);
+                         bool depth_sampled, float near_plane, float far_plane, bool finish_cube, bool cut = false);
     // The surroundings the last update drew, which march() and march_rays() read; null where there are none.
     gpu::Texture* surroundings() const { return surround_valid_ ? surround_[surround_at_] : nullptr; }
     // Records the march (effects_reflect.frag) in cmd, outside any pass, into the top-left width x height of `into`,

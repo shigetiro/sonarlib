@@ -43,20 +43,24 @@ float3 bright_tap(float2 p) {
         const float peak_s = max(c.r, max(c.g, c.b));
         const float lo_s = min(c.r, min(c.g, c.b));
         const float chroma = peak_s > 1.0e-5 ? (peak_s - lo_s) / peak_s : 0.0;
-        const float eff_s = max(threshold - 0.22 * chroma, 0.48);
+        const float eff_s = max(threshold - 0.10 * chroma, min(threshold, 0.68));
         const float eff_lin = eff_s * (eff_s * (eff_s * 0.305306011 + 0.682171111) + 0.012522878);
         const float e = max(peak_lin - eff_lin, 0.0);
         if (e > 0.0) {
-            const float knee_lin = max(knee * 0.45, 1.0e-5);
-            const float amount = (e * e / (e + knee_lin)) * (0.95 + 0.90 * chroma);
-            out_rad += (lin / max(peak_lin, 1.0e-5)) * amount;
+            const float knee_lin = max(knee * 0.85, 1.0e-5);
+            const float amount = (e * e / (e + knee_lin)) * (0.90 + 0.45 * chroma);
+            out_rad = (lin / max(peak_lin, 1.0e-5)) * amount;
         }
     }
     if (effect_bloom > 0.0) {
         const float cover_g = cover_texture.SampleLevel(cover_sampler, uv, 0.0).g;
         const float hdr = max(cover_g - 1.0, 0.0);
-        if (hdr > 0.0 && peak_lin > 1.0e-5)
-            out_rad += (lin / peak_lin) * (hdr * effect_bloom);
+        if (hdr > 0.0 && peak_lin > 1.0e-5) {
+            // Take the maximum rather than summing so HDR emissive effects extend smoothly above scene bloom
+            // without double-counting into blown-out cores.
+            const float3 eff_rad = (lin / peak_lin) * (hdr * effect_bloom);
+            out_rad = max(out_rad, eff_rad);
+        }
     }
     return out_rad;
 }

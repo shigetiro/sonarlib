@@ -231,9 +231,10 @@ sl_result sl_measure_display(uint32_t width, uint32_t height) {
         const sl_setting setting = sl_settings_find(key);
         return setting.id && sl_settings_get_bool(setting) != 0;
     };
-    (void)sl_render_set_lighting((on("sonar.video.pixel_lighting") ? SL_LIGHTING_PER_PIXEL : 0u) |
-                                 (on("sonar.video.made_normals") ? SL_LIGHTING_MADE_NORMALS : 0u) |
-                                 (on("sonar.video.added_lights") ? SL_LIGHTING_ADDED : 0u));
+    (void)sl_render_set_lighting(
+        (on("sonar.video.pixel_lighting") ? SL_LIGHTING_PER_PIXEL : 0u) |
+        (on("sonar.video.made_normals") ? SL_LIGHTING_MADE_NORMALS : 0u) |
+        (on("sonar.video.improved_effects") ? (SL_LIGHTING_ADDED | SL_LIGHTING_IMPROVED_EFFECTS) : 0u));
     const sl_setting shadows = sl_settings_find("sonar.video.shadows");
     const char* const shadows_name =
         shadows.id ? sl_settings_get_choice_name(shadows, sl_settings_get_choice(shadows)) : nullptr;

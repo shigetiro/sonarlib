@@ -172,7 +172,7 @@ constexpr FeatureSetting feature_settings[] = {
     {"sonar.video.smooth_cutouts", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
     {"sonar.video.pixel_lighting", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
     {"sonar.video.made_normals", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
-    {"sonar.video.added_lights", SL_RENDER_FEATURE_ADDED_LIGHTS, native_note},
+    {"sonar.video.improved_effects", SL_RENDER_FEATURE_ADDED_LIGHTS, native_note},
     {"sonar.video.shadows", SL_RENDER_FEATURE_SHADOWS, "Needs native shaders and shadow maps on this GPU"},
     {"sonar.video.reflections", SL_RENDER_FEATURE_NATIVE_MATERIALS, native_note},
     {"sonar.video.msaa", SL_RENDER_FEATURE_MSAA, "This GPU draws one sample a pixel"},

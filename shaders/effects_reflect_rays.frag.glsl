@@ -242,42 +242,15 @@ float key_visibility_at(vec3 hit, vec3 normal, vec3 L_key, float key_dist, float
     return 0.0;
 }
 
-// Samples the probe surroundings (roughness-prefiltered) or kept screen color for a ray that hits no opaque geometry.
+// Samples the face-aligned 6-mip probe surroundings (single roughness-prefiltered trilinear lookup) or kept screen
+// color for a ray that hits no opaque geometry.
 vec3 sample_miss_linear(vec3 direction, vec3 ray, float roughness) {
     if (surround.z > 0.0) {
-        const vec4 center = textureLod(surroundings, surround_place(direction, surround.w), 0.0);
-        if (center.a > 0.0) {
-            const vec3 c_lin = decode(center.rgb);
-            if (roughness < 0.15)
-                return c_lin;
-            const vec3 ref_up = abs(direction.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-            const vec3 t1 = normalize(cross(ref_up, direction));
-            const vec3 t2 = cross(direction, t1);
-            const float spread = roughness * roughness * 0.4;
-            vec3 sum = c_lin * 2.0;
-            float weight = 2.0;
-            const vec4 s0 = textureLod(surroundings, surround_place(direction + t1 * spread, surround.w), 0.0);
-            if (s0.a > 0.0) {
-                sum += decode(s0.rgb);
-                weight += 1.0;
-            }
-            const vec4 s1 = textureLod(surroundings, surround_place(direction - t1 * spread, surround.w), 0.0);
-            if (s1.a > 0.0) {
-                sum += decode(s1.rgb);
-                weight += 1.0;
-            }
-            const vec4 s2 = textureLod(surroundings, surround_place(direction + t2 * spread, surround.w), 0.0);
-            if (s2.a > 0.0) {
-                sum += decode(s2.rgb);
-                weight += 1.0;
-            }
-            const vec4 s3 = textureLod(surroundings, surround_place(direction - t2 * spread, surround.w), 0.0);
-            if (s3.a > 0.0) {
-                sum += decode(s3.rgb);
-                weight += 1.0;
-            }
-            return sum / weight;
-        }
+        const float mip = roughness < 0.08 ? 0.0 : clamp(roughness * roughness * 4.5, 0.0, 4.5);
+        const float edge_side = max(surround.w * exp2(-mip), 8.0);
+        const vec4 center = textureLod(surroundings, surround_place(direction, edge_side), mip);
+        if (center.a > 0.0)
+            return decode(center.rgb);
     }
     vec3 c = vec3(dot(march_x.xyz, ray), dot(march_y.xyz, ray), dot(march_w.xyz, ray));
     const float w = max(abs(c.z), 1e-6);
@@ -388,6 +361,8 @@ void main() {
         float key_dist = cone.y;
         float key_ndl = 0.0;
         float key_vis = 1.0;
+        const bool needs_key_shadow =
+            shadows_on && ((flags & hit_rasterized) != 0u) && (((flags & hit_lit) != 0u) || key_color.w > 0.0);
         if (key.w > 0.0) {
             const vec3 toward = key.w == 1.0 ? key.xyz - hit : key.xyz;
             const float along = length(toward);
@@ -395,7 +370,7 @@ void main() {
                 L_key = toward / along;
                 key_dist = key.w == 1.0 ? along : cone.y;
                 key_ndl = max(dot(normal, L_key), 0.0);
-                if (shadows_on && key_ndl > 0.02)
+                if (needs_key_shadow && key_ndl > 0.02)
                     key_vis = key_visibility_at(hit, normal, L_key, key_dist, t);
             }
         }
@@ -441,7 +416,7 @@ void main() {
                     const float falloff = window * window / (1.0 + 10.0 * x2);
                     const float diffuse = d2 > 0.0 ? max(0.0, dot(d, normal) * inversesqrt(d2)) : 1.0;
                     const float contrib = falloff * diffuse;
-                    if (shadows_on && contrib > 1e-4 && d2 > 0.0) {
+                    if (shadows_on && contrib > 1e-2 && d2 > 0.0) {
                         const float l_dist = sqrt(d2);
                         const float l_stop = clamp(place.w * 0.03, 0.25, 0.70);
                         if (l_dist > l_stop + l_lift &&
@@ -496,7 +471,7 @@ void main() {
         uint visits = 0u;
         while (rayQueryProceedEXT(qb)) {
             if (rayQueryGetIntersectionTypeEXT(qb, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-                if (++visits > 96u)
+                if (++visits > 32u)
                     break;
                 const uint cr =
                     (uint(rayQueryGetIntersectionInstanceCustomIndexEXT(qb, false)) & 0x3FFFFFu) * record_words;
@@ -507,27 +482,36 @@ void main() {
                 const vec2 cbary = rayQueryGetIntersectionBarycentricsEXT(qb, false);
                 const float cw[3] = float[3](1.0 - cbary.x - cbary.y, cbary.x, cbary.y);
                 const bool cheld = cattr != none;
+                const bool need_tex = cheld && clayer != none;
+                const bool need_vcol = cheld && ((cflags & hit_vertex_material) != 0u);
                 vec3 cp[3];
                 vec2 cuv[3];
-                vec4 cvcol = cheld ? vec4(0.0) : vec4(1.0);
-                if (cheld) {
-                    const mat4x3 cworld = rayQueryGetIntersectionObjectToWorldEXT(qb, false);
-                    const vec3 crow_s = vec3(uintBitsToFloat(records[cr + 5u]), uintBitsToFloat(records[cr + 6u]),
-                                             uintBitsToFloat(records[cr + 7u]));
-                    const vec3 crow_t = vec3(uintBitsToFloat(records[cr + 8u]), uintBitsToFloat(records[cr + 9u]),
-                                             uintBitsToFloat(records[cr + 10u]));
+                vec4 cvcol = need_vcol ? vec4(0.0) : vec4(1.0);
+                if (need_tex || need_vcol) {
+                    const mat4x3 cworld = need_tex ? rayQueryGetIntersectionObjectToWorldEXT(qb, false) : mat4x3(1.0);
+                    const vec3 crow_s = need_tex ? vec3(uintBitsToFloat(records[cr + 5u]),
+                                                        uintBitsToFloat(records[cr + 6u]),
+                                                        uintBitsToFloat(records[cr + 7u]))
+                                                 : vec3(0.0);
+                    const vec3 crow_t = need_tex ? vec3(uintBitsToFloat(records[cr + 8u]),
+                                                        uintBitsToFloat(records[cr + 9u]),
+                                                        uintBitsToFloat(records[cr + 10u]))
+                                                 : vec3(0.0);
                     for (uint k = 0u; k < 3u; ++k) {
                         const uint ce = cfirst + ctri * 3u + k;
                         const uint cv = cind != none ? words[cind + ce] : ce;
-                        cp[k] = world_position(cattr, cpos, cv, cworld);
                         const uint ca = cattr + cv * vertex_words;
-                        const vec3 cst = vec3(uintBitsToFloat(words[ca + 3u]), uintBitsToFloat(words[ca + 4u]), 1.0);
-                        cuv[k] = vec2(dot(crow_s, cst), dot(crow_t, cst));
-                        cvcol += cw[k] * unpackUnorm4x8(words[ca + 5u]);
+                        if (need_tex) {
+                            cp[k] = world_position(cattr, cpos, cv, cworld);
+                            const vec3 cst = vec3(uintBitsToFloat(words[ca + 3u]), uintBitsToFloat(words[ca + 4u]), 1.0);
+                            cuv[k] = vec2(dot(crow_s, cst), dot(crow_t, cst));
+                        }
+                        if (need_vcol)
+                            cvcol += cw[k] * unpackUnorm4x8(words[ca + 5u]);
                     }
                 }
                 vec4 ctex = vec4(1.0);
-                if (cheld && clayer != none) {
+                if (need_tex) {
                     const vec2 cat = cw[0] * cuv[0] + cw[1] * cuv[1] + cw[2] * cuv[2];
                     const vec3 cacross = cross(cp[1] - cp[0], cp[2] - cp[0]);
                     const float c_twice_area = length(cacross);

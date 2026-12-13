@@ -46,16 +46,16 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float3 srgb = source_texture.SampleLevel(source_sampler, v.uv, 0.0).rgb;
     const float3 lin = srgb_to_linear(srgb);
 
-    // Hue-preserving inverse tone expansion: keeps diffuse world & HUD steady at paper white while smoothly expanding
-    // bright highlights, specular glints, bloom, and vivid chromatic emissives into HDR headroom.
+    // Hue-preserving inverse tone expansion: keeps diffuse world & pure white 2D HUD comfortable near paper white
+    // while expanding bright specular highlights, bloom, sabers, and vivid chromatic emissives into HDR headroom.
     const float luma = dot(lin, float3(0.2126, 0.7152, 0.0722));
     const float peak = max(lin.r, max(lin.g, lin.b));
     const float lo = min(lin.r, min(lin.g, lin.b));
     const float chroma = peak > 1.0e-4 ? (peak - lo) / peak : 0.0;
-    const float drive = lerp(luma, peak, 0.55 * chroma);
-    const float t = smoothstep(0.55, 1.0, drive);
+    const float drive = lerp(luma, peak, 0.65 * chroma);
+    const float t = smoothstep(0.62, 1.0, drive);
     const float max_ratio = max(peak_nits / max(paper_white, 1.0), 1.0);
-    const float boost = 1.0 + (max_ratio - 1.0) * (t * t) * (0.75 + 0.25 * chroma);
+    const float boost = 1.0 + (max_ratio - 1.0) * (t * t) * (0.30 + 0.70 * chroma);
     const float3 hdr_lin = lin * boost;
 
     if (mode == 2u) {

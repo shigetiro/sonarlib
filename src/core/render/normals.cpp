@@ -48,9 +48,10 @@ bool make_normals(const Mesh& mesh, const void* vertices, const void* indices, V
         (mesh.index_format != SL_INDEX_NONE && !indices))
         return false;
     const sl_vertex_attribute* position = nullptr;
-    for (uint32_t a = 0; a < mesh.attribute_count && !position; ++a)
-        if (mesh.attributes[a].semantic == SL_VERTEX_POSITION)
-            position = &mesh.attributes[a];
+    const sl_vertex_attribute* attrs = mesh_attributes(mesh);
+    for (uint32_t a = 0; attrs && a < mesh.attribute_count && !position; ++a)
+        if (attrs[a].semantic == SL_VERTEX_POSITION)
+            position = &attrs[a];
     if (!position)
         return false;
     const uint32_t format = static_cast<uint32_t>(position->format);

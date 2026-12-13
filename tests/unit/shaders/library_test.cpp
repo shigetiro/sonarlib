@@ -29,7 +29,7 @@ constexpr Expected expected_shaders[] = {
     {"effects_bounce_composite.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 0, 0, 0, {0, 0, 0}, 0}},
     {"effects_bounce_temporal.frag", SL_SHADER_BLOB_FRAGMENT, {2, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"effects_bounce_upsample.frag", SL_SHADER_BLOB_FRAGMENT, {4, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
-    {"effects_bright.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
+    {"effects_bright.frag", SL_SHADER_BLOB_FRAGMENT, {2, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"effects_composite.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"effects_kept_w.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},
     {"effects_normal_half.frag", SL_SHADER_BLOB_FRAGMENT, {1, 0, 0, 1, 0, 0, {0, 0, 0}, 0}},

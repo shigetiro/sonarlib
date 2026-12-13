@@ -58,7 +58,8 @@ float3 pbr_neutral_rolloff(float3 color) {
 
 float4 main(FullscreenVertex v) : SV_Target0 {
     const int2 px = int2(v.position.xy);
-    float3 c = saturate(color_texture.Load(int3(px, 0)).rgb);
+    const float3 raw_c = saturate(color_texture.Load(int3(px, 0)).rgb);
+    float3 c = raw_c;
     if ((flags & 1u) != 0u)
         c *= occlusion_texture.Load(int3(px, 0)).rgb;
     if ((flags & 2u) != 0u)
@@ -95,11 +96,13 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float tri_dither = (n1 + n2 - 1.0) * (0.5 / 255.0);
     graded = saturate(graded + tri_dither * smoothstep(0.004, 0.025, max(c.r, max(c.g, c.b))));
 
-    // Exact MSAA-preserving affine blend factors: out = offset + scale * dst, with scale in [0, 1] and offset >= 0.
-    const float sr = c.r > 1.0e-4 ? graded.r / c.r : 1.0;
-    const float sg = c.g > 1.0e-4 ? graded.g / c.g : 1.0;
-    const float sb = c.b > 1.0e-4 ? graded.b / c.b : 1.0;
+    // Fused MSAA-preserving affine blend factors directly from raw scene color (raw_c) to final graded output
+    // (AO + bounce + bloom + vibrancy): out = offset + scale * raw_c == graded, letting EffectChain::composite()
+    // apply all 4 effects in a SINGLE 4x MSAA fullscreen pass instead of 4 separate MSAA passes!
+    const float sr = raw_c.r > 1.0e-4 ? graded.r / raw_c.r : 1.0;
+    const float sg = raw_c.g > 1.0e-4 ? graded.g / raw_c.g : 1.0;
+    const float sb = raw_c.b > 1.0e-4 ? graded.b / raw_c.b : 1.0;
     const float scale = clamp(min(sr, min(sg, sb)), 0.0, 1.0);
-    const float3 offset = saturate(graded - scale * c);
+    const float3 offset = saturate(graded - scale * raw_c);
     return float4(offset, scale);
 }

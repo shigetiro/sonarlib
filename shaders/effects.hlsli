@@ -27,8 +27,8 @@ cbuffer Occlusion : register(b0, space3) {
     int2 high;
     int2 blur_step; // the blur's: a texel along its axis
     int2 half_high; // the half-size part's last texel
-    uint max_mip;   // highest mip level available in the half-size w / normal pyramid
-    uint pad1;
+    uint max_mip;       // highest mip level available in the half-size w / normal pyramid
+    float world_radius; // world-space AO reach when scene.world_meter > 0; 0 keeps pure screen-space radius
     uint pad2;
     uint pad3;
 };

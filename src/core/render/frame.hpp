@@ -148,6 +148,14 @@ struct InstanceKey {
     uint32_t repeated; // 1: the id is given to more than one instance of the frame, so it matches nothing
 };
 
+// Improved-effects shader archetype for blended non-depth-writing effects (SL_LIGHTING_IMPROVED_EFFECTS).
+enum EffectFx : uint8_t {
+    effect_fx_none = 0,
+    effect_fx_emissive = 1,   // textured additive/glowing effects: fire, spells, explosions, runes, photon blades
+    effect_fx_volumetric = 2, // textured translucent/subtractive effects: smoke, dust, mist, frost, dark magic
+    effect_fx_streak = 3,     // untextured streaks/trails/lines: rain, sword trails, lightning, energy lines
+};
+
 // A draw's class as the scene's classes found it (classes.hpp), while they are wanted.
 struct DrawClass {
     uint8_t cls;    // sl_draw_class
@@ -172,6 +180,8 @@ struct DrawClass {
     uint8_t sky_casts;
     // 1: non-floor-flat blended depth-tested non-depth-writing effect draw eligible for soft-particle depth fade.
     uint8_t soft_particle;
+    // EffectFx archetype when SL_LIGHTING_IMPROVED_EFFECTS is active; 0 otherwise.
+    uint8_t effect_fx;
     // The added lights' highlight on it (material_lowering.cpp, ChannelLighting::add_lights), while lights are
     // wanted, or, of a reflective one, reflections: its roughness, then its Fresnel reflectance at normal incidence in
     // red, green and blue, in 255ths (classes.cpp); all 0 for none, which the shaders take as a surface of no metal
@@ -255,6 +265,7 @@ struct FrameReflector {
     float area;      // its piece's area across the axis, in the mesh's units; the whole range's box's largest side
                      // squared, in the mesh's units, where its triangles cannot be read
     float side;      // its piece's box's largest side, in the mesh's units
+    uint8_t sharp = 0; // 1: sharp water or mirror (rough == 0), prioritized for the planar mirror over rough floors
 };
 
 constexpr uint32_t max_shadow_casters = 256;

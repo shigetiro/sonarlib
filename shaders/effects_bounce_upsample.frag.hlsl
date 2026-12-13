@@ -64,12 +64,11 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float3 srgb = saturate(color_texture.Load(int3(int2(v.position.xy), 0)).rgb);
     const float3 scene_lin = srgb * (srgb * (srgb * 0.305306011 + 0.682171111) + 0.012522878);
     const float scene_luma = dot(scene_lin, float3(0.2126, 0.7152, 0.0722));
-    // Modulate bounce by a physical diffuse albedo estimate that stays responsive inside shadows (so indirect GI
-    // naturally fills shadowed regions with colored bounce) while keeping pitch-black space void dark and bright
-    // direct-lit highlights crisp without washout.
-    const float3 chroma = scene_lin / max(scene_luma, 1.0e-4);
-    const float target_refl = clamp(0.16 + 0.62 * sqrt(max(scene_luma, 0.0)), 0.16, 0.78);
-    const float3 albedo = min(chroma * target_refl, 0.82) * smoothstep(0.001, 0.015, scene_luma);
+    const float scene_peak = max(scene_lin.r, max(scene_lin.g, scene_lin.b));
+    // Peak-normalized chromaticity prevents low-luminance saturated blues from amplifying by 1/0.0722.
+    const float3 chroma = scene_lin / max(scene_peak, 1.0e-4);
+    const float target_refl = clamp(0.16 + 0.62 * sqrt(max(scene_peak, 0.0)), 0.16, 0.78);
+    const float3 albedo = min(chroma * target_refl, 0.82) * smoothstep(0.001, 0.015, scene_peak);
     const float highlight_guard = 1.0 / (1.0 + 2.4 * scene_luma);
     const float3 added_lin = max(irr, 0.0) * albedo * highlight_guard;
     const float3 lin_out = max(scene_lin + added_lin, 0.0);
@@ -79,5 +78,10 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float3 lit_srgb = float3(lin_out.x <= 0.0031308 ? lin_out.x * 12.92 : poly.x,
                                    lin_out.y <= 0.0031308 ? lin_out.y * 12.92 : poly.y,
                                    lin_out.z <= 0.0031308 ? lin_out.z * 12.92 : poly.z);
-    return float4(saturate(lit_srgb - srgb), 1.0);
+    const float n1 = frac(52.9829189 * frac(dot(v.position.xy, float2(0.06711056, 0.00583715))));
+    const float n2 = frac(52.9829189 * frac(dot(v.position.xy + float2(17.0, 31.0), float2(0.06711056, 0.00583715))));
+    const float dither = (n1 + n2 - 1.0) * (0.5 / 255.0);
+    const float3 delta = max(lit_srgb - srgb, 0.0);
+    const float d_mask = smoothstep(0.001, 0.012, max(delta.r, max(delta.g, delta.b)));
+    return float4(saturate(delta + dither * d_mask), 1.0);
 }

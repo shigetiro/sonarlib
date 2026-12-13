@@ -59,9 +59,12 @@ struct SkinParams {
 };
 
 const sl_vertex_attribute* ray_position(const Mesh& m) {
+    const sl_vertex_attribute* const attrs = mesh_attributes(m);
+    if (!attrs)
+        return nullptr;
     for (uint32_t a = 0; a < m.attribute_count; ++a)
-        if (m.attributes[a].semantic == SL_VERTEX_POSITION)
-            return shape_position(static_cast<uint32_t>(m.attributes[a].format)) ? &m.attributes[a] : nullptr;
+        if (attrs[a].semantic == SL_VERTEX_POSITION)
+            return shape_position(static_cast<uint32_t>(attrs[a].format)) ? &attrs[a] : nullptr;
     return nullptr;
 }
 
@@ -97,8 +100,9 @@ RayKind ray_kind(const Mesh& m) {
         return m.term_count ? RayKind::skinned : RayKind::none;
     if (!ray_position(m))
         return RayKind::none;
-    const sl_vertex_attribute* joints = mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_JOINTS);
-    const sl_vertex_attribute* weights = mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_WEIGHTS);
+    const sl_vertex_attribute* const attrs = mesh_attributes(m);
+    const sl_vertex_attribute* joints = attrs ? mesh_attribute(attrs, m.attribute_count, SL_VERTEX_JOINTS) : nullptr;
+    const sl_vertex_attribute* weights = attrs ? mesh_attribute(attrs, m.attribute_count, SL_VERTEX_WEIGHTS) : nullptr;
     if (weights)
         return joints && joints->format == SL_VERTEX_UINT8X4 && weights_format(weights->format) ? RayKind::skinned
                                                                                                 : RayKind::none;
@@ -169,11 +173,12 @@ bool ray_skin(const Mesh& m, const void* vertices, const void* indices, const ui
     constexpr float nan = std::numeric_limits<float>::quiet_NaN();
 
     // The terms: as given, or a vertex's joint alone, or each of its joints of nonzero weight.
+    const sl_vertex_attribute* const attrs = mesh_attributes(m);
     const sl_vertex_attribute* position = m.terms ? nullptr : ray_position(m);
     const sl_vertex_attribute* joints =
-        m.terms ? nullptr : mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_JOINTS);
+        (m.terms || !attrs) ? nullptr : mesh_attribute(attrs, m.attribute_count, SL_VERTEX_JOINTS);
     const sl_vertex_attribute* weights =
-        m.terms ? nullptr : mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_WEIGHTS);
+        (m.terms || !attrs) ? nullptr : mesh_attribute(attrs, m.attribute_count, SL_VERTEX_WEIGHTS);
     const auto* from = static_cast<const uint8_t*>(vertices);
     const auto vertex = [&](uint32_t v) { return from + size_t{v} * m.vertex_stride; };
     uint64_t term_count = 0;
@@ -394,9 +399,10 @@ void RayScene::put_attributes(Traced& t, const Mesh& mesh, const void* vertices,
         std::memcpy(words.data() + vertex_words, bytes.data() + layout.index_offset, size_t{layout.index_count} * 4u);
     CutoutMesh c;
     c.solid = cutout_solid_vertices(bytes, layout.vertex_count);
-    c.color0 = mesh_attribute(mesh.attributes, mesh.attribute_count, SL_VERTEX_COLOR) != nullptr;
-    c.color1 = mesh_attribute(mesh.attributes, mesh.attribute_count, SL_VERTEX_COLOR1) != nullptr;
-    c.uv = mesh_attribute(mesh.attributes, mesh.attribute_count, SL_VERTEX_TEXCOORD) != nullptr;
+    const sl_vertex_attribute* attrs = mesh_attributes(mesh);
+    c.color0 = mesh_attribute(attrs, mesh.attribute_count, SL_VERTEX_COLOR) != nullptr;
+    c.color1 = mesh_attribute(attrs, mesh.attribute_count, SL_VERTEX_COLOR1) != nullptr;
+    c.uv = mesh_attribute(attrs, mesh.attribute_count, SL_VERTEX_TEXCOORD) != nullptr;
     const std::lock_guard<std::mutex> lock(cutout_mutex_);
     c.attributes = words_.put(words.data(), static_cast<uint32_t>(count));
     if (c.attributes == hit_none)

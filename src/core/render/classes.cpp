@@ -198,7 +198,7 @@ struct MeshData {
 
 MeshData mesh_data(const Mesh& m) {
     MeshData d;
-    d.attributes = m.attributes;
+    d.attributes = mesh_attributes(m);
     d.attribute_count = m.attribute_count;
     d.stride = m.vertex_stride;
     d.vertex_count = m.vertex_count;
@@ -668,6 +668,22 @@ void camera_position(const sl_mat34& view, float (&out)[3]) {
     const auto& m = view.m;
     for (int c = 0; c < 3; ++c)
         out[c] = -(m[0][c] * m[0][3] + m[1][c] * m[1][3] + m[2][c] * m[2][3]);
+}
+
+bool eye_to_world(const sl_mat34& view, const float (&eye)[3], float (&world)[3]) {
+    const auto& m = view.m;
+    const float a00 = m[0][0], a01 = m[0][1], a02 = m[0][2];
+    const float a10 = m[1][0], a11 = m[1][1], a12 = m[1][2];
+    const float a20 = m[2][0], a21 = m[2][1], a22 = m[2][2];
+    const float det = a00 * (a11 * a22 - a12 * a21) - a01 * (a10 * a22 - a12 * a20) + a02 * (a10 * a21 - a11 * a20);
+    if (std::fabs(det) < 1e-8f || !std::isfinite(det))
+        return false;
+    const float inv = 1.0f / det;
+    const float bx = eye[0] - m[0][3], by = eye[1] - m[1][3], bz = eye[2] - m[2][3];
+    world[0] = ((a11 * a22 - a12 * a21) * bx + (a02 * a21 - a01 * a22) * by + (a01 * a12 - a02 * a11) * bz) * inv;
+    world[1] = ((a12 * a20 - a10 * a22) * bx + (a00 * a22 - a02 * a20) * by + (a02 * a10 - a00 * a12) * bz) * inv;
+    world[2] = ((a10 * a21 - a11 * a20) * bx + (a01 * a20 - a00 * a21) * by + (a00 * a11 - a01 * a10) * bz) * inv;
+    return std::isfinite(world[0]) && std::isfinite(world[1]) && std::isfinite(world[2]);
 }
 
 bool differs(const float* a, const float* b, uint32_t n, float by) {
@@ -1463,14 +1479,14 @@ void Classes::classify(Frame& f, Resources& r) {
     const uint32_t generation = g_generation.load(std::memory_order_relaxed);
     frames_.fetch_add(1, std::memory_order_relaxed);
     s.unshaped = 0;
-    const bool lights =
-        (g_wanted.load(std::memory_order_relaxed) & (classes_want_lights | classes_want_lights_chosen)) != 0;
-    const bool shadows =
-        (g_wanted.load(std::memory_order_relaxed) & (classes_want_shadows | classes_want_shadows_chosen)) != 0;
-    const bool rays = (g_wanted.load(std::memory_order_relaxed) & classes_want_rays) != 0;
+    const uint32_t wanted = g_wanted.load(std::memory_order_relaxed);
+    const bool added_lights = (wanted & (classes_want_lights | classes_want_lights_chosen)) != 0;
+    const bool improved_fx = (wanted & (classes_want_improved_effects | classes_want_improved_effects_chosen)) != 0;
+    const bool lights = added_lights || improved_fx;
+    const bool shadows = (wanted & (classes_want_shadows | classes_want_shadows_chosen)) != 0;
+    const bool rays = (wanted & classes_want_rays) != 0;
     uint64_t blobs_hidden = 0;
-    const bool reflections =
-        (g_wanted.load(std::memory_order_relaxed) & (classes_want_reflections | classes_want_reflections_chosen)) != 0;
+    const bool reflections = (wanted & (classes_want_reflections | classes_want_reflections_chosen)) != 0;
     if (lights) {
         f.given_lights.clear();
     } else {
@@ -2228,7 +2244,8 @@ void Classes::classify(Frame& f, Resources& r) {
                                                                 shape.axis,
                                                                 out.f0,
                                                                 pieces[p].area,
-                                                                pieces[p].largest});
+                                                                pieces[p].largest,
+                                                                static_cast<uint8_t>(out.rough == 0 ? 1 : 0)});
             }
         }
 
@@ -2351,8 +2368,71 @@ void Classes::classify(Frame& f, Resources& r) {
                 }
             }
         }
+        // Subtractive, reverse-subtract, or darkening multiplicative blends (dark magic, void clouds, inverse bursts)
+        // never emit bright dynamic point lights or receive additive HDR bloom.
+        const bool darkening_blend = material && material->blend == SL_BLEND_CUSTOM &&
+                                     (material->blend_equation.color_op == SL_BLEND_OP_SUBTRACT ||
+                                      (material->blend_equation.color_src == SL_BLEND_FACTOR_ZERO &&
+                                       (material->blend_equation.color_dst == SL_BLEND_FACTOR_INV_SRC_COLOR ||
+                                        material->blend_equation.color_dst == SL_BLEND_FACTOR_SRC_COLOR ||
+                                        material->blend_equation.color_dst == SL_BLEND_FACTOR_INV_SRC_ALPHA)));
+        // Improved effects: compact untextured vivid colored energy trails/lines/fans (sword swing arcs, lightning
+        // bolts, photon beams) and lit blended glowing weapons/blades (photon sabers, energy cores) also emit dynamic
+        // light; room-spanning weather volumes (> 4.5m), vertical falling rain needles, and darkening/subtractive
+        // blends stay unlit.
+        const bool vertical_rain_streak = d.texture_count == 0 && shape.ok && shape.half[1] > 0.0f &&
+                                          shape.half[1] >= 2.8f * std::max(shape.half[0], shape.half[2]);
+        const bool weather_volume =
+            vertical_rain_streak || (d.texture_count == 0 && world_meter_ > 0.0f && shape.ok &&
+                                     shape.largest * (xf ? largest_scale(xf->world) : 1.0f) > 4.5f * world_meter_);
+        if (improved_fx && (cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_CHARACTER) && blended &&
+            no_depth_write && !sky_shell && !weather_volume && !darkening_blend && !(flags & SL_DRAW_GIVES_LIGHT) &&
+            !rule_no_light) {
+            const uint32_t c_glow = shown(true, shape_ras);
+            if (c_glow != 0) {
+                const uint32_t r8 = c_glow >> 16 & 255u, g8 = c_glow >> 8 & 255u, b8 = c_glow & 255u;
+                const uint32_t hi = std::max({r8, g8, b8});
+                const uint32_t lo = std::min({r8, g8, b8});
+                const uint32_t min_hi = (flags & SL_DRAW_LIT) != 0 ? 165u : 140u;
+                if (hi >= min_hi && (hi - lo) * 2u >= hi) {
+                    flags |= SL_DRAW_GIVES_LIGHT;
+                    out.flags = flags;
+                }
+            }
+        }
+        // Improved effects shader archetype classification (SL_LIGHTING_IMPROVED_EFFECTS): purely derived from
+        // generic draw class, blend mode, texture binding, and emission so spells, fire, explosions, smoke, dark
+        // magic, rain, weapon trails, energy shields, and photon blades each receive art-faithful shading.
+        if (improved_fx && copied == 0 && blended && no_depth_write && material &&
+            !(material->flags & SL_MATERIAL_NO_COLOR_WRITE) && lights_view(view) &&
+            (cls == SL_DRAW_CLASS_EFFECT ||
+             (cls == SL_DRAW_CLASS_CHARACTER && (additive || (flags & SL_DRAW_GIVES_LIGHT) != 0)))) {
+            const bool has_tex = d.texture_count > 0 && d.textures != nullptr && d.textures[0].texture.id != 0;
+            if (!has_tex) {
+                out.effect_fx = effect_fx_streak;
+                if (weather_volume && rule_index == UINT32_MAX) {
+                    flags &= ~SL_DRAW_GIVES_LIGHT;
+                    out.flags = flags;
+                }
+            } else if (darkening_blend) {
+                out.effect_fx = effect_fx_volumetric;
+                if (rule_index == UINT32_MAX) {
+                    flags &= ~SL_DRAW_GIVES_LIGHT;
+                    out.flags = flags;
+                }
+            } else if (additive || (flags & SL_DRAW_GIVES_LIGHT) != 0)
+                out.effect_fx = effect_fx_emissive;
+            else
+                out.effect_fx = effect_fx_volumetric;
+            if (!(material->flags & SL_MATERIAL_NO_DEPTH_TEST) && !(flat && level))
+                out.soft_particle = 1;
+        }
         // Its light, at its box's center, its color the rule's or the one it shows.
-        if (!lights || !(flags & SL_DRAW_GIVES_LIGHT) || cls == SL_DRAW_CLASS_HUD)
+        if (!lights || !(flags & SL_DRAW_GIVES_LIGHT) || cls == SL_DRAW_CLASS_HUD || darkening_blend)
+            continue;
+        // When only improved_effects is enabled without SL_LIGHTING_ADDED (low-level dev API), emit lights from
+        // dynamic effects and glowing character/weapon elements without enabling static world lamp fixtures.
+        if (!added_lights && (opaque_fixture || (cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_STATIC) != 0)))
             continue;
         const ClassRule* rule = rule_index != UINT32_MAX ? &s.rules.rules[rule_index] : nullptr;
         const uint32_t rule_color = rule ? rule->light : 0;
@@ -2390,9 +2470,29 @@ void Classes::classify(Frame& f, Resources& r) {
         }
         const float scale = xf ? largest_scale(xf->world) : 1.0f;
         const bool fixed = cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_STATIC) != 0;
-        const float intensity = fixed ? (opaque_fixture ? 0.75f * fixed_intensity : fixed_intensity) : moving_intensity;
+        const float moving_mult = (improved_fx && !fixed) ? 1.50f : 1.0f;
+        const float intensity =
+            fixed ? (opaque_fixture ? 0.75f * fixed_intensity : fixed_intensity) : moving_intensity * moving_mult;
         const bool rule_reach = rule && rule->reach > 0.0f;
-        const float meter_reach = world_meter_ * (fixed ? fixed_reach_meters : moving_reach_meters);
+        const float moving_reach = (improved_fx && !fixed) ? 7.0f : moving_reach_meters;
+        const float meter_reach = world_meter_ * (fixed ? fixed_reach_meters : moving_reach);
+        // When improved_effects is active and an over-scene particle/spell draw (SL_VIEW_OVER_SCENE, e.g. projected
+        // fireballs, explosions, tech sparks) emits light, map its position into the preceding primary 3D scene view
+        // so those effects actively illuminate the 3D terrain, walls, characters, and enemies around them.
+        uint32_t light_view = v;
+        bool remap_over_to_scene = false;
+        if (improved_fx && !fixed && (view.flags & SL_VIEW_OVER_SCENE) != 0) {
+            for (uint32_t pv = v; pv-- > 0;) {
+                const sl_view_desc& cand = f.views[pv];
+                if (cand.target == SL_TARGET_MAIN &&
+                    !(cand.flags & (SL_VIEW_2D | SL_VIEW_OVER_SCENE | SL_VIEW_SHADOW_MAP)) &&
+                    !orthographic(cand.camera.projection)) {
+                    light_view = pv;
+                    remap_over_to_scene = std::memcmp(&view.camera.view, &cand.camera.view, sizeof(sl_mat34)) != 0;
+                    break;
+                }
+            }
+        }
         for (uint32_t p = 0; p < piece_count; ++p) {
             const float side = std::max(pieces[p].largest * scale, shape.quad);
             const float piece_area = pieces == &whole ? side * side : pieces[p].area * scale * scale;
@@ -2410,7 +2510,9 @@ void Classes::classify(Frame& f, Resources& r) {
                 ++unshaped_lights;
                 continue;
             }
-            // An effect's by how colored its glow shows (pale_chroma).
+            // An effect's by how colored its glow shows (pale_chroma); with improved_effects on, bright textured
+            // white-hot additive flashes (explosions, holy/lightning cores, muzzle flashes) still cast clean flash
+            // light while untextured grey rain streaks and pale smoke remain unlit.
             float colored = 1.0f;
             if (cls == SL_DRAW_CLASS_EFFECT && !rule_color) {
                 const uint32_t red = piece_color >> 16 & 255u, green = piece_color >> 8 & 255u,
@@ -2421,6 +2523,10 @@ void Classes::classify(Frame& f, Resources& r) {
                              : 0.0f;
                 const float t = std::clamp((chroma - pale_chroma) / (colored_chroma - pale_chroma), 0.0f, 1.0f);
                 colored = t * t * (3.0f - 2.0f * t);
+                if (improved_fx && additive && d.texture_count > 0 && most >= 232u) {
+                    const float ft = std::clamp((static_cast<float>(most) - 224.0f) / 31.0f, 0.0f, 1.0f);
+                    colored = std::max(colored, 0.50f * ft * ft * (3.0f - 2.0f * ft));
+                }
                 if (!(colored > 0.0f))
                     continue;
             }
@@ -2458,11 +2564,17 @@ void Classes::classify(Frame& f, Resources& r) {
             // neon strips, wall switches, teleporter rings, and photon bolts cast real, visible colored light instead
             // of getting crushed by area squared.
             const float root_cov = std::sqrt(area_cov);
-            const float coverage = !fixed ? std::clamp(root_cov, 0.35f, 1.0f) : std::clamp(root_cov, 0.28f, 1.0f);
-            // For elongated single-piece glows (such as laser fence beams or neon light bars), place three lights along
-            // the long axis so both ends and the middle illuminate nearby walls, pillars, and ground evenly.
+            const float min_moving_cov = improved_fx ? 0.62f : 0.35f;
+            const float coverage =
+                !fixed ? std::clamp(root_cov, min_moving_cov, 1.0f) : std::clamp(root_cov, 0.28f, 1.0f);
+            // For elongated single-piece glows (such as laser fence beams, neon light bars, and with improved_effects
+            // photon blades and weapon trails), place three lights along the long axis so both ends and the middle
+            // illuminate nearby walls, pillars, and ground evenly.
             int long_axis = -1;
-            if (piece_count == 1 && side > 0.35f * reach && world_meter_ > 0.0f) {
+            const float elong_min =
+                (improved_fx && !fixed && (cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_CHARACTER)) ? 0.14f
+                                                                                                           : 0.35f;
+            if (piece_count == 1 && side > elong_min * reach && world_meter_ > 0.0f) {
                 const float h[3] = {shape.half[0], shape.half[1], shape.half[2]};
                 int a0 = 0, a1 = 1, a2 = 2;
                 if (h[a0] < h[a1])
@@ -2492,14 +2604,30 @@ void Classes::classify(Frame& f, Resources& r) {
                 // surface and are properly occluded by solid counter walls/floors beneath them.
                 if (opaque_fixture && flat && level && world_meter_ > 0.0f && scale > 1e-4f)
                     at[shape.axis] += (0.20f * world_meter_) / scale;
+                uint32_t light_xf = xf ? d.xforms[0].id - 1 : UINT32_MAX;
+                if (remap_over_to_scene) {
+                    float in_over[3] = {at[0], at[1], at[2]};
+                    if (xf) {
+                        const auto& wm = xf->world.m;
+                        for (int k = 0; k < 3; ++k)
+                            in_over[k] = wm[k][0] * at[0] + wm[k][1] * at[1] + wm[k][2] * at[2] + wm[k][3];
+                    }
+                    const auto& vm = view.camera.view.m;
+                    float eye_p[3];
+                    for (int k = 0; k < 3; ++k)
+                        eye_p[k] = vm[k][0] * in_over[0] + vm[k][1] * in_over[1] + vm[k][2] * in_over[2] + vm[k][3];
+                    if (!eye_to_world(f.views[light_view].camera.view, eye_p, at))
+                        continue;
+                    light_xf = UINT32_MAX;
+                }
                 FrameLight light{i,
-                                 xf ? d.xforms[0].id - 1 : UINT32_MAX,
+                                 light_xf,
                                  {at[0], at[1], at[2]},
                                  reach,
                                  {light_color[0] * tap_scale, light_color[1] * tap_scale, light_color[2] * tap_scale},
                                  coverage,
                                  fixed ? LightKind::fixed : LightKind::moving,
-                                 v};
+                                 light_view};
                 // A glow is an area light, the sphere around its piece: half its box's diagonal, or its quad's.
                 light.size = tap_size;
                 if (!f.given_lights.push_back(light))

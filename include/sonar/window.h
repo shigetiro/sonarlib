@@ -331,12 +331,12 @@ SL_API sl_result sl_window_set_pacing(sl_window window, sl_window_pacing pacing,
     sonar.video.specialized_shaders, sonar.video.exact_materials, sonar.video.smooth_text, sonar.video.smooth_cutouts,
     sonar.video.texture_packs, sonar.video.smooth_motion, sonar.video.mipmaps, sonar.video.anisotropy,
     sonar.video.lod_bias, sonar.video.bloom,
-    sonar.video.ambient_occlusion, sonar.video.pixel_lighting, sonar.video.made_normals, sonar.video.added_lights,
-    sonar.video.shadows, sonar.video.reflections, sonar.video.ui_scale and the post chain's four,
-    sonar.video.antialiasing, sonar.video.upscale, sonar.video.sharpen and sonar.video.sharpness, after they apply, for
-    the GPU sink to follow: the next sl_render_present makes the main target again when the size, widescreen, the
-    render scale, supersampling or the samples ask for another, times the GPU against the window's frame or stops,
-    draws with specialized shaders or without, in GX's steps or floats, with text smoothed or not
+    sonar.video.ambient_occlusion, sonar.video.pixel_lighting, sonar.video.made_normals, sonar.video.improved_effects,
+    sonar.video.shadows, sonar.video.reflections, sonar.video.ui_scale and the post
+   chain's four, sonar.video.antialiasing, sonar.video.upscale, sonar.video.sharpen and sonar.video.sharpness, after
+   they apply, for the GPU sink to follow: the next sl_render_present makes the main target again when the size,
+   widescreen, the render scale, supersampling or the samples ask for another, times the GPU against the window's frame
+   or stops, draws with specialized shaders or without, in GX's steps or floats, with text smoothed or not
     (sl_render_set_smooth_text, sonar/dev/render.h) and with cutouts smoothed over the samples or not
     (sl_render_set_smooth_cutouts), turns texture packs on or off, smooths motion the console stepped or not from its
     next pair (sl_render_set_smooth_motion), samples textures by the three settings of their

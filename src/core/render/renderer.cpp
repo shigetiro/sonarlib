@@ -783,7 +783,8 @@ void order_draws(Frame& f, PrepareMemo* memo) {
             return 0u;
         const DrawClass& c = f.classes[order[k]];
         return (c.cls == SL_DRAW_CLASS_HUD ? 1u : 0u) | (c.sky_casts ? 2u : 0u) | (c.layer ? 4u : 0u) |
-               ((c.flags & SL_DRAW_CASTS_SHADOWS) ? 8u : 0u) | (c.soft_particle ? 16u : 0u);
+               ((c.flags & SL_DRAW_CASTS_SHADOWS) ? 8u : 0u) | (c.soft_particle ? 16u : 0u) |
+               (static_cast<uint32_t>(c.effect_fx) << 5);
     };
     for (uint32_t v = 0; v < f.view_count; ++v) {
         for (uint32_t k = first[v]; k < first[v + 1];) {

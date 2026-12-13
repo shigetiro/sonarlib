@@ -22,11 +22,16 @@ struct UpsampleOut {
     float4 bounce : SV_Target1;
 };
 
+float3 decode_srgb(float3 c) {
+    const float3 x = saturate(c);
+    return x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878);
+}
+
 float3 multi_bounce_ao(float ao, float3 srgb_color) {
     const float a0 = saturate(ao);
-    const float vis = saturate(a0 * (a0 * (0.18608606 * a0 + 0.85078290) - 0.03545361));
-    const float3 sc = saturate(srgb_color);
-    const float3 albedo = saturate(sc * (sc * (0.18608606 * sc + 0.85078290) - 0.03545361));
+    // Exact non-negative sRGB decode avoids black-crush below 0.041.
+    const float vis = a0 * (a0 * (a0 * 0.305306011 + 0.682171111) + 0.012522878);
+    const float3 albedo = decode_srgb(srgb_color);
     const float3 a = 2.0404 * albedo - 0.3324;
     const float3 b = -4.7951 * albedo + 0.6417;
     const float3 c = 2.7552 * albedo + 0.6903;
@@ -111,14 +116,19 @@ UpsampleOut main(FullscreenVertex v) {
         return o;
     }
     const float3 raw_srgb = color_texture.Load(int3(px, 0)).rgb;
-    o.occlusion = need_ao ? float4(multi_bounce_ao(ao, raw_srgb), 1.0) : float4(1.0, 1.0, 1.0, 1.0);
+    const float3 ao_rgb = need_ao ? multi_bounce_ao(ao, raw_srgb) : float3(1.0, 1.0, 1.0);
+    o.occlusion = float4(ao_rgb, 1.0);
     if (need_bounce) {
-        const float3 srgb = saturate(raw_srgb);
-        const float3 scene_lin = srgb * (srgb * (srgb * 0.305306011 + 0.682171111) + 0.012522878);
+        // Compute the sRGB bounce delta against the post-AO surface color (matching composite order: AO multiply, then
+        // bounce add) so dark crevices receive true linear indirect fill instead of losing 2-3x energy.
+        const float3 srgb = saturate(raw_srgb * ao_rgb);
+        const float3 scene_lin = decode_srgb(srgb);
         const float scene_luma = dot(scene_lin, float3(0.2126, 0.7152, 0.0722));
-        const float3 chroma = scene_lin / max(scene_luma, 1.0e-4);
-        const float target_refl = clamp(0.16 + 0.62 * sqrt(max(scene_luma, 0.0)), 0.16, 0.78);
-        const float3 albedo = min(chroma * target_refl, 0.82) * smoothstep(0.001, 0.015, scene_luma);
+        const float scene_peak = max(scene_lin.r, max(scene_lin.g, scene_lin.b));
+        // Peak-normalized chromaticity prevents low-luminance saturated blues from amplifying by 1/0.0722.
+        const float3 chroma = scene_lin / max(scene_peak, 1.0e-4);
+        const float target_refl = clamp(0.16 + 0.62 * sqrt(max(scene_peak, 0.0)), 0.16, 0.78);
+        const float3 albedo = min(chroma * target_refl, 0.82) * smoothstep(0.001, 0.015, scene_peak);
         const float highlight_guard = 1.0 / (1.0 + 2.4 * scene_luma);
         const float3 added_lin = max(irr, 0.0) * albedo * highlight_guard;
         const float3 lin_out = max(scene_lin + added_lin, 0.0);
@@ -128,7 +138,12 @@ UpsampleOut main(FullscreenVertex v) {
         const float3 lit_srgb = float3(lin_out.x <= 0.0031308 ? lin_out.x * 12.92 : poly.x,
                                        lin_out.y <= 0.0031308 ? lin_out.y * 12.92 : poly.y,
                                        lin_out.z <= 0.0031308 ? lin_out.z * 12.92 : poly.z);
-        o.bounce = float4(saturate(lit_srgb - srgb), 1.0);
+        const float n1 = frac(52.9829189 * frac(dot(v.position.xy, float2(0.06711056, 0.00583715))));
+        const float n2 = frac(52.9829189 * frac(dot(v.position.xy + float2(17.0, 31.0), float2(0.06711056, 0.00583715))));
+        const float dither = (n1 + n2 - 1.0) * (0.5 / 255.0);
+        const float3 delta = max(lit_srgb - srgb, 0.0);
+        const float d_mask = smoothstep(0.001, 0.012, max(delta.r, max(delta.g, delta.b)));
+        o.bounce = float4(saturate(delta + dither * d_mask), 1.0);
     } else {
         o.bounce = float4(0.0, 0.0, 0.0, 1.0);
     }

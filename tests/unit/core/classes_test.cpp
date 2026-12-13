@@ -3840,3 +3840,165 @@ TEST_CASE("classes: static unfogged teleporter glows, lit vivid effects, and dis
     CHECK_EQ(fixed_pair.size(), size_t{2});
     classes_want(classes_want_lights, false);
 }
+
+TEST_CASE("classes: improved effects classify archetypes and emit universal dynamic effect lights") {
+    using sonar::render::classes_want_improved_effects;
+    using sonar::render::effect_fx_emissive;
+    using sonar::render::effect_fx_none;
+    using sonar::render::effect_fx_streak;
+    using sonar::render::effect_fx_volumetric;
+    Scene scene("classes_improved_effects", "GAFE01", 10.0f);
+    // Only improved_effects on (added_lights off): dynamic effects emit lights, static world lamps do not.
+    classes_want(classes_want_improved_effects, true);
+
+    const sl_mesh quad = make_mesh(square_desc(upright_square_vertices));
+    // Elongated 18u photon blade (1.8m at world_meter=10): aspect ratio > 2.2x.
+    const float blade_verts[8][3] = {
+        {-9.0f, -0.5f, -0.5f}, {9.0f, -0.5f, -0.5f}, {-9.0f, 0.5f, -0.5f}, {9.0f, 0.5f, -0.5f},
+        {-9.0f, -0.5f, 0.5f},  {9.0f, -0.5f, 0.5f},  {-9.0f, 0.5f, 0.5f},  {9.0f, 0.5f, 0.5f},
+    };
+    sl_mesh_desc blade_desc = cube_desc();
+    blade_desc.vertices = blade_verts;
+    const sl_mesh blade = make_mesh(blade_desc);
+
+    const sl_material add_mat = make_material(SL_BLEND_ADD, SL_MATERIAL_NO_DEPTH_WRITE);
+    const sl_material alpha_mat = make_material(SL_BLEND_ALPHA, SL_MATERIAL_NO_DEPTH_WRITE);
+    const sl_material world_lamp = glow_material(SL_FOG_LINEAR);
+    // Lit blended combiner material (photon sword blade with GX lighting enabled).
+    sl_combiner_desc comb_lit{};
+    comb_lit.stage_count = 1;
+    comb_lit.stages[0].color = {SL_CC_ZERO, SL_CC_TEXC,    SL_CC_RASC, SL_CC_ZERO, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    comb_lit.stages[0].alpha = {SL_CA_ZERO, SL_CA_TEXA,    SL_CA_RASA, SL_CA_ZERO, SL_TEV_ADD,
+                                SL_TB_ZERO, SL_CS_SCALE_1, 1,          SL_TEVPREV};
+    comb_lit.stages[0].texture = 0;
+    comb_lit.stages[0].texcoord = 0;
+    comb_lit.stages[0].channel = SL_COLOR0A0;
+    for (uint8_t t = 0; t < 4; ++t)
+        for (uint8_t ch = 0; ch < 4; ++ch)
+            comb_lit.swap[t][ch] = ch;
+    comb_lit.channel_count = 1;
+    comb_lit.lighting[0].lit = 1;
+    comb_lit.lighting[0].material_source = comb_lit.lighting[2].material_source = SL_CHANNEL_FROM_VERTEX;
+    comb_lit.fog = SL_FOG_NONE;
+    sl_material_desc md_blade{};
+    md_blade.blend = SL_BLEND_ALPHA;
+    md_blade.cull = SL_CULL_NONE;
+    md_blade.flags = SL_MATERIAL_NO_DEPTH_WRITE;
+    md_blade.combiner = &comb_lit;
+    const sl_material blade_mat = sl_material_create(&md_blade);
+    REQUIRE(blade_mat.id != 0);
+
+    const uint8_t fire_px[4] = {255, 110, 20, 255};
+    const uint8_t smoke_px[4] = {120, 120, 125, 200};
+    const uint8_t flash_px[4] = {255, 250, 245, 255};
+    const uint8_t green_px[4] = {30, 255, 90, 255};
+    const sl_texture_binding b_fire[1] = {binding(make_texels(fire_px, 1))};
+    const sl_texture_binding b_smoke[1] = {binding(make_texels(smoke_px, 1))};
+    const sl_texture_binding b_flash[1] = {binding(make_texels(flash_px, 1))};
+    const sl_texture_binding b_green[1] = {binding(make_texels(green_px, 1))};
+
+    Recorder r;
+    const sl_view w = r.view(world_view(0.0f));
+    const sl_xform xf0[1] = {r.place(xid(900), 0.0f, 5.0f, -20.0f)};
+    const sl_xform xf1[1] = {r.place(xid(901), 15.0f, 5.0f, -20.0f)};
+    const sl_xform xf2[1] = {r.place(xid(902), 30.0f, 5.0f, -20.0f)};
+    const sl_xform xf3[1] = {r.place(xid(903), 45.0f, 5.0f, -20.0f)};
+    const sl_xform xf4[1] = {r.place(xid(904), -15.0f, 5.0f, -20.0f)};
+    const sl_xform xf5[1] = {r.place(xid(905), -30.0f, 5.0f, -20.0f)};
+    const sl_xform xf6[1] = {r.place(xid(906), -45.0f, 5.0f, -20.0f)};
+
+    // 0: textured additive fireball -> emissive + light.
+    sl_draw_desc d0 = draw_of(quad, add_mat, xf0, 1);
+    d0.cls = SL_DRAW_CLASS_EFFECT;
+    d0.textures = b_fire;
+    d0.texture_count = 1;
+    r.draw_at(0, w, d0);
+
+    // 1: textured alpha-blended smoke -> volumetric, no light.
+    sl_draw_desc d1 = draw_of(quad, alpha_mat, xf1, 1);
+    d1.cls = SL_DRAW_CLASS_EFFECT;
+    d1.textures = b_smoke;
+    d1.texture_count = 1;
+    r.draw_at(1, w, d1);
+
+    // 2: untextured grey rain streak -> streak, no light.
+    sl_draw_desc d2 = draw_of(quad, add_mat, xf2, 1);
+    d2.cls = SL_DRAW_CLASS_EFFECT;
+    d2.color = {0.75f, 0.78f, 0.80f, 0.6f};
+    r.draw_at(2, w, d2);
+
+    // 3: untextured vivid cyan photon sword trail -> streak + light.
+    sl_draw_desc d3 = draw_of(quad, alpha_mat, xf3, 1);
+    d3.cls = SL_DRAW_CLASS_EFFECT;
+    d3.color = {0.1f, 0.85f, 1.0f, 0.9f};
+    r.draw_at(3, w, d3);
+
+    // 4: lit vivid green character photon sword blade (elongated 18u) -> emissive + 3 capsule lights.
+    sl_draw_desc d4 = draw_of(blade, blade_mat, xf4, 1);
+    d4.cls = SL_DRAW_CLASS_CHARACTER;
+    d4.textures = b_green;
+    d4.texture_count = 1;
+    r.draw_at(4, w, d4);
+
+    // 5: white-hot textured additive explosion flash -> emissive + flash light.
+    sl_draw_desc d5 = draw_of(quad, add_mat, xf5, 1);
+    d5.cls = SL_DRAW_CLASS_EFFECT;
+    d5.textures = b_flash;
+    d5.texture_count = 1;
+    r.draw_at(5, w, d5);
+
+    // 6: static world map lamp -> NOT emitted when only improved_effects is on (added_lights off).
+    sl_draw_desc d6 = draw_of(quad, world_lamp, xf6, 1);
+    d6.cls = SL_DRAW_CLASS_WORLD;
+    d6.textures = b_fire;
+    d6.texture_count = 1;
+    r.draw_at(6, w, d6);
+
+    // 7: subtractive dark-magic effect -> volumetric (no bright light emitted).
+    sl_material_desc md_sub{};
+    md_sub.blend = SL_BLEND_CUSTOM;
+    md_sub.blend_equation = {SL_BLEND_OP_SUBTRACT, SL_BLEND_FACTOR_SRC_ALPHA, SL_BLEND_FACTOR_ONE,
+                             SL_BLEND_OP_ADD,      SL_BLEND_FACTOR_ONE,       SL_BLEND_FACTOR_ONE};
+    md_sub.cull = SL_CULL_NONE;
+    md_sub.flags = SL_MATERIAL_NO_DEPTH_WRITE;
+    const sl_material sub_mat = sl_material_create(&md_sub);
+    REQUIRE(sub_mat.id != 0);
+    const sl_xform xf7[1] = {r.place(xid(907), 60.0f, 5.0f, -20.0f)};
+    sl_draw_desc d7 = draw_of(quad, sub_mat, xf7, 1);
+    d7.cls = SL_DRAW_CLASS_EFFECT;
+    d7.textures = b_fire;
+    d7.texture_count = 1;
+    r.draw_at(7, w, d7);
+
+    r.submit();
+    REQUIRE(r.f->classes.size() >= size_t{8});
+    CHECK_EQ(r.f->classes[0].effect_fx, effect_fx_emissive);
+    CHECK((r.f->classes[0].flags & SL_DRAW_GIVES_LIGHT) != 0);
+    CHECK_EQ(r.f->classes[1].effect_fx, effect_fx_volumetric);
+    CHECK((r.f->classes[1].flags & SL_DRAW_GIVES_LIGHT) == 0);
+    CHECK_EQ(r.f->classes[2].effect_fx, effect_fx_streak);
+    CHECK_EQ(r.f->classes[3].effect_fx, effect_fx_streak);
+    CHECK((r.f->classes[3].flags & SL_DRAW_GIVES_LIGHT) != 0);
+    CHECK_EQ(r.f->classes[4].effect_fx, effect_fx_emissive);
+    CHECK((r.f->classes[4].flags & SL_DRAW_GIVES_LIGHT) != 0);
+    CHECK_EQ(r.f->classes[5].effect_fx, effect_fx_emissive);
+    CHECK_EQ(r.f->classes[6].effect_fx, effect_fx_none);
+    CHECK_EQ(r.f->classes[7].effect_fx, effect_fx_volumetric);
+    CHECK((r.f->classes[7].flags & SL_DRAW_GIVES_LIGHT) == 0);
+    // Count emitted lights per draw: fireball (1) + cyan trail (1) + elongated blade (3) + white-hot flash (1) = 6;
+    // smoke (0), grey rain (0), static world lamp (0), subtractive dark magic (0).
+    uint32_t by_draw[8] = {};
+    for (const sonar::render::FrameLight& l : r.f->given_lights)
+        if (l.draw < 8)
+            ++by_draw[l.draw];
+    CHECK_EQ(by_draw[0], 1u);
+    CHECK_EQ(by_draw[1], 0u);
+    CHECK_EQ(by_draw[2], 0u);
+    CHECK_EQ(by_draw[3], 1u);
+    CHECK_EQ(by_draw[4], 3u);
+    CHECK_EQ(by_draw[5], 1u);
+    CHECK_EQ(by_draw[6], 0u);
+    CHECK_EQ(by_draw[7], 0u);
+    classes_want(classes_want_improved_effects, false);
+}

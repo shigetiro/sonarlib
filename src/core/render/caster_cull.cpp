@@ -221,10 +221,11 @@ bool mesh_bounds(const Mesh& mesh, const void* vertices, const uint32_t* term_st
     out = MeshBounds{};
     constexpr float far = std::numeric_limits<float>::infinity();
     constexpr uint32_t joint_count = 256; // a joint is a byte, and sl_mesh_create refuses a term's above 255
-    const sl_vertex_attribute* position = mesh_attribute(mesh.attributes, mesh.attribute_count, SL_VERTEX_POSITION);
-    const sl_vertex_attribute* joints = mesh_attribute(mesh.attributes, mesh.attribute_count, SL_VERTEX_JOINTS);
+    const sl_vertex_attribute* attrs = mesh_attributes(mesh);
+    const sl_vertex_attribute* position = mesh_attribute(attrs, mesh.attribute_count, SL_VERTEX_POSITION);
+    const sl_vertex_attribute* joints = mesh_attribute(attrs, mesh.attribute_count, SL_VERTEX_JOINTS);
     const sl_vertex_attribute* weights =
-        joints ? mesh_attribute(mesh.attributes, mesh.attribute_count, SL_VERTEX_WEIGHTS) : nullptr;
+        joints ? mesh_attribute(attrs, mesh.attribute_count, SL_VERTEX_WEIGHTS) : nullptr;
     // A mesh with morph targets draws from a morphed mirror (GpuSink::morph_frame), so its bounds need the target
     // deltas as well.
     if (mesh.vertex_count == 0 || (mesh.morph_target_count && !morph_positions))

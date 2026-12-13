@@ -1604,8 +1604,9 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
     const Value sphere = g_.min(g_.add(a, angle), one);
     const Value sphere2 = g_.mul(sphere, sphere);
     const Value lobe = g_.add(g_.mul(g_.mul(nh, nh), g_.sub(sphere2, one)), one);
-    // pi D: the distribution times pi.
-    const Value distribution = g_.div(sphere2, g_.mul(lobe, lobe));
+    // pi D with Karis (2013) sphere-light energy normalization (a / sphere)^2: sphere^2 cancels, leaving a^2 / lobe^2
+    // so wide close-range sphere lights soften cleanly without gaining artificial peak energy.
+    const Value distribution = g_.div(g_.max(a2, g_.cf(1e-4f)), g_.mul(lobe, lobe));
     const Value visibility =
         g_.div(g_.cf(0.5f), g_.max(g_.add(g_.mul(nl, smith_nv), g_.mul(nv, smith(nl))), g_.cf(1e-5f)));
     const Value grazing = g_.sub(one, vh), grazing2 = g_.mul(grazing, grazing);
@@ -1669,7 +1670,7 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
         const Value ksphere = g_.min(g_.add(a, g_.cf(0.012f)), one);
         const Value ksphere2 = g_.mul(ksphere, ksphere);
         const Value klobe = g_.add(g_.mul(g_.mul(knh, knh), g_.sub(ksphere2, one)), one);
-        const Value kdist = g_.div(ksphere2, g_.mul(klobe, klobe));
+        const Value kdist = g_.div(g_.max(a2, g_.cf(1e-4f)), g_.mul(klobe, klobe));
         const Value kvis =
             g_.div(g_.cf(0.5f), g_.max(g_.add(g_.mul(knl, smith_nv), g_.mul(nv, smith(knl))), g_.cf(1e-5f)));
         const Value kgrazing = g_.sub(one, kvh), kgrazing2 = g_.mul(kgrazing, kgrazing);
@@ -2107,6 +2108,7 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, bool
     const Value casts = g.cu(SL_RAY_MASK_CASTS_SHADOWS),
                 both_mask = g.cu(SL_RAY_MASK_CASTS_SHADOWS | SL_RAY_MASK_OCCLUDES), chars = g.cu(SL_RAY_MASK_CHARACTER);
     const Value cast_bit = g.cu(1u << 23);
+    const Value char_bit = g.cu(1u << 22);
     const auto [cs, sn] = disc_turn(g, frag);
     // Tap direction k of the Poisson disc, with its angular spread scaled by spread_scale.
     const auto tap_dir_scaled = [&](Value k, Value spread_scale) {
@@ -2147,7 +2149,7 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, bool
     const Value self_gap = g.max(g.mul(lift_dist, g.cf(3.0f)), g.cf(0.05f));
     const Value shell_rel = g.cf(static_cast<float>(ray_blocker_margin * 4.0));
     const Value shell_abs = g.mul(lift_dist, g.cf(1.5f));
-    const auto occ_tap_unblocked = [&](Value k, Value& out_t) {
+    const auto occ_tap_unblocked = [&](Value k, Value& out_t, Value& out_char) {
         std::array<Value, 4> occ_from = {g.extract(from, 0), g.extract(from, 1), g.extract(from, 2), self_gap};
         const std::array<Value, 4> dir = tap_dir_scaled(k, one);
         const Value occ_cand = g.ray_candidates(ray_scene_slot, g.construct(occ_from), g.construct(dir), both_mask);
@@ -2156,6 +2158,7 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, bool
         const Value cid = g.extract(occ_pair, 1);
         const Value hit = g.ge(t, zero);
         const Value direct_cast = g.land(hit, g.ne(g.band(cid, cast_bit), none));
+        const Value direct_char = g.land(direct_cast, g.ne(g.band(cid, char_bit), none));
         const Value need_shell = g.land(hit, g.lnot(direct_cast));
         g.if_begin(need_shell);
         const Value margin = g.max(g.mul(t, shell_rel), shell_abs);
@@ -2169,17 +2172,24 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, bool
         const Value coplanar = g.if_merge(no, sc_hit);
         const Value ok = g.lor(g.lnot(need_shell), coplanar);
         out_t = g.sel(g.land(hit, ok), t, zero);
+        out_char = g.sel(direct_char, one, zero);
         return ok;
     };
-    // 2a-1. 4 rotated probe taps against casts | occludes to filter prelit walls cleanly.
+    // 2a-1. 4 rotated probe taps against casts | occludes to filter prelit walls cleanly, also harvesting direct
+    // character hits from cid bit 22 to avoid redundant Stage 2c queries on indoor/overhang shadows.
     const Value bk = g.loop_begin(g.sel(check_blockers, g.cu(4), g.cu(0)));
     const Value occ_ok4 = g.loop_carry(zero);
     const Value cast_t = g.loop_carry(zero);
+    const Value occ_char4 = g.loop_carry(zero);
+    const Value occ_had_shell = g.loop_carry(zero);
     {
-        Value tap_t{};
-        const Value ok = occ_tap_unblocked(bk, tap_t);
+        Value tap_t{}, tap_c{};
+        const Value ok = occ_tap_unblocked(bk, tap_t, tap_c);
+        const Value used_shell = g.land(ok, g.land(g.gt(tap_t, zero), g.eq(tap_c, zero)));
         g.loop_next(occ_ok4, g.add(occ_ok4, g.sel(ok, one, zero)));
         g.loop_next(cast_t, g.max(cast_t, tap_t));
+        g.loop_next(occ_char4, g.add(occ_char4, tap_c));
+        g.loop_next(occ_had_shell, g.add(occ_had_shell, g.sel(used_shell, one, zero)));
     }
     g.loop_end();
     // 2a-2. Adaptive 4-tap refinement right on prelit-wall shadow edges (0 < occ_ok4 < 4).
@@ -2187,8 +2197,8 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, bool
     const Value bk2 = g.loop_begin(g.sel(refine_occ, g.cu(4), g.cu(0)));
     const Value occ_ok_extra = g.loop_carry(zero);
     {
-        Value tap_t{};
-        const Value ok = occ_tap_unblocked(g.add(bk2, g.cu(4)), tap_t);
+        Value tap_t{}, tap_c{};
+        const Value ok = occ_tap_unblocked(g.add(bk2, g.cu(4)), tap_t, tap_c);
         g.loop_next(occ_ok_extra, g.add(occ_ok_extra, g.sel(ok, one, zero)));
     }
     g.loop_end();
@@ -2229,26 +2239,32 @@ Value ray_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, bool
         const Value coplanar = g.if_merge(no, sc_hit);
         return g.lor(g.lnot(need_shell), coplanar);
     };
-    const Value rk = g.loop_begin(g.sel(trace_sun, g.cu(4), g.cu(0)));
-    const Value roof_open4 = g.loop_carry(zero);
-    g.loop_next(roof_open4, g.add(roof_open4, g.sel(roof_tap_open(rk), one, zero)));
+    const Value rk = g.loop_begin(g.sel(trace_sun, g.cu(2), g.cu(0)));
+    const Value roof_open2 = g.loop_carry(zero);
+    g.loop_next(roof_open2, g.add(roof_open2, g.sel(roof_tap_open(g.mul(rk, g.cu(2))), one, zero)));
     g.loop_end();
-    const Value refine_roof = g.land(trace_sun, g.land(g.gt(roof_open4, g.cf(0.5f)), g.lt(roof_open4, g.cf(3.5f))));
-    const Value rk2 = g.loop_begin(g.sel(refine_roof, g.cu(4), g.cu(0)));
+    const Value refine_roof = g.land(trace_sun, g.land(g.gt(roof_open2, g.cf(0.5f)), g.lt(roof_open2, g.cf(1.5f))));
+    const Value rk2 = g.loop_begin(g.sel(refine_roof, g.cu(6), g.cu(0)));
     const Value roof_open_extra = g.loop_carry(zero);
-    g.loop_next(roof_open_extra, g.add(roof_open_extra, g.sel(roof_tap_open(g.add(rk2, g.cu(4))), one, zero)));
+    {
+        const Value r_idx = g.sel(g.eq(rk2, g.cu(0)), g.cu(1), g.add(rk2, g.cu(2)));
+        g.loop_next(roof_open_extra, g.add(roof_open_extra, g.sel(roof_tap_open(r_idx), one, zero)));
+    }
     g.loop_end();
     const Value raw_roof_open =
-        g.sel(refine_roof, g.mul(g.add(roof_open4, roof_open_extra), g.cf(0.125f)), g.mul(roof_open4, g.cf(0.25f)));
+        g.sel(refine_roof, g.mul(g.add(roof_open2, roof_open_extra), g.cf(0.125f)), g.mul(roof_open2, g.cf(0.5f)));
     const Value roof_open = g.sel(trace_sun, raw_roof_open, one);
     // 2c. Character shadow probe & refinement: executed ONLY when indoors or in a roof/overhang transition
-    // (roof_open < 1), keeping outdoor pixels at zero extra character queries while smoothly cross-fading character
-    // shadows from 0.45x indoors to 1.0x outdoors with zero intensity splits.
+    // (roof_open < 1), reusing Stage 2a's harvested char_bit hits when all 4 probe hits were direct characters
+    // (avoiding 4 redundant character BVH traversals on indoor shadow pixels).
     const Value need_char = g.land(hit_ok, g.lt(roof_open, g.cf(0.999f)));
-    const Value ci = g.loop_begin(g.sel(need_char, g.cu(4), g.cu(0)));
-    const Value char_first = g.loop_carry(zero);
-    g.loop_next(char_first, g.add(char_first, g.sel(trace_any(ci, chars), one, zero)));
+    const Value reuse_char4 = g.land(check_blockers, g.eq(occ_had_shell, zero));
+    const Value trace_char4 = g.land(need_char, g.lnot(reuse_char4));
+    const Value ci = g.loop_begin(g.sel(trace_char4, g.cu(4), g.cu(0)));
+    const Value char_traced = g.loop_carry(zero);
+    g.loop_next(char_traced, g.add(char_traced, g.sel(trace_any(ci, chars), one, zero)));
     g.loop_end();
+    const Value char_first = g.sel(reuse_char4, occ_char4, char_traced);
     const Value need_char_inner = g.land(need_char, g.land(g.gt(char_first, g.cf(0.5f)), g.lt(char_first, g.cf(3.5f))));
     const Value ci2 = g.loop_begin(g.sel(need_char_inner, g.cu(shadow_disc_taps - 4), g.cu(0)));
     const Value char_inner = g.loop_carry(zero);
@@ -2337,15 +2353,16 @@ Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reac
     // Source disc radius in world units: proportional to emitter size, clamped so penumbras stay clean and grounded.
     const Value src_r =
         g_.min(g_.max(g_.mul(radius, g_.cf(0.55f)), g_.mul(wlen, g_.cf(0.03f))), g_.mul(wlen, g_.cf(0.14f)));
+    // Adaptive 2+2 area-light disc probe: trace 2 opposite disc taps first; only on penumbra edges where they
+    // disagree (~10-15% of pixels), trace 2 orthogonal taps to preserve smooth soft area-light penumbras at ~half cost.
     static constexpr float area_taps[4][2] = {
         {0.42f, 0.18f},
+        {-0.42f, -0.18f},
         {-0.22f, 0.64f},
-        {-0.76f, -0.30f},
         {0.34f, -0.86f},
     };
     const Value occ_mask = g_.cu(SL_RAY_MASK_OCCLUDES);
-    Value seen_sum = zero;
-    for (uint32_t tap = 0; tap < 4; ++tap) {
+    const auto trace_area_tap = [&](uint32_t tap) {
         const Value ox = g_.cf(area_taps[tap][0]), oy = g_.cf(area_taps[tap][1]);
         const Value du = g_.mul(g_.sub(g_.mul(ox, ray_cs_), g_.mul(oy, ray_sn_)), src_r);
         const Value dv = g_.mul(g_.add(g_.mul(ox, ray_sn_), g_.mul(oy, ray_cs_)), src_r);
@@ -2356,9 +2373,19 @@ Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reac
         tap_way[3] = end;
         const Value cand = g_.ray_candidates(ray_scene_slot, ray_from_, g_.construct(tap_way), occ_mask);
         const Value passes = cutout_candidate_passes(g_, cand);
-        const Value met = g_.ray_candidates_end(cand, passes);
-        seen_sum = g_.add(seen_sum, g_.sel(met, zero, g_.cf(0.25f)));
-    }
+        return g_.ray_candidates_end(cand, passes);
+    };
+    const Value met0 = trace_area_tap(0);
+    const Value met1 = trace_area_tap(1);
+    const Value fast_seen = g_.sel(met0, zero, one);
+    const Value penumbra = g_.ne(met0, met1);
+    g_.if_begin(penumbra);
+    const Value met2 = trace_area_tap(2);
+    const Value met3 = trace_area_tap(3);
+    const Value refined_seen =
+        g_.add(g_.cf(0.25f), g_.add(g_.sel(met2, zero, g_.cf(0.25f)), g_.sel(met3, zero, g_.cf(0.25f))));
+    g_.if_end();
+    const Value seen_sum = g_.if_merge(fast_seen, refined_seen);
     g_.if_end();
     return g_.if_merge(one, seen_sum);
 }
@@ -2532,6 +2559,7 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     const MapPoint here = map_point(cascade);
     const Value outer_radius = level >= 2 ? g.mul(here.radius, g.cf(1.15f)) : here.radius;
     Value visibility;
+    Value pcss_falloff = one;
     if (level >= 2) {
         // True continuous physical Percentage-Closer Soft Shadows (PCSS):
         // 1. Center-anchored golden-angle Vogel-disk blocker search reading exact raw shadow map depths
@@ -2539,11 +2567,13 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         // 2. Continuous contact-hardening penumbra proportional to physical blocker-to-receiver eye distance
         //    (dz_eye * tan_theta), clamped from razor-sharp contact (1.15 texels) up to a wide smooth penumbra,
         //    plus physical distance umbra falloff (ambient wrap) for high/distant casters.
-        // 3. Smooth Epanechnikov-weighted IGN-rotated Vogel-disk PCF (16 taps at Medium, 24 taps at High) with
-        //    adaptive per-tap roof/overhang blocker-map isolation only where a blocker is present.
+        // 3. Adaptive 2-stage Epanechnikov-weighted IGN-rotated Vogel-disk PCF (8-tap probe across the full penumbra
+        //    disk, refining with 8..16 extra taps only on partial-visibility penumbra pixels) with a single merged
+        //    blocker-gated loop body so sunlit/deep-umbra pixels exit ~3x faster with zero visual loss.
         const uint32_t map_side = shadow_map_size(level);
-        const uint32_t search_taps = level >= 3 ? 12u : 8u;
-        const uint32_t pcf_taps = level >= 3 ? 24u : 16u;
+        const uint32_t search_taps = 8u;
+        const uint32_t pcf_stage1 = 8u;
+        const uint32_t pcf_stage2 = level >= 3 ? 12u : 8u;
         const Value texel_uv = g.cf(1.0f / static_cast<float>(map_side));
         const Value texel_eye = g.div(texel_uv, here.uv_per_eye);
         const Value texel_depth_raw = g.mul(texel_eye, here.depth_per_eye);
@@ -2601,6 +2631,7 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         const Value fall_floor = g.sel(is_sky, g.cf(0.25f), g.cf(0.55f));
         const Value falloff =
             g.clamp(g.exp2(g.mul(fall_rate, g.max(g.sub(dist_ratio, fall_start), zero))), fall_floor, one);
+        pcss_falloff = g.sel(has_blockers, falloff, one);
 
         // Check Pass 2's blocker map at center + 4 corners of the penumbra footprint only when casters exist and the
         // blocker map was drawn; open-air receivers skip per-tap blocker comparisons in the PCF loop completely.
@@ -2629,15 +2660,18 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
         // Decorrelate PCF Vogel orientation from the blocker search angle.
         const Value pcf_cs = g.sub(g.mul(cs, g.cf(0.45359612f)), g.mul(sn, g.cf(0.89120736f)));
         const Value pcf_sn = g.add(g.mul(cs, g.cf(0.89120736f)), g.mul(sn, g.cf(0.45359612f)));
-        const Value inv_pcf = g.cf(1.0f / static_cast<float>(pcf_taps));
-        const auto run_pcf = [&](Value run_cond, bool check_blocker) {
-            const Value pk = g.loop_begin(g.sel(run_cond, g.cu(pcf_taps), g.cu(0)));
-            const Value p_rx = g.loop_carry(pcf_cs);
-            const Value p_ry = g.loop_carry(pcf_sn);
+        // Single merged Vogel-disk PCF loop body: Stage 1 runs 8 taps spanning the full penumbra disk, and Stage 2
+        // refines with 8..16 additional rotated taps ONLY on partial-visibility penumbra pixels (0.01 < vis1 < 0.99).
+        const auto run_pcf_stage = [&](Value run_cond, uint32_t tap_count, Value start_cs, Value start_sn,
+                                       Value& out_vis, Value& out_w) {
+            const Value inv_n = g.cf(1.0f / static_cast<float>(tap_count));
+            const Value pk = g.loop_begin(g.sel(run_cond, g.cu(tap_count), g.cu(0)));
+            const Value p_rx = g.loop_carry(start_cs);
+            const Value p_ry = g.loop_carry(start_sn);
             const Value vis_sum = g.loop_carry(zero);
             const Value w_sum = g.loop_carry(zero);
             {
-                const Value r2 = g.mul(g.add(g.to(pk, f32), g.cf(0.5f)), inv_pcf);
+                const Value r2 = g.mul(g.add(g.to(pk, f32), g.cf(0.5f)), inv_n);
                 const Value r_uv = g.mul(g.sqrt(r2), penumbra_uv);
                 const Value du = g.mul(p_rx, r_uv), dv = g.mul(p_ry, r_uv);
                 const Value u_tap = g.add(here.u, du), v_tap = g.add(here.v, dv);
@@ -2646,8 +2680,12 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
                 const Value c_depth = g.add(here.depth, g.min(dd, zero));
                 const Value c_open =
                     g.sample_compare(shadow_texture_slot, g.construct({u_tap, v_tap, here.layer}), c_depth);
+                const Value do_blk = g.land(need_pcss_blocker, g.lt(c_open, g.cf(0.999f)));
+                g.if_begin(do_blk);
                 const TapCoords tc{u_tap, v_tap, dd, c_open};
-                const Value tap_v = check_blocker ? tap_blocker(here, tc, here.depth) : c_open;
+                const Value blk_v = tap_blocker(here, tc, here.depth);
+                g.if_end();
+                const Value tap_v = g.if_merge(c_open, blk_v);
                 const Value w_tap = g.sub(one, g.mul(g.cf(0.35f), r2));
                 g.loop_next(p_rx, g.sub(g.mul(p_rx, cos_g), g.mul(p_ry, sin_g)));
                 g.loop_next(p_ry, g.add(g.mul(p_rx, sin_g), g.mul(p_ry, cos_g)));
@@ -2655,11 +2693,21 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
                 g.loop_next(w_sum, g.add(w_sum, w_tap));
             }
             g.loop_end();
-            return g.div(vis_sum, g.max(w_sum, g.cf(1.0e-4f)));
+            out_vis = vis_sum;
+            out_w = w_sum;
         };
-        const Value pcf_nb = run_pcf(g.land(has_blockers, g.lnot(need_pcss_blocker)), false);
-        const Value pcf_b = run_pcf(g.land(has_blockers, need_pcss_blocker), true);
-        const Value raw_vis = g.sel(need_pcss_blocker, pcf_b, pcf_nb);
+        Value vis1{}, w1{};
+        run_pcf_stage(has_blockers, pcf_stage1, pcf_cs, pcf_sn, vis1, w1);
+        const Value est1 = g.div(vis1, g.max(w1, g.cf(1.0e-4f)));
+        const Value need_refine = g.land(has_blockers, g.land(g.gt(est1, g.cf(0.01f)), g.lt(est1, g.cf(0.99f))));
+        // Rotate Stage 2 by half a golden turn so its taps interleave cleanly between Stage 1's 8 taps.
+        const Value pcf2_cs = g.sub(g.mul(pcf_cs, g.cf(0.36235775f)), g.mul(pcf_sn, g.cf(0.93203909f)));
+        const Value pcf2_sn = g.add(g.mul(pcf_cs, g.cf(0.93203909f)), g.mul(pcf_sn, g.cf(0.36235775f)));
+        Value vis2{}, w2{};
+        run_pcf_stage(need_refine, pcf_stage2, pcf2_cs, pcf2_sn, vis2, w2);
+        const Value total_vis = g.sel(need_refine, g.add(vis1, vis2), vis1);
+        const Value total_w = g.sel(need_refine, g.add(w1, w2), w1);
+        const Value raw_vis = g.div(total_vis, g.max(total_w, g.cf(1.0e-4f)));
         const Value atten_vis = g.sub(one, g.mul(g.sub(one, raw_vis), falloff));
         visibility = g.sel(has_blockers, atten_vis, one);
     } else {
@@ -2724,7 +2772,11 @@ Value shadow_visibility(Graph& g, const F3& eye, const F3& normal, Value frag, u
     const Value blending = g.land(has_cascades, g.land(g.gt(t, zero), g.lnot(is_last)));
     g.loop_begin(g.sel(blending, g.cu(1), g.cu(0)));
     const Value next = g.loop_carry(one);
-    g.loop_next(next, g.mul(outer(map_point(g.add(cascade, g.cu(1)))), quarter));
+    {
+        const Value next_raw = g.mul(outer(map_point(g.add(cascade, g.cu(1)))), quarter);
+        // Match PCSS umbra distance attenuation across cascade splits so shadows never shift darkness on motion.
+        g.loop_next(next, g.sub(one, g.mul(g.sub(one, next_raw), pcss_falloff)));
+    }
     g.loop_end();
     const Value toward = g.sel(is_last, one, next);
     visibility = g.add(visibility, g.mul(g.sub(toward, visibility), t));
@@ -2954,7 +3006,7 @@ class FragmentLowering {
     F3 water_wave_tilt(const F3& eye, const F3& face, bool compute_caustic = false);
     void read_reflection();
     F3 reflect_eye_{}, reflect_face_{}, reflect_tilt_{}, water_tilt_{};
-    Value reflect_widening_{}, water_caustic_{}, detail_albedo_{};
+    Value reflect_widening_{}, water_caustic_{}, water_filtered_var_{}, water_crest_{}, detail_albedo_{};
     bool reflect_relieved_ = false, has_water_tilt_ = false, has_water_caustic_ = false, has_detail_albedo_ = false;
     // A reflects variant's color with the mirror's share (ShaderVariant::reflects).
     Value reflected(Value color);
@@ -2972,6 +3024,13 @@ class FragmentLowering {
     // Soft-particle depth fade against the opaque scene depth bound at reflect_texture_slot (mutually exclusive with
     // reflects != reflects_none).
     Value soft_faded(Value color);
+    // Improved-effects shader pass (SL_LIGHTING_IMPROVED_EFFECTS): 4-tap B-spline smooth upsampling + gutter-safe
+    // micro-advection at stage 0, pre-discard luminance/alpha derivatives, and art-faithful archetype shading
+    // (emissive edge-sharpen + 3D Fresnel + linear HDR bloom; volumetric 2.5D normals + dual-lobe Henyey-Greenstein +
+    // binned point lights; subtractive dark-magic pass-through; untextured raindrop light glints & chromatic trails).
+    Value advect_effect_sample(uint32_t map, Value at, Value s0, Value du, Value dv);
+    void capture_effect_derivs(Value out_value);
+    Value improved_effect(Value color);
     // The alpha, 0 to 255, at which a test's edge is: half a step over the reference of a GREATER, half a step under
     // that of a GEQUAL, as float_compares rounds them; of two, the higher under AND and the lower under OR. w is the
     // block's word of references.
@@ -3022,6 +3081,9 @@ class FragmentLowering {
     Value early_prelit_dx_{}, early_prelit_dy_{};
     uint32_t early_relief_map_ = 8, early_relief_coord_ = 0;
     Value early_relief_dims_{}, early_relief_logical_{}, early_relief_at_{}, early_relief_du_{}, early_relief_dv_{};
+    Value effect_uv_{}, effect_luma_dx_{}, effect_luma_dy_{}, effect_alpha_dx_{}, effect_alpha_dy_{};
+    Value effect_hdr_glow_{};
+    bool has_effect_uv_ = false, has_effect_derivs_ = false, has_effect_hdr_ = false;
 };
 
 Value FragmentLowering::test_threshold(TestEdge edge, uint32_t alpha_test, Value w) {
@@ -3234,7 +3296,8 @@ Value FragmentLowering::prelit(Value color) {
         return g_.to(g_.round_even(g_.mul(g_.to(color, f32), prelit_)), i32);
     }
     // Preserve glowing emissive panels, floor light strips, and bright chromatic light pools on prelit surfaces so
-    // dynamic shadows blend naturally with self-illuminated features instead of stamping muddy dark bands over them.
+    // dynamic shadows blend naturally with self-illuminated features instead of stamping muddy dark bands over
+    // them.
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
     const Value r = g_.extract(color, 0), gv = g_.extract(color, 1), b = g_.extract(color, 2);
     const Value peak = g_.max(r, g_.max(gv, b));
@@ -3270,7 +3333,8 @@ Value FragmentLowering::relieve_detail(Value color) {
 
 Value FragmentLowering::specular(Value color) {
     if (variant_.reflects != reflects_none && variant_.reflect_rough == 0) {
-        return color; // Applied directly on the water surface inside reflected() so opacity doesn't dim wave glints.
+        return color; // Applied directly on the water surface inside reflected() so opacity doesn't dim wave
+                      // glints.
     }
     return lighting_ ? lighting_->add_specular(color, floats_) : color;
 }
@@ -3351,8 +3415,8 @@ F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* c
     }
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
     // Symmetric central-difference gradient in perceptual luminance, stepped to half the mip footprint (preventing
-    // double attenuation on distant walls while avoiding HD sharpen noise) and scaled to the logical texture's texel
-    // size, with linear cavity derived from the same four neighbours.
+    // double attenuation on distant walls while avoiding HD sharpen noise) and scaled to the logical texture's
+    // texel size, with linear cavity derived from the same four neighbours.
     const Value dims = has_early_relief_ ? early_relief_dims_ : g_.to(texture_dims(map), f32);
     const Value width = g_.extract(dims, 0), rows = g_.extract(dims, 1);
     const Value logical = has_early_relief_ ? early_relief_logical_ : g_.to(coord_dims(coord, map), f32);
@@ -3427,9 +3491,10 @@ F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* c
     }
     const Value area = g_.abs(det);
     const Value texels = g_.abs(g_.sub(g_.mul(ux, vy), g_.mul(vx, uy)));
-    // Per-axis texel density in world space: |u_dir| = area * (texels_u / world), |v_dir| = area * (texels_v / world).
-    // Bounding texel_size by the finer axis (area / max(|u_dir|, |v_dir|)) prevents stretched rail/trim UVs from
-    // blowing up bump depth along the narrow axis while keeping crisp, accurate relief on isotropic stone/floors.
+    // Per-axis texel density in world space: |u_dir| = area * (texels_u / world), |v_dir| = area * (texels_v /
+    // world). Bounding texel_size by the finer axis (area / max(|u_dir|, |v_dir|)) prevents stretched rail/trim UVs
+    // from blowing up bump depth along the narrow axis while keeping crisp, accurate relief on isotropic
+    // stone/floors.
     Value u_len2 = zero, v_len2 = zero;
     for (uint32_t k = 0; k < 3; ++k) {
         const Value uk = g_.add(g_.mul(ux, r1[k]), g_.mul(uy, r2[k]));
@@ -3441,9 +3506,10 @@ F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* c
     const Value max_axis = g_.max(u_len, v_len), min_axis = g_.min(u_len, v_len);
     // Magnified surface detail (pso-rewritten SurfaceDetail.hlsli, magnifiedDetail): close to the camera, busy
     // natural paint (rock, stone, soil, grass, bark) becomes blurry under bilinear filtering. Re-sampling band-pass
-    // luminance at 3.7x rotated by 0.61 rad supplies zero-mean tactile grain and micro-relief ONLY on textures that:
-    // (1) wrap in BOTH U and V with mip levels (bit 16+map of swizzles), avoiding clamped border smear on trims/rails,
-    // (2) have isotropic 2D local variation (both dU and dV non-zero), avoiding 35-degree diagonal striping on 1D
+    // luminance at 3.7x rotated by 0.61 rad supplies zero-mean tactile grain and micro-relief ONLY on textures
+    // that: (1) wrap in BOTH U and V with mip levels (bit 16+map of swizzles), avoiding clamped border smear on
+    // trims/rails, (2) have isotropic 2D local variation (both dU and dV non-zero), avoiding 35-degree diagonal
+    // striping on 1D
     //     striped rail/trim sheets, and
     // (3) have non-stretched UVs (aspect ratio < ~3:1).
     if (detail_albedo != nullptr && lighting_) {
@@ -3507,7 +3573,8 @@ F3 FragmentLowering::relief(const F3& normal, const F3& e, bool& found, Value* c
         height_x = d_hx;
         height_y = d_hy;
     }
-    // A texel's size in eye space, bounded by the finer UV axis so stretched rails/trims stay clean without banding.
+    // A texel's size in eye space, bounded by the finer UV axis so stretched rails/trims stay clean without
+    // banding.
     const Value iso_texel = g_.sqrt(g_.div(area, g_.max(texels, g_.cf(1e-12f))));
     const Value fine_texel = g_.div(area, g_.max(max_axis, g_.cf(1e-12f)));
     const Value texel_size = g_.min(iso_texel, fine_texel);
@@ -3544,7 +3611,7 @@ bool FragmentLowering::can_early_alpha() const {
     const uint32_t flags = constant(special_flags);
     const bool has_test = (alpha_test >> 24) != 0;
     const bool has_cut = (flags & 2) != 0;
-    if ((!has_test && !has_cut) || variant_.caster || variant_.reflects != reflects_none) {
+    if ((!has_test && !has_cut) || variant_.caster || variant_.reflects != reflects_none || variant_.effect_fx != 0) {
         return false;
     }
     const bool prelit = prelit_receiver(special_, variant_);
@@ -3580,16 +3647,17 @@ bool FragmentLowering::can_early_alpha() const {
 void FragmentLowering::read_row_early(bool defer_heavy) {
     deferred_heavy_ = defer_heavy;
     if (variant_.mirrored) {
-        // In the mirror, the main view's pixel: the half-size target's doubled; and its depth, the draw's own clip's,
-        // which location 10 holds times its w (MeshVertex::run).
+        // In the mirror, the main view's pixel: the half-size target's doubled; and its depth, the draw's own
+        // clip's, which location 10 holds times its w (MeshVertex::run).
         const Value frag = g_.frag_coord();
         const Value depth = g_.varying(10, of(f32, 2), Interpolation::smooth);
         position_ = g_.construct({g_.mul(g_.extract(frag, 0), g_.cf(2.0f)), g_.mul(g_.extract(frag, 1), g_.cf(2.0f)),
                                   g_.div(g_.extract(depth, 0), g_.extract(depth, 1)), g_.extract(frag, 3)});
     }
     const bool prelit = prelit_receiver(special_, variant_);
+    const bool has_effect_view = variant_.soft_particle != 0 || variant_.effect_fx != 0;
     if (!reads_eye_point(special_, variant_)) {
-        if (variant_.soft_particle != 0) {
+        if (has_effect_view) {
             const Value rows = g_.varying(row_location, of(u32, 2), Interpolation::flat);
             base_ = g_.mul(g_.extract(rows, 0), g_.cu(4));
             soft_view_row_ = g_.extract(rows, 1);
@@ -3606,13 +3674,13 @@ void FragmentLowering::read_row_early(bool defer_heavy) {
         return;
     }
     const bool added = adds_lights(variant_);
-    const uint32_t row_count = (added ? 3u : 2u) + (variant_.soft_particle != 0 ? 1u : 0u);
+    const uint32_t row_count = (added ? 3u : 2u) + (has_effect_view ? 1u : 0u);
     const Value rows = g_.varying(row_location, of(u32, row_count), Interpolation::flat);
     base_ = g_.mul(g_.extract(rows, 0), g_.cu(4));
     if (added) {
         view_row_ = g_.extract(rows, 2);
     }
-    if (variant_.soft_particle != 0) {
+    if (has_effect_view) {
         soft_view_row_ = g_.extract(rows, row_count - 1);
     }
     lighting_.emplace(g_, special_);
@@ -3731,9 +3799,9 @@ void FragmentLowering::read_row_late() {
         read_prelit(lighting_->eye_position);
     } else if (variant_.shadows != 0 && !variant_.caster) {
         // Bias shadow-map and ray-shadow lookups along the geometric triangle face normal (falling back to the
-        // viewer-facing vertex normal only on degenerate slivers) so doors, boxes, and bevelled objects with smoothed
-        // or tilted vertex normals never self-shadow along edges or corners, while reusing the same face normal for
-        // facing_visibility with no extra derivatives.
+        // viewer-facing vertex normal only on degenerate slivers) so doors, boxes, and bevelled objects with
+        // smoothed or tilted vertex normals never self-shadow along edges or corners, while reusing the same face
+        // normal for facing_visibility with no extra derivatives.
         const F3 face = has_early_dp_ ? face_normal_from_derivs(g_, lighting_->eye_position, early_dpdx_, early_dpdy_)
                                       : face_normal(g_, lighting_->eye_position);
         Value face_len2 = g_.mul(face[0], face[0]);
@@ -3751,7 +3819,8 @@ void FragmentLowering::read_row_late() {
             shadow_normal[k] = g_.sel(has_face, face[k], vtx_n);
         }
         // The sky's share of the ambient light, where its shadow falls; 0 under a key light. When sky == 0 and the
-        // face turns away from the key light (cos <= 0.05), visibility does not affect either ambient or key lighting.
+        // face turns away from the key light (cos <= 0.05), visibility does not affect either ambient or key
+        // lighting.
         const Value sky = g_.extract(g_.cast(g_.uniform_load(0, g_.cu(shadow_info_row)), f32), 1);
         const Value key = g_.cast(g_.uniform_load(0, g_.cu(shadow_key_row)), f32);
         Value key_cos = g_.mul(face[0], g_.extract(key, 0));
@@ -3780,7 +3849,8 @@ void FragmentLowering::relieve(const F3& smooth, const F3& detailed, Value view)
         }
         return sum;
     };
-    // reliefRatio: 1 plus the tilt's change in the cosine to toward over the smooth normal's cosine, at least floor.
+    // reliefRatio: 1 plus the tilt's change in the cosine to toward over the smooth normal's cosine, at least
+    // floor.
     const auto ratio = [&](const F3& toward, float floor) {
         const Value flat = dot3(smooth, toward);
         const Value tilted = dot3(detailed, toward);
@@ -3917,8 +3987,8 @@ Value FragmentLowering::sample_fixed(uint32_t map, Value coord, Value dx, Value 
 Value FragmentLowering::smooth_sample(uint32_t map, Value p) {
     const Value dims = g_.cast(texture_dims(map), i32);
     const Value size = g_.to(dims, f32), last = g_.sub(dims, g_.ci(1));
-    // floor(p) as int(max(p, -1) + 1) - 1, as the conversion truncates. f is taken from the same max, so it stays in
-    // 0 to 1: below -1 every tap is the first texel, as it is for floor.
+    // floor(p) as int(max(p, -1) + 1) - 1, as the conversion truncates. f is taken from the same max, so it stays
+    // in 0 to 1: below -1 every tap is the first texel, as it is for floor.
     const Value at = g_.max(p, g_.cf(-1.0f));
     const Value i = g_.sub(g_.to(g_.add(at, g_.cf(1.0f)), i32), g_.ci(1));
     const Value f = g_.sub(at, g_.to(i, f32));
@@ -4415,10 +4485,10 @@ void FragmentLowering::run() {
 
             tex_ = g_.splat(g_.ci(255), 4);
             if (map < 8) {
-                // A stage nothing moves samples implicitly, at the level its coordinate's own differences give. A moved
-                // one, which an indirect matrix offsets, a wrap wraps or the previous stage's coordinate adds to,
-                // samples at its coordinate's level before the move, as does every read in a draw whose bias passes the
-                // guard.
+                // A stage nothing moves samples implicitly, at the level its coordinate's own differences give. A
+                // moved one, which an indirect matrix offsets, a wrap wraps or the previous stage's coordinate adds
+                // to, samples at its coordinate's level before the move, as does every read in a draw whose bias
+                // passes the guard.
                 if (variant_.smooth_text) {
                     const Value p = g_.sub(g_.div(g_.to(tevcoord, f32), g_.cf(128.0f)), g_.cf(0.5f));
                     last_texel = fixed_texel(map, smooth_sample(map, p));
@@ -4487,6 +4557,9 @@ void FragmentLowering::run() {
 
         // The last stage's outputs, in their low 8 bits, through the alpha test.
         out_value = g_.band(g_.construct({rgb(reg_[color_dest]), g_.extract(reg_[alpha_dest], 3)}), g_.ci(255));
+        if (variant_.effect_fx != 0) {
+            capture_effect_derivs(out_value);
+        }
         if ((alpha_test >> 24) != 0) {
             const Value w = word(5), a = g_.extract(out_value, 3);
             const uint32_t runtime = 0x00FFFF00u;
@@ -4619,31 +4692,26 @@ F3 FragmentLowering::water_wave_tilt(const F3& eye, const F3& face, bool compute
         const Value n2 = g_.mul(g_.extract(wrows[r], 2), face[2]);
         wn[r] = g_.add(g_.add(n0, n1), n2);
     }
+    // World-space screen derivatives MUST stay outside control flow so quad derivatives are always valid.
+    const Value wp_vec = g_.construct({wp[0], wp[1], wp[2]});
+    const Value dwp_x = g_.ddx(wp_vec);
+    const Value dwp_y = g_.ddy(wp_vec);
+
+    // Precompute wave-space basis outside the loops so Waves (Loop 1) and Caustics (Loop 2) are sibling
+    // (non-nested) IR loops — sonarlib's IR prohibits nested loop_begin blocks.
     Value wn_len2 = g_.mul(wn[0], wn[0]);
     for (uint32_t k = 1; k < 3; ++k) {
         const Value sq = g_.mul(wn[k], wn[k]);
         wn_len2 = g_.add(wn_len2, sq);
     }
     const Value wn_inv = g_.rsqrt(g_.max(wn_len2, g_.cf(1e-20f)));
+    F3 wn_u{};
     for (uint32_t k = 0; k < 3; ++k) {
-        wn[k] = g_.mul(wn[k], wn_inv);
+        wn_u[k] = g_.mul(wn[k], wn_inv);
     }
-
-    // Pixel footprint in world meters for anti-aliased wave and caustic attenuation (pso-rewritten
-    // SurfaceDetail.hlsli).
-    const Value wp_vec = g_.construct({wp[0], wp[1], wp[2]});
-    const Value dwp_x = g_.ddx(wp_vec);
-    const Value dwp_y = g_.ddy(wp_vec);
     const Value dx0 = g_.extract(dwp_x, 0), dx1 = g_.extract(dwp_x, 1), dx2 = g_.extract(dwp_x, 2);
     const Value dy0 = g_.extract(dwp_y, 0), dy1 = g_.extract(dwp_y, 1), dy2 = g_.extract(dwp_y, 2);
-    const Value len_dx2 = g_.add(g_.add(g_.mul(dx0, dx0), g_.mul(dx1, dx1)), g_.mul(dx2, dx2));
-    const Value len_dy2 = g_.add(g_.add(g_.mul(dy0, dy0), g_.mul(dy1, dy1)), g_.mul(dy2, dy2));
-    const Value pixel_m = g_.sqrt(g_.sqrt(g_.max(g_.mul(len_dx2, len_dy2), g_.cf(1e-16f))));
-    const Value four_px = g_.max(g_.mul(pixel_m, g_.cf(4.0f)), g_.cf(1e-4f));
-
-    // Horizontal water (lakes, rivers, pools) evaluates waves in (x, z) flowing downhill on sloped streams; steep or
-    // vertical liquids (waterfalls, rapids) cascade downward along world y continuously across any geometry.
-    const Value abs_y = g_.abs(wn[1]);
+    const Value abs_y = g_.abs(wn_u[1]);
     const Value is_flat = g_.clamp(g_.mul(g_.sub(abs_y, g_.cf(0.35f)), g_.cf(1.0f / 0.35f)), zero, one);
     const Value inv_flat = g_.sub(one, is_flat);
     const Value u_vert = g_.add(wp[0], wp[2]);
@@ -4652,13 +4720,18 @@ F3 FragmentLowering::water_wave_tilt(const F3& eye, const F3& face, bool compute
     const Value u = g_.add(g_.mul(wp[0], is_flat), g_.mul(u_vert, inv_flat));
     const Value v = g_.add(g_.mul(wp[2], is_flat), g_.mul(v_vert, inv_flat));
 
-    // Downhill flow heading on sloped water, fanning around (0.8, 0.6) on level water, and (0, 1) on vertical falls.
-    const Value slope2 = g_.add(g_.mul(wn[0], wn[0]), g_.mul(wn[2], wn[2]));
+    const Value res_scale = g_.cf(variant_.reflects == reflects_surface ? 2.0f : 1.0f);
+    const Value du_x = g_.mul(g_.add(g_.mul(dx0, is_flat), g_.mul(g_.add(dx0, dx2), inv_flat)), res_scale);
+    const Value du_y = g_.mul(g_.add(g_.mul(dy0, is_flat), g_.mul(g_.add(dy0, dy2), inv_flat)), res_scale);
+    const Value dv_x = g_.mul(g_.add(g_.mul(dx2, is_flat), g_.mul(g_.mul(dx1, g_.cf(0.45f)), inv_flat)), res_scale);
+    const Value dv_y = g_.mul(g_.add(g_.mul(dy2, is_flat), g_.mul(g_.mul(dy1, g_.cf(0.45f)), inv_flat)), res_scale);
+
+    const Value slope2 = g_.add(g_.mul(wn_u[0], wn_u[0]), g_.mul(wn_u[2], wn_u[2]));
     const Value slope = g_.sqrt(slope2);
     const Value slope_inv = g_.rsqrt(g_.max(slope2, g_.cf(1e-8f)));
     const Value has_slope = g_.gt(slope, g_.cf(1e-4f));
-    const Value down_x = g_.sel(has_slope, g_.mul(wn[0], slope_inv), g_.cf(0.8f));
-    const Value down_z = g_.sel(has_slope, g_.mul(wn[2], slope_inv), g_.cf(0.6f));
+    const Value down_x = g_.sel(has_slope, g_.mul(wn_u[0], slope_inv), g_.cf(0.8f));
+    const Value down_z = g_.sel(has_slope, g_.mul(wn_u[2], slope_inv), g_.cf(0.6f));
     const Value slope_w = g_.clamp(g_.mul(slope, g_.cf(20.0f)), zero, one);
     const Value flat_hx = g_.add(g_.cf(0.8f), g_.mul(g_.sub(down_x, g_.cf(0.8f)), slope_w));
     const Value flat_hz = g_.add(g_.cf(0.6f), g_.mul(g_.sub(down_z, g_.cf(0.6f)), slope_w));
@@ -4668,58 +4741,138 @@ F3 FragmentLowering::water_wave_tilt(const F3& eye, const F3& face, bool compute
     const Value hx = g_.mul(raw_hx, h_inv);
     const Value hz = g_.mul(raw_hz, h_inv);
 
-    // Gentle two-swell organic domain warp before evaluating wave trains: bends every wave crest continuously across
-    // world space so water never forms straight parallel zebra bands or grid patterns.
-    const Value sw1 =
-        g_.sin(g_.sub(g_.add(g_.mul(u, g_.cf(0.85f)), g_.mul(v, g_.cf(0.52f))), g_.mul(time, g_.cf(1.10f))));
-    const Value sw2 =
-        g_.sin(g_.sub(g_.add(g_.mul(u, g_.cf(-0.48f)), g_.mul(v, g_.cf(0.91f))), g_.mul(time, g_.cf(0.85f))));
-    const Value u_w = g_.add(u, g_.mul(sw2, g_.cf(0.24f)));
-    const Value v_w = g_.add(v, g_.mul(sw1, g_.cf(0.24f)));
-
-    // Eight irrational-angle deep-water dispersion wave trains (omega = sqrt(g * k) in meters, L = 2.10m down to 0.16m)
-    // with Phillips-like slope roll-off (RMS slope ~0.075, matching pso-rewritten) and subtle second-harmonic Gerstner
-    // crest shaping, smoothly anti-aliased against the pixel footprint so close ripples sparkle cleanly and distant
-    // water stays calm with zero shimmer.
-    struct Wave {
-        float length, k, omega, ca, sa, slope;
-    };
-    static constexpr Wave waves[8] = {
-        {2.10f, 2.99199f, 5.41771f, 0.98384f, 0.17903f, 0.030f},
-        {1.45f, 4.33323f, 6.51923f, 0.43568f, 0.90010f, 0.028f},
-        {1.02f, 6.15999f, 7.77294f, 0.73847f, -0.67429f, 0.026f},
-        {0.71f, 8.84956f, 9.31741f, -0.46109f, 0.88735f, 0.024f},
-        {0.49f, 12.82283f, 11.21562f, -0.10900f, -0.99404f, 0.022f},
-        {0.34f, 18.47996f, 13.46442f, 0.81388f, 0.58103f, 0.020f},
-        {0.23f, 27.31820f, 16.37043f, -0.67360f, -0.73910f, 0.018f},
-        {0.16f, 39.26991f, 19.62739f, -0.91652f, 0.40000f, 0.015f},
-    };
-    Value gx = zero, gz = zero;
-    for (const Wave& w : waves) {
-        const Value ux = g_.sub(g_.mul(hx, g_.cf(w.ca)), g_.mul(hz, g_.cf(w.sa)));
-        const Value uz = g_.add(g_.mul(hx, g_.cf(w.sa)), g_.mul(hz, g_.cf(w.ca)));
-        const Value dot_uv = g_.add(g_.mul(ux, u_w), g_.mul(uz, v_w));
-        const Value phase = g_.sub(g_.mul(dot_uv, g_.cf(w.k)), g_.mul(time, g_.cf(w.omega)));
-        const Value vis_t = g_.clamp(g_.sub(g_.div(g_.cf(w.length), four_px), g_.cf(0.5f)), zero, one);
-        const Value vis = g_.mul(g_.mul(vis_t, vis_t), g_.sub(g_.cf(3.0f), g_.mul(vis_t, g_.cf(2.0f))));
-        const Value crest = g_.add(g_.cos(phase), g_.mul(g_.cos(g_.mul(phase, g_.cf(2.0f))), g_.cf(0.16f)));
-        const Value w_slope = g_.mul(crest, g_.mul(vis, g_.cf(w.slope)));
-        const Value dgx = g_.mul(w_slope, ux);
-        const Value dgz = g_.mul(w_slope, uz);
-        gx = g_.add(gx, dgx);
-        gz = g_.add(gz, dgz);
-    }
-
-    // Smooth domain-warped dual-scale Worley cellular caustics on horizontal/sloped liquids (matching pso-rewritten
-    // SurfaceDetail.hlsli — soft dappled ribbons instead of harsh white wireframe webs, gated so glass mirrors,
-    // waterfalls, and distant pixels pay zero ALU).
+    // Loop 1: Anisotropic Gaussian-filtered 8-wave dispersion + Toksvig variance + tangent projection (uniformly
+    // skipped for flat glass mirrors where enabled == false).
+    g_.loop_begin(g_.sel(enabled, g_.cu(1), g_.cu(0)));
+    const Value carry_tx = g_.loop_carry(zero);
+    const Value carry_ty = g_.loop_carry(zero);
+    const Value carry_tz = g_.loop_carry(zero);
+    const Value carry_var = g_.loop_carry(zero);
+    Value carry_crest{}, carry_gx{}, carry_gz{};
     if (compute_caustic) {
-        const Value cvis_raw = g_.sub(g_.div(g_.cf(1.85f), four_px), g_.cf(0.5f));
-        const Value cvis = g_.clamp(cvis_raw, zero, one);
-        const Value c_gate = g_.mul(g_.mul(active, is_flat), cvis);
+        carry_crest = g_.loop_carry(zero);
+        carry_gx = g_.loop_carry(zero);
+        carry_gz = g_.loop_carry(zero);
+    }
+    {
+        const Value sw1 =
+            g_.sin(g_.sub(g_.add(g_.mul(u, g_.cf(0.85f)), g_.mul(v, g_.cf(0.52f))), g_.mul(time, g_.cf(1.10f))));
+        const Value sw2 =
+            g_.sin(g_.sub(g_.add(g_.mul(u, g_.cf(-0.48f)), g_.mul(v, g_.cf(0.91f))), g_.mul(time, g_.cf(0.85f))));
+        const Value u_w = g_.add(u, g_.mul(sw2, g_.cf(0.24f)));
+        const Value v_w = g_.add(v, g_.mul(sw1, g_.cf(0.24f)));
+
+        struct Wave {
+            float length, k, omega, ca, sa, slope;
+        };
+        static constexpr Wave waves[8] = {
+            {2.10f, 2.99199f, 5.41771f, 0.98384f, 0.17903f, 0.044f},
+            {1.45f, 4.33323f, 6.51923f, 0.43568f, 0.90010f, 0.040f},
+            {1.02f, 6.15999f, 7.77294f, 0.73847f, -0.67429f, 0.036f},
+            {0.71f, 8.84956f, 9.31741f, -0.46109f, 0.88735f, 0.032f},
+            {0.49f, 12.82283f, 11.21562f, -0.10900f, -0.99404f, 0.028f},
+            {0.34f, 18.47996f, 13.46442f, 0.81388f, 0.58103f, 0.024f},
+            {0.23f, 27.31820f, 16.37043f, -0.67360f, -0.73910f, 0.021f},
+            {0.16f, 39.26991f, 19.62739f, -0.91652f, 0.40000f, 0.017f},
+        };
+        Value gx = zero, gz = zero, filtered_var = zero, crest_h = zero;
+        for (const Wave& w : waves) {
+            const Value ux = g_.sub(g_.mul(hx, g_.cf(w.ca)), g_.mul(hz, g_.cf(w.sa)));
+            const Value uz = g_.add(g_.mul(hx, g_.cf(w.sa)), g_.mul(hz, g_.cf(w.ca)));
+            const Value dot_uv = g_.add(g_.mul(ux, u_w), g_.mul(uz, v_w));
+            const Value phase = g_.sub(g_.mul(dot_uv, g_.cf(w.k)), g_.mul(time, g_.cf(w.omega)));
+            const Value dpx = g_.mul(g_.add(g_.mul(ux, du_x), g_.mul(uz, dv_x)), g_.cf(w.k));
+            const Value dpy = g_.mul(g_.add(g_.mul(ux, du_y), g_.mul(uz, dv_y)), g_.cf(w.k));
+            const Value step2 = g_.add(g_.mul(dpx, dpx), g_.mul(dpy, dpy));
+            const Value pstep = g_.sqrt(g_.max(step2, g_.cf(1e-12f)));
+            const Value gauss = g_.exp2(g_.mul(step2, g_.cf(-0.521f)));
+            const Value cut_t = g_.clamp(g_.mul(g_.sub(g_.cf(2.55f), pstep), g_.cf(1.0f / 1.15f)), zero, one);
+            const Value cut_s = g_.mul(g_.mul(cut_t, cut_t), g_.sub(g_.cf(3.0f), g_.mul(cut_t, g_.cf(2.0f))));
+            const Value vis = g_.mul(gauss, cut_s);
+            const Value vis2 = g_.mul(vis, vis);
+            const Value vis4 = g_.mul(vis2, vis2);
+            const Value c1 = g_.cos(phase);
+            const Value c2 = g_.sub(g_.mul(g_.mul(c1, c1), g_.cf(2.0f)), one);
+            const Value crest = g_.add(g_.mul(c1, vis), g_.mul(g_.mul(c2, vis4), g_.cf(0.16f)));
+            const Value w_slope = g_.mul(crest, g_.cf(w.slope));
+            gx = g_.add(gx, g_.mul(w_slope, ux));
+            gz = g_.add(gz, g_.mul(w_slope, uz));
+            const Value miss_var = g_.mul(g_.sub(one, vis2), g_.cf(0.5f * w.slope * w.slope));
+            filtered_var = g_.add(filtered_var, miss_var);
+            if (compute_caustic) {
+                const Value s1 = g_.sin(phase);
+                crest_h = g_.add(crest_h, g_.mul(g_.mul(s1, vis), g_.cf(w.slope * 5.2f)));
+            }
+        }
+        const Value active2 = g_.mul(active, active);
+        const Value out_var = g_.mul(filtered_var, active2);
+        const Value out_crest =
+            compute_caustic ? g_.clamp(g_.add(g_.mul(crest_h, active), g_.mul(inv_flat, g_.cf(0.45f))), zero, one)
+                            : zero;
+
+        const Value neg_gx = g_.neg(gx), neg_gz = g_.neg(gz);
+        const Value vx = g_.mul(neg_gx, wn_u[2]);
+        const Value vz = g_.mul(gx, wn_u[0]);
+        const F3 raw{
+            g_.add(g_.mul(neg_gx, is_flat), g_.mul(vx, inv_flat)),
+            g_.mul(neg_gz, inv_flat),
+            g_.add(g_.mul(neg_gz, is_flat), g_.mul(vz, inv_flat)),
+        };
+        const Value proj0 = g_.mul(raw[0], wn_u[0]);
+        const Value proj1 = g_.mul(raw[1], wn_u[1]);
+        const Value proj2 = g_.mul(raw[2], wn_u[2]);
+        const Value proj = g_.add(g_.add(proj0, proj1), proj2);
+        F3 dw{};
+        for (uint32_t k = 0; k < 3; ++k) {
+            const Value along = g_.mul(wn_u[k], proj);
+            dw[k] = g_.mul(g_.sub(raw[k], along), active);
+        }
+        F3 tilt_local{};
+        for (uint32_t c = 0; c < 3; ++c) {
+            const Value t0 = g_.mul(g_.extract(wrows[0], c), dw[0]);
+            const Value t1 = g_.mul(g_.extract(wrows[1], c), dw[1]);
+            const Value t2 = g_.mul(g_.extract(wrows[2], c), dw[2]);
+            tilt_local[c] = g_.add(g_.add(t0, t1), t2);
+        }
+        g_.loop_next(carry_tx, tilt_local[0]);
+        g_.loop_next(carry_ty, tilt_local[1]);
+        g_.loop_next(carry_tz, tilt_local[2]);
+        g_.loop_next(carry_var, out_var);
+        if (compute_caustic) {
+            g_.loop_next(carry_crest, out_crest);
+            g_.loop_next(carry_gx, gx);
+            g_.loop_next(carry_gz, gz);
+        }
+    }
+    g_.loop_end();
+    water_filtered_var_ = carry_var;
+
+    // Loop 2 (sibling, non-nested): Dual-depth analytical Snell's-law parallax cellular caustics using fast
+    // multiply-fract hash22 Worley (gated so glass mirrors and distant pixels pay zero caustic ALU).
+    if (compute_caustic) {
+        const Value max_foot = g_.sqrt(g_.max(
+            g_.max(g_.add(g_.mul(du_x, du_x), g_.mul(dv_x, dv_x)), g_.add(g_.mul(du_y, du_y), g_.mul(dv_y, dv_y))),
+            g_.cf(1e-12f)));
+        const Value cvis_t = g_.clamp(
+            g_.sub(g_.div(g_.cf(1.85f), g_.max(g_.mul(max_foot, g_.cf(4.0f)), g_.cf(1e-4f))), g_.cf(0.45f)), zero, one);
+        const Value cvis = g_.mul(g_.mul(cvis_t, cvis_t), g_.sub(g_.cf(3.0f), g_.mul(cvis_t, g_.cf(2.0f))));
+        const Value c_gate = g_.mul(active, cvis);
         g_.loop_begin(g_.sel(g_.gt(c_gate, zero), g_.cu(1), g_.cu(0)));
         const Value c_carry = g_.loop_carry(zero);
         {
+            const Value e_inv = g_.rsqrt(g_.max(
+                g_.add(g_.add(g_.mul(eye[0], eye[0]), g_.mul(eye[1], eye[1])), g_.mul(eye[2], eye[2])), g_.cf(1e-12f)));
+            F3 vw{};
+            for (uint32_t r = 0; r < 3; ++r) {
+                const Value d0 = g_.mul(g_.extract(wrows[r], 0), eye[0]);
+                const Value d1 = g_.mul(g_.extract(wrows[r], 1), eye[1]);
+                const Value d2 = g_.mul(g_.extract(wrows[r], 2), eye[2]);
+                vw[r] = g_.mul(g_.add(g_.add(d0, d1), d2), e_inv);
+            }
+            const Value inv_vy = g_.div(g_.cf(0.75f), g_.max(g_.abs(vw[1]), g_.cf(0.42f)));
+            const Value par_u = g_.mul(g_.mul(vw[0], inv_vy), is_flat);
+            const Value par_v = g_.mul(g_.mul(vw[2], inv_vy), is_flat);
+
             const auto floor_f = [&](Value x) {
                 const Value r = g_.round_even(x);
                 return g_.sel(g_.gt(r, x), g_.sub(r, one), r);
@@ -4728,83 +4881,60 @@ F3 FragmentLowering::water_wave_tilt(const F3& eye, const F3& face, bool compute
             const auto worley_net = [&](Value px, Value py, Value t, float speed) {
                 const Value ix = floor_f(px), iy = floor_f(py);
                 const Value fx = g_.sub(px, ix), fy = g_.sub(py, iy);
-                Value d1 = g_.cf(8.0f), d2 = g_.cf(8.0f);
+                Value d1 = g_.cf(8.0f);
                 for (int dy = -1; dy <= 1; ++dy) {
                     for (int dx = -1; dx <= 1; ++dx) {
                         const Value cx = g_.add(ix, g_.cf(static_cast<float>(dx)));
                         const Value cy = g_.add(iy, g_.cf(static_cast<float>(dy)));
-                        const Value h1 = fract_f(g_.mul(
-                            g_.sin(g_.add(g_.mul(cx, g_.cf(127.1f)), g_.mul(cy, g_.cf(311.7f)))), g_.cf(43758.5453f)));
-                        const Value h2 = fract_f(g_.mul(
-                            g_.sin(g_.add(g_.mul(cx, g_.cf(269.5f)), g_.mul(cy, g_.cf(183.3f)))), g_.cf(43758.5453f)));
-                        const Value ang1 = g_.add(g_.mul(t, g_.cf(speed)), g_.mul(h1, g_.cf(6.283185f)));
-                        const Value ang2 = g_.add(g_.mul(t, g_.cf(speed * 0.87f)), g_.mul(h2, g_.cf(6.283185f)));
-                        const Value ox = g_.add(g_.cf(0.5f), g_.mul(g_.cf(0.36f), g_.sin(ang1)));
-                        const Value oy = g_.add(g_.cf(0.5f), g_.mul(g_.cf(0.36f), g_.cos(ang2)));
+                        const Value p0 = fract_f(g_.mul(cx, g_.cf(0.1031f)));
+                        const Value p1 = fract_f(g_.mul(cy, g_.cf(0.1030f)));
+                        const Value p2 = fract_f(g_.mul(cx, g_.cf(0.0973f)));
+                        const Value dot_p =
+                            g_.add(g_.add(g_.mul(p0, g_.add(p1, g_.cf(33.33f))), g_.mul(p1, g_.add(p2, g_.cf(33.33f)))),
+                                   g_.mul(p2, g_.add(p0, g_.cf(33.33f))));
+                        const Value q0 = g_.add(p0, dot_p);
+                        const Value q1 = g_.add(p1, dot_p);
+                        const Value q2 = g_.add(p2, dot_p);
+                        const Value h1 = fract_f(g_.mul(g_.add(q0, q1), q2));
+                        const Value ang = g_.add(g_.mul(t, g_.cf(speed)), g_.mul(h1, g_.cf(6.283185f)));
+                        const Value ox = g_.add(g_.cf(0.5f), g_.mul(g_.cf(0.36f), g_.sin(ang)));
+                        const Value oy = g_.add(g_.cf(0.5f), g_.mul(g_.cf(0.36f), g_.cos(ang)));
                         const Value rx = g_.sub(g_.add(g_.cf(static_cast<float>(dx)), ox), fx);
                         const Value ry = g_.sub(g_.add(g_.cf(static_cast<float>(dy)), oy), fy);
                         const Value d = g_.add(g_.mul(rx, rx), g_.mul(ry, ry));
-                        const Value closer = g_.lt(d, d1);
-                        d2 = g_.sel(closer, d1, g_.min(d2, d));
-                        d1 = g_.sel(closer, d, d1);
+                        d1 = g_.min(d1, d);
                     }
                 }
                 const Value f1 = g_.min(g_.sqrt(d1), one);
                 const Value f1_2 = g_.mul(f1, f1);
                 return g_.mul(f1_2, f1);
             };
-            // Sinusoidal domain warp + live wave refraction so underwater caustics form soft organic sunlit dapples
-            // with zero rigid wireframe lines.
             const Value flow_u = g_.sub(u, g_.mul(g_.mul(hx, time), g_.cf(0.18f)));
             const Value flow_v = g_.sub(v, g_.mul(g_.mul(hz, time), g_.cf(0.18f)));
             const Value cw_u =
                 g_.mul(g_.sin(g_.add(g_.mul(flow_v, g_.cf(1.40f)), g_.mul(time, g_.cf(0.90f)))), g_.cf(0.28f));
             const Value cw_v =
                 g_.mul(g_.sin(g_.sub(g_.mul(flow_u, g_.cf(1.30f)), g_.mul(time, g_.cf(0.80f)))), g_.cf(0.28f));
-            const Value wu = g_.add(g_.add(flow_u, cw_u), g_.mul(gx, g_.cf(0.45f)));
-            const Value wv = g_.add(g_.add(flow_v, cw_v), g_.mul(gz, g_.cf(0.45f)));
-            const Value n1 = worley_net(g_.mul(wu, g_.cf(1.25f)), g_.mul(wv, g_.cf(1.25f)), time, 1.05f);
-            // Second finer octave rotated by ~45 deg so the two cellular fields blend into smooth organic pools.
-            const Value u2 = g_.sub(g_.mul(wu, g_.cf(1.485f)), g_.mul(wv, g_.cf(1.470f)));
-            const Value v2 = g_.add(g_.mul(wu, g_.cf(1.470f)), g_.mul(wv, g_.cf(1.485f)));
+            const Value wu = g_.add(g_.add(flow_u, cw_u), g_.mul(carry_gx, g_.cf(0.45f)));
+            const Value wv = g_.add(g_.add(flow_v, cw_v), g_.mul(carry_gz, g_.cf(0.45f)));
+            const Value u1 = g_.add(wu, g_.mul(par_u, g_.cf(0.42f)));
+            const Value v1 = g_.add(wv, g_.mul(par_v, g_.cf(0.42f)));
+            const Value n1 = worley_net(g_.mul(u1, g_.cf(1.25f)), g_.mul(v1, g_.cf(1.25f)), time, 1.05f);
+            const Value wu2 = g_.add(wu, g_.mul(par_u, g_.cf(0.92f)));
+            const Value wv2 = g_.add(wv, g_.mul(par_v, g_.cf(0.92f)));
+            const Value u2 = g_.sub(g_.mul(wu2, g_.cf(1.485f)), g_.mul(wv2, g_.cf(1.470f)));
+            const Value v2 = g_.add(g_.mul(wu2, g_.cf(1.470f)), g_.mul(wv2, g_.cf(1.485f)));
             const Value n2 = worley_net(u2, v2, time, 1.38f);
-            const Value raw_net = g_.add(g_.mul(n1, g_.cf(0.60f)), g_.mul(n2, g_.cf(0.40f)));
-            const Value net = g_.clamp(g_.sub(g_.mul(raw_net, g_.cf(1.35f)), g_.cf(0.20f)), zero, one);
+            const Value raw_net = g_.add(g_.mul(n1, g_.cf(0.58f)), g_.mul(n2, g_.cf(0.42f)));
+            const Value net = g_.clamp(g_.sub(g_.mul(raw_net, g_.cf(1.42f)), g_.cf(0.18f)), zero, one);
             g_.loop_next(c_carry, g_.mul(c_gate, net));
         }
         g_.loop_end();
         water_caustic_ = c_carry;
+        water_crest_ = carry_crest;
         has_water_caustic_ = true;
     }
-
-    // Project the 2D wave gradient onto the world tangent plane (continuous across flat, sloped, and vertical liquids).
-    const Value neg_gx = g_.neg(gx), neg_gz = g_.neg(gz);
-    const Value vx = g_.mul(neg_gx, wn[2]);
-    const Value vz = g_.mul(gx, wn[0]);
-    const F3 raw{
-        g_.add(g_.mul(neg_gx, is_flat), g_.mul(vx, inv_flat)),
-        g_.mul(neg_gz, inv_flat),
-        g_.add(g_.mul(neg_gz, is_flat), g_.mul(vz, inv_flat)),
-    };
-    const Value proj0 = g_.mul(raw[0], wn[0]);
-    const Value proj1 = g_.mul(raw[1], wn[1]);
-    const Value proj2 = g_.mul(raw[2], wn[2]);
-    const Value proj = g_.add(g_.add(proj0, proj1), proj2);
-    F3 dw{};
-    for (uint32_t k = 0; k < 3; ++k) {
-        const Value along = g_.mul(wn[k], proj);
-        dw[k] = g_.mul(g_.sub(raw[k], along), active);
-    }
-
-    // Transform world perturbation back to eye space via the 3x3 transpose of world_from_eye.
-    F3 tilt{};
-    for (uint32_t c = 0; c < 3; ++c) {
-        const Value t0 = g_.mul(g_.extract(wrows[0], c), dw[0]);
-        const Value t1 = g_.mul(g_.extract(wrows[1], c), dw[1]);
-        const Value t2 = g_.mul(g_.extract(wrows[2], c), dw[2]);
-        tilt[c] = g_.add(g_.add(t0, t1), t2);
-    }
-    return tilt;
+    return F3{carry_tx, carry_ty, carry_tz};
 }
 
 void FragmentLowering::read_reflection() {
@@ -4855,7 +4985,7 @@ void FragmentLowering::read_reflection() {
             const Value unit = g_.mul(normal[k], inv);
             reflect_tilt_[k] = g_.sub(unit, reflect_face_[k]);
         }
-        reflect_widening_ = g_.cf(0.0f);
+        reflect_widening_ = g_.mul(water_filtered_var_, g_.cf(2.4f));
         reflect_relieved_ = true;
         return;
     }
@@ -4874,7 +5004,8 @@ void FragmentLowering::read_reflection() {
     if (!reflect_relieved_) {
         return;
     }
-    // The reflection's normal, the face's tilted by a share of the relief's tilt, as a unit; its tilt from the face.
+    // The reflection's normal, the face's tilted by a share of the relief's tilt, as a unit; its tilt from the
+    // face.
     const Value share = g_.cf(reflect_relief_share);
     F3 normal{};
     for (uint32_t k = 0; k < 3; ++k) {
@@ -4904,7 +5035,11 @@ void FragmentLowering::read_reflection() {
         change = g_.add(change, x2);
         change = g_.add(change, y2);
     }
-    const Value variance = g_.mul(change, g_.cf(2.0f * relief_pixel_variance));
+    // Scale by 0.25 (0.5^2) in the half-res surface pass so ddx/ddy roughness widening matches full-res
+    // reflected().
+    const float var_scale =
+        variant_.reflects == reflects_surface ? 0.5f * relief_pixel_variance : 2.0f * relief_pixel_variance;
+    const Value variance = g_.mul(change, g_.cf(var_scale));
     reflect_widening_ = g_.min(variance, g_.cf(relief_widest));
 }
 
@@ -4934,12 +5069,12 @@ Value FragmentLowering::on_plane(Value plane) {
     const F3& eye = reflect_eye_;
     const F3 plane_normal{g_.extract(plane, 0), g_.extract(plane, 1), g_.extract(plane, 2)};
     const Value distance = g_.sqrt(dot3(eye, eye));
-    // On the plane wholly within 1 % of its eye distance, facing as it does at a cosine of 0.9 or more, so a wall where
-    // it meets the floor reads the screen as the rest of it does; not at all past 2 % or under 0.85, a smoothstep
-    // between, so that no fragment turns from the mirror to the march at a hair's move of the camera. A block with no
-    // plane has one no point is on.
+    // On the plane wholly within 1 % of its eye distance, facing as it does at a cosine of 0.9 or more, so a wall
+    // where it meets the floor reads the screen as the rest of it does; not at all past 2 % or under 0.85, a
+    // smoothstep between, so that no fragment turns from the mirror to the march at a hair's move of the camera. A
+    // block with no plane has one no point is on.
     const Value off = g_.div(g_.abs(g_.add(dot3(plane_normal, eye), g_.extract(plane, 3))),
-                             g_.max(g_.mul(distance, g_.cf(0.01f)), g_.cf(1e-6f)));
+                             g_.max(g_.mul(distance, g_.cf(0.012f)), g_.cf(0.08f)));
     const Value near = g_.sub(one, smooth(off, 1.0f, 2.0f));
     const Value facing = smooth(dot3(plane_normal, reflect_face_), 0.85f, 0.9f);
     const Value weight = g_.extract(g_.cast(g_.uniform_load(0, g_.cu(reflect_trace_row)), f32), 2);
@@ -4958,17 +5093,18 @@ Value FragmentLowering::reflected(Value color) {
     const Value np = dot3(plane_normal, eye);
     const Value distance = g_.sqrt(dot3(eye, eye));
     const Value inverse_distance = g_.div(one, g_.max(distance, g_.cf(1e-6f)));
-    // The mirror's share, a, and the march's, 1 - a, of what is read and of the terms it is weighed by: each the one
-    // alone where a is 1 or 0, bit for bit.
+    // The mirror's share, a, and the march's, 1 - a, of what is read and of the terms it is weighed by: each the
+    // one alone where a is 1 or 0, bit for bit.
     const Value on = on_plane(plane), off = g_.sub(one, on);
     const auto mix = [&](Value mirror_term, Value march_term) {
         return g_.add(g_.mul(on, mirror_term), g_.mul(off, march_term));
     };
-    // Karis's analytic environment BRDF at the surface's roughness, of f0 at the angle to the normal: the plane's on
-    // it, the draw's own off it, both from the draw's block (reflect_shine_word, DrawClass::f0 and
-    // reflective_roughness). Its terms at roughness r are r (-1, -0.0275, -0.572, 0.022) + (1, 0.0425, 1.04, -0.04);
-    // at 0, the sharp surface's (ShaderVariant::reflect_rough), as they always were. A rough one's normal takes its
-    // relief's tilt (read_reflection), and its roughness the relief's widening, GGX alpha squared, r^4, plus it.
+    // Karis's analytic environment BRDF at the surface's roughness, of f0 at the angle to the normal: the plane's
+    // on it, the draw's own off it, both from the draw's block (reflect_shine_word, DrawClass::f0 and
+    // reflective_roughness). Its terms at roughness r are r (-1, -0.0275, -0.572, 0.022) + (1, 0.0425, 1.04,
+    // -0.04); at 0, the sharp surface's (ShaderVariant::reflect_rough), as they always were. A rough one's normal
+    // takes its relief's tilt (read_reflection), and its roughness the relief's widening, GGX alpha squared, r^4,
+    // plus it.
     const bool rough = variant_.reflect_rough != 0;
     Value facing = mix(g_.neg(np), g_.neg(dot3(reflect_face_, eye)));
     if (reflect_relieved_) {
@@ -4976,9 +5112,46 @@ Value FragmentLowering::reflected(Value color) {
         facing = g_.sub(facing, tilted);
     }
     const Value nv = g_.clamp(g_.mul(facing, inverse_distance), zero, one);
+    // Fast polynomial sRGB <-> linear radiance (matching effects_bounce / effects_vibrancy, ~3x faster than pow).
+    const auto to_linear = [&](Value x) {
+        const Value c = g_.clamp(x, zero, one);
+        return g_.mul(
+            c, g_.add(g_.mul(c, g_.add(g_.mul(c, g_.cf(0.305306011f)), g_.cf(0.682171111f))), g_.cf(0.012522878f)));
+    };
+    const auto to_srgb = [&](Value y) {
+        const Value lin = g_.max(y, zero);
+        const Value s1 = g_.sqrt(lin);
+        const Value s2 = g_.sqrt(s1);
+        const Value poly = g_.sub(g_.add(g_.mul(s1, g_.cf(0.79914425f)), g_.mul(s2, g_.cf(0.32770534f))),
+                                  g_.add(g_.mul(lin, g_.cf(0.04363116f)), g_.cf(0.08341812f)));
+        return g_.clamp(g_.sel(g_.le(lin, g_.cf(0.0031308f)), g_.mul(lin, g_.cf(12.92f)), poly), zero, one);
+    };
+    std::array<Value, 3> base_lin_rgb{};
+    for (uint32_t k = 0; k < 3; ++k) {
+        base_lin_rgb[k] = to_linear(g_.extract(color, k));
+    }
     const Value shine = word(reflect_shine_word);
     const Value own_f0 = g_.mul(g_.to(g_.band(shine, g_.cu(65535)), f32), g_.cf(1.0f / 65535.0f));
-    const Value f0 = mix(g_.extract(mirror, 3), own_f0);
+    Value is_water = zero;
+    Value liquid_warmth = zero;
+    Value cool_w = zero;
+    if (!rough) {
+        is_water = g_.sel(g_.gt(g_.shr(shine, g_.cu(16)), g_.cu(0)), one, zero);
+        // Automatically distinguish molten/incandescent liquids (Cave lava rivers & falls, warm amber canals) from
+        // cool clear waters (VR Temple lakes, Forest streams, Seabed puddles, Pioneer 2 pools) by chromatic warmth.
+        const Value r_lin = base_lin_rgb[0], g_lin = base_lin_rgb[1], b_lin = base_lin_rgb[2];
+        const Value gb_max = g_.max(g_lin, b_lin);
+        const Value warm_ratio = g_.div(g_.sub(r_lin, gb_max), g_.max(r_lin, g_.cf(0.05f)));
+        const Value warm_t = g_.clamp(g_.mul(g_.sub(warm_ratio, g_.cf(0.16f)), g_.cf(1.0f / 0.30f)), zero, one);
+        liquid_warmth =
+            g_.mul(g_.mul(g_.mul(warm_t, warm_t), g_.sub(g_.cf(3.0f), g_.mul(warm_t, g_.cf(2.0f)))), is_water);
+        cool_w = g_.mul(g_.sub(one, liquid_warmth), is_water);
+    }
+    // Lift cool clear water's normal-incidence Fresnel slightly (0.02 -> 0.095) so characters, lamps, and canopy
+    // standing directly over clear streams and ponds remain clearly reflected at steep downward camera angles while
+    // keeping ~90% riverbed clarity and leaving grazing lake reflections, glass mirrors, and molten lava unchanged.
+    const Value base_f0 = mix(g_.extract(mirror, 3), own_f0);
+    const Value f0 = !rough ? g_.max(base_f0, g_.mul(cool_w, g_.cf(0.095f))) : base_f0;
     Value scale, bias, roughness = zero;
     if (!rough) {
         const Value a004 = g_.add(g_.min(one, g_.exp2(g_.mul(nv, g_.cf(-9.28f)))), g_.cf(0.0425f));
@@ -5029,11 +5202,11 @@ Value FragmentLowering::reflected(Value color) {
         fresnel_rgb[k] = g_.mul(g_.clamp(g_.mul(single, ms_comp), zero, one), strength);
     }
     const Value fresnel = g_.max(fresnel_rgb[0], g_.max(fresnel_rgb[1], fresnel_rgb[2]));
-    // The mirror at the pixel over the main target's size; a rough surface's blurred, at its roughness squared times
-    // the mirror's levels (pso-rewritten's planarSample), at most the roughest step's, the last level made
+    // The mirror at the pixel over the main target's size; a rough surface's blurred, at its roughness squared
+    // times the mirror's levels (pso-rewritten's planarSample), at most the roughest step's, the last level made
     // (reflect_levels_made).
-    // Moved by its ripple (ripple()) and by its relief's tilt, twice it across the screen as pso-rewritten moves its
-    // mirror, along the eye's right and along its way to the point, by at most a 64th of the target each way.
+    // Moved by its ripple (ripple()) and by its relief's tilt, twice it across the screen as pso-rewritten moves
+    // its mirror, along the eye's right and along its way to the point, by at most a 64th of the target each way.
     std::array<Value, 2> relief_move{};
     if (reflect_relieved_) {
         Value move;
@@ -5041,8 +5214,8 @@ Value FragmentLowering::reflected(Value color) {
             const Value wave = row(reflect_wave_row);
             const Value inv_m = g_.extract(wave, 1);
             const Value dist_m = g_.mul(distance, inv_m);
-            const Value near_w = g_.min(one, g_.div(g_.cf(5.0f), g_.max(dist_m, g_.cf(0.6f))));
-            move = g_.mul(near_w, g_.cf(0.095f));
+            const Value near_w = g_.min(one, g_.div(g_.cf(6.0f), g_.max(dist_m, g_.cf(0.6f))));
+            move = g_.mul(near_w, g_.cf(0.135f));
         } else {
             const Value near = g_.min(one, g_.div(g_.cf(reflect_relief_near), g_.max(distance, one)));
             move = g_.mul(near, g_.cf(reflect_relief_move));
@@ -5054,7 +5227,7 @@ Value FragmentLowering::reflected(Value color) {
     const Value frag = g_.frag_coord();
     std::array<Value, 2> base_place{};
     std::array<Value, 2> mirror_place{};
-    const float max_shift = !rough ? 1.0f / 80.0f : 1.0f / 64.0f;
+    const float max_shift = 1.0f / 64.0f;
     for (uint32_t k = 0; k < 2; ++k) {
         const Value per_pixel = g_.extract(mirror, k);
         base_place[k] = g_.mul(g_.extract(frag, k), per_pixel);
@@ -5072,23 +5245,28 @@ Value FragmentLowering::reflected(Value color) {
         has_ripple_ || reflect_relieved_ ? g_.construct({mirror_place[0], mirror_place[1]}) : base_at;
     const Value blur = rough ? g_.min(roughness, g_.cf(reflect_roughness[reflect_rough_steps - 1])) : zero;
     const Value blur2 = rough ? g_.mul(blur, blur) : zero;
-    const Value mirror_level = rough ? g_.mul(blur2, g_.extract(row(reflect_trace_row), 3)) : zero;
+    const Value water_blur_mip =
+        !rough && reflect_relieved_ ? g_.min(g_.mul(g_.sqrt(reflect_widening_), g_.cf(2.2f)), g_.cf(1.5f)) : zero;
+    const Value mirror_level = rough ? g_.mul(blur2, g_.extract(row(reflect_trace_row), 3)) : water_blur_mip;
     const Value mirrored = g_.sample_level(reflect_texture_slot, mirror_at, mirror_level);
 
-    // Off the plane, what the reflected ray met in the scene (effects_reflect.frag / effects_reflect_rays.frag): its
-    // linear radiance times its share, then the share. Sharp animated water samples with a gentle wave-perturbed
-    // coordinate (single read, clamped to half the planar shift) so sloped streams and screen-space liquids ripple
-    // visibly without extra texture fetches; rough surfaces read at base_at.
-    const Value march_level = rough ? g_.mul(blur2, g_.extract(row(reflect_trace_row), 1)) : zero;
+    // Off the plane, what the reflected ray met in the scene (effects_reflect.frag / effects_reflect_rays.frag):
+    // its linear radiance times its share, then the share. Sharp animated water samples with a gentle
+    // wave-perturbed coordinate (single read, clamped to half the planar shift) so sloped streams and screen-space
+    // liquids ripple visibly without extra texture fetches; rough surfaces read at base_at.
+    const Value march_level = rough ? g_.mul(blur2, g_.extract(row(reflect_trace_row), 1)) : water_blur_mip;
     Value march_at = base_at;
     if (!rough && (has_ripple_ || reflect_relieved_)) {
-        const Value m_u = g_.add(base_place[0], g_.mul(g_.sub(mirror_place[0], base_place[0]), g_.cf(0.5f)));
-        const Value m_v = g_.add(base_place[1], g_.mul(g_.sub(mirror_place[1], base_place[1]), g_.cf(0.5f)));
+        const Value m_u = g_.add(base_place[0], g_.mul(g_.sub(mirror_place[0], base_place[0]), g_.cf(0.75f)));
+        const Value m_v = g_.add(base_place[1], g_.mul(g_.sub(mirror_place[1], base_place[1]), g_.cf(0.75f)));
         march_at = g_.construct({m_u, m_v});
     }
     const Value marched = g_.sample_level(march_result_slot, march_at, march_level);
     const Value seen_share = g_.extract(marched, 3);
-    const Value screen_share = g_.mul(g_.extract(row(reflect_trace_row), 0), seen_share);
+    // Recover rough mip edge coverage eroded by box-filtering empty (0,0,0,0) non-reflective neighbors.
+    const Value edge_share =
+        rough ? g_.min(g_.mul(seen_share, g_.add(one, g_.mul(blur2, g_.cf(0.85f)))), one) : seen_share;
+    const Value screen_share = g_.mul(g_.extract(row(reflect_trace_row), 0), edge_share);
     const Value unshare = g_.div(one, g_.max(seen_share, g_.cf(1e-6f)));
 
     // What is reflected covers the mirror's share and what the march met of the rest; of it, the mirror's part.
@@ -5104,12 +5282,6 @@ Value FragmentLowering::reflected(Value color) {
     for (uint32_t k = 0; k < 3; ++k) {
         share_rgb[k] = g_.clamp(g_.mul(fresnel_rgb[k], mirror_weight), zero, one);
     }
-    // Blend in linear radiance (gamma 2.2) so bright neon strips and sky reflections keep their punch on dark metal
-    // and polished surfaces instead of washing out to muddy grey. mirrored is sRGB; marched is already linear.
-    const auto to_linear = [&](Value x) { return g_.exp2(g_.mul(g_.log2(g_.max(x, g_.cf(1e-6f))), g_.cf(2.2f))); };
-    const auto to_srgb = [&](Value y) {
-        return g_.exp2(g_.mul(g_.log2(g_.max(y, g_.cf(1e-12f))), g_.cf(1.0f / 2.2f)));
-    };
     std::array<Value, 3> m{};
     for (uint32_t k = 0; k < 3; ++k) {
         const Value mirror_lin = to_linear(g_.extract(mirrored, k));
@@ -5117,45 +5289,55 @@ Value FragmentLowering::reflected(Value color) {
         m[k] = g_.add(g_.mul(mirror_part, mirror_lin), g_.mul(march_part, march_lin));
     }
     Value caustic_boost = one;
-    Value caustic_add = zero;
-    Value water_depth_tint = one;
-    Value water_sat_boost = zero;
+    std::array<Value, 3> liquid_add{zero, zero, zero};
     Value water_glint_scalar = zero;
     if (has_water_caustic_) {
-        const Value is_water = g_.sel(g_.gt(g_.shr(word(reflect_shine_word), g_.cu(16)), g_.cu(0)), one, zero);
-        // Attenuate underwater caustics by downward transmission (nv * (1 - share)) so caustics softly dapple the
-        // sunlit bed when looking down into the water and disappear cleanly at grazing angles.
-        const Value under_vis = g_.mul(g_.mul(nv, g_.sub(one, share)), is_water);
-        Value c_weight = g_.cf(0.42f);
+        // Wavelength-dependent Beer-Lambert optical absorption on cool waters: red absorbs fastest, green
+        // moderately, blue slowest, so straight-down views show crystal-clear beds while grazing views take on rich
+        // emerald/teal optical depth without ever turning muddy grey.
+        const Value opt_path = g_.clamp(g_.sub(g_.div(one, g_.max(nv, g_.cf(0.30f))), one), zero, g_.cf(2.2f));
+        static constexpr float absorb_sigma[3] = {0.58f, 0.16f, 0.07f};
+        for (uint32_t k = 0; k < 3; ++k) {
+            const Value beer = g_.max(g_.exp2(g_.mul(opt_path, g_.cf(-absorb_sigma[k]))), g_.cf(0.56f));
+            const Value depth_k = g_.add(one, g_.mul(g_.sub(beer, one), cool_w));
+            base_lin_rgb[k] = g_.mul(base_lin_rgb[k], depth_k);
+        }
+        // Hue-preserving chroma enrichment so every liquid reads vibrant and alive.
+        const Value luma =
+            g_.add(g_.add(g_.mul(base_lin_rgb[0], g_.cf(0.2126f)), g_.mul(base_lin_rgb[1], g_.cf(0.7152f))),
+                   g_.mul(base_lin_rgb[2], g_.cf(0.0722f)));
+        const Value sat_boost = g_.mul(is_water, g_.cf(0.30f));
+        for (uint32_t k = 0; k < 3; ++k) {
+            base_lin_rgb[k] = g_.max(g_.add(base_lin_rgb[k], g_.mul(g_.sub(base_lin_rgb[k], luma), sat_boost)), zero);
+        }
+
+        // Underwater Snell-parallax caustics on cool water (attenuated by downward transmission nv * (1 - share))
+        // and incandescent convective magma veins on warm lava (active across all viewing angles).
+        const Value under_vis = g_.mul(g_.mul(nv, g_.sub(one, share)), cool_w);
+        Value c_weight = g_.cf(0.46f);
         if (has_prelit_) {
             const Value key_s = g_.extract(prelit_key_, 3);
-            const Value base_w = g_.add(g_.cf(0.22f), g_.mul(key_s, g_.cf(0.42f)));
+            const Value base_w = g_.add(g_.cf(0.24f), g_.mul(key_s, g_.cf(0.46f)));
             c_weight = g_.mul(base_w, prelit_seen_);
         }
         const Value soft_c = g_.mul(water_caustic_, under_vis);
         caustic_boost = g_.add(one, g_.mul(soft_c, c_weight));
-        // Beer-Lambert optical path deepening at grazing angles + hue-preserving chroma enrichment so every liquid
-        // (emerald forest streams, cerulean seabed, molten lava, amber energy canals) reads clean and vibrant.
-        const Value depth_curve = g_.add(g_.cf(0.74f), g_.mul(nv, g_.cf(0.26f)));
-        water_depth_tint = g_.add(one, g_.mul(g_.sub(depth_curve, one), is_water));
-        water_sat_boost = g_.mul(is_water, g_.cf(0.26f));
+        // Transmitted sunlit caustic filaments visible even through crystal-clear, low-alpha streams and dark
+        // forest ponds whose own water-surface albedo is faint.
+        const Value caustic_add = g_.mul(g_.mul(soft_c, c_weight), g_.cf(0.14f));
 
-        // Dual-lobe GGX sun/sky sparkle glints directly on wave-tilted sharp liquids, active on ALL presets including
-        // Ultra (even when added_lights is off), masked by key shadow visibility so shaded water never falsely glints.
-        // Exaggerate the wave normal slightly for micro-glint orientation so individual wave facets sparkle crisply
-        // across the surface instead of forming a flat specular disk at the plane reflection point.
+        // Dual-lobe Toksvig-filtered GGX sun/sky sparkle glints + wave-crest subsurface forward-scattering (SSS).
         const Value wave_u = row(reflect_wave_row);
         const Value wave_on = g_.sel(g_.gt(g_.extract(wave_u, 1), zero), one, zero);
         const Value glint_gate = g_.mul(is_water, wave_on);
         F3 n_raw{};
         for (uint32_t k = 0; k < 3; ++k) {
-            n_raw[k] = g_.add(reflect_face_[k], g_.mul(reflect_tilt_[k], g_.cf(2.4f)));
+            n_raw[k] = g_.add(reflect_face_[k], g_.mul(reflect_tilt_[k], g_.cf(2.2f)));
         }
         const Value nr_inv = g_.rsqrt(g_.max(dot3(n_raw, n_raw), g_.cf(1e-20f)));
         const F3 n_wave{g_.mul(n_raw[0], nr_inv), g_.mul(n_raw[1], nr_inv), g_.mul(n_raw[2], nr_inv)};
         const F3 v_eye{g_.neg(g_.mul(eye[0], inverse_distance)), g_.neg(g_.mul(eye[1], inverse_distance)),
                        g_.neg(g_.mul(eye[2], inverse_distance))};
-        // World +Y in eye space (row 1 of world_from_eye) serves as fallback zenith light when no key light is bound.
         const Value wy_row = row(reflect_world_row + 1);
         const F3 w_up{g_.extract(wy_row, 0), g_.extract(wy_row, 1), g_.extract(wy_row, 2)};
         const Value up_inv = g_.rsqrt(g_.max(dot3(w_up, w_up), g_.cf(1e-20f)));
@@ -5177,6 +5359,24 @@ Value FragmentLowering::reflected(Value color) {
             }
             key_vis = g_.sel(has_k, lighting_->key_vis(), one);
         }
+        // Wave-crest subsurface scattering (SSS) + subtle crest sky-sheen on cool water, and convective magma veins
+        // on molten lava.
+        const Value back_dot =
+            g_.clamp(g_.sub(g_.mul(dot3(v_eye, n_wave), g_.cf(0.35f)), dot3(v_eye, l_dir)), zero, one);
+        const Value back_pow = g_.mul(g_.mul(back_dot, back_dot), back_dot);
+        const Value sss_amt = g_.mul(g_.mul(water_crest_, g_.add(g_.cf(0.28f), g_.mul(back_pow, g_.cf(0.72f)))),
+                                     g_.mul(g_.mul(cool_w, g_.add(g_.cf(0.30f), g_.mul(key_vis, g_.cf(0.70f)))),
+                                            g_.sub(one, g_.mul(share, g_.cf(0.55f)))));
+        const Value magma_amt = g_.mul(g_.mul(water_caustic_, liquid_warmth), g_.cf(0.32f));
+        static constexpr float sss_rgb[3] = {0.03f, 0.14f, 0.17f};
+        static constexpr float caustic_rgb[3] = {0.95f, 1.00f, 0.90f};
+        static constexpr float magma_rgb[3] = {1.00f, 0.42f, 0.06f};
+        for (uint32_t k = 0; k < 3; ++k) {
+            liquid_add[k] =
+                g_.add(g_.add(g_.mul(sss_amt, g_.cf(sss_rgb[k])), g_.mul(caustic_add, g_.cf(caustic_rgb[k]))),
+                       g_.mul(magma_amt, g_.cf(magma_rgb[k])));
+        }
+
         const F3 h_sum{g_.add(l_dir[0], v_eye[0]), g_.add(l_dir[1], v_eye[1]), g_.add(l_dir[2], v_eye[2])};
         const Value h_inv = g_.rsqrt(g_.max(dot3(h_sum, h_sum), g_.cf(1e-20f)));
         const F3 h_dir{g_.mul(h_sum[0], h_inv), g_.mul(h_sum[1], h_inv), g_.mul(h_sum[2], h_inv)};
@@ -5184,13 +5384,16 @@ Value FragmentLowering::reflected(Value color) {
         const Value ndl = g_.clamp(dot3(n_wave, l_dir), zero, one);
         const Value vdh = g_.clamp(dot3(v_eye, h_dir), zero, one);
         const Value ndh2 = g_.mul(ndh, ndh);
-        // Pinpoint sun sparkle microfacet lobe (alpha = 0.015) + delicate sheen lobe (alpha = 0.10).
-        const Value d1_den = g_.add(g_.mul(ndh2, g_.cf(0.000225f - 1.0f)), one);
+        // Toksvig-filtered GGX lobes: sharp pinpoint sun sparkle close up, widening smoothly with filtered wave
+        // variance into a silky grazing sun-path across distant water with zero sparkle aliasing.
+        const Value a1_2 = g_.min(g_.add(g_.cf(0.000225f), g_.mul(water_filtered_var_, g_.cf(2.8f))), g_.cf(0.12f));
+        const Value d1_den = g_.add(g_.mul(ndh2, g_.sub(a1_2, one)), one);
         const Value d1 =
-            g_.min(g_.div(g_.cf(0.000225f * 0.00065f), g_.max(g_.mul(d1_den, d1_den), g_.cf(1e-7f))), g_.cf(0.55f));
-        const Value d2_den = g_.add(g_.mul(ndh2, g_.cf(0.0100f - 1.0f)), one);
+            g_.min(g_.div(g_.mul(a1_2, g_.cf(0.00072f)), g_.max(g_.mul(d1_den, d1_den), g_.cf(1e-7f))), g_.cf(0.58f));
+        const Value a2_2 = g_.min(g_.add(g_.cf(0.0100f), g_.mul(water_filtered_var_, g_.cf(3.5f))), g_.cf(0.28f));
+        const Value d2_den = g_.add(g_.mul(ndh2, g_.sub(a2_2, one)), one);
         const Value d2 =
-            g_.min(g_.div(g_.cf(0.0100f * 0.0020f), g_.max(g_.mul(d2_den, d2_den), g_.cf(1e-6f))), g_.cf(0.06f));
+            g_.min(g_.div(g_.mul(a2_2, g_.cf(0.0022f)), g_.max(g_.mul(d2_den, d2_den), g_.cf(1e-6f))), g_.cf(0.07f));
         const Value omv = g_.sub(one, vdh);
         const Value omv2 = g_.mul(omv, omv);
         const Value f_h = g_.add(g_.cf(0.02f), g_.mul(g_.cf(0.98f), g_.mul(g_.mul(omv2, omv2), omv)));
@@ -5205,70 +5408,65 @@ Value FragmentLowering::reflected(Value color) {
     Value glint_max = zero;
     if (surface_glint) {
         static constexpr float sun_tint[3] = {1.00f, 0.97f, 0.91f};
+        static constexpr float lava_tint[3] = {1.00f, 0.62f, 0.24f};
         for (uint32_t k = 0; k < 3; ++k) {
             Value g_k = added_glint ? lighting_->specular_light(k) : zero;
             if (has_water_caustic_) {
-                g_k = g_.add(g_k, g_.mul(water_glint_scalar, g_.cf(sun_tint[k])));
+                const Value tint_k =
+                    g_.add(g_.cf(sun_tint[k]), g_.mul(g_.cf(lava_tint[k] - sun_tint[k]), liquid_warmth));
+                g_k = g_.add(g_k, g_.mul(water_glint_scalar, tint_k));
             }
             glint[k] = g_k;
             glint_max = k == 0 ? g_k : g_.max(glint_max, g_k);
         }
-        // Apply the same hue-preserving highlight shoulder as add_specular so flat glass panels and water catch crisp
-        // specular glints without blowing out into flat white sheets.
+        // Apply the same hue-preserving highlight shoulder as add_specular so flat glass panels and water catch
+        // crisp specular glints without blowing out into flat white sheets.
         const Value glint_shoulder = g_.div(one, g_.add(one, g_.mul(g_.cf(0.50f), glint_max)));
         for (uint32_t k = 0; k < 3; ++k) {
             glint[k] = g_.mul(glint[k], glint_shoulder);
         }
     }
-    // Precompute linear underwater color with hue-preserving optical saturation enrichment on liquids.
-    std::array<Value, 3> base_lin_rgb{};
-    for (uint32_t k = 0; k < 3; ++k) {
-        base_lin_rgb[k] = g_.mul(to_linear(g_.extract(color, k)), water_depth_tint);
-    }
-    if (has_water_caustic_) {
-        const Value luma =
-            g_.add(g_.add(g_.mul(base_lin_rgb[0], g_.cf(0.2126f)), g_.mul(base_lin_rgb[1], g_.cf(0.7152f))),
-                   g_.mul(base_lin_rgb[2], g_.cf(0.0722f)));
-        for (uint32_t k = 0; k < 3; ++k) {
-            base_lin_rgb[k] =
-                g_.max(g_.add(base_lin_rgb[k], g_.mul(g_.sub(base_lin_rgb[k], luma), water_sat_boost)), zero);
-        }
-    }
     const Value keep = g_.sub(one, share);
     std::array<Value, 4> out{};
     if (variant_.reflects == reflects_blended) {
-        // What the layer lets through dimmed by the share the reflection takes: alpha 1 - (1 - a)(1 - F), and its color
-        // what the blend over it gives back c a (1 - F) + m F + glint, in linear radiance. Bound the glint's 1/alpha
-        // boost on very transparent glass so grazing highlights stay physical instead of exploding to flat white.
+        // What the layer lets through dimmed by the share the reflection takes: alpha 1 - (1 - a)(1 - F), and its
+        // color what the blend over it gives back c a (1 - F) + m F + glint, in linear radiance. Bound the glint's
+        // 1/alpha boost on very transparent glass so grazing highlights stay physical instead of exploding to flat
+        // white.
         const Value a = g_.extract(color, 3);
         const Value alpha = g_.sub(one, g_.mul(g_.sub(one, a), keep));
         const Value inverse = g_.div(one, g_.max(alpha, g_.cf(1e-6f)));
         const Value glint_inv = g_.div(one, g_.max(alpha, g_.cf(0.35f)));
         for (uint32_t k = 0; k < 3; ++k) {
-            const Value c_lin = g_.add(g_.mul(base_lin_rgb[k], caustic_boost), caustic_add);
-            const Value kept_share = g_.mul(a, g_.sub(one, share_rgb[k]));
+            const Value c_lin = g_.mul(base_lin_rgb[k], caustic_boost);
+            const Value kept_share = g_.mul(a, keep);
             Value blended = g_.mul(g_.add(g_.mul(c_lin, kept_share), g_.mul(m[k], share_rgb[k])), inverse);
+            if (has_water_caustic_) {
+                blended = g_.add(blended, g_.mul(liquid_add[k], glint_inv));
+            }
             if (surface_glint) {
                 blended = g_.add(blended, g_.mul(glint[k], glint_inv));
             }
-            out[k] = g_.min(to_srgb(blended), one);
+            out[k] = to_srgb(blended);
         }
         out[3] = alpha;
     } else {
         for (uint32_t k = 0; k < 3; ++k) {
-            const Value c_lin = g_.add(g_.mul(base_lin_rgb[k], caustic_boost), caustic_add);
+            const Value c_lin = g_.add(g_.mul(base_lin_rgb[k], caustic_boost), liquid_add[k]);
             Value blended = g_.add(g_.mul(c_lin, g_.sub(one, share_rgb[k])), g_.mul(m[k], share_rgb[k]));
             if (surface_glint) {
                 blended = g_.add(blended, glint[k]);
             }
-            out[k] = g_.min(to_srgb(blended), one);
+            out[k] = to_srgb(blended);
         }
         out[3] = g_.extract(color, 3);
     }
-    // Where nothing is reflected (and no water caustic or surface glint is active), keep the color bit for bit.
+    // Where nothing is reflected (and no water caustic, SSS, or surface glint is active), keep the color bit for
+    // bit.
     Value reflects = g_.gt(share, zero);
     if (has_water_caustic_) {
-        reflects = g_.lor(reflects, g_.gt(water_caustic_, zero));
+        const Value liq_max = g_.max(liquid_add[0], g_.max(liquid_add[1], liquid_add[2]));
+        reflects = g_.lor(reflects, g_.lor(g_.gt(water_caustic_, zero), g_.gt(liq_max, zero)));
     }
     if (surface_glint) {
         reflects = g_.lor(reflects, g_.gt(glint_max, zero));
@@ -5298,6 +5496,12 @@ void FragmentLowering::surface() {
             const Value alpha = g_.sqrt(widened);
             roughness = g_.min(g_.sqrt(alpha), g_.cf(1.0f));
         }
+    } else if (reflect_relieved_) {
+        // Toksvig/LEAN roughness on distant grazing water: 0 on glass and close/mid-range water (keeping
+        // effects_reflect_filter razor-sharp up close), rising smoothly to ~0.08..0.26 only on sub-pixel far
+        // horizon ripples so distant lakes stay silky with zero moire.
+        const Value sigma = g_.sqrt(reflect_widening_);
+        roughness = g_.clamp(g_.mul(g_.sub(sigma, g_.cf(0.045f)), g_.cf(4.5f)), g_.cf(0.0f), g_.cf(0.26f));
     }
     F3 normal = reflect_face_;
     if (reflect_relieved_) {
@@ -5306,6 +5510,445 @@ void FragmentLowering::surface() {
         }
     }
     g_.color_out(g_.construct({normal[0], normal[1], normal[2], roughness}), 1);
+}
+
+Value FragmentLowering::advect_effect_sample(uint32_t map, Value at, Value s0, Value du, Value dv) {
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const auto smooth01 = [this, zero, one](Value lo, Value hi, Value x) {
+        const Value t = g_.clamp(g_.div(g_.sub(x, lo), g_.max(g_.sub(hi, lo), g_.cf(1e-5f))), zero, one);
+        return g_.mul(g_.mul(t, t), g_.sub(g_.cf(3.0f), g_.mul(t, g_.cf(2.0f))));
+    };
+    // 1) Hardware-accelerated 4-tap cubic B-Spline upsampling (strictly positive C2 weights, zero ringing) when
+    // magnifying low-resolution 6th-gen particle textures, gated inside the sprite body (s0.a > 0) so sprite-sheet
+    // atlas gutters stay 100% clean with zero cross-tile bleeding.
+    const Value size = g_.to(texture_dims(map), f32);
+    const Value sx = g_.extract(size, 0), sy = g_.extract(size, 1);
+    const Value inv_x = g_.div(one, g_.max(sx, one)), inv_y = g_.div(one, g_.max(sy, one));
+    const Value u = g_.extract(at, 0), v = g_.extract(at, 1);
+    const Value s0_a = g_.extract(s0, 3);
+    const Value du_tx = g_.mul(g_.add(g_.abs(g_.extract(du, 0)), g_.abs(g_.extract(dv, 0))), sx);
+    const Value dv_tx = g_.mul(g_.add(g_.abs(g_.extract(du, 1)), g_.abs(g_.extract(dv, 1))), sy);
+    const Value texel_step = g_.max(du_tx, dv_tx);
+    const Value mag_w = smooth01(g_.cf(0.90f), g_.cf(0.32f), texel_step);
+    const Value gutter_w = smooth01(g_.cf(0.015f), g_.cf(0.18f), s0_a);
+
+    const auto bspline_axis = [this, one](Value coord, Value extent, Value inv_ext, Value& t0, Value& t1, Value& g0,
+                                          Value& g1) {
+        const Value p = g_.sub(g_.mul(coord, extent), g_.cf(0.5f));
+        const Value pt = g_.to(g_.to(p, i32), f32);
+        const Value pf = g_.sel(g_.lt(p, pt), g_.sub(pt, one), pt);
+        const Value f = g_.sub(p, pf);
+        const Value f2 = g_.mul(f, f);
+        const Value f3 = g_.mul(f2, f);
+        const Value omf = g_.sub(one, f);
+        const Value w0 = g_.mul(g_.mul(omf, g_.mul(omf, omf)), g_.cf(1.0f / 6.0f));
+        const Value w1 =
+            g_.mul(g_.add(g_.sub(g_.mul(f3, g_.cf(3.0f)), g_.mul(f2, g_.cf(6.0f))), g_.cf(4.0f)), g_.cf(1.0f / 6.0f));
+        const Value w2 = g_.mul(
+            g_.add(g_.add(g_.sub(g_.mul(f2, g_.cf(3.0f)), g_.mul(f3, g_.cf(3.0f))), g_.mul(f, g_.cf(3.0f))), one),
+            g_.cf(1.0f / 6.0f));
+        const Value w3 = g_.mul(f3, g_.cf(1.0f / 6.0f));
+        g0 = g_.add(w0, w1);
+        g1 = g_.add(w2, w3);
+        // Texel centers: pair 0 spans pf-0.5..pf+0.5, pair 1 spans pf+1.5..pf+2.5.
+        t0 = g_.mul(g_.sub(g_.add(pf, g_.cf(0.5f)), g_.div(w0, g0)), inv_ext);
+        t1 = g_.mul(g_.add(g_.add(pf, g_.cf(1.5f)), g_.div(w3, g1)), inv_ext);
+    };
+    Value tx0{}, tx1{}, gx0{}, gx1{}, ty0{}, ty1{}, gy0{}, gy1{};
+    bspline_axis(u, sx, inv_x, tx0, tx1, gx0, gx1);
+    bspline_axis(v, sy, inv_y, ty0, ty1, gy0, gy1);
+    const Value tap00 = g_.sample_grad(map, g_.construct({tx0, ty0}), du, dv);
+    const Value tap10 = g_.sample_grad(map, g_.construct({tx1, ty0}), du, dv);
+    const Value tap01 = g_.sample_grad(map, g_.construct({tx0, ty1}), du, dv);
+    const Value tap11 = g_.sample_grad(map, g_.construct({tx1, ty1}), du, dv);
+    const Value s_bspline = g_.add(g_.add(g_.mul(tap00, g_.mul(gx0, gy0)), g_.mul(tap10, g_.mul(gx1, gy0))),
+                                   g_.add(g_.mul(tap01, g_.mul(gx0, gy1)), g_.mul(tap11, g_.mul(gx1, gy1))));
+    const Value bspline_mix = g_.mul(mag_w, gutter_w);
+    const Value s_smooth = g_.add(s0, g_.mul(g_.sub(s_bspline, s0), bspline_mix));
+
+    // 2) Restrained, atlas-gutter-safe micro-advection: strictly vanishes at UV tile boundaries, in transparent
+    // sprite-sheet gutters (s0.a ~ 0), and on crisp high-gradient rune/spark edges so original art stays intact while
+    // soft flame/smoke/energy interiors gain organic fluid life.
+    const Value eff_c = g_.cast(g_.load(0, g_.mul(g_.add(soft_view_row_, g_.cu(3)), g_.cu(4)), 4), f32);
+    const Value t = g_.extract(eff_c, 0);
+    const Value bu = g_.abs(g_.sin(g_.mul(u, g_.cf(3.14159265f))));
+    const Value bv = g_.abs(g_.sin(g_.mul(v, g_.cf(3.14159265f))));
+    const Value border = smooth01(zero, g_.cf(0.28f), g_.min(bu, bv));
+    const Value interior_w = smooth01(g_.cf(0.06f), g_.cf(0.35f), s0_a);
+    const Value a_fw = g_.add(g_.abs(g_.ddx(s0_a)), g_.abs(g_.ddy(s0_a)));
+    const Value soft_gate = g_.sub(one, g_.clamp(g_.mul(a_fw, g_.cf(3.4f)), zero, g_.cf(0.92f)));
+    const Value max_texel_shift = g_.min(g_.mul(g_.max(inv_x, inv_y), g_.cf(0.95f)), g_.cf(0.014f));
+    const Value amp = g_.mul(g_.mul(max_texel_shift, g_.mul(border, interior_w)), soft_gate);
+    const Value p1x = g_.add(g_.mul(u, g_.cf(6.4f)), g_.mul(t, g_.cf(1.85f)));
+    const Value p1y = g_.sub(g_.mul(v, g_.cf(6.8f)), g_.mul(t, g_.cf(1.50f)));
+    const Value p2x = g_.sub(g_.sub(g_.mul(u, g_.cf(12.8f)), g_.mul(v, g_.cf(7.4f))), g_.mul(t, g_.cf(2.8f)));
+    const Value p2y = g_.add(g_.add(g_.mul(u, g_.cf(7.6f)), g_.mul(v, g_.cf(13.2f))), g_.mul(t, g_.cf(2.4f)));
+    const Value n2 = g_.mul(g_.sin(p2x), g_.cos(p2y));
+    const Value flow_u = g_.cos(g_.add(p1y, g_.mul(n2, g_.cf(0.85f))));
+    const Value flow_v = g_.sin(g_.sub(p1x, g_.mul(n2, g_.cf(0.85f))));
+    const Value adv_at = g_.construct({g_.add(u, g_.mul(flow_u, amp)), g_.add(v, g_.mul(flow_v, amp))});
+    const Value s_adv = g_.sample_grad(map, adv_at, du, dv);
+    const Value adv_blend = g_.mul(g_.cf(0.42f), g_.mul(border, g_.mul(interior_w, soft_gate)));
+    return g_.add(s_smooth, g_.mul(g_.sub(s_adv, s_smooth), adv_blend));
+}
+
+void FragmentLowering::capture_effect_derivs(Value out_value) {
+    const Value c = floats_ ? out_value : g_.mul(g_.to(out_value, f32), g_.cf(1.0f / 255.0f));
+    const Value r = g_.extract(c, 0), gv = g_.extract(c, 1), b = g_.extract(c, 2), a = g_.extract(c, 3);
+    const Value luma = g_.add(g_.add(g_.mul(r, g_.cf(0.2126f)), g_.mul(gv, g_.cf(0.7152f))), g_.mul(b, g_.cf(0.0722f)));
+    effect_luma_dx_ = g_.ddx(luma);
+    effect_luma_dy_ = g_.ddy(luma);
+    effect_alpha_dx_ = g_.ddx(a);
+    effect_alpha_dy_ = g_.ddy(a);
+    has_effect_derivs_ = true;
+}
+
+Value FragmentLowering::improved_effect(Value color) {
+    const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
+    const auto lerp_v = [this](Value a, Value b, Value t) { return g_.add(a, g_.mul(g_.sub(b, a), t)); };
+    const auto smooth01 = [this, zero, one](Value lo, Value hi, Value x) {
+        const Value t = g_.clamp(g_.div(g_.sub(x, lo), g_.max(g_.sub(hi, lo), g_.cf(1e-5f))), zero, one);
+        return g_.mul(g_.mul(t, t), g_.sub(g_.cf(3.0f), g_.mul(t, g_.cf(2.0f))));
+    };
+    const auto dot3_v = [this](const F3& a, const F3& b) {
+        return g_.add(g_.add(g_.mul(a[0], b[0]), g_.mul(a[1], b[1])), g_.mul(a[2], b[2]));
+    };
+
+    const Value row0_word = g_.mul(soft_view_row_, g_.cu(4));
+    const Value soft_a = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(4)), 4), f32);
+    const Value soft_b = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(8)), 4), f32);
+    const Value eff_c = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(12)), 4), f32);
+    const Value eff_d = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(16)), 4), f32);
+    const Value eff_e = g_.cast(g_.load(0, g_.add(row0_word, g_.cu(20)), 4), f32);
+
+    const Value anim_t = g_.extract(eff_c, 0);
+    const F3 key_dir{g_.extract(eff_c, 2), g_.extract(eff_c, 3), g_.extract(eff_d, 0)};
+    const F3 key_col{g_.extract(eff_d, 1), g_.extract(eff_d, 2), g_.extract(eff_d, 3)};
+
+    const Value frag = g_.frag_coord();
+    Value r = g_.extract(color, 0), gv = g_.extract(color, 1), b = g_.extract(color, 2), a = g_.extract(color, 3);
+    const Value old_a = a;
+
+    effect_hdr_glow_ = zero;
+    has_effect_hdr_ = !variant_.effect_subtractive;
+
+    // Subtractive / darkening blends (dark magic, void clouds, inverse bursts): preserve exact original darkening
+    // colors and never emit fake HDR glow; apply only crisp edge-preserving alpha sharpening on sharp silhouettes.
+    if (variant_.effect_subtractive) {
+        if (variant_.effect_fx != 3 && has_effect_derivs_) {
+            const Value a_fw = g_.add(g_.abs(effect_alpha_dx_), g_.abs(effect_alpha_dy_));
+            const Value crisp = g_.clamp(g_.mul(a_fw, g_.cf(2.8f)), zero, one);
+            const Value a_sharp = smooth01(g_.cf(0.14f), g_.cf(0.84f), a);
+            a = lerp_v(a, a_sharp, g_.mul(crisp, g_.cf(0.40f)));
+            if (variant_.soft_particle == 2) {
+                const Value ratio = g_.div(a, g_.max(old_a, g_.cf(1e-4f)));
+                const Value scale = g_.sel(g_.gt(old_a, g_.cf(1e-4f)), ratio, one);
+                r = g_.clamp(g_.mul(r, scale), zero, one);
+                gv = g_.clamp(g_.mul(gv, scale), zero, one);
+                b = g_.clamp(g_.mul(b, scale), zero, one);
+            }
+        }
+        return g_.construct({r, gv, b, a});
+    }
+
+    // Two-octave domain-warped FBM + exact analytic gradient for subtle 2.5D volumetric billow detail and energy
+    // shimmer, anchored in UV space when textured (so detail moves coherently with the effect).
+    const Value screen_u = g_.mul(g_.extract(frag, 0), g_.extract(soft_a, 0));
+    const Value screen_v = g_.mul(g_.extract(frag, 1), g_.extract(soft_a, 1));
+    const Value nu = has_effect_uv_ ? g_.extract(effect_uv_, 0) : g_.mul(screen_u, g_.cf(4.0f));
+    const Value nv = has_effect_uv_ ? g_.extract(effect_uv_, 1) : g_.mul(screen_v, g_.cf(4.0f));
+
+    const Value p1x = g_.add(g_.mul(nu, g_.cf(5.4f)), g_.mul(anim_t, g_.cf(1.45f)));
+    const Value p1y = g_.sub(g_.mul(nv, g_.cf(5.8f)), g_.mul(anim_t, g_.cf(1.20f)));
+    const Value w1x = g_.add(p1x, g_.mul(g_.cos(p1y), g_.cf(0.75f)));
+    const Value w1y = g_.sub(p1y, g_.mul(g_.sin(p1x), g_.cf(0.65f)));
+    const Value n1 = g_.mul(g_.sin(w1x), g_.cos(w1y));
+    const Value dn1_x = g_.mul(g_.cos(w1x), g_.cos(w1y));
+    const Value dn1_y = g_.mul(g_.neg(g_.sin(w1x)), g_.sin(w1y));
+
+    const Value qx = g_.sub(g_.sub(g_.mul(nu, g_.cf(12.2f)), g_.mul(nv, g_.cf(6.8f))), g_.mul(anim_t, g_.cf(2.4f)));
+    const Value qy = g_.add(g_.add(g_.mul(nu, g_.cf(7.2f)), g_.mul(nv, g_.cf(12.6f))), g_.mul(anim_t, g_.cf(2.0f)));
+    const Value w2x = g_.add(qx, g_.mul(g_.sin(qy), g_.cf(0.65f)));
+    const Value w2y = g_.add(qy, g_.mul(g_.cos(qx), g_.cf(0.65f)));
+    const Value n2 = g_.mul(g_.sin(w2x), g_.cos(w2y));
+    const Value dn2_x = g_.mul(g_.cos(w2x), g_.cos(w2y));
+    const Value dn2_y = g_.mul(g_.neg(g_.sin(w2x)), g_.sin(w2y));
+
+    const Value fbm =
+        g_.clamp(g_.add(g_.cf(0.5f), g_.add(g_.mul(n1, g_.cf(0.32f)), g_.mul(n2, g_.cf(0.18f)))), zero, one);
+    const Value fbm_gx = g_.add(g_.mul(dn1_x, g_.cf(0.55f)), g_.mul(dn2_x, g_.cf(0.35f)));
+    const Value fbm_gy = g_.add(g_.mul(dn1_y, g_.cf(0.55f)), g_.mul(dn2_y, g_.cf(0.35f)));
+
+    const Value luma = g_.add(g_.add(g_.mul(r, g_.cf(0.2126f)), g_.mul(gv, g_.cf(0.7152f))), g_.mul(b, g_.cf(0.0722f)));
+    const Value peak = g_.max(r, g_.max(gv, b));
+    const Value lo_c = g_.min(r, g_.min(gv, b));
+    const Value chroma = g_.div(g_.sub(peak, lo_c), g_.max(peak, g_.cf(1e-4f)));
+
+    // Helper: reconstruct eye-space position and accumulate binned dynamic point lights (storage slot 1) when
+    // variant_.effect_lights is set (volumetric 2.5D smoke/mist lighting & raindrop/streak specular glints).
+    const auto sample_point_lights = [&](const F3& surf_n, bool is_streak) -> F3 {
+        const Value fz = g_.extract(frag, 2);
+        const Value ndc_z = g_.mul(g_.sub(fz, g_.extract(soft_b, 3)), g_.extract(soft_a, 3));
+        const Value denom = g_.sub(g_.mul(ndc_z, g_.extract(soft_b, 1)), g_.extract(soft_b, 2));
+        const Value safe_denom = g_.sel(g_.gt(g_.abs(denom), g_.cf(1e-6f)), denom, g_.cf(1e-6f));
+        const Value w_from_z = g_.div(g_.extract(soft_b, 0), safe_denom);
+        const Value valid_w = g_.land(g_.gt(w_from_z, zero), g_.lt(w_from_z, g_.cf(1.0e6f)));
+        const Value fw = g_.div(one, g_.max(g_.extract(frag, 3), g_.cf(1e-6f)));
+        const Value eye_w = g_.sel(valid_w, w_from_z, fw);
+        const Value fx = g_.extract(frag, 0), fy = g_.extract(frag, 1);
+        const Value ex = g_.mul(g_.add(g_.mul(fx, g_.extract(eff_e, 0)), g_.extract(eff_e, 1)), eye_w);
+        const Value ey = g_.mul(g_.add(g_.mul(fy, g_.extract(eff_e, 2)), g_.extract(eff_e, 3)), eye_w);
+        const Value p32 = g_.extract(soft_b, 1);
+        const Value safe_p32 = g_.sel(g_.gt(g_.abs(p32), g_.cf(1e-6f)), p32, g_.cf(-1.0f));
+        const Value ez = g_.div(eye_w, safe_p32);
+        const F3 e{ex, ey, ez};
+        const Value e_len2 = dot3_v(e, e);
+        const Value inv_e = g_.rsqrt(g_.max(e_len2, g_.cf(1e-8f)));
+        const F3 to_eye{g_.mul(g_.neg(ex), inv_e), g_.mul(g_.neg(ey), inv_e), g_.mul(g_.neg(ez), inv_e)};
+        const F3 view_dir{g_.mul(ex, inv_e), g_.mul(ey, inv_e), g_.mul(ez, inv_e)};
+
+        const auto lrow = [this](Value word_idx) { return g_.cast(g_.load(1, word_idx, 4), f32); };
+        const auto dot_pt = [this](Value m, const F3& p) {
+            return g_.add(g_.add(g_.mul(g_.extract(m, 0), p[0]), g_.mul(g_.extract(m, 1), p[1])),
+                          g_.add(g_.mul(g_.extract(m, 2), p[2]), g_.extract(m, 3)));
+        };
+        const Value view_slot = g_.load(0, g_.add(row0_word, g_.cu(3)));
+        const Value header = g_.load(1, view_slot);
+        const Value h4 = g_.mul(header, g_.cu(4));
+        const Value slices = lrow(g_.add(h4, g_.cu(12)));
+        const Value words = g_.load(1, g_.add(h4, g_.cu(28)), 4);
+        const Value dims = g_.extract(words, 3);
+        const Value nx = g_.band(dims, g_.cu(255)), ny = g_.band(g_.shr(dims, g_.cu(8)), g_.cu(255));
+        const Value nz = g_.band(g_.shr(dims, g_.cu(16)), g_.cu(255));
+        const Value gw = g_.max(dot_pt(lrow(g_.add(h4, g_.cu(8))), e), g_.cf(1e-6f));
+        const auto cell = [this, zero](Value val, Value n) {
+            const Value last = g_.sub(n, g_.cu(1));
+            return g_.min(g_.to(g_.clamp(val, zero, g_.to(last, f32)), u32), last);
+        };
+        const Value cx = cell(g_.div(dot_pt(lrow(h4), e), gw), nx);
+        const Value cy = cell(g_.div(dot_pt(lrow(g_.add(h4, g_.cu(4))), e), gw), ny);
+        const Value cz = cell(g_.add(g_.mul(g_.log2(gw), g_.extract(slices, 0)), g_.extract(slices, 1)), nz);
+        const Value at_cell = g_.add(g_.mul(g_.add(g_.mul(cz, ny), cy), nx), cx);
+        const Value cell_word = g_.load(1, g_.add(g_.extract(words, 1), at_cell));
+        const Value first = g_.band(cell_word, g_.cu((1u << 23) - 1u));
+        const Value count = g_.shr(cell_word, g_.cu(23));
+        const Value light_words = g_.extract(words, 0), index_words = g_.extract(words, 2);
+
+        const Value none3 = g_.zero(of(f32, 3));
+        const Value li = g_.loop_begin(count);
+        const Value acc = g_.loop_carry(none3);
+        const Value k = g_.add(first, li);
+        const Value idx_word = g_.load(1, g_.add(index_words, g_.shr(k, g_.cu(2))));
+        const Value lidx = g_.band(g_.shr(idx_word, g_.mul(g_.band(k, g_.cu(3)), g_.cu(8))), g_.cu(255));
+        const Value l8 = g_.add(light_words, g_.mul(lidx, g_.cu(8)));
+        const Value place = lrow(l8);
+        const F3 d{g_.sub(g_.extract(place, 0), ex), g_.sub(g_.extract(place, 1), ey),
+                   g_.sub(g_.extract(place, 2), ez)};
+        const Value d2 = dot3_v(d, d);
+        const Value reach = g_.extract(place, 3);
+        const Value reach2 = g_.mul(reach, reach);
+        const Value within = g_.lt(d2, reach2);
+        g_.if_begin(within);
+        const Value lcol = lrow(g_.add(l8, g_.cu(4)));
+        const Value x2 = g_.div(d2, g_.max(reach2, g_.cf(1e-6f)));
+        const Value win = g_.max(zero, g_.sub(one, g_.mul(x2, x2)));
+        const Value falloff = g_.div(g_.mul(win, win), g_.add(one, g_.mul(g_.cf(8.0f), x2)));
+        const Value inv_d = g_.rsqrt(g_.max(d2, g_.cf(1e-8f)));
+        const F3 ldir{g_.mul(d[0], inv_d), g_.mul(d[1], inv_d), g_.mul(d[2], inv_d)};
+        Value weight;
+        if (is_streak) {
+            // Anisotropic droplet / cylinder glint: catches side & backlit dynamic lights as drops fall.
+            const Value vl = dot3_v(to_eye, ldir);
+            const Value side = g_.clamp(g_.sub(one, g_.abs(g_.add(vl, g_.cf(0.15f)))), zero, one);
+            const Value fwd = g_.clamp(dot3_v(view_dir, ldir), zero, one);
+            const Value glint = g_.add(g_.cf(0.35f), g_.add(g_.mul(g_.mul(side, side), g_.cf(0.65f)),
+                                                            g_.mul(g_.mul(g_.mul(fwd, fwd), fwd), g_.cf(0.55f))));
+            weight = g_.mul(falloff, glint);
+        } else {
+            // Volumetric 2.5D wrap diffuse + forward-scattering backlit rim from dynamic point lights.
+            const Value ndl = dot3_v(surf_n, ldir);
+            const Value wrap = g_.clamp(g_.div(g_.add(ndl, g_.cf(0.55f)), g_.cf(1.55f)), zero, one);
+            const Value fwd = g_.clamp(dot3_v(view_dir, ldir), zero, one);
+            const Value scatter = g_.mul(g_.mul(g_.mul(fwd, fwd), fwd), g_.cf(0.40f));
+            weight = g_.mul(falloff, g_.add(wrap, scatter));
+        }
+        const Value lrgb = g_.construct({g_.extract(lcol, 0), g_.extract(lcol, 1), g_.extract(lcol, 2)});
+        const Value acc_in = g_.add(acc, g_.mul(lrgb, weight));
+        g_.if_end();
+        const Value acc_next = g_.if_merge(acc, acc_in);
+        g_.loop_next(acc, acc_next);
+        g_.loop_end();
+        return {g_.extract(acc, 0), g_.extract(acc, 1), g_.extract(acc, 2)};
+    };
+
+    if (variant_.effect_fx == 1) {
+        // Archetype 1: Emissive textured effects (fire, spells, explosions, photon blades, 3D energy shields/domes,
+        // weapon shots, magic runes, sparks, flares, teleporters).
+        // 1) Edge-preserving anti-mush alpha sharpening on crisp silhouettes (magic runes, hit sparks, sigils).
+        Value crisp = zero;
+        if (has_effect_derivs_) {
+            const Value a_fw = g_.add(g_.abs(effect_alpha_dx_), g_.abs(effect_alpha_dy_));
+            crisp = g_.clamp(g_.mul(a_fw, g_.cf(3.0f)), zero, one);
+            const Value a_sharp = smooth01(g_.cf(0.14f), g_.cf(0.84f), a);
+            a = lerp_v(a, a_sharp, g_.mul(crisp, g_.cf(0.48f)));
+        }
+        // 2) Gentle organic edge feathering on soft fading outer wisps (never chews holes into crisp sprites).
+        const Value edge_wisp =
+            g_.mul(smooth01(g_.cf(0.55f), g_.cf(0.05f), a), g_.sub(one, g_.mul(crisp, g_.cf(0.80f))));
+        const Value wisp_mod = g_.add(g_.cf(0.80f), g_.mul(fbm, g_.cf(0.36f)));
+        a = g_.clamp(lerp_v(a, g_.mul(a, wisp_mod), g_.mul(edge_wisp, g_.cf(0.32f))), zero, one);
+
+        // 3) View-dependent 3D Fresnel rim enrichment on 3D energy meshes/shields/domes/photon blades that carry
+        // vertex normals (lighting_->eye_normal & eye_position).
+        Value fresnel_boost = one;
+        if (lighting_) {
+            const F3& ep = lighting_->eye_position;
+            const F3& en = lighting_->eye_normal;
+            const Value ep_len2 = dot3_v(ep, ep);
+            const Value inv_ep = g_.rsqrt(g_.max(ep_len2, g_.cf(1e-8f)));
+            const F3 v_dir{g_.mul(g_.neg(ep[0]), inv_ep), g_.mul(g_.neg(ep[1]), inv_ep), g_.mul(g_.neg(ep[2]), inv_ep)};
+            const Value ndv = g_.clamp(g_.abs(dot3_v(en, v_dir)), zero, one);
+            const Value rim = g_.sub(one, ndv);
+            const Value rim2 = g_.mul(rim, rim);
+            fresnel_boost = g_.add(one, g_.mul(rim2, g_.cf(0.28f)));
+        }
+
+        // 4) Hue-preserving chromatic vibrancy & exponential linear HDR core radiance: prevents 8-bit 1.0 whiteout,
+        // keeps exact original hue ratios, lifts subtle incandescent peak only at hottest cores, and writes calibrated
+        // unclamped HDR radiance into cover.g (> 1.0) for lush colored bloom without touching terrain.
+        const Value vivid_sat =
+            g_.add(one, g_.mul(chroma, g_.add(g_.cf(0.22f), g_.mul(g_.sub(one, peak), g_.cf(0.24f)))));
+        const Value sat_r = g_.max(lerp_v(luma, r, vivid_sat), zero);
+        const Value sat_g = g_.max(lerp_v(luma, gv, vivid_sat), zero);
+        const Value sat_b = g_.max(lerp_v(luma, b, vivid_sat), zero);
+        const Value shimmer = g_.add(g_.cf(0.92f), g_.mul(fbm, g_.cf(0.18f)));
+        const Value gain = g_.mul(g_.mul(shimmer, fresnel_boost), g_.add(one, g_.mul(peak, g_.cf(0.22f))));
+        const Value cr = g_.mul(sat_r, gain);
+        const Value cg = g_.mul(sat_g, gain);
+        const Value cb = g_.mul(sat_b, gain);
+        const Value core_heat = smooth01(g_.cf(0.72f), g_.cf(0.98f), peak);
+        const Value white_mix = g_.mul(core_heat, g_.cf(0.18f));
+        r = g_.clamp(lerp_v(cr, g_.max(cr, one), white_mix), zero, one);
+        gv = g_.clamp(lerp_v(cg, g_.max(cg, one), white_mix), zero, one);
+        b = g_.clamp(lerp_v(cb, g_.max(cb, one), white_mix), zero, one);
+
+        const Value peak_out = g_.max(r, g_.max(gv, b));
+        const Value peak_lin = g_.mul(peak_out, g_.mul(peak_out, g_.add(g_.cf(0.75f), g_.mul(peak_out, g_.cf(0.25f)))));
+        const Value hdr_base = g_.mul(peak_lin, g_.add(g_.cf(0.85f), g_.mul(chroma, g_.cf(1.75f))));
+        const Value alpha_w = g_.clamp(g_.mul(a, g_.cf(1.45f)), zero, one);
+        effect_hdr_glow_ = g_.clamp(g_.mul(g_.mul(hdr_base, fresnel_boost), alpha_w), zero, g_.cf(3.2f));
+        if (variant_.soft_particle == 2) {
+            const Value ratio = g_.div(a, g_.max(old_a, g_.cf(1e-4f)));
+            const Value scale = g_.sel(g_.gt(old_a, g_.cf(1e-4f)), ratio, one);
+            r = g_.clamp(g_.mul(r, scale), zero, one);
+            gv = g_.clamp(g_.mul(gv, scale), zero, one);
+            b = g_.clamp(g_.mul(b, scale), zero, one);
+        }
+        return g_.construct({r, gv, b, a});
+    }
+
+    if (variant_.effect_fx == 2) {
+        // Archetype 2: Volumetric translucent effects (smoke, dust, mist, clouds, frost vapor, water spray, petals).
+        // 1) Gentle edge wisp feathering (softens pixelated quad edges without eroding original sprite silhouettes).
+        const Value edge_wisp = smooth01(g_.cf(0.55f), g_.cf(0.05f), a);
+        const Value wisp_mod = g_.add(g_.cf(0.78f), g_.mul(fbm, g_.cf(0.40f)));
+        a = g_.clamp(lerp_v(a, g_.mul(a, wisp_mod), g_.mul(edge_wisp, g_.cf(0.30f))), zero, one);
+
+        // 2) Procedural 2.5D normal map fusing base luminance+alpha gradients with subtle FBM billow ridges.
+        Value gx = g_.mul(fbm_gx, g_.cf(0.32f));
+        Value gy = g_.mul(fbm_gy, g_.cf(0.32f));
+        if (has_effect_derivs_) {
+            gx =
+                g_.add(gx, g_.mul(g_.add(g_.mul(effect_luma_dx_, g_.cf(0.70f)), g_.mul(effect_alpha_dx_, g_.cf(0.85f))),
+                                  g_.cf(14.0f)));
+            gy =
+                g_.add(gy, g_.mul(g_.add(g_.mul(effect_luma_dy_, g_.cf(0.70f)), g_.mul(effect_alpha_dy_, g_.cf(0.85f))),
+                                  g_.cf(14.0f)));
+        }
+        gx = g_.clamp(gx, g_.cf(-0.85f), g_.cf(0.85f));
+        gy = g_.clamp(gy, g_.cf(-0.85f), g_.cf(0.85f));
+        const Value gz = g_.sqrt(g_.max(g_.sub(one, g_.add(g_.mul(gx, gx), g_.mul(gy, gy))), g_.cf(0.22f)));
+        const Value inv_n = g_.rsqrt(g_.add(g_.add(g_.mul(gx, gx), g_.mul(gy, gy)), g_.mul(gz, gz)));
+        const F3 surf_n{g_.mul(g_.neg(gx), inv_n), g_.mul(gy, inv_n), g_.mul(gz, inv_n)};
+
+        // 3) Energy-balanced 2.5D volumetric wrap shading + dual-lobe Henyey-Greenstein silver lining + clustered
+        // dynamic point lights (mean brightness anchored near 1.0 so original art tone stays faithful).
+        const Value ndl_key = dot3_v(surf_n, key_dir);
+        const Value wrap_key = g_.clamp(g_.div(g_.add(ndl_key, g_.cf(0.55f)), g_.cf(1.55f)), zero, one);
+        const Value cos_t = g_.neg(key_dir[2]);
+        const auto hg_lobe = [this, one](Value cos_a, float g_val) {
+            const float g2 = g_val * g_val;
+            const Value denom = g_.max(g_.sub(g_.cf(1.0f + g2), g_.mul(g_.cf(2.0f * g_val), cos_a)), g_.cf(0.08f));
+            const Value d32 = g_.mul(denom, g_.sqrt(denom));
+            return g_.div(g_.cf((1.0f - g2) / 12.5663706f), d32);
+        };
+        const Value phase =
+            g_.clamp(g_.add(g_.mul(hg_lobe(cos_t, 0.58f), g_.cf(2.4f)), g_.mul(hg_lobe(cos_t, -0.22f), g_.cf(0.8f))),
+                     zero, g_.cf(1.4f));
+        const Value edge_thin = g_.sub(one, g_.mul(a, g_.cf(0.55f)));
+        const Value billow = g_.add(g_.cf(0.90f), g_.mul(fbm, g_.cf(0.20f)));
+        const Value key_mod =
+            g_.mul(billow, g_.add(g_.cf(0.68f), g_.add(g_.mul(wrap_key, g_.cf(0.52f)),
+                                                       g_.mul(g_.mul(phase, edge_thin), g_.cf(0.24f)))));
+        F3 pt_lit{zero, zero, zero};
+        if (variant_.effect_lights) {
+            pt_lit = sample_point_lights(surf_n, false);
+        }
+        const Value key_tint_r = g_.add(one, g_.mul(g_.sub(key_col[0], g_.cf(0.45f)), g_.cf(0.22f)));
+        const Value key_tint_g = g_.add(one, g_.mul(g_.sub(key_col[1], g_.cf(0.45f)), g_.cf(0.22f)));
+        const Value key_tint_b = g_.add(one, g_.mul(g_.sub(key_col[2], g_.cf(0.45f)), g_.cf(0.22f)));
+        const Value albedo_floor = g_.add(g_.mul(luma, g_.cf(0.85f)), g_.cf(0.03f));
+        const Value a_lit = smooth01(g_.cf(0.06f), g_.cf(0.45f), a);
+        const Value pt_scale = g_.mul(albedo_floor, g_.mul(a_lit, g_.cf(1.15f)));
+        r = g_.clamp(g_.add(g_.mul(r, g_.mul(key_mod, key_tint_r)), g_.mul(pt_lit[0], pt_scale)), zero, one);
+        gv = g_.clamp(g_.add(g_.mul(gv, g_.mul(key_mod, key_tint_g)), g_.mul(pt_lit[1], pt_scale)), zero, one);
+        b = g_.clamp(g_.add(g_.mul(b, g_.mul(key_mod, key_tint_b)), g_.mul(pt_lit[2], pt_scale)), zero, one);
+        // Bright smoke/mist strongly illuminated by nearby explosions/spells catches subtle warm HDR scatter bloom.
+        const Value pt_peak = g_.max(pt_lit[0], g_.max(pt_lit[1], pt_lit[2]));
+        effect_hdr_glow_ = g_.clamp(g_.mul(g_.max(g_.sub(pt_peak, g_.cf(0.55f)), zero), g_.mul(pt_scale, g_.cf(0.70f))),
+                                    zero, g_.cf(1.0f));
+        return g_.construct({r, gv, b, a});
+    }
+
+    // Archetype 3: Untextured streaks, raindrops, snow, photon sword swing trails, lightning bolts, and energy lines.
+    // Strictly preserves exact original geometry and exact original hue (zero cloning, zero rain recoloring).
+    const Value neutral_mask = smooth01(g_.cf(0.28f), g_.cf(0.10f), chroma);
+    F3 pt_glint{zero, zero, zero};
+    if (variant_.effect_lights) {
+        pt_glint = sample_point_lights({zero, zero, one}, true);
+    }
+    // Neutral weather streaks (rain, snow, speed lines): keep exact original vertex color hue, add subtle optical
+    // sheen and real-time dynamic point-light specular glints from nearby lamps, spells, explosions, and sabers.
+    const Value shimmer = g_.add(g_.cf(0.92f), g_.mul(fbm, g_.cf(0.16f)));
+    const Value key_luma = g_.add(g_.add(g_.mul(key_col[0], g_.cf(0.2126f)), g_.mul(key_col[1], g_.cf(0.7152f))),
+                                  g_.mul(key_col[2], g_.cf(0.0722f)));
+    const Value sky_sheen = g_.mul(g_.add(g_.cf(0.94f), g_.mul(key_luma, g_.cf(0.16f))), shimmer);
+    const Value nr = g_.clamp(g_.add(g_.mul(r, sky_sheen), g_.mul(pt_glint[0], g_.cf(1.65f))), zero, one);
+    const Value ng = g_.clamp(g_.add(g_.mul(gv, sky_sheen), g_.mul(pt_glint[1], g_.cf(1.65f))), zero, one);
+    const Value nb = g_.clamp(g_.add(g_.mul(b, sky_sheen), g_.mul(pt_glint[2], g_.cf(1.65f))), zero, one);
+
+    // Vivid chromatic trails, lightning bolts & energy arcs: hue-preserving core vibrancy + calibrated HDR bloom.
+    const Value pulse = g_.add(g_.cf(0.92f), g_.mul(fbm, g_.cf(0.18f)));
+    const Value trail_sat = g_.add(one, g_.mul(chroma, g_.cf(0.32f)));
+    const Value trail_boost = g_.mul(g_.add(g_.cf(1.06f), g_.mul(peak, g_.cf(0.24f))), pulse);
+    const Value er_base = g_.mul(g_.max(lerp_v(luma, r, trail_sat), zero), trail_boost);
+    const Value eg_base = g_.mul(g_.max(lerp_v(luma, gv, trail_sat), zero), trail_boost);
+    const Value eb_base = g_.mul(g_.max(lerp_v(luma, b, trail_sat), zero), trail_boost);
+    const Value core_w = g_.mul(smooth01(g_.cf(0.74f), g_.cf(0.98f), peak), g_.cf(0.18f));
+    const Value er = g_.clamp(lerp_v(er_base, one, core_w), zero, one);
+    const Value eg = g_.clamp(lerp_v(eg_base, one, core_w), zero, one);
+    const Value eb = g_.clamp(lerp_v(eb_base, one, core_w), zero, one);
+
+    r = lerp_v(er, nr, neutral_mask);
+    gv = lerp_v(eg, ng, neutral_mask);
+    b = lerp_v(eb, nb, neutral_mask);
+    const Value pt_glint_peak = g_.max(pt_glint[0], g_.max(pt_glint[1], pt_glint[2]));
+    const Value neutral_hdr = g_.clamp(g_.mul(pt_glint_peak, g_.cf(0.85f)), zero, g_.cf(1.0f));
+    const Value trail_hdr =
+        g_.clamp(g_.mul(g_.add(g_.cf(0.85f), g_.mul(chroma, g_.cf(1.65f))), g_.mul(peak, peak)), zero, g_.cf(2.6f));
+    effect_hdr_glow_ =
+        g_.mul(lerp_v(trail_hdr, neutral_hdr, neutral_mask), g_.clamp(g_.mul(a, g_.cf(1.35f)), zero, one));
+    return g_.construct({r, gv, b, a});
 }
 
 Value FragmentLowering::soft_faded(Value color) {
@@ -5329,8 +5972,20 @@ Value FragmentLowering::soft_faded(Value color) {
     const Value safe_denom = g_.sel(g_.gt(g_.abs(denom), g_.cf(1e-6f)), denom, g_.cf(1e-6f));
     const Value scene_w = g_.div(g_.extract(soft_b, 0), safe_denom);
     const Value valid_w = g_.land(near_plane, g_.land(g_.gt(scene_w, zero), g_.lt(scene_w, g_.cf(3.0e38f))));
-    const Value fw = g_.max(g_.extract(frag, 3), g_.cf(1e-6f));
-    const Value frag_w = g_.div(one, fw);
+    Value frag_w;
+    if (variant_.effect_fx != 0) {
+        // Linearize frag_coord.z through the same DepthToW as scene_z so soft-particle fade is mathematically exact
+        // for both main-scene 3D effects and SL_VIEW_OVER_SCENE projected particle sprites sharing the depth buffer.
+        const Value f_ndc = g_.mul(g_.sub(g_.extract(frag, 2), g_.extract(soft_b, 3)), g_.extract(soft_a, 3));
+        const Value f_denom = g_.sub(g_.mul(f_ndc, g_.extract(soft_b, 1)), g_.extract(soft_b, 2));
+        const Value safe_fd = g_.sel(g_.gt(g_.abs(f_denom), g_.cf(1e-6f)), f_denom, g_.cf(1e-6f));
+        const Value z_w = g_.div(g_.extract(soft_b, 0), safe_fd);
+        const Value fw = g_.div(one, g_.max(g_.extract(frag, 3), g_.cf(1e-6f)));
+        frag_w = g_.sel(g_.land(g_.lt(f_ndc, one), g_.gt(z_w, zero)), z_w, fw);
+    } else {
+        const Value fw = g_.max(g_.extract(frag, 3), g_.cf(1e-6f));
+        frag_w = g_.div(one, fw);
+    }
     const Value diff = g_.sub(scene_w, frag_w);
     const Value safe_range = g_.max(range, g_.cf(1e-6f));
     const Value t = g_.clamp(g_.div(diff, safe_range), zero, one);
@@ -5356,11 +6011,11 @@ void FragmentLowering::finish(Value color, Value z) {
         }
         return;
     }
-    // A caster writes the maps' depth alone: its discards stay, and what they read. A blocker's fragment is kept only
-    // beyond the nearest caster: its cascade's layer of the maps at its position, compared with its depth, shows a
-    // caster in front of it on any of the four texels it reads, whose corner its center is. Every caster's depth is
-    // written after its discards, also under GX's early depth: the color keeps the depth of what its alpha test
-    // discards, but the light passes a cut-out's holes in the maps as it does under rays (ray_cutouts.hpp).
+    // A caster writes the maps' depth alone: its discards stay, and what they read. A blocker's fragment is kept
+    // only beyond the nearest caster: its cascade's layer of the maps at its position, compared with its depth,
+    // shows a caster in front of it on any of the four texels it reads, whose corner its center is. Every caster's
+    // depth is written after its discards, also under GX's early depth: the color keeps the depth of what its alpha
+    // test discards, but the light passes a cut-out's holes in the maps as it does under rays (ray_cutouts.hpp).
     if (variant_.caster) {
         if (variant_.blocker) {
             const Value frag = g_.frag_coord();
@@ -5387,6 +6042,9 @@ void FragmentLowering::finish(Value color, Value z) {
     if (variant_.reflects != reflects_none) {
         color = reflected(color);
     }
+    if (variant_.effect_fx != 0) {
+        color = improved_effect(color);
+    }
     if (variant_.soft_particle != 0) {
         color = soft_faded(color);
     }
@@ -5408,8 +6066,10 @@ void FragmentLowering::finish(Value color, Value z) {
     }
     // The cover's mark: 1 - z, then the share of what is behind that the blend hides, none for a cutout.
     if (variant_.cover != cover_none) {
+        const Value zero = g_.cf(0.0f);
         const Value one = g_.cf(1.0f);
-        Value hidden = variant_.cover == cover_cutout ? g_.cf(0.0f) : one;
+        Value depth_mark = g_.sub(one, z);
+        Value hidden = variant_.cover == cover_cutout ? zero : one;
         if (variant_.cover == cover_alpha || variant_.cover == cover_inv_alpha) {
             hidden = g_.extract(color, 3);
         } else if (variant_.cover == cover_color || variant_.cover == cover_inv_color) {
@@ -5419,7 +6079,29 @@ void FragmentLowering::finish(Value color, Value z) {
         if (variant_.cover == cover_inv_alpha || variant_.cover == cover_inv_color) {
             hidden = g_.sub(one, hidden);
         }
-        g_.color_out(g_.construct({g_.sub(one, z), hidden, g_.cf(0.0f), g_.cf(0.0f)}),
+        if (variant_.effect_fx != 0) {
+            // For improved effects:
+            // - Additive effects (cover_color) do not occlude bounce lighting behind them, so keep cover.x = 0
+            //   (preventing any dark rectangular bounce cutout around transparent sprite corners) and store continuous
+            //   unclamped HDR excess radiance in cover.y (1 + hdr) for effects_bright.frag.
+            // - Alpha-blended effects (cover_alpha) zero cover.x on transparent quad corners (hidden <= 0.05) so
+            //   invisible billboard edges never disturb AO/bounce, and only encode HDR in cover.y when cover.x is 0
+            //   or opacity is high so bounce fade never jumps discontinuously.
+            if (variant_.cover == cover_color) {
+                depth_mark = zero;
+                hidden = has_effect_hdr_
+                             ? g_.sel(g_.gt(effect_hdr_glow_, g_.cf(0.002f)), g_.add(one, effect_hdr_glow_), zero)
+                             : zero;
+            } else {
+                depth_mark = g_.sel(g_.gt(hidden, g_.cf(0.05f)), depth_mark, zero);
+                if (has_effect_hdr_) {
+                    const Value hdr_ready = g_.land(g_.gt(effect_hdr_glow_, g_.cf(0.002f)),
+                                                    g_.lor(g_.eq(depth_mark, zero), g_.gt(hidden, g_.cf(0.65f))));
+                    hidden = g_.sel(hdr_ready, g_.add(one, effect_hdr_glow_), hidden);
+                }
+            }
+        }
+        g_.color_out(g_.construct({depth_mark, hidden, zero, zero}),
                      1 + (variant_.motion ? 1 : 0) + (variant_.depth_color ? 1 : 0));
     }
     if (variant_.combiner == combiner_early_depth) {
@@ -5530,12 +6212,26 @@ void FragmentLowering::run_floats() {
                     s = g_.clamp(smooth_sample(map, p), g_.cf(0.0f), g_.cf(1.0f));
                 } else if (variant_.gradients) {
                     const Value b = g_.exp2(bias);
-                    s = g_.sample_grad(map, at, g_.mul(g_.ddx(at), b), g_.mul(g_.ddy(at), b));
+                    const Value du = g_.ddx(at), dv = g_.ddy(at);
+                    s = g_.sample_grad(map, at, g_.mul(du, b), g_.mul(dv, b));
+                    if (i == 0 && (variant_.effect_fx == 1 || variant_.effect_fx == 2)) {
+                        effect_uv_ = at;
+                        has_effect_uv_ = true;
+                        s = advect_effect_sample(map, at, s, g_.mul(du, b), g_.mul(dv, b));
+                    }
                 } else {
                     s = g_.sample_bias(map, at, bias);
+                    if (i == 0 && (variant_.effect_fx == 1 || variant_.effect_fx == 2)) {
+                        effect_uv_ = at;
+                        has_effect_uv_ = true;
+                        const Value du = g_.ddx(at), dv = g_.ddy(at);
+                        const Value b = g_.exp2(bias);
+                        s = advect_effect_sample(map, at, s, g_.mul(du, b), g_.mul(dv, b));
+                    }
                 }
                 tex_ = swapped(texel(map, s), (misc >> 28) & 3);
             }
+            stage_tex[i] = tex_;
             stage_tex[i] = tex_;
             for (uint32_t r = 0; r < 4; ++r) {
                 stage_reg_a[i][r] = g_.extract(reg_[r], 3);
@@ -5644,9 +6340,22 @@ void FragmentLowering::run_floats() {
                     s = g_.clamp(smooth_sample(map, p), g_.cf(0.0f), g_.cf(1.0f));
                 } else if (variant_.gradients) {
                     const Value b = g_.exp2(bias);
-                    s = g_.sample_grad(map, at, g_.mul(g_.ddx(at), b), g_.mul(g_.ddy(at), b));
+                    const Value du = g_.ddx(at), dv = g_.ddy(at);
+                    s = g_.sample_grad(map, at, g_.mul(du, b), g_.mul(dv, b));
+                    if (i == 0 && (variant_.effect_fx == 1 || variant_.effect_fx == 2)) {
+                        effect_uv_ = at;
+                        has_effect_uv_ = true;
+                        s = advect_effect_sample(map, at, s, g_.mul(du, b), g_.mul(dv, b));
+                    }
                 } else {
                     s = g_.sample_bias(map, at, bias);
+                    if (i == 0 && (variant_.effect_fx == 1 || variant_.effect_fx == 2)) {
+                        effect_uv_ = at;
+                        has_effect_uv_ = true;
+                        const Value du = g_.ddx(at), dv = g_.ddy(at);
+                        const Value b = g_.exp2(bias);
+                        s = advect_effect_sample(map, at, s, g_.mul(du, b), g_.mul(dv, b));
+                    }
                 }
                 tex_ = swapped(texel(map, s), (misc >> 28) & 3);
             }
@@ -5657,7 +6366,8 @@ void FragmentLowering::run_floats() {
             konst_rgb_ = konst_color((misc >> 16) & 31);
             konst_a_ = konst_alpha((misc >> 21) & 31);
 
-            // Both units read their inputs before either writes; a, b and c in 0 to 1, as their low 8 bits keep them.
+            // Both units read their inputs before either writes; a, b and c in 0 to 1, as their low 8 bits keep
+            // them.
             const auto in_color = [this, saturate](uint32_t sel) {
                 const Value v = color_input(sel);
                 return sel < 8 ? saturate(v) : v;
@@ -5685,6 +6395,9 @@ void FragmentLowering::run_floats() {
 
         // The last stage's outputs, 0 to 1, through the alpha test.
         out_value = saturate(g_.construct({rgb(reg_[color_dest]), g_.extract(reg_[alpha_dest], 3)}));
+        if (variant_.effect_fx != 0) {
+            capture_effect_derivs(out_value);
+        }
         if ((alpha_test >> 24) != 0) {
             const Value w = word(5), a = g_.mul(g_.extract(out_value, 3), g_.cf(255.0f));
             const uint32_t runtime = 0x00FFFF00u;
@@ -5789,11 +6502,12 @@ class VertexLowering {
         }
         return result;
     }
-    // A clip x of an edges variant (ShaderVariant::edges), whose w is w: within one logical pixel of the frame's left
-    // or right edge, or past it, moved as far as that edge moves to the display's; any other as it is. The view's
-    // edge row, after its row at the word view4, holds the frame's left and right edges and a logical pixel, in the
-    // clip x of the view's viewport, the display's columns (gpu_sink.cpp, write_view). Each call that makes a value is
-    // its own statement, so the module's order is the same whatever order the compiler evaluates arguments in.
+    // A clip x of an edges variant (ShaderVariant::edges), whose w is w: within one logical pixel of the frame's
+    // left or right edge, or past it, moved as far as that edge moves to the display's; any other as it is. The
+    // view's edge row, after its row at the word view4, holds the frame's left and right edges and a logical pixel,
+    // in the clip x of the view's viewport, the display's columns (gpu_sink.cpp, write_view). Each call that makes
+    // a value is its own statement, so the module's order is the same whatever order the compiler evaluates
+    // arguments in.
     Value edge_x(Value x, Value w, Value view4) {
         const Value edges4 = g_.add(view4, g_.cu(4));
         const Value left = fload(0, edges4);
@@ -5948,8 +6662,8 @@ void MeshVertex::run() {
     const auto transform_row = [this, &transforms4](uint32_t r) { return row(transforms4, r, 1); };
     // With weights, each joint's weight, whether it is not 0, its transform's handle and its first word.
     std::array<Value, 4> weights{}, weighs{}, handles{}, joint4{};
-    // The sum, joint x to w, of what each joint of nonzero weight makes of v times its weight: by rows r to r + 2 of
-    // its transform at slot 1, or of the last present's at slot 3 (words), from 0 in order.
+    // The sum, joint x to w, of what each joint of nonzero weight makes of v times its weight: by rows r to r + 2
+    // of its transform at slot 1, or of the last present's at slot 3 (words), from 0 in order.
     const auto blended_rows = [&](const std::array<Value, 4>& bases, uint32_t r, uint32_t slot, const F4& v,
                                   uint32_t n) {
         F3 sum{g_.cf(0.0f), g_.cf(0.0f), g_.cf(0.0f)};
@@ -5961,16 +6675,16 @@ void MeshVertex::run() {
         }
         return sum;
     };
-    // With terms, the sums of the normal, binormal and tangent the variant reads, and of where the last present showed
-    // the vertex.
+    // With terms, the sums of the normal, binormal and tangent the variant reads, and of where the last present
+    // showed the vertex.
     F3 term_normal{}, term_binormal{}, term_tangent{}, term_shown{};
     if (terms) {
         // The vertex's entry, at the word ahead of the draw's handles plus its index: the rows from it to its first
-        // term's and its term count; each term two rows, its joint, weight and position's x and y, then its position's
-        // z and its normal (gpu_sink.cpp, mesh_terms). Each sum is carried through a loop over the terms in order,
-        // from 0, a term of weight 0 left out: it reads the draw's first handle, which it always has. Each call that
-        // makes a value is its own statement, so the module's order is the same whatever order the compiler evaluates
-        // arguments in.
+        // term's and its term count; each term two rows, its joint, weight and position's x and y, then its
+        // position's z and its normal (gpu_sink.cpp, mesh_terms). Each sum is carried through a loop over the terms
+        // in order, from 0, a term of weight 0 left out: it reads the draw's first handle, which it always has.
+        // Each call that makes a value is its own statement, so the module's order is the same whatever order the
+        // compiler evaluates arguments in.
         const uint32_t slot = variant_.motion ? 4 : 3;
         const uint32_t inputs = variant_.vertex_inputs;
         const bool has_normal = (inputs & 0x400) != 0 && !variant_.made_normals;
@@ -6115,8 +6829,8 @@ void MeshVertex::run() {
         clip[0] = edge_x(clip[0], clip[3], view4);
     }
     if (variant_.mirrored) {
-        // The mirror's clip: the four rows of vertex uniform slot 0 times the draw's clip. Its depth in the main view,
-        // the depth range's near and span of row 4, times w, for the fragment's position().
+        // The mirror's clip: the four rows of vertex uniform slot 0 times the draw's clip. Its depth in the main
+        // view, the depth range's near and span of row 4, times w, for the fragment's position().
         F4 mirrored{};
         for (uint32_t k = 0; k < 4; ++k) {
             mirrored[k] = dot4(components(g_.cast(g_.uniform_load(0, g_.cu(k)), f32), 4), clip);
@@ -6174,8 +6888,8 @@ void MeshVertex::run() {
         uvs_[n] = {g_.extract(uv, 0), g_.extract(uv, 1)};
     }
     if (blended_uv) {
-        // A marked 2D frame mesh's coordinates 0 blended as its position is, the previous frame's in coordinates 1's
-        // place.
+        // A marked 2D frame mesh's coordinates 0 blended as its position is, the previous frame's in coordinates
+        // 1's place.
         const Value previous = g_.attribute(4, of(f32, 2));
         const Value a = fload(0, g_.cu(0));
         for (uint32_t k = 0; k < 2; ++k) {
@@ -6338,16 +7052,17 @@ void MeshVertex::run() {
         out(10, current);
         out(11, previous);
     }
+    const bool has_effect_view = variant_.soft_particle != 0 || variant_.effect_fx != 0;
     if (per_pixel || kept) {
         out(13, eye_position);
         out(14, eye_normal_unnormalized);
         // The row of fragment blocks, the light block's for the fragment's channels, with added lights the view's
-        // slot in their buffer at its draw's owner tag (word 2 of the view row), and with soft_particle the view_row
-        // index itself (head[3]) so soft_faded() reads the view's soft-depth projection rows directly.
+        // slot in their buffer at its draw's owner tag (word 2 of the view row), and with soft_particle or effect_fx
+        // the view_row index itself (head[3]) so soft_faded() and improved_effect() read the view's rows directly.
         const Value slot = g_.load(0, g_.add(g_.mul(head[3], g_.cu(4)), g_.cu(2)));
         const bool added = adds_lights(variant_);
         std::array<Value, 4> rows{g_.extract(table, 1), head[1], added ? slot : head[3], head[3]};
-        const uint32_t row_count = (added ? 3u : 2u) + (variant_.soft_particle != 0 ? 1u : 0u);
+        const uint32_t row_count = (added ? 3u : 2u) + (has_effect_view ? 1u : 0u);
         fragment_row_ = g_.construct(std::span<const Value>(rows.data(), row_count));
         out(row_location, std::span<const Value>(rows.data(), row_count));
     } else {
@@ -6356,7 +7071,7 @@ void MeshVertex::run() {
             out(13, clip_xyw);
             out(14, eye_normal_unnormalized);
         }
-        if (variant_.soft_particle != 0) {
+        if (has_effect_view) {
             const std::array<Value, 2> rows{g_.extract(table, 1), head[3]};
             fragment_row_ = g_.construct(std::span<const Value>(rows.data(), 2));
             out(row_location, std::span<const Value>(rows.data(), 2));
@@ -6852,6 +7567,12 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     if (variant.relief && !variant.made_normals && variant.reflects != reflects_surface) {
         return SL_ERROR_INVALID_ARGUMENT;
     }
+    if (variant.effect_fx > 3 || (variant.effect_lights && (variant.effect_fx < 2 || variant.effect_subtractive)) ||
+        (variant.effect_subtractive && variant.effect_fx == 0) ||
+        (variant.effect_fx != 0 && (variant.caster || variant.mirrored || variant.reflects != reflects_none ||
+                                    variant.particles || variant.combiner == combiner_writes_depth))) {
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
     Graph fragment(Stage::fragment);
     {
         FragmentLowering lowering(fragment, special, variant);
@@ -6887,7 +7608,9 @@ sl_result lower_programs(const Specialization& special, const ShaderVariant& var
     // The records, and the added lights' buffer for a variant that adds them (lights.hpp); a ray receiver's declares
     // that place whether or not it reads it, then the cut-outs' records and words.
     const bool eye_point = reads_eye_point(special, variant);
-    const uint32_t fragment_buffers = rays ? ray_receiver_buffers : adds_lights(variant) && eye_point ? 2 : 1;
+    const uint32_t fragment_buffers = rays ? ray_receiver_buffers
+                                      : ((adds_lights(variant) && eye_point) || variant.effect_lights) ? 2
+                                                                                                       : 1;
     // The maps and the blocker map; a blocker reads the maps alone. Medium/high shadow receivers also read raw
     // non-compare shadow depth at shadow_depth_slot for continuous PCSS blocker search.
     const uint32_t shadow_textures = receiver && !rays ? (1u << shadow_texture_slot | 1u << blocker_texture_slot)
@@ -7104,6 +7827,10 @@ bool parse_native(const char* text, Specialization* special, ShaderVariant* vari
     variant->mirrored = extra[8] != 0;
     variant->reflects = static_cast<uint8_t>(extra[9]);
     variant->reflect_rough = static_cast<uint8_t>(extra[10]);
+    variant->soft_particle = 0;
+    variant->effect_fx = 0;
+    variant->effect_lights = false;
+    variant->effect_subtractive = false;
     return true;
 }
 

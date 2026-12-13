@@ -91,7 +91,13 @@ float4 estimate(float2 position) {
     // Pulled toward the eye a little, as XeGTAO does, so the texel's own plane does not shade it.
     const float3 c = view_position(pc, w * 0.99999);
     const float3 view = normalize(-c);
-    const float screen_radius = radius_multiplier * radius;
+    // Anchor AO reach in world space when world_radius is provided so walking directly toward walls, counters, or
+    // pillars keeps contact occlusion steady instead of shrinking proportionally with depth w.
+    const float base_screen = radius_multiplier * radius;
+    const float max_screen = float(high.y - low.y + 1) * 0.16;
+    const float screen_radius =
+        world_radius > 0.0 ? clamp(world_radius * abs(focal.y) / max(w, 1.0e-4), base_screen * 0.55, max_screen)
+                           : base_screen;
     const float half_radius = screen_radius / ratio.y; // in half-size texels
     const float effect_radius = screen_radius * w / abs(focal.y);
     const float inv_effect_radius = 1.0 / max(effect_radius, 1.0e-6);

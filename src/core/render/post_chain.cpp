@@ -292,7 +292,10 @@ void PostChain::release_smaa() {
 bool PostChain::record(gpu::CommandBuffer* cmd, gpu::Texture* target, const Pass& p) {
     gpu::RenderPassDesc desc{};
     desc.color[0].texture = p.into;
-    desc.color[0].load = gpu::LoadOp::clear;
+    // Only the letterboxed window target needs a clear (for letterbox bars); full-rect intermediate passes overwrite
+    // every pixel and can safely use LoadOp::dont_care to avoid redundant clear bandwidth.
+    const bool full_overwrite = p.into != target;
+    desc.color[0].load = full_overwrite ? gpu::LoadOp::dont_care : gpu::LoadOp::clear;
     desc.color[0].store = gpu::StoreOp::store;
     desc.color[0].clear = p.clear;
     // The chain's own textures, which an earlier present may still read; never the window's image.
@@ -350,15 +353,11 @@ bool PostChain::draw(gpu::CommandBuffer* cmd, gpu::Texture* image, uint32_t box_
     ++draws_;
     const Stage stage = upscale == SL_UPSCALE_FSR1 ? stage_easu : stage_upscale;
     const gpu::Format target_format = device_.texture_desc(target).format;
-    // Fast direct HDR encode when 1:1 with no SMAA, no upscale filter, and no RCAS.
-    const bool hdr_only =
-        hdr_on && !antialias && !sharpen && upscale == SL_UPSCALE_BILINEAR && box.width == sw && box.height == sh;
+    const bool native_1x1 = upscale == SL_UPSCALE_BILINEAR && box.width == sw && box.height == sh;
     // At 1:1 with SMAA and no sharpening (and SDR), blend directly into the target to skip smaa_.output and copy.
-    const bool smaa_direct =
-        antialias && !sharpen && !hdr_on && upscale == SL_UPSCALE_BILINEAR && box.width == sw && box.height == sh;
-    const bool need_upscale_pass =
-        !hdr_only && !smaa_direct &&
-        !(hdr_on && antialias && !sharpen && upscale == SL_UPSCALE_BILINEAR && box.width == sw && box.height == sh);
+    const bool smaa_direct = antialias && !sharpen && !hdr_on && native_1x1;
+    // Skip the upscale pass whenever we are at 1:1 native resolution and feeding directly into RCAS or HDR.
+    const bool need_upscale_pass = !native_1x1 || (!sharpen && !hdr_on && !smaa_direct);
     const bool upscale_to_intermediate = sharpen || hdr_on;
     const gpu::Format final_sdr_format = hdr_on ? intermediate_format : target_format;
 
@@ -450,7 +449,7 @@ bool PostChain::draw(gpu::CommandBuffer* cmd, gpu::Texture* image, uint32_t box_
         u.sharpness = post_.sharpness > 0.0f ? post_.sharpness : std::exp2(-0.2f); // FSR 1's default, 0.2 stops
         u.source[0] = bw;
         u.source[1] = bh;
-        gpu::Texture* const sharpened_in[] = {upscaled};
+        gpu::Texture* const sharpened_in[] = {hdr_input};
         if (!hdr_on)
             return record(cmd, target, {target, boxed, black, rcas, sharpened_in, 1, &u, sizeof u});
         if (!record(cmd, target, {sharpened, origin, black, rcas, sharpened_in, 1, &u, sizeof u}))

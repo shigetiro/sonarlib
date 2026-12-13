@@ -271,6 +271,9 @@ SL_DEV_API sl_result sl_render_set_vibrancy(int on);
 #define SL_LIGHTING_PER_PIXEL 0x1u    /* the game's lights summed at each pixel */
 #define SL_LIGHTING_ADDED 0x2u        /* lights added where draws give light */
 #define SL_LIGHTING_MADE_NORMALS 0x4u /* normals made for meshes made without them */
+#define SL_LIGHTING_IMPROVED_EFFECTS                                                                                   \
+    0x8u /* improved effects: universal effect lights, smooth upsampling, 2.5D/Fresnel shading, soft depth & HDR glow  \
+          */
 /* How the specialized shaders light each classic material, by SL_LIGHTING_* flags; 0, the original's, at
    sl_render_init. With SL_LIGHTING_PER_PIXEL a material that lights a channel sums the game's lights at each pixel,
    where the original sums them at each vertex and blends the colors between: the same lights, coefficients, enable

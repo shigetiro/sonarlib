@@ -18,16 +18,18 @@ float3 side(int2 q, int2 axis, float3 c, float w) {
     const int2 b = clamp(q - axis, int2(0, 0), half_high);
     const float wa = w_at(a);
     const float wb = w_at(b);
-    const bool use_a = wa > 0.0 && any(a != q) && abs(wa - w) <= 0.05 * w;
-    const bool use_b = wb > 0.0 && any(b != q) && abs(wb - w) <= 0.05 * w;
+    const bool has_a = wa > 0.0 && any(a != q);
+    const bool has_b = wb > 0.0 && any(b != q);
+    // Prefer smooth centered differences whenever both neighbors lie on the same plane in 1/w space so sloping floors
+    // and walls stay rock-steady instead of flipping left/right as |dw|/w crosses 5% during forward movement.
+    if (has_a && has_b && abs(w / wa + w / wb - 2.0) <= 0.05)
+        return 0.5 * (view_position(pixel_of(a), wa) - view_position(pixel_of(b), wb));
+    const bool use_a = has_a && abs(wa - w) <= 0.05 * w;
+    const bool use_b = has_b && abs(wb - w) <= 0.05 * w;
     if (use_a && (!use_b || abs(wa - w) <= abs(wb - w)))
         return view_position(pixel_of(a), wa) - c;
     if (use_b)
         return c - view_position(pixel_of(b), wb);
-    const bool has_a = wa > 0.0 && any(a != q);
-    const bool has_b = wb > 0.0 && any(b != q);
-    if (has_a && has_b && abs(w / wa + w / wb - 2.0) <= 0.05)
-        return 0.5 * (view_position(pixel_of(a), wa) - view_position(pixel_of(b), wb));
     if (has_a) {
         const int2 a2 = clamp(q + 2 * axis, int2(0, 0), half_high);
         const float wa2 = w_at(a2);

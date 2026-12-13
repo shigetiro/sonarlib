@@ -87,7 +87,8 @@ bool place_reflectors(const sl_resolved_frame& frame, const Frame& current, cons
         // The cross's length is how the transform scales an area across the plane; its root, a side.
         const double area = static_cast<double>(r.area) * length;
         const double radius = static_cast<double>(r.side) * std::sqrt(length) * half_diagonal;
-        (void)out.push_back(PlacedReflector{{n[0], n[1], n[2]}, {at.x, at.y, at.z}, r.largest, r.f0, v, area, radius});
+        (void)out.push_back(
+            PlacedReflector{{n[0], n[1], n[2]}, {at.x, at.y, at.z}, r.largest, r.f0, v, area, radius, r.sharp});
     }
     return true;
 }
@@ -454,7 +455,9 @@ bool PlaneChooser::choose(const PlacedReflector* placed, size_t count, const dou
         // Its distance is at least its area's side, so that a piece the camera is over is a share and not a pole.
         const double distance2 = std::max({dot3(toward, toward), p.area, 1e-12});
         const double seen = std::fabs(dot3(plane.normal, toward)) / std::sqrt(std::max(dot3(toward, toward), 1e-12));
-        plane.size = p.area * seen / distance2;
+        // Sharp reflectors (water, flat glass mirrors) rely on the planar mirror to reflect close overhead actors that
+        // screen-space reflections cannot see, whereas rough painted floors already look smooth under SSR/probe.
+        plane.size = (p.area * seen / distance2) * (p.sharp != 0 ? 4.0 : 1.0);
         plane.area = p.area;
         if (!pieces_.push_back(plane))
             break;

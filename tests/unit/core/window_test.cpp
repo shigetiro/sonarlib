@@ -1950,6 +1950,9 @@ TEST_CASE("window: sonarlib's settings carry the table's labels, units and costs
     CHECK_EQ(sl_settings_get_cost(bloom, 3), SL_SETTING_COST_HEAVY);
     CHECK_EQ(sl_settings_get_cost(find("sonar.video.vibrancy"), 0), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_bool(find("sonar.video.vibrancy")), 0);
+    CHECK_EQ(sl_settings_get_cost(find("sonar.video.improved_effects"), 0), SL_SETTING_COST_MODERATE);
+    CHECK_EQ(sl_settings_get_bool(find("sonar.video.improved_effects")), 0);
+    CHECK_EQ(sl_settings_find("sonar.video.added_lights").id, 0u);
     CHECK_EQ(sl_settings_get_bool(find("sonar.video.hdr")), 0);
     const sl_setting shadows = find("sonar.video.shadows");
     CHECK_EQ(sl_settings_get_cost(shadows, 0), SL_SETTING_COST_FREE);
@@ -3314,13 +3317,15 @@ TEST_CASE("window: the lighting settings") {
     REQUIRE(window.id != 0);
     REQUIRE_EQ(sl_window_settings_bind(window), SL_OK);
 
-    // Three bools, each off by default and applied at a frame.
+    // Three bools, each off by default and applied at a frame; sonar.video.added_lights is replaced by
+    // sonar.video.improved_effects.
     const sl_setting pixels = sl_settings_find("sonar.video.pixel_lighting");
     const sl_setting made = sl_settings_find("sonar.video.made_normals");
-    const sl_setting added = sl_settings_find("sonar.video.added_lights");
+    const sl_setting improved = sl_settings_find("sonar.video.improved_effects");
     REQUIRE(pixels.id != 0);
     REQUIRE(made.id != 0);
-    REQUIRE(added.id != 0);
+    CHECK_EQ(sl_settings_find("sonar.video.added_lights").id, 0u);
+    REQUIRE(improved.id != 0);
     sl_setting_info info{};
     REQUIRE_EQ(sl_settings_get_info(pixels, &info), SL_OK);
     CHECK_EQ(info.type, SL_SETTING_BOOL);
@@ -3330,13 +3335,13 @@ TEST_CASE("window: the lighting settings") {
     CHECK_EQ(info.type, SL_SETTING_BOOL);
     CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
     CHECK_EQ(std::strcmp(info.label, "Made normals"), 0);
-    REQUIRE_EQ(sl_settings_get_info(added, &info), SL_OK);
+    REQUIRE_EQ(sl_settings_get_info(improved, &info), SL_OK);
     CHECK_EQ(info.type, SL_SETTING_BOOL);
     CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
-    CHECK_EQ(std::strcmp(info.label, "Added lights"), 0);
+    CHECK_EQ(std::strcmp(info.label, "Improved effects"), 0);
     CHECK_EQ(sl_settings_get_bool(pixels), 0);
     CHECK_EQ(sl_settings_get_bool(made), 0);
-    CHECK_EQ(sl_settings_get_bool(added), 0);
+    CHECK_EQ(sl_settings_get_bool(improved), 0);
 
     // What the bound window's frames record of them: no flag by default, each its own by the next frame's begin.
     sonar::WindowSystem* windows = sonar::window_system();
@@ -3359,16 +3364,16 @@ TEST_CASE("window: the lighting settings") {
     present_frame(window);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL);
-    REQUIRE_EQ(sl_settings_set_bool(added, 1), SL_OK);
+    REQUIRE_EQ(sl_settings_set_bool(improved, 1), SL_OK);
     present_frame(window);
     REQUIRE(windows->followed(&followed));
-    CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED);
-    REQUIRE_EQ(sl_settings_set_bool(added, 0), SL_OK);
+    CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED | SL_LIGHTING_IMPROVED_EFFECTS);
+    REQUIRE_EQ(sl_settings_set_bool(improved, 0), SL_OK);
     present_frame(window);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL);
-    // Presets tier lighting: original/standard leave it off, performance turns on per-pixel lighting, enhanced adds
-    // made normals and added lights, and ultra/rays enable per-pixel lighting and made normals without added lights.
+    // Presets tier lighting: original/standard leave it off, performance turns on per-pixel lighting, and
+    // enhanced/ultra/rays enable per-pixel lighting, made normals, and unified improved effects.
     const sl_setting preset = sl_settings_find("sonar.video.preset");
     REQUIRE(preset.id != 0);
     for (uint32_t level = 0; level < 6; ++level) {
@@ -3376,8 +3381,18 @@ TEST_CASE("window: the lighting settings") {
         present_frame(window);
         CHECK_EQ(sl_settings_get_bool(pixels), level >= 2 ? 1 : 0);
         CHECK_EQ(sl_settings_get_bool(made), level >= 3 ? 1 : 0);
-        CHECK_EQ(sl_settings_get_bool(added), level == 3 ? 1 : 0);
+        CHECK_EQ(sl_settings_get_bool(improved), level >= 3 ? 1 : 0);
     }
+    sl_shutdown();
+
+    // Legacy sonar.video.added_lights in a settings file or CLI override migrates silently to improved_effects.
+    start();
+    REQUIRE_EQ(sl_settings_override("sonar.video.added_lights=true"), SL_OK);
+    const sl_window legacy_win = sl_window_create(&desc);
+    REQUIRE(legacy_win.id != 0);
+    REQUIRE_EQ(sl_window_settings_bind(legacy_win), SL_OK);
+    CHECK_EQ(sl_settings_find("sonar.video.added_lights").id, 0u);
+    CHECK_EQ(sl_settings_get_bool(sl_settings_find("sonar.video.improved_effects")), 1);
     sl_shutdown();
 }
 
@@ -3655,7 +3670,7 @@ struct PresetValues {
     int64_t lod_bias, widescreen, interpolation, smooth_motion, smooth_text;
     const char* draw_distance;
     const char* bloom;
-    int64_t ambient_occlusion, bounce_lighting, vibrancy, pixel_lighting, made_normals, added_lights;
+    int64_t ambient_occlusion, bounce_lighting, vibrancy, pixel_lighting, made_normals, improved_effects;
     const char* shadows;
     const char* reflections;
 };
@@ -3716,7 +3731,7 @@ void check_preset_values(const PresetValues& v) {
     CHECK_EQ(target_text("sonar.video.vibrancy"), std::to_string(v.vibrancy));
     CHECK_EQ(target_text("sonar.video.pixel_lighting"), std::to_string(v.pixel_lighting));
     CHECK_EQ(target_text("sonar.video.made_normals"), std::to_string(v.made_normals));
-    CHECK_EQ(target_text("sonar.video.added_lights"), std::to_string(v.added_lights));
+    CHECK_EQ(target_text("sonar.video.improved_effects"), std::to_string(v.improved_effects));
     CHECK_EQ(target_text("sonar.video.shadows"), std::string(v.shadows));
     CHECK_EQ(target_text("sonar.video.reflections"), std::string(v.reflections));
 }
@@ -3805,7 +3820,7 @@ TEST_CASE("window: the preset") {
     enhanced.vibrancy = 1;
     enhanced.pixel_lighting = 1;
     enhanced.made_normals = 1;
-    enhanced.added_lights = 1;
+    enhanced.improved_effects = 1;
     enhanced.shadows = "medium";
     enhanced.reflections = "screen";
     PresetValues ultra = preset_standard;
@@ -3823,6 +3838,7 @@ TEST_CASE("window: the preset") {
     ultra.vibrancy = 1;
     ultra.pixel_lighting = 1;
     ultra.made_normals = 1;
+    ultra.improved_effects = 1;
     ultra.shadows = "high";
     ultra.reflections = "planar";
     PresetValues rays = ultra;
@@ -3896,7 +3912,6 @@ TEST_CASE("window: the preset") {
     REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.bloom"), "faint"), SL_OK);
     REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.video.ambient_occlusion"), 0), SL_OK);
     REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.video.bounce_lighting"), 1), SL_OK);
-    REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.video.added_lights"), 0), SL_OK);
     REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.shadows"), "high"), SL_OK);
     REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.reflections"), "planar"), SL_OK);
     present_frame(window);

@@ -162,6 +162,18 @@ struct ShaderVariant {
     // Soft-particle depth fade for blended effects: 0 none, 1 fade alpha (SRC_ALPHA blends), 2 fade color+alpha
     // (ONE-source additive/premultiplied blends). Mutually exclusive with reflects != reflects_none.
     uint8_t soft_particle;
+    // Improved-effects shader archetype (SL_LIGHTING_IMPROVED_EFFECTS, frame.hpp EffectFx):
+    // 0 off; 1 emissive (4-tap B-spline upsampling, subtle micro-advection, edge sharpen, 3D Fresnel, HDR glow);
+    // 2 volumetric (4-tap B-spline, micro-advection, 2.5D normals, dual-lobe Henyey-Greenstein & point lights);
+    // 3 streak (exact original hue, raindrop dynamic light glints & chromatic energy trail HDR glow).
+    // Mutually exclusive with reflects/caster/mirrored.
+    uint8_t effect_fx;
+    // With effect_fx >= 2 and !effect_subtractive, reads binned dynamic point lights (storage slot 1) at eye space
+    // reconstructed from frag_coord for 2.5D volumetric point lighting and raindrop/streak light glints.
+    bool effect_lights;
+    // With effect_fx != 0, marks subtractive/darkening blends (dark magic, void clouds, inverse bursts) so they get
+    // smooth B-spline upsampling and soft depth without artificial brightening or HDR glow.
+    bool effect_subtractive;
     // A blended variant's color 0 blends with the previous frame's as its position does, read at color 1's location,
     // 3, and color 1 is 0: a combiner's frame mesh with no color 1 that a kit marks SL_DRAW_SMOOTH_2D, while smooth
     // motion is on (gpu_sink.cpp, PipelineKey::vertex_blend 2). Never skinned, a particle set's or a point list's.

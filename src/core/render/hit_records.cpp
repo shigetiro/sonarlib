@@ -294,9 +294,12 @@ HitRecord hit_record(const HitRecipe& recipe, const HitPlace& place, const sl_co
 
 HitVertexFormat hit_vertex_format(const Mesh& m, bool positions) {
     HitVertexFormat f;
-    f.position = positions ? mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_POSITION) : nullptr;
-    f.uv = mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_TEXCOORD);
-    f.color = mesh_attribute(m.attributes, m.attribute_count, SL_VERTEX_COLOR);
+    const sl_vertex_attribute* const attrs = mesh_attributes(m);
+    if (!attrs)
+        return f;
+    f.position = positions ? mesh_attribute(attrs, m.attribute_count, SL_VERTEX_POSITION) : nullptr;
+    f.uv = mesh_attribute(attrs, m.attribute_count, SL_VERTEX_TEXCOORD);
+    f.color = mesh_attribute(attrs, m.attribute_count, SL_VERTEX_COLOR);
     return f;
 }
 

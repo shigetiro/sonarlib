@@ -70,7 +70,7 @@ bool find_source(const Frame& f, const Resources& resources, uint32_t id, Source
     const Mesh* m = resources.mesh(id, f.serial);
     if (!m)
         return false;
-    s.attributes = m->attributes;
+    s.attributes = mesh_attributes(*m);
     s.attribute_count = m->attribute_count;
     s.vertex_count = m->vertex_count;
     s.stride = m->vertex_stride;

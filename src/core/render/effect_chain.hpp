@@ -173,10 +173,11 @@ class EffectChain {
                     gpu::Texture* depth, gpu::Format depth_format, gpu::Texture* eye, gpu::Texture* face,
                     uint32_t width, uint32_t height, const ReflectRays& rays, const RayReflectUniforms& uniforms);
     // Runs a 2-pass separable roughness-adaptive joint depth/normal bilateral filter on half-res reflections
-    // (effects_reflect_filter.frag) using scratch as intermediate, leaving smooth, edge-respecting reflections in
-    // result before mipmap generation.
-    bool filter_reflections(gpu::CommandBuffer* cmd, gpu::Texture* result, gpu::Texture* scratch, gpu::Texture* eye,
-                            gpu::Texture* face, uint32_t width, uint32_t height);
+    // (effects_reflect_filter.frag) using scratch as intermediate and the surface pass's depth for hardware Early-Z
+    // rejection of non-reflective pixels, leaving smooth, edge-respecting reflections in result before mipmap gen.
+    bool filter_reflections(gpu::CommandBuffer* cmd, gpu::Texture* result, gpu::Texture* scratch, gpu::Texture* depth,
+                            gpu::Format depth_format, gpu::Texture* eye, gpu::Texture* face, uint32_t width,
+                            uint32_t height);
 
   private:
     enum Stage : uint32_t {
@@ -331,6 +332,7 @@ class EffectChain {
     // Roughness-adaptive joint bilateral reflection filter (effects_reflect_filter.frag).
     gpu::Shader* reflect_filter_shader_ = nullptr;
     gpu::GraphicsPipeline* reflect_filter_ = nullptr;
+    gpu::Format reflect_filter_depth_ = gpu::Format::invalid;
     bool reflect_filter_failed_ = false;
     gpu::Sampler* repeat_ = nullptr;
     gpu::Buffer* none_ = nullptr;

@@ -15,26 +15,50 @@ cbuffer Pass : register(b0, space3) {
     float2 texel; // 1 / the target's size
     float threshold;
     float knee;
+    float scene_bloom;  // 1 when scene bloom is active, 0 for standalone HDR effect bloom
+    float effect_bloom; // scale for HDR effect radiance in cover.g > 1.0 (0 when off)
+    float pad0;
+    float pad1;
 };
 
 Texture2D<float4> source_texture : register(t0, space2);
 SamplerState source_sampler : register(s0, space2);
+Texture2D<float4> cover_texture : register(t1, space2);
+SamplerState cover_sampler : register(s1, space2);
+
+float3 decode_srgb(float3 c) {
+    const float3 x = saturate(c);
+    return x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878);
+}
 
 float3 bright_tap(float2 p) {
-    const float3 c = source_texture.SampleLevel(source_sampler, clamp(p, low, high) * texel, 0.0).rgb;
-    const float peak = max(c.r, max(c.g, c.b));
-    const float lo = min(c.r, min(c.g, c.b));
-    const float chroma = peak > 1.0e-5 ? (peak - lo) / peak : 0.0;
-    // Vividly saturated light sources (neon cyan, golden lamps, orange lasers, green teleporters, pink signs) bloom
-    // cleanly below the neutral white threshold so bright emissives emit colored halos standalone (even with
-    // added_lights off) while neutral floors, walls, and armor below threshold stay crisp.
-    const float eff_threshold = max(threshold - 0.22 * chroma, 0.48);
-    const float e = max(peak - eff_threshold, 0.0);
-    if (e <= 0.0)
-        return float3(0.0, 0.0, 0.0);
-    const float amount = (e * e / max(e + knee, 1.0e-6)) * (1.05 + 1.15 * chroma);
-    const float3 chroma_rgb = pow(saturate(c / max(peak, 1.0e-5)), 2.2);
-    return chroma_rgb * amount;
+    const float2 uv = clamp(p, low, high) * texel;
+    const float3 c = saturate(source_texture.SampleLevel(source_sampler, uv, 0.0).rgb);
+    // Decode to linear radiance before extracting bloom so hue ratios stay physically exact (preventing warm gold
+    // lights from shifting toward red-orange) and energy scales cleanly across dark and mid-tone backgrounds.
+    const float3 lin = decode_srgb(c);
+    const float peak_lin = max(lin.r, max(lin.g, lin.b));
+    float3 out_rad = float3(0.0, 0.0, 0.0);
+    if (scene_bloom > 0.5) {
+        const float peak_s = max(c.r, max(c.g, c.b));
+        const float lo_s = min(c.r, min(c.g, c.b));
+        const float chroma = peak_s > 1.0e-5 ? (peak_s - lo_s) / peak_s : 0.0;
+        const float eff_s = max(threshold - 0.22 * chroma, 0.48);
+        const float eff_lin = eff_s * (eff_s * (eff_s * 0.305306011 + 0.682171111) + 0.012522878);
+        const float e = max(peak_lin - eff_lin, 0.0);
+        if (e > 0.0) {
+            const float knee_lin = max(knee * 0.45, 1.0e-5);
+            const float amount = (e * e / (e + knee_lin)) * (0.95 + 0.90 * chroma);
+            out_rad += (lin / max(peak_lin, 1.0e-5)) * amount;
+        }
+    }
+    if (effect_bloom > 0.0) {
+        const float cover_g = cover_texture.SampleLevel(cover_sampler, uv, 0.0).g;
+        const float hdr = max(cover_g - 1.0, 0.0);
+        if (hdr > 0.0 && peak_lin > 1.0e-5)
+            out_rad += (lin / peak_lin) * (hdr * effect_bloom);
+    }
+    return out_rad;
 }
 
 float karis_weight(float3 box) {

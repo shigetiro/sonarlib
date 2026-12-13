@@ -15,7 +15,22 @@
 namespace sonar::render {
 namespace {
 
-// effects_bright.frag's and effects_tent.frag's Pass: a destination pixel p reads the source at origin + p · ratio,
+// effects_bright.frag's Pass: PassUniforms plus scene/HDR effect-bloom mode scalars.
+struct BrightUniforms {
+    float origin[2];
+    float ratio[2];
+    float low[2];
+    float high[2];
+    float texel[2]; // 1 / the source texture's size
+    float threshold;
+    float knee;
+    float scene_bloom;  // 1 when sonar.video.bloom is active, 0 for standalone HDR effect bloom
+    float effect_bloom; // scale for unclamped HDR effect radiance encoded in cover.g > 1.0 (0 when off)
+    float pad[2];
+};
+static_assert(sizeof(BrightUniforms) == 64);
+
+// effects_tent.frag's Pass: a destination pixel p reads the source at origin + p · ratio,
 // its taps kept between low and high, in source pixels.
 struct PassUniforms {
     float origin[2];
@@ -63,7 +78,9 @@ struct OcclusionUniforms {
     int32_t high[2];
     int32_t step[2];      // the blur's: a texel along its axis
     int32_t half_high[2]; // the half-size part's last texel
-    uint32_t pad[4];
+    uint32_t max_mip;
+    float world_radius; // world-space AO reach when scene.world_meter > 0; 0 keeps pure screen-space radius
+    uint32_t pad[2];
 };
 static_assert(sizeof(OcclusionUniforms) == 128);
 
@@ -139,7 +156,8 @@ constexpr gpu::Format w_cover_format = gpu::Format::rg32_float; // the occlusion
 constexpr gpu::Format full_format = gpu::Format::rgba8_unorm;
 constexpr uint32_t most_level = 1280;   // the first level's longer side, at most
 constexpr float occlusion_keep = 0.85f; // the kept occlusion's share where the last present saw the surface
-constexpr float bounce_keep = 0.92f;    // the kept bounce's share where the last present saw the surface
+constexpr float bounce_keep = 0.85f;    // responsive temporal bounce keep without forward-walk smear
+constexpr uint32_t surround_mips = 6u;  // 256 -> 128 -> 64 -> 32 -> 16 -> 8 per face (exact face-aligned 3x2 atlas)
 
 gpu::Texture* create_target(gpu::Device& device, gpu::Format format, uint32_t width, uint32_t height, const char* name,
                             uint32_t mip_levels = 1) {
@@ -464,7 +482,7 @@ bool EffectChain::surround(gpu::CommandBuffer* cmd, const SurroundUniforms& unif
     const uint32_t width = 3 * surround_side, height = 2 * surround_side;
     const uint32_t into = surround_valid_ ? 1 - surround_at_ : surround_at_;
     if (surround_pipeline_ && !surround_[into])
-        surround_[into] = create_target(device_, bloom_format, width, height, "effects surroundings");
+        surround_[into] = create_target(device_, bloom_format, width, height, "effects surroundings", surround_mips);
     if (!surround_pipeline_ || !surround_[into]) {
         fail("the GPU sink's effects cannot make the surroundings' textures, shader or pipeline: reflections read none",
              logged_);
@@ -476,6 +494,7 @@ bool EffectChain::surround(gpu::CommandBuffer* cmd, const SurroundUniforms& unif
     const gpu::Rect rect{0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
     if (!record(cmd, {surround_[into], rect, false, surround_pipeline_, in, 3, &uniforms, sizeof uniforms}))
         return false;
+    blit_pyramid(device_, cmd, surround_[into], width, height, surround_mips, gpu::Filter::linear);
     surround_at_ = into;
     surround_valid_ = true;
     irradiance_dirty_ = true;
@@ -502,7 +521,7 @@ bool EffectChain::pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::T
     const uint32_t width = 3 * surround_side, height = 2 * surround_side;
     const uint32_t into = surround_valid_ ? 1 - surround_at_ : surround_at_;
     if (probe_pack_pipeline_ && !surround_[into])
-        surround_[into] = create_target(device_, bloom_format, width, height, "effects surroundings");
+        surround_[into] = create_target(device_, bloom_format, width, height, "effects surroundings", surround_mips);
     if (!probe_pack_pipeline_ || !surround_[into])
         return false;
     struct ProbePackUniforms {
@@ -521,6 +540,7 @@ bool EffectChain::pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::T
     if (!record(cmd, {surround_[into], rect, face != 0, probe_pack_pipeline_, in, 2, &u, sizeof u}))
         return false;
     if (finish_cube) {
+        blit_pyramid(device_, cmd, surround_[into], width, height, surround_mips, gpu::Filter::linear);
         surround_at_ = into;
         surround_valid_ = true;
         irradiance_dirty_ = true;
@@ -552,9 +572,12 @@ bool EffectChain::convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* aro
     if (!irradiance_pipeline_ || !irradiance_[into])
         return false;
     const bool smooth = irradiance_valid_ && !cut && irradiance_[irradiance_at_] != nullptr;
-    const float blend = smooth ? 0.14f : 1.0f;
+    const float blend = smooth ? 0.26f : 1.0f;
     gpu::Texture* const prev = smooth ? irradiance_[irradiance_at_] : around;
-    const float u[4] = {static_cast<float>(irradiance_side), 1.0f / static_cast<float>(irradiance_side), blend, 0.0f};
+    const uint32_t around_mips = device_.texture_desc(around).mip_levels;
+    const float sample_mip = around_mips > 4u ? 4.0f : static_cast<float>(around_mips > 0u ? around_mips - 1u : 0u);
+    const float u[4] = {static_cast<float>(irradiance_side), 1.0f / static_cast<float>(irradiance_side), blend,
+                        sample_mip};
     const gpu::TextureSamplerBinding in[2] = {{around, linear_}, {prev, point_}};
     const gpu::Rect rect{0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
     if (!record(cmd, {irradiance_[into], rect, false, irradiance_pipeline_, in, 2, u, sizeof u}))
@@ -571,8 +594,10 @@ bool EffectChain::vibrancy_textures(uint32_t width, uint32_t height) {
     release_vibrancy();
     vibrancy_width_ = width;
     vibrancy_height_ = height;
-    const bool made = (vibrancy_ || (vibrancy_ = pipeline(stage_vibrancy, full_format, false))) &&
-                      (vibrancy_full_ = create_target(device_, full_format, width, height, "effects vibrancy full"));
+    // Use 16-bit float for vibrancy_full_ so the affine (offset, scale) and +/-0.5/255 IGN dither preserve full
+    // precision without 8-bit quantization banding or saturated MSAA edge halos.
+    const bool made = (vibrancy_ || (vibrancy_ = pipeline(stage_vibrancy, bloom_format, false))) &&
+                      (vibrancy_full_ = create_target(device_, bloom_format, width, height, "effects vibrancy full"));
     if (made)
         return true;
     device_.release(vibrancy_full_);
@@ -648,15 +673,9 @@ bool EffectChain::march(gpu::CommandBuffer* cmd, gpu::Texture* into, gpu::Textur
     desc.color[0].store = gpu::StoreOp::store;
     desc.color[0].clear = {0.0f, 0.0f, 0.0f, 0.0f};
     desc.color_count = 1;
-    desc.depth = {depth,
-                  gpu::LoadOp::load,
-                  gpu::StoreOp::dont_care,
-                  gpu::LoadOp::dont_care,
-                  gpu::StoreOp::dont_care,
-                  1.0f,
-                  0,
-                  false,
-                  0};
+    desc.depth = {
+        depth, gpu::LoadOp::load, gpu::StoreOp::store, gpu::LoadOp::dont_care, gpu::StoreOp::dont_care, 1.0f, 0, false,
+        0};
     gpu::RenderPass* pass = device_.begin_render_pass(cmd, desc);
     if (!pass) {
         fail("the GPU sink's effects cannot begin a pass: they are not drawn", logged_);
@@ -733,15 +752,9 @@ bool EffectChain::march_rays(gpu::CommandBuffer* cmd, const sl_shader_blob_set* 
     desc.color[0].store = gpu::StoreOp::store;
     desc.color[0].clear = {0.0f, 0.0f, 0.0f, 0.0f};
     desc.color_count = 1;
-    desc.depth = {depth,
-                  gpu::LoadOp::load,
-                  gpu::StoreOp::dont_care,
-                  gpu::LoadOp::dont_care,
-                  gpu::StoreOp::dont_care,
-                  1.0f,
-                  0,
-                  false,
-                  0};
+    desc.depth = {
+        depth, gpu::LoadOp::load, gpu::StoreOp::store, gpu::LoadOp::dont_care, gpu::StoreOp::dont_care, 1.0f, 0, false,
+        0};
     gpu::RenderPass* pass = device_.begin_render_pass(cmd, desc);
     if (!pass) {
         fail("the GPU sink's effects cannot begin a pass: they are not drawn", logged_);
@@ -767,18 +780,33 @@ bool EffectChain::march_rays(gpu::CommandBuffer* cmd, const sl_shader_blob_set* 
 }
 
 bool EffectChain::filter_reflections(gpu::CommandBuffer* cmd, gpu::Texture* result, gpu::Texture* scratch,
-                                     gpu::Texture* eye, gpu::Texture* face, uint32_t width, uint32_t height) {
-    if (!ready_ || !result || !scratch || !eye || !face || width == 0 || height == 0 || reflect_filter_failed_)
+                                     gpu::Texture* depth, gpu::Format depth_format, gpu::Texture* eye,
+                                     gpu::Texture* face, uint32_t width, uint32_t height) {
+    if (!ready_ || !result || !scratch || !depth || !eye || !face || width == 0 || height == 0)
+        return false;
+    if (reflect_filter_depth_ != depth_format) {
+        device_.release(reflect_filter_);
+        reflect_filter_ = nullptr;
+        reflect_filter_depth_ = depth_format;
+        reflect_filter_failed_ = false;
+    }
+    if (reflect_filter_failed_)
         return false;
     if (!reflect_filter_) {
-        const sl_shader_blob_set* fs = sl_shader_blob_library_find(&builtin_shaders, "effects_reflect_filter.frag");
-        reflect_filter_shader_ = fs ? gpu::create_shader(device_, *fs) : nullptr;
+        if (!reflect_filter_shader_) {
+            const sl_shader_blob_set* fs = sl_shader_blob_library_find(&builtin_shaders, "effects_reflect_filter.frag");
+            reflect_filter_shader_ = fs ? gpu::create_shader(device_, *fs) : nullptr;
+        }
+        // Attach surfaces_.depth (CompareOp::greater at depth 1.0) so hardware Early-Z skips all non-reflective pixels!
         gpu::GraphicsPipelineDesc d{};
         d.vertex = vertex_shader_;
         d.fragment = reflect_filter_shader_;
         d.rasterizer.cull = gpu::CullMode::none;
+        d.depth_stencil.depth_test = true;
+        d.depth_stencil.depth_compare = gpu::CompareOp::greater;
         d.color_targets[0].format = bloom_format;
         d.color_target_count = 1;
+        d.depth_format = depth_format;
         d.debug_name = "effects reflect filter";
         reflect_filter_ = reflect_filter_shader_ ? device_.create_pipeline(d) : nullptr;
         reflect_filter_failed_ = reflect_filter_ == nullptr;
@@ -793,21 +821,38 @@ bool EffectChain::filter_reflections(gpu::CommandBuffer* cmd, gpu::Texture* resu
     static_assert(sizeof(ReflectFilterUniforms) == 16);
     const gpu::Rect rect{0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
     const int32_t hx = static_cast<int32_t>(width) - 1, hy = static_cast<int32_t>(height) - 1;
-    // Pass 1: horizontal result -> scratch
-    {
-        const ReflectFilterUniforms u{{1, 0}, {hx, hy}};
-        const gpu::TextureSamplerBinding in[] = {{result, point_}, {eye, point_}, {face, point_}};
-        if (!record(cmd, {scratch, rect, false, reflect_filter_, in, 3, &u, sizeof u}))
+    const auto run_pass = [&](gpu::Texture* dst, gpu::Texture* src, int32_t sx, int32_t sy, bool keep_depth) {
+        gpu::RenderPassDesc desc{};
+        desc.color[0].texture = dst;
+        desc.color[0].load = gpu::LoadOp::clear;
+        desc.color[0].store = gpu::StoreOp::store;
+        desc.color[0].clear = {0.0f, 0.0f, 0.0f, 0.0f};
+        desc.color[0].cycle = true;
+        desc.color_count = 1;
+        desc.depth = {depth,
+                      gpu::LoadOp::load,
+                      keep_depth ? gpu::StoreOp::store : gpu::StoreOp::dont_care,
+                      gpu::LoadOp::dont_care,
+                      gpu::StoreOp::dont_care,
+                      1.0f,
+                      0,
+                      false,
+                      0};
+        gpu::RenderPass* pass = device_.begin_render_pass(cmd, desc);
+        if (!pass)
             return false;
-    }
-    // Pass 2: vertical scratch -> result
-    {
-        const ReflectFilterUniforms u{{0, 1}, {hx, hy}};
-        const gpu::TextureSamplerBinding in[] = {{scratch, point_}, {eye, point_}, {face, point_}};
-        if (!record(cmd, {result, rect, false, reflect_filter_, in, 3, &u, sizeof u}))
-            return false;
-    }
-    return true;
+        const ReflectFilterUniforms u{{sx, sy}, {hx, hy}};
+        const gpu::TextureSamplerBinding in[] = {{src, point_}, {eye, point_}, {face, point_}};
+        device_.bind_pipeline(pass, reflect_filter_);
+        device_.set_viewport(pass, {0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 1.0f, 1.0f});
+        device_.set_scissor(pass, rect);
+        device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, in, 3);
+        device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &u, sizeof u);
+        device_.draw(pass, 3, 1, 0, 0);
+        device_.end_render_pass(pass);
+        return true;
+    };
+    return run_pass(scratch, result, 1, 0, true) && run_pass(result, scratch, 0, 1, false);
 }
 
 bool EffectChain::bloom_textures(uint32_t width, uint32_t height) {
@@ -976,7 +1021,9 @@ bool EffectChain::record(gpu::CommandBuffer* cmd, const Pass& p) {
 
 bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Target& target, const Scene& scene) {
     drawn_ = {};
-    const bool bloom_on = effects.bloom != SL_BLOOM_OFF;
+    const bool scene_bloom_on = effects.bloom != SL_BLOOM_OFF;
+    const bool effect_bloom_on = effects.effect_bloom && target.cover != nullptr;
+    const bool bloom_on = scene_bloom_on || effect_bloom_on;
     if (!bloom_on)
         release_bloom();
     if (!effects.occlusion)
@@ -1062,7 +1109,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         gpu::DebugGroup group(device_, cmd, "effects_bloom");
         const sl_effects_tuning& t = effects.tuning;
         const gpu::TextureDesc& color = device_.texture_desc(target.color);
-        PassUniforms u{};
+        BrightUniforms u{};
         u.origin[0] = fx;
         u.origin[1] = fy;
         u.ratio[0] = static_cast<float>(rw) / static_cast<float>(lw);
@@ -1075,8 +1122,11 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         u.texel[1] = 1.0f / static_cast<float>(color.height);
         u.threshold = t.bloom_threshold;
         u.knee = t.bloom_knee;
-        const gpu::TextureSamplerBinding bright_in[] = {{target.color, linear_}};
-        if (!record(cmd, {bloom_[0], top_left(lw, lh), false, bright_, bright_in, 1, &u, sizeof u}))
+        u.scene_bloom = scene_bloom_on ? 1.0f : 0.0f;
+        u.effect_bloom = effect_bloom_on ? (scene_bloom_on ? 0.55f : 0.90f) : 0.0f;
+        gpu::Texture* const cover_tex = target.cover ? target.cover : target.color;
+        const gpu::TextureSamplerBinding bright_in[] = {{target.color, linear_}, {cover_tex, linear_}};
+        if (!record(cmd, {bloom_[0], top_left(lw, lh), false, bright_, bright_in, 2, &u, sizeof u}))
             return false;
         // Each level's part, and its texture's size.
         uint32_t w[levels], h[levels], tw[levels], th[levels];
@@ -1111,9 +1161,10 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
             if (!tent(k, k - 1, true))
                 return false;
         drawn_.bloom = true;
-        const float strength = effects.bloom == SL_BLOOM_STRONG  ? t.bloom_strong
-                               : effects.bloom == SL_BLOOM_FAINT ? t.bloom_faint
-                                                                 : t.bloom_subtle;
+        const float strength = !scene_bloom_on                    ? t.bloom_faint * 1.15f
+                               : effects.bloom == SL_BLOOM_STRONG ? t.bloom_strong
+                               : effects.bloom == SL_BLOOM_FAINT  ? t.bloom_faint
+                                                                  : t.bloom_subtle;
         drawn_.strength = strength / static_cast<float>(levels);
     }
 
@@ -1149,7 +1200,8 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         u.high[1] = region.y + region.height - 1;
         u.half_high[0] = static_cast<int32_t>(lw) - 1;
         u.half_high[1] = static_cast<int32_t>(lh) - 1;
-        u.pad[0] = w_half_mips_ > 0 ? w_half_mips_ - 1u : 0u;
+        u.max_mip = w_half_mips_ > 0 ? w_half_mips_ - 1u : 0u;
+        u.world_radius = scene.world_meter > 0.0f ? scene.world_meter * 0.72f * (t.occlusion_radius / 0.04f) : 0.0f;
         // Shared half-res w, plane-aware normal, and mip pyramids computed once for both AO and bounce lighting.
         {
             gpu::DebugGroup group(device_, cmd, "effects_w_half");
@@ -1547,6 +1599,20 @@ bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, cons
     };
     const gpu::Rect& r = drawn_.region;
     bool drew = false;
+    // When vibrancy is drawn, effects_vibrancy already folded AO, bounce, bloom, and vibrancy into a single fused
+    // MSAA-preserving affine transform (offset + scale * raw_c): execute 1 MSAA composite pass instead of 4!
+    if (drawn_.vibrancy) {
+        if (gpu::GraphicsPipeline* p = ensure(3)) {
+            const gpu::TextureSamplerBinding vibrancy_in[] = {{vibrancy_full_, point_}};
+            device_.bind_pipeline(pass, p);
+            device_.set_viewport(pass, {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.width),
+                                        static_cast<float>(r.height), 0.0f, 1.0f});
+            device_.set_scissor(pass, r);
+            device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, vibrancy_in, 1);
+            device_.draw(pass, 3, 1, 0, 0);
+            return true;
+        }
+    }
     if (drawn_.occlusion) {
         if (gpu::GraphicsPipeline* p = ensure(1)) {
             const gpu::TextureSamplerBinding occlusion_in[] = {{occlusion_full_, point_}};
@@ -1591,18 +1657,6 @@ bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, cons
             device_.set_scissor(pass, r);
             device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, bloom_in, 1);
             device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &u, sizeof u);
-            device_.draw(pass, 3, 1, 0, 0);
-            drew = true;
-        }
-    }
-    if (drawn_.vibrancy) {
-        if (gpu::GraphicsPipeline* p = ensure(3)) {
-            const gpu::TextureSamplerBinding vibrancy_in[] = {{vibrancy_full_, point_}};
-            device_.bind_pipeline(pass, p);
-            device_.set_viewport(pass, {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.width),
-                                        static_cast<float>(r.height), 0.0f, 1.0f});
-            device_.set_scissor(pass, r);
-            device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, vibrancy_in, 1);
             device_.draw(pass, 3, 1, 0, 0);
             drew = true;
         }

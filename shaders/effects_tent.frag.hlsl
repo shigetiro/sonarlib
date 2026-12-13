@@ -19,13 +19,13 @@ Texture2D<float4> source_texture : register(t0, space2);
 SamplerState source_sampler : register(s0, space2);
 
 float4 main(FullscreenVertex v) : SV_Target0 {
+    // Exact 4-tap bilinear equivalence of the 9-tap (1,2,1)x(1,2,1)/16 tent filter: sampling the four half-texel
+    // diagonal corners (+/-0.5, +/-0.5) with hardware linear filtering produces the identical tent kernel with 2.25x
+    // fewer texture fetches across all 8 bloom levels.
     const float2 s = origin + v.position.xy * ratio;
-    float3 sum = float3(0.0, 0.0, 0.0);
-    [unroll] for (int y = -1; y <= 1; ++y) {
-        [unroll] for (int x = -1; x <= 1; ++x) {
-            const float2 at = clamp(s + float2(x, y), low, high) * texel;
-            sum += float((2 - abs(x)) * (2 - abs(y))) * source_texture.SampleLevel(source_sampler, at, 0.0).rgb;
-        }
-    }
-    return float4(sum / 16.0, 1.0);
+    const float3 c0 = source_texture.SampleLevel(source_sampler, clamp(s + float2(-0.5, -0.5), low, high) * texel, 0.0).rgb;
+    const float3 c1 = source_texture.SampleLevel(source_sampler, clamp(s + float2(0.5, -0.5), low, high) * texel, 0.0).rgb;
+    const float3 c2 = source_texture.SampleLevel(source_sampler, clamp(s + float2(-0.5, 0.5), low, high) * texel, 0.0).rgb;
+    const float3 c3 = source_texture.SampleLevel(source_sampler, clamp(s + float2(0.5, 0.5), low, high) * texel, 0.0).rgb;
+    return float4((c0 + c1 + c2 + c3) * 0.25, 1.0);
 }

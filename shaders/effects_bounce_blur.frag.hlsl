@@ -48,31 +48,41 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     float3 sum = c.rgb;
     float total = 1.0;
     if (wa > 0.0) {
-        const float weight = gauss[1] * max(0.0, 1.0 - abs(wa - (c.a + slope)) * inv_ca) * normal_weight(nc, has_nc, pa);
-        sum += sa.rgb * weight;
-        total += weight;
+        const float dw = max(0.0, 1.0 - abs(wa - (c.a + slope)) * inv_ca);
+        if (dw > 0.0) {
+            const float weight = gauss[1] * dw * normal_weight(nc, has_nc, pa);
+            sum += sa.rgb * weight;
+            total += weight;
+        }
     }
     if (wb > 0.0) {
-        const float weight = gauss[1] * max(0.0, 1.0 - abs(wb - (c.a - slope)) * inv_ca) * normal_weight(nc, has_nc, pb);
-        sum += sb.rgb * weight;
-        total += weight;
+        const float dw = max(0.0, 1.0 - abs(wb - (c.a - slope)) * inv_ca);
+        if (dw > 0.0) {
+            const float weight = gauss[1] * dw * normal_weight(nc, has_nc, pb);
+            sum += sb.rgb * weight;
+            total += weight;
+        }
     }
     [unroll] for (int k = 2; k <= 3; ++k) {
         const int2 pp = clamp(p + k * blur_step, low, high);
         const float4 sp = source_texture.Load(int3(pp, 0));
         if (sp.a > 0.0) {
-            const float weight =
-                gauss[k] * max(0.0, 1.0 - abs(sp.a - (c.a + float(k) * slope)) * inv_ca) * normal_weight(nc, has_nc, pp);
-            sum += sp.rgb * weight;
-            total += weight;
+            const float dw = max(0.0, 1.0 - abs(sp.a - (c.a + float(k) * slope)) * inv_ca);
+            if (dw > 0.0) {
+                const float weight = gauss[k] * dw * normal_weight(nc, has_nc, pp);
+                sum += sp.rgb * weight;
+                total += weight;
+            }
         }
         const int2 pm = clamp(p - k * blur_step, low, high);
         const float4 sm = source_texture.Load(int3(pm, 0));
         if (sm.a > 0.0) {
-            const float weight =
-                gauss[k] * max(0.0, 1.0 - abs(sm.a - (c.a - float(k) * slope)) * inv_ca) * normal_weight(nc, has_nc, pm);
-            sum += sm.rgb * weight;
-            total += weight;
+            const float dw = max(0.0, 1.0 - abs(sm.a - (c.a - float(k) * slope)) * inv_ca);
+            if (dw > 0.0) {
+                const float weight = gauss[k] * dw * normal_weight(nc, has_nc, pm);
+                sum += sm.rgb * weight;
+                total += weight;
+            }
         }
     }
     return float4(total > 1.0e-6 ? sum / total : c.rgb, c.a);

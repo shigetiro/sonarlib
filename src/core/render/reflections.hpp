@@ -22,13 +22,14 @@ struct TextureMean; // lights.hpp
 
 // A piece of a reflective draw's plane in the world at a present (sl_frame::reflectors).
 struct PlacedReflector {
-    double normal[3]; // unit, as its transform turns its box's thinnest axis; either way
-    double at[3];     // its piece's center in the world
-    double largest;   // its draw's box's largest side, in the world's units
-    float f0;         // its Fresnel reflectance (FrameReflector::f0)
-    uint32_t view;    // its draw's view, an index into the frame's views
-    double area;      // its piece's area in the world's units, as the transform scales the plane
-    double radius;    // its piece's reach from its center in the world, half its box's diagonal across the plane
+    double normal[3];  // unit, as its transform turns its box's thinnest axis; either way
+    double at[3];      // its piece's center in the world
+    double largest;    // its draw's box's largest side, in the world's units
+    float f0;          // its Fresnel reflectance (FrameReflector::f0)
+    uint32_t view;     // its draw's view, an index into the frame's views
+    double area;       // its piece's area in the world's units, as the transform scales the plane
+    double radius;     // its piece's reach from its center in the world, half its box's diagonal across the plane
+    uint8_t sharp = 0; // 1: sharp water or mirror (rough == 0), prioritized over rough painted floors
 };
 
 // Places the current frame's reflectors at a present, by their draws' first transforms as lights are placed

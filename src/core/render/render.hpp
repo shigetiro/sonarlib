@@ -322,7 +322,7 @@ class Renderer {
         return (flags & ~lighting_flags) != 0 ? SL_ERROR_INVALID_ARGUMENT : sink_->set_lighting(flags);
     }
     static constexpr uint32_t lighting_flags =
-        SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED | SL_LIGHTING_MADE_NORMALS; // render.h
+        SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED | SL_LIGHTING_MADE_NORMALS | SL_LIGHTING_IMPROVED_EFFECTS; // render.h
     sl_result set_shadows(uint32_t level) {
         return level > SL_SHADOWS_RAYS ? SL_ERROR_INVALID_ARGUMENT : sink_->set_shadows(level);
     }

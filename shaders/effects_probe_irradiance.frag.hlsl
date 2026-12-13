@@ -28,14 +28,18 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float2 local = float2(v.position.x - float(col) * side, v.position.y - float(row) * side) * inv_side;
     const float3 bent_nw = normalize(surround_direction(out_face, local * 2.0 - 1.0));
 
-    static const float pts[5] = {0.10, 0.30, 0.50, 0.70, 0.90};
+    // Integrate over an 8x8 grid per face reading mip 4 (16x16 per face) of the face-aligned 6-mip surroundings
+    // pyramid: each tap covers a full 32x32 mip-0 block with 100% area coverage, completely eliminating the
+    // 51-texel-stride point-aliasing flicker when walking toward lamps and signs.
+    static const float pts[8] = {0.0625, 0.1875, 0.3125, 0.4375, 0.5625, 0.6875, 0.8125, 0.9375};
+    const float sample_mip = params.w;
     float3 sum = float3(0.0, 0.0, 0.0);
     float total = 0.0;
-    [unroll] for (uint face = 0u; face < 6u; ++face) {
+    for (uint face = 0u; face < 6u; ++face) {
         const float fx = float(face % 3u);
         const float fy = float(face / 3u);
-        [unroll] for (int y = 0; y < 5; ++y) {
-            [unroll] for (int x = 0; x < 5; ++x) {
+        for (int y = 0; y < 8; ++y) {
+            [unroll] for (int x = 0; x < 8; ++x) {
                 const float2 st = float2(pts[x], pts[y]) * 2.0 - 1.0;
                 const float3 raw_d = surround_direction(face, st);
                 const float inv_r2 = 1.0 / dot(raw_d, raw_d);
@@ -44,7 +48,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 if (nd <= 0.0)
                     continue;
                 const float2 uv = float2((fx + pts[x]) / 3.0, (fy + pts[y]) * 0.5);
-                const float4 s = surroundings.SampleLevel(surroundings_sampler, uv, 0.0);
+                const float4 s = surroundings.SampleLevel(surroundings_sampler, uv, sample_mip);
                 if (s.a > 0.0) {
                     const float w_tap = nd * inv_r2 * inv_r;
                     const float3 raw = decode_srgb(s.rgb);
@@ -52,7 +56,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                     const float l = min(raw.r, min(raw.g, raw.b));
                     const float ch = p > 1.0e-4 ? (p - l) / p : 0.0;
                     const float em = smoothstep(0.35, 0.82, p) * ch * ch;
-                    sum += raw * (1.0 + 2.4 * em) * w_tap;
+                    sum += raw * (1.0 + 2.2 * em) * w_tap;
                     total += w_tap;
                 }
             }

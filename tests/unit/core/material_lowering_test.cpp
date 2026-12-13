@@ -1699,8 +1699,8 @@ TEST_CASE("a caster writes no color, and a receiver reads its maps after the mat
             }
         }
         // Each shadowed tap compares with the blocker map on its own coordinates (4 outer + 4 cascade blend + 2 looped
-        // adaptive roof occlusion taps at low, plus 1 center blocker check and 1 inner PCF loop tap at medium/high).
-        const size_t expected_blockers = c.variant.shadows >= 2 ? 12u : 10u;
+        // adaptive roof occlusion taps at low; plus 5 probe checks and 2 adaptive PCF stage loops at medium/high).
+        const size_t expected_blockers = c.variant.shadows >= 2 ? 13u : 10u;
         CHECK(rays || !compares || blocker_reads == expected_blockers);
         CHECK(blocker_reads < count_of(f, Op::sample_compare) || blocker_reads == 0);
         // Other blocks' words may sit at the same offsets from their bases: the loads the plain record makes there.
@@ -2552,4 +2552,65 @@ TEST_CASE("soft_particle variants lower cleanly and sample reflect_texture_slot"
             CHECK_EQ(depth_reads, size_t{1});
         }
     }
+}
+
+TEST_CASE("improved_effects variants lower cleanly across emissive, volumetric, subtractive, and streak archetypes") {
+    for (uint8_t fx : {uint8_t{1}, uint8_t{2}, uint8_t{3}}) {
+        for (bool subtractive : {false, true}) {
+            for (bool use_lights : {false, true}) {
+                if (use_lights && (fx < 2 || subtractive))
+                    continue;
+                for (uint8_t soft : {uint8_t{0}, uint8_t{1}, uint8_t{2}}) {
+                    for (bool use_floats : {false, true}) {
+                        Specialization s = modulated();
+                        if (fx == 1) {
+                            // Also exercise alpha test to verify pre-discard derivatives never violate SPIR-V rules.
+                            s.constants[special_alpha_test] = (1u << 24) | 4u | (4u << 3) | (0u << 6) | (16u << 8);
+                        }
+                        Lowered c{"improved_fx", s,
+                                  variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)};
+                        c.variant.floats = use_floats;
+                        c.variant.effect_fx = fx;
+                        c.variant.effect_lights = use_lights;
+                        c.variant.effect_subtractive = subtractive;
+                        c.variant.soft_particle = soft;
+                        LoweredPrograms programs;
+                        REQUIRE(lower(c, &programs));
+                        const ir::Program& f = programs.fragment;
+                        CHECK_EQ(f.storage_buffers(), use_lights ? 2u : 1u);
+                        if (soft != 0)
+                            CHECK(f.textures() >= sonar::render::reflect_texture_slot + 1);
+                        // Verify SPIR-V compiles and passes spirv-val via lower_material.
+                        LoweredShaders shaders;
+                        ir::Error err{};
+                        REQUIRE_EQ(lower_material(c.special, c.variant, &shaders, &err), SL_OK);
+                        CHECK(!shaders.vertex.words.empty());
+                        CHECK(!shaders.fragment.words.empty());
+                    }
+                }
+            }
+        }
+    }
+    // Invalid combinations are rejected.
+    Specialization s = modulated();
+    ShaderVariant bad = variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh);
+    bad.effect_fx = 4;
+    LoweredPrograms out;
+    ir::Error err{};
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad.effect_fx = 0;
+    bad.effect_lights = true;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad.effect_lights = false;
+    bad.effect_subtractive = true;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad.effect_fx = 2;
+    bad.effect_lights = true;
+    bad.effect_subtractive = true;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad.effect_fx = 1;
+    bad.effect_lights = false;
+    bad.effect_subtractive = false;
+    bad.caster = true;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
 }

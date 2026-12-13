@@ -52,13 +52,15 @@ float4 main(FullscreenVertex v) : SV_Target0 {
             return float4(0.0, 0.0, 0.0, 0.0);
         const float reach = max(radius_multiplier * radius * nearest / abs(focal.y), nearest * layer);
         float sum = 0.0, count = 0.0, cover = 0.0;
+        // Smooth layer weight (1.0 within 4% of nearest, fading smoothly to 0 by 12%) eliminates binary depth snapping
+        // on angled floors and ramps while walking forward.
         [unroll] for (int j = 0; j < 4; ++j) {
-            const bool in_layer = w4[j] > 0.0 && w4[j] <= nearest * (1.0 + layer);
-            sum += in_layer ? w4[j] : 0.0;
-            count += in_layer ? 1.0 : 0.0;
+            const float wt = w4[j] > 0.0 ? 1.0 - smoothstep(nearest * 1.04, nearest * 1.12, w4[j]) : 0.0;
+            sum += w4[j] * wt;
+            count += wt;
             cover += w4[j] > 0.0 ? saturate(2.0 - (w4[j] - nearest) / reach) : 0.0;
         }
-        return float4(sum / count, cover * 0.25, 0.0, 0.0);
+        return float4(count > 1.0e-5 ? sum / count : nearest, cover * 0.25, 0.0, 0.0);
     }
     float w[16];
     [unroll] for (int i = 0; i < 4; ++i) {

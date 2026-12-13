@@ -171,6 +171,23 @@ constexpr bool is_darkening_blend(uint32_t blend, const sl_blend_equation& equat
 }
 // A reflect mode: the blend of the mirror in its low 2 bits, 1 above them for a rough surface.
 constexpr uint32_t reflect_mode(uint32_t blend, uint32_t rough) { return blend == 0 ? 0u : blend | rough << 2; }
+// For Archetype 1 (emissive textured) additive effects, promote GPU blend to premultiplied alpha
+// (ONE + INV_SRC_ALPHA) so the shader emits pure additive light where alpha == 0 while shadowed volumetric
+// smoke/soot folds physically absorb and self-shadow background and stacked billboards (alpha > 0).
+// Returns 0 (not additive), 1 (was SRC_ALPHA + ONE), or 2 (was ONE + ONE).
+uint8_t effect_premul_mode(uint32_t blend, const sl_blend_equation& equation) {
+    if (blend == SL_BLEND_ADD)
+        return 1;
+    if (blend != SL_BLEND_CUSTOM)
+        return 0;
+    if (equation.color_op == SL_BLEND_OP_ADD && equation.color_dst == SL_BLEND_FACTOR_ONE) {
+        if (equation.color_src == SL_BLEND_FACTOR_SRC_ALPHA)
+            return 1;
+        if (equation.color_src == SL_BLEND_FACTOR_ONE)
+            return 2;
+    }
+    return 0;
+}
 // Soft-particle depth fade mode for a blend equation: 0 unsupported, 1 fade alpha (SRC_ALPHA blends), 2 fade
 // color+alpha (ONE-source additive/premultiplied/subtractive or INV_SRC_COLOR darkening blends).
 uint8_t soft_particle_mode(uint32_t blend, const sl_blend_equation& equation) {
@@ -6604,6 +6621,8 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
         v.effect_shadows = (v.effect_fx != 0 && !v.effect_subtractive)
                                ? static_cast<uint8_t>((key.shadows & key_effect_shadow_mask) >> key_effect_shadow_shift)
                                : uint8_t{0};
+        v.effect_premul =
+            (v.effect_fx == 1 && !v.effect_subtractive) ? effect_premul_mode(key.blend, key.equation) : uint8_t{0};
         const bool want_soft = v.effect_fx == 0 || (key.shadows & key_effect_soft_depth) != 0;
         v.soft_particle = want_soft ? soft_particle_mode(key.blend, key.equation) : uint8_t{0};
         v.coverage = 0;
@@ -6618,6 +6637,7 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
         v.effect_lights = false;
         v.effect_subtractive = false;
         v.effect_shadows = 0;
+        v.effect_premul = 0;
         v.coverage = 0;
         v.made_normals = false;
         v.relief = false;
@@ -6634,6 +6654,7 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
         v.effect_lights = false;
         v.effect_subtractive = false;
         v.effect_shadows = 0;
+        v.effect_premul = 0;
         v.sky = false;
         v.sky_hd = false;
         // A smoothed cutout covers the main target's samples, a count baked as its pipeline's is.
@@ -9341,8 +9362,17 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Na
         d.color_targets[1] = color_target(SL_BLEND_OPAQUE, {}, 0, surface_face_format);
         d.color_target_count = 2;
     } else if (!caster) {
-        d.color_targets[0] = color_target(key.blend, key.equation, key.writes,
-                                          layer ? static_cast<gpu::Format>(key.target) : color_format_);
+        const bool premul_fx = native && main && (key.shadows & key_soft_particle) != 0 &&
+                               (key.shadows & key_effect_fx_mask) == 1 && (key.shadows & key_effect_subtractive) == 0 &&
+                               effect_premul_mode(key.blend, key.equation) != 0;
+        if (premul_fx) {
+            const sl_blend_equation premul{SL_BLEND_FACTOR_ONE,  SL_BLEND_FACTOR_INV_SRC_ALPHA, SL_BLEND_OP_ADD,
+                                           SL_BLEND_FACTOR_ZERO, SL_BLEND_FACTOR_ONE,           SL_BLEND_OP_ADD};
+            d.color_targets[0] = color_target(SL_BLEND_CUSTOM, premul, key.writes, color_format_);
+        } else {
+            d.color_targets[0] = color_target(key.blend, key.equation, key.writes,
+                                              layer ? static_cast<gpu::Format>(key.target) : color_format_);
+        }
         d.color_target_count = 1;
     } else {
         // Into the maps, less-or-equal (its key's depth 0), clamped rather than clipped toward the light. Shadow map
@@ -10834,7 +10864,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                     if (ebits != 0) {
                         const uint8_t efx = static_cast<uint8_t>(ebits & key_effect_fx_mask);
                         soft_particle = efx == 0 || (ebits & key_effect_soft_depth) != 0;
-                        effect_probe = efx == 2 && (ebits & key_effect_subtractive) == 0;
+                        effect_probe = (efx == 1 || efx == 2) && (ebits & key_effect_subtractive) == 0;
                         effect_csm = ((ebits & key_effect_shadow_mask) >> key_effect_shadow_shift) == 1u;
                     }
                 }
@@ -13513,19 +13543,29 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                         float has_dir_key = 0.0f;
                         const uint32_t klight = shadow_.sky ? shadow_.key.level() : shadow_.chosen;
                         KeyReach reach{};
-                        if (!shadow_.sky && klight < shadow_.candidates.size() &&
-                            key_reach(frame.views[scene_v], reach)) {
+                        if (klight < shadow_.candidates.size() && key_reach(frame.views[scene_v], reach)) {
                             const KeyCandidate& kc = shadow_.candidates[klight];
-                            double dir[3] = {0.0, 1.0, 0.0};
+                            double dir[3] = {0.38, 0.72, -0.58};
                             double len2 = 0.0;
                             for (int c = 0; c < 3; ++c) {
                                 dir[c] = static_cast<double>(kc.position[c]) - reach.camera[c];
                                 len2 += dir[c] * dir[c];
                             }
-                            const double len = std::sqrt(len2);
+                            double len = std::sqrt(len2);
                             if (len > 1e-6 && std::isfinite(len)) {
-                                const Vec3 wd{static_cast<float>(dir[0] / len), static_cast<float>(dir[1] / len),
-                                              static_cast<float>(dir[2] / len)};
+                                Vec3 wd{static_cast<float>(dir[0] / len), static_cast<float>(dir[1] / len),
+                                        static_cast<float>(dir[2] / len)};
+                                if (shadow_.sky && wd.y < 0.34f) {
+                                    // Preserve the game's true key-light azimuth while lifting a level sky-stand-in
+                                    // above the horizon so atmospheric Mie scattering aligns with the sky illumination.
+                                    wd.y = 0.34f;
+                                    const float wl = std::sqrt(wd.x * wd.x + wd.y * wd.y + wd.z * wd.z);
+                                    if (wl > 1e-6f) {
+                                        wd.x /= wl;
+                                        wd.y /= wl;
+                                        wd.z /= wl;
+                                    }
+                                }
                                 key_dir_world = wd;
                                 has_dir_key = 1.0f;
                                 const Vec3 ed = transform_vector(Mat34(frame.views[scene_v].camera.view), wd);
@@ -13577,11 +13617,17 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                                     continue;
                                 const CombinerUniforms& cu = prepared.combiner[pb.uniforms];
                                 if ((cu.fog & 7u) != 0) {
-                                    fog_rgb[0] = static_cast<float>(cu.fog_color & 255u) / 255.0f;
-                                    fog_rgb[1] = static_cast<float>((cu.fog_color >> 8) & 255u) / 255.0f;
-                                    fog_rgb[2] = static_cast<float>((cu.fog_color >> 16) & 255u) / 255.0f;
-                                    has_fog = 1.0f;
-                                    break;
+                                    const float fr = static_cast<float>(cu.fog_color & 255u) / 255.0f;
+                                    const float fg = static_cast<float>((cu.fog_color >> 8) & 255u) / 255.0f;
+                                    const float fb_c = static_cast<float>((cu.fog_color >> 16) & 255u) / 255.0f;
+                                    if (has_fog == 0.0f || fr + fg + fb_c > 0.02f) {
+                                        fog_rgb[0] = fr;
+                                        fog_rgb[1] = fg;
+                                        fog_rgb[2] = fb_c;
+                                        has_fog = 1.0f;
+                                        if (fr + fg + fb_c > 0.02f)
+                                            break;
+                                    }
                                 }
                             }
                         }

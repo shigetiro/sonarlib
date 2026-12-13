@@ -1128,10 +1128,10 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         u.threshold = t.bloom_threshold;
         u.knee = t.bloom_knee;
         u.scene_bloom = scene_bloom_on ? 1.0f : 0.0f;
-        const float eff_scale = !scene_bloom_on                    ? 0.30f
-                                : effects.bloom == SL_BLOOM_STRONG ? 0.70f
-                                : effects.bloom == SL_BLOOM_FAINT  ? 0.35f
-                                                                   : 0.50f;
+        const float eff_scale = !scene_bloom_on                    ? 0.28f
+                                : effects.bloom == SL_BLOOM_STRONG ? 1.25f
+                                : effects.bloom == SL_BLOOM_FAINT  ? 0.50f
+                                                                   : 0.80f;
         u.effect_bloom = effect_bloom_on ? eff_scale : 0.0f;
         gpu::Texture* const cover_tex = target.cover ? target.cover : target.color;
         const gpu::TextureSamplerBinding bright_in[] = {{target.color, linear_}, {cover_tex, linear_}};

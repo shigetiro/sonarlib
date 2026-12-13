@@ -56,10 +56,11 @@ float3 bright_tap(float2 p) {
         const float cover_g = cover_texture.SampleLevel(cover_sampler, uv, 0.0).g;
         const float hdr = max(cover_g - 1.0, 0.0);
         if (hdr > 0.0 && peak_lin > 1.0e-5) {
-            // Take the maximum rather than summing so HDR emissive effects extend smoothly above scene bloom
-            // without double-counting into blown-out cores.
+            // Add HDR emissive excess smoothly above scene bloom with soft overlap damping so intense spells and
+            // tech casts radiate rich colored halos in dark rooms without blowing out into flat white.
             const float3 eff_rad = (lin / peak_lin) * (hdr * effect_bloom);
-            out_rad = max(out_rad, eff_rad);
+            const float base_peak = max(out_rad.r, max(out_rad.g, out_rad.b));
+            out_rad = out_rad + eff_rad * (1.0 - 0.35 * saturate(base_peak));
         }
     }
     return out_rad;

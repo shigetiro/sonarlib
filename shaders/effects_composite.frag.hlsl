@@ -26,6 +26,6 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     if (peak <= 1.0e-4)
         discard;
     // Hue-preserving highlight roll-off so intense overlapping emitters keep vivid color instead of clipping to white.
-    glow *= 1.0 / (1.0 + 1.15 * peak);
+    glow *= 1.0 / (1.0 + 0.72 * peak);
     return float4(glow, 0.0);
 }

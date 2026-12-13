@@ -2662,11 +2662,39 @@ TEST_CASE("effect_shadows and sky enhancement variants lower and pass spirv-val"
         CHECK(!shaders.vertex.words.empty());
         CHECK(!shaders.fragment.words.empty());
     }
-    // Invalid effect_shadows and sky combinations are rejected.
+    for (uint8_t premul : {uint8_t{1}, uint8_t{2}}) {
+        for (uint8_t esh : {uint8_t{0}, uint8_t{2}}) {
+            Specialization s = modulated();
+            Lowered c{"effect_premul", s, variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)};
+            c.variant.floats = true;
+            c.variant.effect_fx = 1;
+            c.variant.effect_premul = premul;
+            c.variant.effect_shadows = esh;
+            c.variant.soft_particle = 1;
+            LoweredPrograms programs;
+            REQUIRE(lower(c, &programs));
+            LoweredShaders shaders;
+            ir::Error err{};
+            REQUIRE_EQ(lower_material(c.special, c.variant, &shaders, &err), SL_OK);
+            CHECK(!shaders.vertex.words.empty());
+            CHECK(!shaders.fragment.words.empty());
+        }
+    }
+    // Invalid effect_shadows, effect_premul, and sky combinations are rejected.
     Specialization s = modulated();
     ShaderVariant bad = variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh);
     LoweredPrograms out;
     ir::Error err{};
+    bad.effect_premul = 3;
+    bad.effect_fx = 1;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad.effect_premul = 1;
+    bad.effect_fx = 2;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad.effect_fx = 1;
+    bad.effect_subtractive = true;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad = variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh);
     bad.effect_shadows = 3;
     bad.effect_fx = 1;
     CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);

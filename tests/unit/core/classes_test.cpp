@@ -1409,7 +1409,7 @@ struct WantLight {
 // white), so the glow in linear light where its texture's glow sets the color over white, and the color as it is where
 // no texture does.
 constexpr float test_fixed_intensity = 0.52f;
-constexpr float test_moving_intensity = 0.80f;
+constexpr float test_moving_intensity = 1.00f;
 float fixed_part(float shown) { return test_fixed_intensity * std::pow(shown / 255.0f, 2.2f); }
 float linear_part(float shown) { return test_moving_intensity * std::pow(shown / 255.0f, 2.2f); }
 float tinted_part(float shown) { return test_moving_intensity * (shown / 255.0f); }
@@ -1579,8 +1579,8 @@ TEST_CASE("what gives light") {
         const float glow_reach = fixed_reach(20.0f, glow_fixed[0]);
         const WantLight want[] = {
             {d_custom, {3.5f, 0.5f, 0.5f}, 4.0f, {test_moving_intensity, tinted_part(100), 0.0f}},
-            {d_kit, {1.5f, 0.5f, 0.5f}, 20.0f, {test_fixed_intensity, test_fixed_intensity, test_fixed_intensity}},
             {d_add, {2.5f, 0.5f, 0.5f}, 4.0f, {linear_part(195), linear_part(98), linear_part(17)}},
+            {d_kit, {1.5f, 0.5f, 0.5f}, 20.0f, {test_fixed_intensity, test_fixed_intensity, test_fixed_intensity}},
             {d_bare, {9.5f, 0.5f, 0.5f}, 20.0f, {test_fixed_intensity, test_fixed_intensity, test_fixed_intensity}},
             {d_bad, {0.5f, 0.5f, 0.5f}, glow_reach, {glow_fixed[0], glow_fixed[1], glow_fixed[2]}},
             {d_lamp,
@@ -1591,8 +1591,8 @@ TEST_CASE("what gives light") {
         };
         CHECK_LIGHTS(r.f, want);
         CHECK_EQ(r.f->given_lights[4].xform, UINT32_MAX);
-        REQUIRE(r.f->given_lights[1].xform < r.f->xform_count);
-        CHECK_EQ(r.f->xforms[r.f->given_lights[1].xform].id, xid(80));
+        REQUIRE(r.f->given_lights[2].xform < r.f->xform_count);
+        CHECK_EQ(r.f->xforms[r.f->given_lights[2].xform].id, xid(80));
         for (int k = 0; k < 3; ++k)
             CHECK_EQ(r.f->given_lights[5].center[k], 0.5f);
         // Each an area light, the sphere around its box: half the box's diagonal by its transform's scale

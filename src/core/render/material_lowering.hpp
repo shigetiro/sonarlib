@@ -177,6 +177,9 @@ struct ShaderVariant {
     // With effect_fx != 0 and !effect_subtractive, scene shadow receiving for volumetric/emissive/streak effects:
     // 0 none; 1 wide volumetric CSM shadow maps (slots 8 & 9); 2 wide volumetric ray-traced cone query (ray scene).
     uint8_t effect_shadows;
+    // With effect_fx == 1 and !effect_subtractive, premultiplied-alpha volumetric absorption mode (GPU blend promoted
+    // from additive to ONE + INV_SRC_ALPHA): 0 normal; 1 originally SRC_ALPHA + ONE; 2 originally ONE + ONE.
+    uint8_t effect_premul;
     // Skybox enhancement variant (SL_DRAW_CLASS_SKY with improved_effects): magnification-gated 4-tap cubic B-Spline
     // upsampling, IGN anti-banding dithering, pole-pinch mitigation, procedural relief/bump isolation, and spherical
     // art-faithful horizon aerial perspective + subtle directional Mie glow. Mutually exclusive with shadows,

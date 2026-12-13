@@ -31,6 +31,12 @@ AIDCallback AIRegisterDMACallback(AIDCallback callback);
 void AIInitDMA(uintptr_t start_addr, uint32_t length);
 /* void AIStartDMA(void) */
 void AIStartDMA(void);
+/* void AIStopDMA(void) */
+void AIStopDMA(void);
+/* void AISetDSPSampleRate(u32 rate) */
+void AISetDSPSampleRate(uint32_t rate);
+/* u32 AIGetDSPSampleRate(void) */
+uint32_t AIGetDSPSampleRate(void);
 
 static const char* const log_module = "ai";
 
@@ -41,6 +47,7 @@ typedef struct ai_block {
 
 static AIDCallback dma_callback;
 static int dma_running;
+static uint32_t dsp_sample_rate;
 /* Nonzero when AIStartDMA started core audio, which shutdown then stops. */
 static int started_audio;
 static uint32_t frame_samples;
@@ -186,6 +193,12 @@ void AIStartDMA(void) {
     }
 }
 
+void AIStopDMA(void) { dma_running = 0; }
+
+void AISetDSPSampleRate(uint32_t rate) { dsp_sample_rate = rate ? 1u : 0u; }
+
+uint32_t AIGetDSPSampleRate(void) { return dsp_sample_rate; }
+
 void sl_dsdk_ai_shutdown(void) {
     if (started_audio) {
         destroy_voices();
@@ -194,6 +207,7 @@ void sl_dsdk_ai_shutdown(void) {
     started_audio = 0;
     dma_callback = NULL;
     dma_running = 0;
+    dsp_sample_rate = 0;
     frame_samples = 0;
     memset(&next_block, 0, sizeof next_block);
     memset(&playing, 0, sizeof playing);

@@ -45,8 +45,16 @@ void PSMTXTrans(Mtx m, float xt, float yt, float zt);
 void PSMTXRotRad(Mtx m, char axis, float rad);
 /* void PSMTXRotAxisRad(Mtx m, const Vec* axis, f32 rad); */
 void PSMTXRotAxisRad(Mtx m, const Vec* axis, float rad);
+/* void C_MTXRotAxisRad(Mtx m, const Vec* axis, f32 rad); */
+void C_MTXRotAxisRad(Mtx m, const Vec* axis, float rad);
 /* void PSMTXQuat(Mtx m, const Quaternion* q); */
 void PSMTXQuat(Mtx m, const Quaternion* q);
+/* void PSQUATMultiply(const Quaternion* p, const Quaternion* q, Quaternion* pq); */
+void PSQUATMultiply(const Quaternion* p, const Quaternion* q, Quaternion* pq);
+/* void C_QUATRotAxisRad(Quaternion* r, const Vec* axis, f32 rad); */
+void C_QUATRotAxisRad(Quaternion* r, const Vec* axis, float rad);
+/* void C_QUATSlerp(const Quaternion* p, const Quaternion* q, Quaternion* r, f32 t); */
+void C_QUATSlerp(const Quaternion* p, const Quaternion* q, Quaternion* r, float t);
 /* void PSMTXMultVec(const Mtx m, const Vec* src, Vec* dst); */
 void PSMTXMultVec(const Mtx m, const Vec* src, Vec* dst);
 /* void PSMTXMultVecArray(const Mtx m, const Vec* srcBase, Vec* dstBase, u32 count); */
@@ -57,6 +65,35 @@ void PSMTXMultVecSR(const Mtx m, const Vec* src, Vec* dst);
 void PSMTXMultVecArraySR(const Mtx m, const Vec* src, Vec* dst, uint32_t count);
 /* f32 PSVECDistance(const Vec* a, const Vec* b); */
 float PSVECDistance(const Vec* a, const Vec* b);
+/* void PSVECAdd(const Vec* a, const Vec* b, Vec* ab); */
+void PSVECAdd(const Vec* a, const Vec* b, Vec* ab);
+/* void PSVECSubtract(const Vec* a, const Vec* b, Vec* a_b); */
+void PSVECSubtract(const Vec* a, const Vec* b, Vec* a_b);
+/* void PSVECScale(const Vec* src, Vec* dst, f32 scale); */
+void PSVECScale(const Vec* src, Vec* dst, float scale);
+/* void PSVECNormalize(const Vec* src, Vec* unit); */
+void PSVECNormalize(const Vec* src, Vec* unit);
+/* f32 PSVECSquareMag(const Vec* v); */
+float PSVECSquareMag(const Vec* v);
+/* f32 PSVECMag(const Vec* v); */
+float PSVECMag(const Vec* v);
+/* f32 PSVECDotProduct(const Vec* a, const Vec* b); */
+float PSVECDotProduct(const Vec* a, const Vec* b);
+/* void PSVECCrossProduct(const Vec* a, const Vec* b, Vec* axb); */
+void PSVECCrossProduct(const Vec* a, const Vec* b, Vec* axb);
+/* f32 PSVECSquareDistance(const Vec* a, const Vec* b); */
+float PSVECSquareDistance(const Vec* a, const Vec* b);
+/* void C_VECHalfAngle(const Vec* a, const Vec* b, Vec* half); */
+void C_VECHalfAngle(const Vec* a, const Vec* b, Vec* half);
+/* void C_VECReflect(const Vec* src, const Vec* normal, Vec* dst); */
+void C_VECReflect(const Vec* src, const Vec* normal, Vec* dst);
+/* void PSMTXTransApply(const Mtx src, Mtx dst, f32 xT, f32 yT, f32 zT); */
+void PSMTXTransApply(const Mtx src, Mtx dst, float xt, float yt, float zt);
+/* void PSMTXScaleApply(const Mtx src, Mtx dst, f32 xS, f32 yS, f32 zS); */
+void PSMTXScaleApply(const Mtx src, Mtx dst, float xs, float ys, float zs);
+/* void C_MTXLightOrtho(Mtx m, f32 t, f32 b, f32 l, f32 r, f32 scaleS, f32 scaleT, f32 transS, f32 transT); */
+void C_MTXLightOrtho(Mtx m, float t, float b, float l, float r, float scale_s, float scale_t, float trans_s,
+                     float trans_t);
 /* void C_MTXPerspective(Mtx44 m, f32 fovY, f32 aspect, f32 n, f32 f); */
 void C_MTXPerspective(Mtx44 m, float fov_y, float aspect, float n, float f);
 /* void C_MTXFrustum(Mtx44 m, f32 t, f32 b, f32 l, f32 r, f32 n, f32 f); */
@@ -239,6 +276,77 @@ void PSMTXRotAxisRad(Mtx m, const Vec* axis, float rad) {
     m[2][3] = 0.0f;
 }
 
+void C_MTXRotAxisRad(Mtx m, const Vec* axis, float rad) {
+    float s = sinf(rad);
+    float c = cosf(rad);
+    float t = 1.0f - c;
+    Vec n;
+    float mag = sqrtf(axis->x * axis->x + axis->y * axis->y + axis->z * axis->z);
+    float inv = mag != 0.0f ? (1.0f / mag) : 0.0f;
+    n.x = axis->x * inv;
+    n.y = axis->y * inv;
+    n.z = axis->z * inv;
+    float x = n.x, y = n.y, z = n.z;
+    m[0][0] = c + t * (x * x);
+    m[0][1] = (y * (t * x)) - (s * z);
+    m[0][2] = (z * (t * x)) + (s * y);
+    m[0][3] = 0.0f;
+    m[1][0] = (y * (t * x)) + (s * z);
+    m[1][1] = c + t * (y * y);
+    m[1][2] = (z * (t * y)) - (s * x);
+    m[1][3] = 0.0f;
+    m[2][0] = (z * (t * x)) - (s * y);
+    m[2][1] = (z * (t * y)) + (s * x);
+    m[2][2] = c + t * (z * z);
+    m[2][3] = 0.0f;
+}
+
+void PSQUATMultiply(const Quaternion* p, const Quaternion* q, Quaternion* pq) {
+    float px = p->x, py = p->y, pz = p->z, pw = p->w;
+    float qx = q->x, qy = q->y, qz = q->z, qw = q->w;
+    pq->x = pw * qx + px * qw + py * qz - pz * qy;
+    pq->y = pw * qy + py * qw + pz * qx - px * qz;
+    pq->z = pw * qz + pz * qw + px * qy - py * qx;
+    pq->w = pw * qw - px * qx - py * qy - pz * qz;
+}
+
+void C_QUATRotAxisRad(Quaternion* r, const Vec* axis, float rad) {
+    Vec n;
+    vec_normalize(axis, &n);
+    float half = rad * 0.5f;
+    float sh = sinf(half);
+    float ch = cosf(half);
+    r->x = sh * n.x;
+    r->y = sh * n.y;
+    r->z = sh * n.z;
+    r->w = ch;
+}
+
+void C_QUATSlerp(const Quaternion* p, const Quaternion* q, Quaternion* r, float t) {
+    float cos_th = p->x * q->x + p->y * q->y + p->z * q->z + p->w * q->w;
+    float tq = 1.0f;
+    if (cos_th < 0.0f) {
+        cos_th = -cos_th;
+        tq = -tq;
+    }
+    float tp;
+    if (cos_th <= 0.99999f) {
+        float theta = acosf(cos_th);
+        float sin_th = sinf(theta);
+        tp = sinf((1.0f - t) * theta) / sin_th;
+        tq *= sinf(t * theta) / sin_th;
+    } else {
+        tp = 1.0f - t;
+        tq *= t;
+    }
+    float px = p->x, py = p->y, pz = p->z, pw = p->w;
+    float qx = q->x, qy = q->y, qz = q->z, qw = q->w;
+    r->x = tp * px + tq * qx;
+    r->y = tp * py + tq * qy;
+    r->z = tp * pz + tq * qz;
+    r->w = tp * pw + tq * qw;
+}
+
 void PSMTXQuat(Mtx m, const Quaternion* q) {
     float x = q->x, y = q->y, z = q->z, w = q->w;
     float xx = x * x, yy = y * y, zz = z * z;
@@ -399,4 +507,101 @@ void C_MTXLightFrustum(Mtx m, float t, float b, float l, float r, float n, float
     m[1][1] = scale_t * (2.0f * n * tmp);
     m[1][2] = (scale_t * (tmp * (t + b))) - trans_t;
     m[2][2] = -1.0f;
+}
+
+void C_MTXLightOrtho(Mtx m, float t, float b, float l, float r, float scale_s, float scale_t, float trans_s,
+                     float trans_t) {
+    zero_rows(m, 3);
+    float tmp = 1.0f / (r - l);
+    m[0][0] = 2.0f * tmp * scale_s;
+    m[0][3] = trans_s + (scale_s * (tmp * -(r + l)));
+    tmp = 1.0f / (t - b);
+    m[1][1] = 2.0f * tmp * scale_t;
+    m[1][3] = trans_t + (scale_t * (tmp * -(t + b)));
+    m[2][3] = 1.0f;
+}
+
+void PSMTXTransApply(const Mtx src, Mtx dst, float xt, float yt, float zt) {
+    if ((const void*)src != (const void*)dst) {
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+                dst[i][j] = src[i][j];
+    }
+    dst[0][3] = src[0][3] + xt;
+    dst[1][3] = src[1][3] + yt;
+    dst[2][3] = src[2][3] + zt;
+}
+
+void PSMTXScaleApply(const Mtx src, Mtx dst, float xs, float ys, float zs) {
+    for (int j = 0; j < 4; j++) {
+        dst[0][j] = src[0][j] * xs;
+        dst[1][j] = src[1][j] * ys;
+        dst[2][j] = src[2][j] * zs;
+    }
+}
+
+void PSVECAdd(const Vec* a, const Vec* b, Vec* ab) {
+    ab->x = a->x + b->x;
+    ab->y = a->y + b->y;
+    ab->z = a->z + b->z;
+}
+
+void PSVECSubtract(const Vec* a, const Vec* b, Vec* a_b) {
+    a_b->x = a->x - b->x;
+    a_b->y = a->y - b->y;
+    a_b->z = a->z - b->z;
+}
+
+void PSVECScale(const Vec* src, Vec* dst, float scale) {
+    dst->x = src->x * scale;
+    dst->y = src->y * scale;
+    dst->z = src->z * scale;
+}
+
+void PSVECNormalize(const Vec* src, Vec* unit) { vec_normalize(src, unit); }
+
+float PSVECSquareMag(const Vec* v) { return MTX_FMAF(v->z, v->z, v->x * v->x) + v->y * v->y; }
+
+float PSVECMag(const Vec* v) {
+    float sq = PSVECSquareMag(v);
+    if (sq == 0.0f)
+        return 0.0f;
+    float e = rsqrt_estimate(sq);
+    float k = -MTX_FMAF(e * e, sq, -3.0f) * (e * 0.5f);
+    return sq * k;
+}
+
+float PSVECDotProduct(const Vec* a, const Vec* b) { return MTX_FMAF(a->x, b->x, a->y * b->y) + a->z * b->z; }
+
+void PSVECCrossProduct(const Vec* a, const Vec* b, Vec* axb) { vec_cross(a, b, axb); }
+
+float PSVECSquareDistance(const Vec* a, const Vec* b) {
+    float dx = a->x - b->x, dy = a->y - b->y, dz = a->z - b->z;
+    return MTX_FMAF(dx, dx, dy * dy) + dz * dz;
+}
+
+void C_VECHalfAngle(const Vec* a, const Vec* b, Vec* half) {
+    Vec a_tmp = {-a->x, -a->y, -a->z};
+    Vec b_tmp = {-b->x, -b->y, -b->z};
+    Vec h_tmp;
+    PSVECNormalize(&a_tmp, &a_tmp);
+    PSVECNormalize(&b_tmp, &b_tmp);
+    PSVECAdd(&a_tmp, &b_tmp, &h_tmp);
+    if (PSVECDotProduct(&h_tmp, &h_tmp) > 0.0f) {
+        PSVECNormalize(&h_tmp, half);
+        return;
+    }
+    *half = h_tmp;
+}
+
+void C_VECReflect(const Vec* src, const Vec* normal, Vec* dst) {
+    Vec ui = {-src->x, -src->y, -src->z};
+    Vec un;
+    PSVECNormalize(&ui, &ui);
+    PSVECNormalize(normal, &un);
+    float cos_a = PSVECDotProduct(&ui, &un);
+    dst->x = (2.0f * un.x * cos_a) - ui.x;
+    dst->y = (2.0f * un.y * cos_a) - ui.y;
+    dst->z = (2.0f * un.z * cos_a) - ui.z;
+    PSVECNormalize(dst, dst);
 }

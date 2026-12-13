@@ -3,6 +3,7 @@
 #include <sonar/endian.h>
 #include <sonar/dev/dump.h>
 #include <sonar/dev/goldens.h>
+#include <sonar/kit.h>
 #include <sonar/log.h>
 #include <sonar/dev/measure.h>
 #include <sonar/mods.h>
@@ -75,7 +76,7 @@ int sl_test_c_headers(void) {
              sl_goldens_frame(&key, 1, &shown) == SL_ERROR_NOT_INITIALIZED &&
              sl_measure_frame() == SL_ERROR_NOT_INITIALIZED && !sl_net_is_initialized() &&
              sl_net_watch((sl_net_socket){0}, SL_NET_READABLE, NULL, NULL) == SL_ERROR_NOT_INITIALIZED &&
-             sl_get_version() == SL_VERSION &&
+             sl_get_version() == SL_VERSION && sl_kit_count() == 0 && !sl_kit_is_registered("none") &&
              SL_VERSION_AT_LEAST(SL_VERSION_MAJOR, SL_VERSION_MINOR, SL_VERSION_PATCH);
 #ifdef SONAR_WITH_UI
     ok = ok && !sl_ui_is_initialized() && sl_ui_handle_event(NULL) == 0;

@@ -36,14 +36,19 @@ void DCInvalidateRange(void* addr, uint32_t size);
 void DCStoreRange(void* addr, uint32_t size);
 void DCStoreRangeNoSync(void* addr, uint32_t size);
 void ICInvalidateRange(void* addr, uint32_t size);
-/* void LCEnable(void) */
+void DCZeroRange(void* addr, uint32_t size);
+/* void LCEnable(void), void LCDisable(void), u32 LCStoreData(...), void LCQueueWait(u32) */
 void LCEnable(void);
+void LCDisable(void);
+uint32_t LCStoreData(void* dest_addr, void* src_addr, uint32_t n_bytes);
+void LCQueueWait(uint32_t len);
 
 /* u32 __OSPhysicalMemSize, __OSSimulatedMemSize, __OSBusClock, __OSCoreClock: the SDK's globals in low memory */
 extern uint32_t __OSPhysicalMemSize;
 extern uint32_t __OSSimulatedMemSize;
 extern uint32_t __OSBusClock;
 extern uint32_t __OSCoreClock;
+extern uint32_t __OSFpscrEnableBits;
 
 /* OSTick OSGetTick(void) */
 uint32_t OSGetTick(void);
@@ -61,6 +66,8 @@ void OSPanic(const char* file, int line, const char* format, ...);
 void OSInitMessageQueue(sl_dolphin_os_message_queue* queue, void** messages, int count);
 /* BOOL OSSendMessage(OSMessageQueue* queue, OSMessage msg, int flags) */
 int OSSendMessage(sl_dolphin_os_message_queue* queue, void* message, int flags);
+/* BOOL OSJamMessage(OSMessageQueue* queue, OSMessage msg, int flags) */
+int OSJamMessage(sl_dolphin_os_message_queue* queue, void* message, int flags);
 /* BOOL OSReceiveMessage(OSMessageQueue* queue, OSMessage* msgPtr, int flags) */
 int OSReceiveMessage(sl_dolphin_os_message_queue* queue, void** message, int flags);
 
@@ -112,13 +119,52 @@ void OSInitMutex(sl_dolphin_os_mutex* mutex);
 void OSLockMutex(sl_dolphin_os_mutex* mutex);
 /* void OSUnlockMutex(OSMutex* mutex) */
 void OSUnlockMutex(sl_dolphin_os_mutex* mutex);
+/* BOOL OSTryLockMutex(OSMutex* mutex) */
+int OSTryLockMutex(sl_dolphin_os_mutex* mutex);
+/* void OSInitCond(OSCond* cond) */
+void OSInitCond(sl_dolphin_os_cond* cond);
+/* void OSWaitCond(OSCond* cond, OSMutex* mutex) */
+void OSWaitCond(sl_dolphin_os_cond* cond, sl_dolphin_os_mutex* mutex);
+/* void OSSignalCond(OSCond* cond) */
+void OSSignalCond(sl_dolphin_os_cond* cond);
 
 /* void OSCreateAlarm(OSAlarm* alarm) */
 void OSCreateAlarm(sl_dolphin_os_alarm* alarm);
 /* void OSSetAlarm(OSAlarm* alarm, OSTime tick, OSAlarmHandler handler) */
 void OSSetAlarm(sl_dolphin_os_alarm* alarm, int64_t tick, sl_dolphin_os_alarm_handler handler);
+/* void OSSetPeriodicAlarm(OSAlarm* alarm, OSTime start, OSTime period, OSAlarmHandler handler) */
+void OSSetPeriodicAlarm(sl_dolphin_os_alarm* alarm, int64_t start, int64_t period, sl_dolphin_os_alarm_handler handler);
 /* void OSCancelAlarm(OSAlarm* alarm) */
 void OSCancelAlarm(sl_dolphin_os_alarm* alarm);
+
+/* void OSDetachThread(OSThread* thread) */
+void OSDetachThread(sl_dolphin_sdk_thread* thread);
+/* s32 OSCheckActiveThreads(void) */
+int32_t OSCheckActiveThreads(void);
+/* void OSExitThread(void* val) */
+void OSExitThread(void* val);
+/* OSSwitchThreadCallback OSSetSwitchThreadCallback(OSSwitchThreadCallback callback) */
+void* OSSetSwitchThreadCallback(void* callback);
+/* void OSFillFPUContext(OSContext* context) */
+void OSFillFPUContext(sl_dolphin_sdk_context* context);
+/* u32 OSGetStackPointer(void) */
+uint32_t OSGetStackPointer(void);
+/* u32 OSGetConsoleType(void) */
+uint32_t OSGetConsoleType(void);
+/* u32 OSGetResetCode(void) */
+uint32_t OSGetResetCode(void);
+/* BOOL OSGetResetSwitchState(void) */
+int OSGetResetSwitchState(void);
+/* OSErrorHandler OSSetErrorHandler(OSError error, OSErrorHandler handler) */
+void* OSSetErrorHandler(uint16_t error, void* handler);
+/* void OSProtectRange(u32 chan, void* addr, u32 nBytes, u32 control) */
+void OSProtectRange(uint32_t chan, void* addr, uint32_t n_bytes, uint32_t control);
+/* void OSSetSaveRegion(void* start, void* end) */
+void OSSetSaveRegion(void* start, void* end);
+/* BOOL OSSetStringTable(const void* stringTable) */
+int OSSetStringTable(const void* string_table);
+/* BOOL OSLinkFixed(OSModuleInfo* newModule, void* bss) */
+int OSLinkFixed(void* module, void* bss);
 
 /* void OSInit(void) */
 void OSInit(void);
@@ -129,10 +175,13 @@ void OSRegisterResetFunction(sl_dolphin_sdk_reset_function_info* info);
 /* BOOL OSGetResetButtonState(void) */
 int OSGetResetButtonState(void);
 
-/* void* OSGetArenaLo(void), void* OSGetArenaHi(void), void OSSetArenaLo(void*) */
+/* void* OSGetArenaLo(void), void* OSGetArenaHi(void), void OSSetArenaLo(void*), void OSSetArenaHi(void*),
+   void* OSAllocFromArenaLo(u32 size, u32 align) */
 void* OSGetArenaLo(void);
 void* OSGetArenaHi(void);
 void OSSetArenaLo(void* lo);
+void OSSetArenaHi(void* hi);
+void* OSAllocFromArenaLo(uint32_t size, uint32_t align);
 
 /* u32 OSGetSoundMode(void), void OSSetSoundMode(u32 mode) */
 uint32_t OSGetSoundMode(void);
@@ -173,6 +222,11 @@ static struct {
     int logged_contexts_full;
     int logged_link;
     int logged_shutdown;
+    void* switch_cb;
+    void* error_handlers[17];
+    const void* string_table;
+    void* save_region_start;
+    void* save_region_end;
 } os;
 
 /* ---- Interrupts */
@@ -207,7 +261,18 @@ void ICInvalidateRange(void* addr, uint32_t size) {
     (void)addr;
     (void)size;
 }
+void DCZeroRange(void* addr, uint32_t size) {
+    if (addr != NULL && size > 0)
+        memset(addr, 0, size);
+}
 void LCEnable(void) {}
+void LCDisable(void) {}
+uint32_t LCStoreData(void* dest_addr, void* src_addr, uint32_t n_bytes) {
+    if (dest_addr != NULL && src_addr != NULL && n_bytes > 0)
+        memcpy(dest_addr, src_addr, n_bytes);
+    return 0u;
+}
+void LCQueueWait(uint32_t len) { (void)len; }
 
 /* ---- Low memory: the console's boot left these at fixed addresses (OS_BASE_CACHED | 0x28, 0xF0, 0xF8 and 0xFC),
    where the SDK's headers declare them. Game code reads them, and so do OS_BUS_CLOCK and the SDK's tick conversions.
@@ -224,6 +289,7 @@ uint32_t __OSPhysicalMemSize = SL_DSDK_MAIN_MEMORY_DEFAULT;
 uint32_t __OSSimulatedMemSize = SL_DSDK_MAIN_MEMORY_DEFAULT;
 uint32_t __OSBusClock = CONSOLE_BUS_CLOCK;
 uint32_t __OSCoreClock = CONSOLE_BUS_CLOCK * CORE_CLOCK_RATIO;
+uint32_t __OSFpscrEnableBits = 0u;
 
 static void set_low_memory(uint32_t bus_clock, uint32_t memory_size) {
     __OSBusClock = bus_clock;
@@ -341,6 +407,10 @@ void OSInitMessageQueue(sl_dolphin_os_message_queue* queue, void** messages, int
 
 int OSSendMessage(sl_dolphin_os_message_queue* queue, void* message, int flags) {
     return sl_dolphin_os_queue_send(queue, message, flags);
+}
+
+int OSJamMessage(sl_dolphin_os_message_queue* queue, void* message, int flags) {
+    return sl_dolphin_os_queue_jam(queue, message, flags);
 }
 
 int OSReceiveMessage(sl_dolphin_os_message_queue* queue, void** message, int flags) {
@@ -488,6 +558,10 @@ void __OSReschedule(void) {}
 void OSInitMutex(sl_dolphin_os_mutex* mutex) { sl_dolphin_os_mutex_init(mutex); }
 void OSLockMutex(sl_dolphin_os_mutex* mutex) { sl_dolphin_os_mutex_lock(mutex); }
 void OSUnlockMutex(sl_dolphin_os_mutex* mutex) { sl_dolphin_os_mutex_unlock(mutex); }
+int OSTryLockMutex(sl_dolphin_os_mutex* mutex) { return sl_dolphin_os_mutex_try_lock(mutex); }
+void OSInitCond(sl_dolphin_os_cond* cond) { sl_dolphin_os_cond_init(cond); }
+void OSWaitCond(sl_dolphin_os_cond* cond, sl_dolphin_os_mutex* mutex) { sl_dolphin_os_cond_wait(cond, mutex); }
+void OSSignalCond(sl_dolphin_os_cond* cond) { sl_dolphin_os_cond_signal(cond); }
 
 /* ---- Alarms: the kit calls the game's handler, which takes the alarm and its context as the kit's does. */
 
@@ -495,7 +569,50 @@ void OSCreateAlarm(sl_dolphin_os_alarm* alarm) { sl_dolphin_os_alarm_create(alar
 void OSSetAlarm(sl_dolphin_os_alarm* alarm, int64_t tick, sl_dolphin_os_alarm_handler handler) {
     sl_dolphin_os_alarm_set(alarm, tick, handler);
 }
+void OSSetPeriodicAlarm(sl_dolphin_os_alarm* alarm, int64_t start, int64_t period,
+                        sl_dolphin_os_alarm_handler handler) {
+    sl_dolphin_os_alarm_set_periodic(alarm, start, period, handler);
+}
 void OSCancelAlarm(sl_dolphin_os_alarm* alarm) { sl_dolphin_os_alarm_cancel(alarm); }
+
+void OSDetachThread(sl_dolphin_sdk_thread* thread) { sl_dolphin_os_thread_detach(thread); }
+int32_t OSCheckActiveThreads(void) { return sl_dolphin_os_thread_count(); }
+void OSExitThread(void* val) { sl_dolphin_os_thread_exit(val); }
+void* OSSetSwitchThreadCallback(void* callback) {
+    void* prev = os.switch_cb;
+    os.switch_cb = callback;
+    return prev;
+}
+void OSFillFPUContext(sl_dolphin_sdk_context* context) { (void)context; }
+uint32_t OSGetStackPointer(void) {
+    volatile uint32_t local = 0;
+    return (uint32_t)(uintptr_t)&local;
+}
+uint32_t OSGetConsoleType(void) { return 0x00000001u; }
+uint32_t OSGetResetCode(void) { return sl_dolphin_os_reset_code(); }
+int OSGetResetSwitchState(void) { return 0; }
+void* OSSetErrorHandler(uint16_t error, void* handler) {
+    if (error >= 17u)
+        return NULL;
+    void* prev = os.error_handlers[error];
+    os.error_handlers[error] = handler;
+    return prev;
+}
+void OSProtectRange(uint32_t chan, void* addr, uint32_t n_bytes, uint32_t control) {
+    (void)chan;
+    (void)addr;
+    (void)n_bytes;
+    (void)control;
+}
+void OSSetSaveRegion(void* start, void* end) {
+    os.save_region_start = start;
+    os.save_region_end = end;
+}
+int OSSetStringTable(const void* string_table) {
+    os.string_table = string_table;
+    return 1;
+}
+int OSLinkFixed(void* module, void* bss) { return OSLink(module, bss); }
 
 /* ---- Start-up: the console's OSInit set up the arena and the OS. The OS is sonarlib's, so this creates main
    memory, unless the port already did, and makes the calling game thread the SDK's default thread. Its stack is
@@ -607,6 +724,16 @@ int OSGetResetButtonState(void) { return 0; }
 void* OSGetArenaLo(void) { return sl_dolphin_os_arena_lo(); }
 void* OSGetArenaHi(void) { return sl_dolphin_os_arena_hi(); }
 void OSSetArenaLo(void* lo) { sl_dolphin_os_set_arena_lo(lo); }
+void OSSetArenaHi(void* hi) { sl_dolphin_os_set_arena_hi(hi); }
+void* OSAllocFromArenaLo(uint32_t size, uint32_t align) {
+    if (align == 0)
+        align = 1u;
+    uintptr_t lo = (uintptr_t)sl_dolphin_os_arena_lo();
+    uintptr_t aligned = (lo + (uintptr_t)(align - 1u)) & ~(uintptr_t)(align - 1u);
+    uintptr_t next = aligned + size;
+    sl_dolphin_os_set_arena_lo((void*)next);
+    return (void*)aligned;
+}
 
 /* ---- Settings */
 

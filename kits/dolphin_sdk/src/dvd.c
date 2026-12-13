@@ -66,6 +66,27 @@ int32_t DVDGetDriveStatus(void);
 int32_t DVDGetTransferredSize(sl_dolphin_sdk_dvd_file_info* file_info);
 /* DVDDiskID* DVDGetCurrentDiskID(void); */
 sl_dolphin_sdk_dvd_disk_id* DVDGetCurrentDiskID(void);
+/* void __DVDFSInit(void); */
+void __DVDFSInit(void);
+
+typedef struct sl_dolphin_sdk_dvd_dir {
+    uint32_t entry_num;
+    uint32_t location;
+    uint32_t next;
+} sl_dolphin_sdk_dvd_dir;
+
+typedef struct sl_dolphin_sdk_dvd_dir_entry {
+    uint32_t entry_num;
+    int is_dir;
+    char* name;
+} sl_dolphin_sdk_dvd_dir_entry;
+
+/* BOOL DVDOpenDir(const char* dirName, DVDDir* dir); */
+int DVDOpenDir(const char* dir_name, sl_dolphin_sdk_dvd_dir* dir);
+/* BOOL DVDReadDir(DVDDir* dir, DVDDirEntry* dirent); */
+int DVDReadDir(sl_dolphin_sdk_dvd_dir* dir, sl_dolphin_sdk_dvd_dir_entry* dirent);
+/* BOOL DVDCloseDir(DVDDir* dir); */
+int DVDCloseDir(sl_dolphin_sdk_dvd_dir* dir);
 
 /* The SDK's command block states and results. */
 #define STATE_FATAL_ERROR (-1)
@@ -1085,6 +1106,44 @@ int DVDCheckDisk(void) { return 1; }
 sl_dolphin_sdk_dvd_disk_id* DVDGetCurrentDiskID(void) {
     DVDInit();
     return &disk_id;
+}
+
+void __DVDFSInit(void) { DVDInit(); }
+
+int DVDOpenDir(const char* dir_name, sl_dolphin_sdk_dvd_dir* dir) {
+    int32_t entrynum;
+    DVDInit();
+    if (dir_name == NULL || dir == NULL)
+        return 0;
+    entrynum = convert_path((char*)dir_name);
+    if (entrynum < 0 || entrynum >= entry_count || !entries[entrynum].is_directory)
+        return 0;
+    dir->entry_num = (uint32_t)entrynum;
+    dir->location = (uint32_t)(entrynum + 1);
+    dir->next = (uint32_t)entry_count;
+    return 1;
+}
+
+int DVDReadDir(sl_dolphin_sdk_dvd_dir* dir, sl_dolphin_sdk_dvd_dir_entry* dirent) {
+    if (dir == NULL || dirent == NULL)
+        return 0;
+    while (dir->location < dir->next && dir->location < (uint32_t)entry_count) {
+        const uint32_t idx = dir->location++;
+        if (entries[idx].parent == (int32_t)dir->entry_num) {
+            char* full = path_arena + entries[idx].path_offset;
+            char* slash = strrchr(full, '/');
+            dirent->entry_num = idx;
+            dirent->is_dir = entries[idx].is_directory ? 1 : 0;
+            dirent->name = slash != NULL ? slash + 1 : full;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int DVDCloseDir(sl_dolphin_sdk_dvd_dir* dir) {
+    (void)dir;
+    return 1;
 }
 
 void sl_dsdk_dvd_shutdown(void) {

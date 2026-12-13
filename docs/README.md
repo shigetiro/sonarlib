@@ -25,6 +25,7 @@ reference, which Doxygen writes from the public headers, gives each function's f
 | [Audio](audio.md) | Voices and their sources, buses and aux effects, sinks and devices, the ADPCM decoders and how the kits use audio. |
 | [Networking](networking.md) | TCP and UDP sockets, readiness call backs, name lookups and the `sonar.net.hosts` setting, for a kit that stands in for a console's network stack. |
 | [Kits and formats](kits-and-formats.md) | The SDK and middleware kits a port calls from its seams, the rules kits keep, and the console data formats. |
+| [Writing a kit](writing-a-kit.md) | How to author, register, audit, and plug in built-in or third-party middleware kits with `sonar_add_kit` and `<sonar/kit.h>`. |
 | [Windows and input](windows-and-input.md) | The window system, displays, the main loop, pads and bindings, rumble, and input recording and replay. |
 | [Settings and the overlay](settings-and-overlay.md) | Registering and reading settings, the settings file, the command line, and the overlay's pages, theme and fonts. |
 | [Logging and crash reports](logging.md) | Log levels and modules, sinks, the log file and crash reports with a port's own lines. |

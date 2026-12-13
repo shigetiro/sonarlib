@@ -26,6 +26,10 @@ void VIFlush(void);
 void VIWaitForRetrace(void);
 /* void VISetNextFrameBuffer(void* fb) */
 void VISetNextFrameBuffer(void* fb);
+/* void* VIGetCurrentFrameBuffer(void) */
+void* VIGetCurrentFrameBuffer(void);
+/* void* VIGetNextFrameBuffer(void) */
+void* VIGetNextFrameBuffer(void);
 /* void VISetBlack(BOOL black) */
 void VISetBlack(int black);
 /* u32 VIGetRetraceCount(void) */
@@ -74,6 +78,10 @@ void VIFlush(void) { sl_vi_flush(); }
 void VIWaitForRetrace(void) { (void)sl_vi_wait_for_retrace(); }
 
 void VISetNextFrameBuffer(void* fb) { sl_vi_set_next_frame_buffer(fb); }
+
+void* VIGetCurrentFrameBuffer(void) { return sl_vi_current_frame_buffer(); }
+
+void* VIGetNextFrameBuffer(void) { return sl_vi_next_frame_buffer(); }
 
 void VISetBlack(int black) { sl_vi_set_black(black); }
 

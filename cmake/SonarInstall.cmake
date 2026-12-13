@@ -20,9 +20,15 @@ include(CMakePackageConfigHelpers)
 set(SONAR_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/sonarlib")
 
 set(_sl_install_targets sonar_all sonar_base sonar_legacy sonar_legacy_runtime sonar_platform sonar_gpu sonar_core
-    sonar_fmt_afs sonar_fmt_card sonar_fmt_disc sonar_fmt_gx sonar_fmt_prs sonar_kit_avetcp sonar_kit_card
+    sonar_fmt_afs sonar_fmt_card sonar_fmt_disc sonar_fmt_gx sonar_fmt_prs sonar_fmt_rarc sonar_fmt_yaz0 sonar_kit_avetcp sonar_kit_card
     sonar_kit_dolphin_os sonar_kit_dolphin_sdk sonar_kit_emu64 sonar_kit_jaudio sonar_kit_jsys sonar_kit_musyx
     sonar_kit_newsyx sonar_kit_ninja sonar_kit_pad sonar_kit_vi)
+get_property(_sl_reg_kit_targets GLOBAL PROPERTY SONAR_REGISTERED_KIT_TARGETS)
+foreach(_sl_rkt IN LISTS _sl_reg_kit_targets)
+    if(NOT _sl_rkt IN_LIST _sl_install_targets)
+        list(APPEND _sl_install_targets "${_sl_rkt}")
+    endif()
+endforeach()
 set_target_properties(sonar_base PROPERTIES EXPORT_NAME base)
 set_target_properties(sonar_legacy PROPERTIES EXPORT_NAME legacy)
 set_target_properties(sonar_legacy_runtime PROPERTIES EXPORT_NAME legacy_runtime)
@@ -34,6 +40,8 @@ set_target_properties(sonar_fmt_card PROPERTIES EXPORT_NAME fmt_card)
 set_target_properties(sonar_fmt_disc PROPERTIES EXPORT_NAME fmt_disc)
 set_target_properties(sonar_fmt_gx PROPERTIES EXPORT_NAME fmt_gx)
 set_target_properties(sonar_fmt_prs PROPERTIES EXPORT_NAME fmt_prs)
+set_target_properties(sonar_fmt_rarc PROPERTIES EXPORT_NAME fmt_rarc)
+set_target_properties(sonar_fmt_yaz0 PROPERTIES EXPORT_NAME fmt_yaz0)
 set_target_properties(sonar_kit_avetcp PROPERTIES EXPORT_NAME kit_avetcp)
 set_target_properties(sonar_kit_card PROPERTIES EXPORT_NAME kit_card)
 set_target_properties(sonar_kit_dolphin_os PROPERTIES EXPORT_NAME kit_dolphin_os)
@@ -85,6 +93,12 @@ if(SONAR_BUILD_SHARED)
     # libsonar in place of the static libraries.
     set(_sl_install_targets sonar_shared sonar_shared_legacy sonar_legacy_runtime sonar_shared_kit_avetcp
         sonar_shared_kit_dolphin_sdk sonar_shared_kit_musyx sonar_shared_kit_newsyx)
+    get_property(_sl_reg_foreign_kits GLOBAL PROPERTY SONAR_REGISTERED_FOREIGN_KITS)
+    foreach(_sl_rfk IN LISTS _sl_reg_foreign_kits)
+        if(TARGET sonar_shared_kit_${_sl_rfk})
+            list(APPEND _sl_install_targets sonar_shared_kit_${_sl_rfk})
+        endif()
+    endforeach()
     foreach(module IN LISTS SONAR_LIBRARY_MODULES)
         list(APPEND _sl_install_targets sonar_shared_${module})
     endforeach()
@@ -102,6 +116,14 @@ install(EXPORT sonarlibTargets NAMESPACE sonar:: DESTINATION "${SONAR_INSTALL_CM
 foreach(dir IN LISTS SONAR_PUBLIC_HEADER_DIRS)
     install(DIRECTORY "${PROJECT_SOURCE_DIR}/${dir}/" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
         FILES_MATCHING PATTERN "*.h" PATTERN "sonar/base" EXCLUDE PATTERN "sonar/dev" EXCLUDE)
+endforeach()
+get_property(_sl_ext_kit_hdrs GLOBAL PROPERTY SONAR_REGISTERED_KIT_HEADER_DIRS)
+foreach(_sl_ehd IN LISTS _sl_ext_kit_hdrs)
+    file(RELATIVE_PATH _sl_rel "${PROJECT_SOURCE_DIR}" "${_sl_ehd}")
+    if(_sl_rel MATCHES "^\\.\\.")
+        install(DIRECTORY "${_sl_ehd}/" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+            FILES_MATCHING PATTERN "*.h")
+    endif()
 endforeach()
 install(FILES "${SONAR_GENERATED_INCLUDE_DIR}/sonar/version.h" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/sonar")
 if(TARGET sonar_rmlui)
@@ -142,6 +164,7 @@ endif()
 write_basic_package_version_file("${PROJECT_BINARY_DIR}/sonarlibConfigVersion.cmake"
     VERSION "${sonarlib_VERSION}" COMPATIBILITY ${_sl_compatibility})
 install(FILES "${PROJECT_BINARY_DIR}/sonarlibConfig.cmake" "${PROJECT_BINARY_DIR}/sonarlibConfigVersion.cmake"
+    "${PROJECT_SOURCE_DIR}/cmake/SonarKit.cmake" "${PROJECT_SOURCE_DIR}/cmake/scripts/check_no_gx.cmake"
     DESTINATION "${SONAR_INSTALL_CMAKEDIR}")
 
 # pkg-config's sonarlib.pc, for builds without CMake: libsonar and its headers, found relative to the file itself, so

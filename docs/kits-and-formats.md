@@ -66,8 +66,9 @@ library kits below.
 |---|---|---|
 | The Dolphin SDK's OS, VI, PAD, CARD, DVD, AR, AI, DSP or matrix functions | `sonar::kit_dolphin_sdk`, which brings `kit_dolphin_os`, `kit_vi`, `kit_pad` and `kit_card` | `sonar/kit/dolphin_sdk/dolphin_sdk.h`, `layouts.h`, `layout_check.h`, `render_mode.h` |
 | emu64, which draws the N64's display lists through GX | `sonar::kit_emu64` | `sonar/kit/emu64/emu64.h`, `gfx.h` |
-| JSystem's J2D, `JUTResFont` or `JFWDisplay` | `sonar::kit_jsys` | `sonar/kit/jsys/j2d.h`, `font.h`, `display.h` |
-| JAudio's DSP microcode, JAudio1's banks and wave sets, or jaudio_NES's audio ROM | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h`, `jaudio1.h`, `nas_rom.h` |
+| JSystem's J2D, `JUTResFont`, `JFWDisplay`, extended textured/TEV J2D, JParticle & ScreenFX | `sonar::kit_jsys` | `sonar/kit/jsys/j2d.h`, `j2d_ex.h`, `font.h`, `display.h` |
+| JSystem's J3D 3D models, shapes, TEV/indirect materials, lighting, fog & EFB copies | `sonar::kit_j3d` | `sonar/kit/j3d/j3d.h` |
+| JAudio's DSP microcode (JAudio1/jaudio_NES & JAudio2 with AutoMixer/FX lines) | `sonar::kit_jaudio` | `sonar/kit/jaudio/dsp.h`, `jaudio1.h`, `jaudio2.h`, `nas_rom.h` |
 | MusyX (hardware layer only) | `sonar::kit_musyx` | `sonar/kit/musyx/musyx.h`, `layouts.h`, `layout_check.h` |
 | MusyX (full clean-room runtime replacement) | `sonar::kit_newsyx` | `sonar/kit/newsyx/newsyx.h`, `layouts.h`, `layout_check.h` |
 | Sega's Ninja library or Ginja | `sonar::kit_ninja` | `sonar/kit/ninja/ninja.h`, `screen.h` |
@@ -77,6 +78,11 @@ library kits below.
 | Memory card images and GCI files | `sonar::fmt_card` | `sonar/fmt/card/card.h` |
 | Sega's PRS compression | `sonar::fmt_prs` | `sonar/fmt/prs/prs.h` |
 | CRI's AFS archives | `sonar::fmt_afs` | `sonar/fmt/afs/afs.h` |
+| Nintendo's Yaz0 compression | `sonar::fmt_yaz0` | `sonar/fmt/yaz0/yaz0.h` |
+| Nintendo JSystem's RARC archives and BTI (`ResTIMG`) texture headers | `sonar::fmt_rarc` | `sonar/fmt/rarc/rarc.h`, `bti.h` |
+
+Third-party kits built outside sonarlib follow the same rules via `sonar_add_kit()` (`cmake/SonarKit.cmake`),
+`-DSONAR_EXTRA_KITS`, and `<sonar/kit.h>`; see [Writing a kit](writing-a-kit.md).
 
 `sonar::sonar` holds every module but the AVE-TCP, Dolphin SDK, MusyX and NewSyX kits. Those define names that are not
 sonarlib's API, so each is a static library in every build, linked beside it, and its functions take no `SL_API`:

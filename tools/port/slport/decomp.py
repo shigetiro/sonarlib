@@ -193,7 +193,13 @@ def read_splits(path):
             continue
         match = _RANGE.match(line)
         if match:
-            current[1][match.group(1)] = (int(match.group(2), 16), int(match.group(3), 16))
+            sec = match.group(1)
+            span = (int(match.group(2), 16), int(match.group(3), 16))
+            if sec in current[1]:
+                # dtk splits.txt can list multiple spans for the same section under one unit (e.g. .inc files).
+                units.append((current[0], {sec: span}))
+            else:
+                current[1][sec] = span
     return units
 
 

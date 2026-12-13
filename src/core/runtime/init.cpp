@@ -7,6 +7,7 @@
 #include "net/net.hpp"
 #include "render/render.hpp"
 #include "render/user_files.hpp"
+#include "runtime/kit_registry.hpp"
 #include "runtime/runtime.hpp"
 #include "runtime/settings.hpp"
 #include "runtime/window.hpp"
@@ -125,6 +126,7 @@ sl_result sl_init_versioned(const sl_init_desc* desc, uint32_t header_version) {
 void sl_shutdown(void) {
     if (!initialized.exchange(false))
         return;
+    sonar::kit_registry_shutdown(); // before render/audio shutdown so kits can release core resources
 #if SONAR_WITH_UI
     sonar::ui_shutdown(); // before the renderer: the overlay releases its textures in it
 #endif

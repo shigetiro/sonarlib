@@ -38,6 +38,16 @@ uint32_t DSPCheckMailToDSP(void);
 uint32_t DSPCheckMailFromDSP(void);
 /* u32 DSPReadMailFromDSP(void) */
 uint32_t DSPReadMailFromDSP(void);
+/* void DSPAssertInt(void) */
+void DSPAssertInt(void);
+/* void __DSP_insert_task(DSPTaskInfo* task) */
+void __DSP_insert_task(DSPTaskInfo* task);
+/* void __DSP_remove_task(DSPTaskInfo* task) */
+void __DSP_remove_task(DSPTaskInfo* task);
+/* void __DSP_boot_task(DSPTaskInfo* task) */
+void __DSP_boot_task(DSPTaskInfo* task);
+/* void __DSP_exec_task(DSPTaskInfo* curr, DSPTaskInfo* next) */
+void __DSP_exec_task(DSPTaskInfo* curr, DSPTaskInfo* next);
 
 static const char* const log_module = "dsp";
 
@@ -305,6 +315,35 @@ uint32_t DSPReadMailFromDSP(void) {
     mailbox_full = 0;
     sl_os_irq_restore(disabled);
     return mail;
+}
+
+void DSPAssertInt(void) { pump(); }
+
+void __DSP_insert_task(DSPTaskInfo* task) {
+    if (task != NULL)
+        insert_task(task);
+}
+
+void __DSP_remove_task(DSPTaskInfo* task) {
+    if (task != NULL)
+        remove_task(task);
+}
+
+void __DSP_boot_task(DSPTaskInfo* task) {
+    if (task != NULL) {
+        curr_task = task;
+        run_task(task);
+        pump();
+    }
+}
+
+void __DSP_exec_task(DSPTaskInfo* curr, DSPTaskInfo* next) {
+    (void)curr;
+    if (next != NULL) {
+        curr_task = next;
+        run_task(next);
+        pump();
+    }
 }
 
 void sl_dsdk_dsp_shutdown(void) {

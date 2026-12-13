@@ -19,6 +19,7 @@ configure_file(include/sonar/version.h.in "${SONAR_GENERATED_INCLUDE_DIR}/sonar/
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(GNUInstallDirs)
 include(SonarTargets)
+include(SonarKit)
 include(SonarTools)
 include(SonarDevTools)
 include(SonarDecomp)
@@ -64,6 +65,8 @@ set_property(CACHE SONAR_GPU_PROFILE PROPERTY STRINGS modern legacy both)
 option(SONAR_BUILD_TOOLS
        "Build sonarlib's host tools: the package's Tools component and the development tools (tools/CMakeLists.txt)"
        ${_sl_tools_default})
+set(SONAR_EXTRA_KITS "" CACHE STRING
+    "Semicolon-separated list of external third-party kit directories (each containing a CMakeLists.txt calling sonar_add_kit)")
 set(SONAR_TEST_TIERS "unit;synthetic" CACHE STRING
     "Test tiers to run (unit, synthetic, gpu, corpus, port, dolphin); check-tests fails if any of their tests did not run")
 option(SONAR_PERF_BUDGETS "Fail the budget tests when a performance budget is exceeded (the reference machine profile)"

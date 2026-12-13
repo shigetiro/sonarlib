@@ -86,6 +86,7 @@ add_library(sonar_core STATIC
     render/panel_layout.cpp
     render/view_ids.cpp
     runtime/init.cpp
+    runtime/kit_registry.cpp
     runtime/pacer.cpp
     runtime/runtime.cpp
     runtime/runtime_api.cpp

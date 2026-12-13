@@ -19,6 +19,7 @@ if(@SONAR_PACKAGE_FREETYPE@)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/sonarlibTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/SonarKit.cmake")
 
 # The Tools component: the host tools, as sonar::sl-schema, sonar::sl-seam-audit, sonar::sl-disc, sonar::sl-card and
 # sonar::sl-package, and sonar_add_schema and sonar_add_schema_check (SonarTools.cmake). They run on the build

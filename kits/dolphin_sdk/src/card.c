@@ -42,10 +42,14 @@ int32_t CARDProbeEx(int32_t chan, int32_t* mem_size, int32_t* sector_size);
 int32_t CARDMountAsync(int32_t chan, void* work_area, card_callback detach_callback, card_callback attach_callback);
 /* s32 CARDUnmount(s32 chan); */
 int32_t CARDUnmount(int32_t chan);
+/* s32 CARDMount(s32 chan, void* workArea, CARDCallback detachCallback); */
+int32_t CARDMount(int32_t chan, void* work_area, card_callback detach_callback);
 /* s32 CARDCheck(s32 chan); */
 int32_t CARDCheck(int32_t chan);
 /* s32 CARDCheckAsync(s32 chan, CARDCallback callback); */
 int32_t CARDCheckAsync(int32_t chan, card_callback callback);
+/* s32 CARDFormat(s32 chan); */
+int32_t CARDFormat(int32_t chan);
 /* s32 CARDFormatAsync(s32 chan, CARDCallback callback); */
 int32_t CARDFormatAsync(int32_t chan, card_callback callback);
 /* s32 CARDFreeBlocks(s32 chan, s32* byteNotUsed, s32* filesNotUsed); */
@@ -73,9 +77,13 @@ int32_t CARDCreateAsync(int32_t chan, const char* file_name, uint32_t size, sl_d
 int32_t CARDDelete(int32_t chan, const char* file_name);
 /* s32 CARDDeleteAsync(s32 chan, const char* fileName, CARDCallback callback); */
 int32_t CARDDeleteAsync(int32_t chan, const char* file_name, card_callback callback);
+/* s32 CARDRead(CARDFileInfo* fileInfo, void* buf, s32 length, s32 offset); */
+int32_t CARDRead(sl_dolphin_sdk_card_file_info* file_info, void* buf, int32_t length, int32_t offset);
 /* s32 CARDReadAsync(CARDFileInfo* fileInfo, void* buf, s32 length, s32 offset, CARDCallback callback); */
 int32_t CARDReadAsync(sl_dolphin_sdk_card_file_info* file_info, void* buf, int32_t length, int32_t offset,
                       card_callback callback);
+/* s32 CARDWrite(CARDFileInfo* fileInfo, const void* buf, s32 length, s32 offset); */
+int32_t CARDWrite(sl_dolphin_sdk_card_file_info* file_info, const void* buf, int32_t length, int32_t offset);
 /* s32 CARDWriteAsync(CARDFileInfo* fileInfo, const void* buf, s32 length, s32 offset, CARDCallback callback); */
 int32_t CARDWriteAsync(sl_dolphin_sdk_card_file_info* file_info, const void* buf, int32_t length, int32_t offset,
                        card_callback callback);
@@ -268,6 +276,26 @@ int32_t CARDMountAsync(int32_t chan, void* work_area, card_callback detach_callb
     return sl_memcard_mount((uint32_t)chan, detached, NULL, mounted, NULL);
 }
 
+int32_t CARDMount(int32_t chan, void* work_area, card_callback detach_callback) {
+    channel* c;
+    int32_t result;
+    (void)work_area;
+    if (bad(chan))
+        return RESULT_FATAL;
+    c = &channels[chan];
+    result = sl_memcard_get_result((uint32_t)chan);
+    if (result == RESULT_BUSY)
+        return RESULT_BUSY;
+    c->attach = NULL;
+    c->detach = detach_callback;
+    if (sl_memcard_get_card((uint32_t)chan, c->name, sizeof c->name) != RESULT_READY)
+        c->name[0] = '\0';
+    result = sl_memcard_mount((uint32_t)chan, detached, NULL, NULL, NULL);
+    if (result == RESULT_READY || result == RESULT_BROKEN || result == RESULT_ENCODING)
+        c->mounted = 1;
+    return result;
+}
+
 int32_t CARDUnmount(int32_t chan) {
     int32_t result;
     if (bad(chan))
@@ -294,6 +322,12 @@ int32_t CARDFormatAsync(int32_t chan, card_callback callback) {
     if (bad(chan))
         return RESULT_FATAL;
     return sl_memcard_format((uint32_t)chan, forward, as_user(callback));
+}
+
+int32_t CARDFormat(int32_t chan) {
+    if (bad(chan))
+        return RESULT_FATAL;
+    return sl_memcard_format((uint32_t)chan, NULL, NULL);
 }
 
 int32_t CARDFreeBlocks(int32_t chan, int32_t* byte_not_used, int32_t* files_not_used) {
@@ -462,6 +496,14 @@ int32_t CARDRenameAsync(int32_t chan, const char* old_name, const char* new_name
     return sl_memcard_rename((uint32_t)chan, old_name, new_name, forward, as_user(callback));
 }
 
+int32_t CARDRead(sl_dolphin_sdk_card_file_info* file_info, void* buf, int32_t length, int32_t offset) {
+    sl_memcard_file file;
+    if (bad_file(file_info))
+        return RESULT_FATAL;
+    file = kit_file(file_info);
+    return sl_memcard_read(&file, buf, (uint32_t)length, (uint32_t)offset, NULL, NULL);
+}
+
 int32_t CARDReadAsync(sl_dolphin_sdk_card_file_info* file_info, void* buf, int32_t length, int32_t offset,
                       card_callback callback) {
     sl_memcard_file file;
@@ -469,6 +511,14 @@ int32_t CARDReadAsync(sl_dolphin_sdk_card_file_info* file_info, void* buf, int32
         return RESULT_FATAL;
     file = kit_file(file_info);
     return sl_memcard_read(&file, buf, (uint32_t)length, (uint32_t)offset, forward, as_user(callback));
+}
+
+int32_t CARDWrite(sl_dolphin_sdk_card_file_info* file_info, const void* buf, int32_t length, int32_t offset) {
+    sl_memcard_file file;
+    if (bad_file(file_info))
+        return RESULT_FATAL;
+    file = kit_file(file_info);
+    return sl_memcard_write(&file, buf, (uint32_t)length, (uint32_t)offset, NULL, NULL);
 }
 
 int32_t CARDWriteAsync(sl_dolphin_sdk_card_file_info* file_info, const void* buf, int32_t length, int32_t offset,

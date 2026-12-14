@@ -788,11 +788,18 @@ struct TextureMirror {
     CutoutMaskKind alpha_kind = CutoutMaskKind::unknown;
     // Stage 3 load-time effect texture stats and level-0 source bytes (kept until first effect bind dequantizes).
     EffectTextureStats effect_stats{};
-    uint32_t effect_stats_packed = 0; // atomic_ref published by game thread, read by prepare_view
+    uint32_t effect_stats_packed = 0;      // atomic_ref published on load / dequant, read by prepare_view
+    uint32_t pack_effect_stats_packed = 0; // atomic_ref published by texture_replaced(), read when set.replaced is set
+    uint32_t pack_size = 0;                // atomic_ref replacement physical width | (height << 16)
     sl_texture_format orig_format = SL_TEXTURE_RGBA8;
     Vector<uint8_t> effect_level0;
     bool effect_tried = false;
 };
+
+uint32_t pack_effect_texture_stats(const EffectTextureStats& stats) {
+    return uint32_t{stats.mean_sat} | (uint32_t{stats.peak_luma} << 8u) | (uint32_t{stats.dark_alpha} << 16u) |
+           (stats.crisp ? (1u << 24u) : 0u) | (stats.computed ? (1u << 25u) : 0u);
+}
 
 // The format a texture's made levels are held in: its own, or RGBA8 for a block-compressed one, which no device
 // draws into.
@@ -3171,8 +3178,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // At a frame: destroys a scene of rays the main thread gave up, and makes one from every live mesh when they are
     // wanted and the game thread feeds none, for the main thread to take. Game thread.
     void feed_rays(const Resources& resources);
-    // At a present: takes the scene of rays the game thread made, and gives it up once no longer wanted and no build
-    // of it is recorded unsubmitted. Main thread, holding draw_mutex_.
+    // At a present or unpresented draw: takes the scene of rays the game thread made, and gives it up once no longer
+    // wanted and no build of it is recorded unsubmitted. Holding draw_mutex_.
     void take_rays();
     // A scene of rays readied for receivers to trace: its top level of no instances built in a command buffer of its
     // own, so that the receivers of the present that first builds it trace that build, as at every present after.
@@ -5430,7 +5437,9 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
     t.texture = made;
     t.orig_format = logical.format;
     if (!t.copy_target && !dynamic && given) {
-        (void)compute_effect_texture_stats(logical.format, logical.width, logical.height, given, t.effect_stats);
+        if (compute_effect_texture_stats(logical.format, logical.width, logical.height, given, t.effect_stats))
+            std::atomic_ref<uint32_t>(t.effect_stats_packed)
+                .store(pack_effect_texture_stats(t.effect_stats), std::memory_order_release);
         if (logical.width <= 256 && logical.height <= 256 && logical.format != SL_TEXTURE_BC7) {
             const uint64_t l0_bytes = texture_level_bytes(logical.format, logical.width, logical.height);
             if (l0_bytes > 0 && l0_bytes <= (1u << 20) && t.effect_level0.resize(static_cast<size_t>(l0_bytes)))
@@ -5713,10 +5722,7 @@ void GpuSink::ensure_effect_dequant(TextureMirror& t) {
         return;
     }
     t.effect_stats = stats;
-    const uint32_t packed_stats = uint32_t{stats.mean_sat} | (uint32_t{stats.peak_luma} << 8u) |
-                                  (uint32_t{stats.dark_alpha} << 16u) | (stats.crisp ? (1u << 24u) : 0u) |
-                                  (stats.computed ? (1u << 25u) : 0u);
-    std::atomic_ref<uint32_t>(t.effect_stats_packed).store(packed_stats, std::memory_order_release);
+    std::atomic_ref<uint32_t>(t.effect_stats_packed).store(pack_effect_texture_stats(stats), std::memory_order_release);
     t.effect_level0.reset();
     gpu::TextureDesc desc{};
     desc.type = gpu::TextureType::tex2d;
@@ -6521,6 +6527,17 @@ void GpuSink::texture_replaced(uint32_t id, const Texture& replacement, const vo
         texture_kept(id);
         return;
     }
+    // Publish the replacement's physical size and effect statistics before staging so any pack resolution/art adapts
+    // automatically when set.replaced is active (and reverts cleanly to stock stats if packs are disabled or switched).
+    const uint32_t packed_phys_size =
+        (std::min(replacement.width, 0xFFFFu) & 0xFFFFu) | ((std::min(replacement.height, 0xFFFFu) & 0xFFFFu) << 16u);
+    EffectTextureStats pack_stats{};
+    const uint32_t packed_pack_stats = (data && compute_effect_texture_stats(replacement.format, replacement.width,
+                                                                             replacement.height, data, pack_stats))
+                                           ? pack_effect_texture_stats(pack_stats)
+                                           : 0u;
+    std::atomic_ref<uint32_t>(t.pack_size).store(packed_phys_size, std::memory_order_release);
+    std::atomic_ref<uint32_t>(t.pack_effect_stats_packed).store(packed_pack_stats, std::memory_order_release);
     replaced_any_.store(true, std::memory_order_relaxed);
     {
         // It takes the place of the texture's made levels, from its present on, and of those not made yet; and of a
@@ -11174,16 +11191,43 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                 fs.reflect_strength =
                     c.effect_radius > 0.0f ? std::clamp(c.effect_radius, 0.15f * wm, 1.2f * wm) : 0.45f * wm;
                 uint32_t packed = 0;
+                uint32_t scale_x_q3 = 8u; // 1.0x in u5.3 fixed point (physical / logical)
+                uint32_t scale_y_q3 = 8u;
+                bool have_phys_scale = false;
                 for (uint32_t t = 0; t < set.count; ++t) {
-                    if (!set.textures[t])
+                    const TextureMirror* tm = set.textures[t];
+                    if (!tm)
                         continue;
-                    const uint32_t s = std::atomic_ref<const uint32_t>(set.textures[t]->effect_stats_packed)
-                                           .load(std::memory_order_acquire);
-                    if ((s & (1u << 25u)) != 0) {
-                        packed = s;
-                        break;
+                    const bool is_rep = ((set.replaced >> t) & 1u) != 0;
+                    if (!have_phys_scale) {
+                        have_phys_scale = true;
+                        if (is_rep) {
+                            const uint32_t ps =
+                                std::atomic_ref<const uint32_t>(tm->pack_size).load(std::memory_order_acquire);
+                            const uint32_t lw = tm->size & 0xFFFFu, lh = tm->size >> 16u;
+                            const uint32_t pw = ps & 0xFFFFu, ph = ps >> 16u;
+                            if (lw > 0 && lh > 0 && pw > 0 && ph > 0) {
+                                scale_x_q3 = static_cast<uint32_t>(std::clamp(
+                                    std::lround(8.0 * static_cast<double>(pw) / static_cast<double>(lw)), 1l, 255l));
+                                scale_y_q3 = static_cast<uint32_t>(std::clamp(
+                                    std::lround(8.0 * static_cast<double>(ph) / static_cast<double>(lh)), 1l, 255l));
+                            }
+                        }
+                    }
+                    if ((packed & (1u << 25u)) == 0) {
+                        uint32_t s = is_rep ? std::atomic_ref<const uint32_t>(tm->pack_effect_stats_packed)
+                                                  .load(std::memory_order_acquire)
+                                            : 0u;
+                        if ((s & (1u << 25u)) == 0)
+                            s = std::atomic_ref<const uint32_t>(tm->effect_stats_packed)
+                                    .load(std::memory_order_acquire);
+                        if ((s & (1u << 25u)) != 0)
+                            packed = s;
                     }
                 }
+                // Bits 8..15 and 16..23 carry physical-to-logical texture scale (u5.3, 8 = 1.0x) for
+                // sample_effect_bicubic.
+                packed = (packed & ~0x00FFFF00u) | (scale_x_q3 << 8u) | (scale_y_q3 << 16u);
                 const uint32_t hint = (d.flags & SL_DRAW_EFFECT_HINT_MASK) >> 9u;
                 const uint8_t pm = effect_premul_mode(material.blend, material.equation);
                 const bool is_add = pm != 0;
@@ -12646,6 +12690,9 @@ void GpuSink::draw_unpresented(const sl_resolved_frame& frame, const Frame& curr
     }
     if (any_lights_view && reflections_ && !place_reflectors(frame, current, nullptr, nullptr, mirror_.placed))
         mirror_.placed.clear();
+    // Ready the ray scene before unpresented capture draws so shadow_rays receivers use their claimed specialized
+    // pipelines instead of falling back to general shaders while awaiting the first present.
+    take_rays();
     draw_main(finished ? device_->acquire_command_buffer() : nullptr, frame, current, views, false);
     layer_frame_ = layer_frame;
     layer_current_ = layer_current;
@@ -12886,18 +12933,34 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
     bool recorded = false;        // the views' records are on the GPU
     // Writes the views' records and, without the GPU's blend, copies them: with it, they are its pair's template.
     const auto record = [&] {
-        if (!is_ready)
+        if (!is_ready) {
             view_draws_.clear();
+            (void)view_draws_.view_batch.resize(views + 1, 0u);
+        }
         bool written = begin_records(r, frame.view_count);
         r.bounded = (shadow_level_ && shadow_level_ != shadow_rays) || reflections_ || effects_.bounce ||
                     (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0;
         for (uint32_t v = 0; written && v < views; ++v) {
             const sl_view_desc& view = frame.views[v];
-            if (view.target != SL_TARGET_MAIN || !drawable(view))
+            if (view.target != SL_TARGET_MAIN || !drawable(view)) {
+                if (!is_ready && v + 1 < view_draws_.view_batch.size()) {
+                    const uint32_t cur = static_cast<uint32_t>(view_draws_.batches.size());
+                    view_draws_.view_batch[v] = cur;
+                    view_draws_.view_batch[v + 1] = cur;
+                }
                 continue; // the 2D layer's are drawn in each window; the others were reported at submit
+            }
             uint32_t first = is_ready ? ready.view_batch[v] : static_cast<uint32_t>(view_draws_.batches.size());
-            if (!is_ready && !prepare_view(current, v, 0, view_draws_))
-                continue; // out of memory: the view is not drawn
+            if (!is_ready) {
+                if (v + 1 < view_draws_.view_batch.size()) {
+                    view_draws_.view_batch[v] = first;
+                    view_draws_.view_batch[v + 1] = first;
+                }
+                if (!prepare_view(current, v, 0, view_draws_))
+                    continue; // out of memory: the view is not drawn
+                if (v + 1 < view_draws_.view_batch.size())
+                    view_draws_.view_batch[v + 1] = static_cast<uint32_t>(view_draws_.batches.size());
+            }
             written = write_view(r, frame, current, v, map, 0, prepared, first, r.views[v]);
         }
         return upload_records(r, cmd, written);
@@ -14105,7 +14168,7 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                         const float vol_w_far = std::max(128.0f * world_meter_, 32.0f);
                         const float vol_z_scale = 31.0f / std::log2(vol_w_far / vol_w_near);
                         const float vol_z_bias = -std::log2(vol_w_near) * vol_z_scale;
-                        const float key_scale = has_dir_key > 0.5f ? 1.40f : 0.0f;
+                        const float key_scale = has_dir_key > 0.5f ? 1.15f : 0.0f;
                         Mat44 eff_proj(frame.views[scene_v].camera.projection);
                         if (at.stretched)
                             apply_columns(eff_proj, column_place(SL_ANCHOR_CENTER));

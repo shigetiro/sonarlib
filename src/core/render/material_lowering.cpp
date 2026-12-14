@@ -3107,8 +3107,10 @@ class FragmentLowering {
     Value early_prelit_dx_{}, early_prelit_dy_{};
     uint32_t early_relief_map_ = 8, early_relief_coord_ = 0;
     Value early_relief_dims_{}, early_relief_logical_{}, early_relief_at_{}, early_relief_du_{}, early_relief_dv_{};
-    Value effect_uv_{}, effect_soft_fade_{}, effect_soft_fade_emit_{};
-    bool has_effect_uv_ = false, has_soft_depth_ = false;
+    Value effect_uv_{}, effect_soft_fade_{}, effect_soft_fade_emit_{}, soft_scene_w_{};
+    bool has_effect_uv_ = false, has_soft_depth_ = false, has_soft_scene_w_ = false;
+    Value sky_grad_luma_{};
+    bool has_sky_grad_ = false;
 };
 
 Value FragmentLowering::test_threshold(TestEdge edge, uint32_t alpha_test, Value w) {
@@ -5546,9 +5548,15 @@ Value FragmentLowering::sample_effect_bicubic(uint32_t map, Value at, Value s0, 
     const Value pack = word(effect_pack_word);
     const Value tex_crisp = g_.ne(g_.band(g_.shr(pack, g_.cu(24)), g_.cu(1)), g_.cu(0));
     const Value is_add = g_.ne(g_.band(g_.shr(pack, g_.cu(28)), g_.cu(1)), g_.cu(0));
+    // Physical-to-logical texture scale (u5.3 in bits 8..15 and 16..23; 0 defaults to 1.0x) so magnification gating
+    // and bicubic texel strides track the actual bound texture's resolution across stock and any replacement pack.
+    const Value raw_sx = g_.band(g_.shr(pack, g_.cu(8)), g_.cu(255));
+    const Value raw_sy = g_.band(g_.shr(pack, g_.cu(16)), g_.cu(255));
+    const Value scale_x = g_.sel(g_.ne(raw_sx, g_.cu(0)), g_.mul(g_.to(raw_sx, f32), g_.cf(0.125f)), one);
+    const Value scale_y = g_.sel(g_.ne(raw_sy, g_.cu(0)), g_.mul(g_.to(raw_sy, f32), g_.cf(0.125f)), one);
 
     const Value size = g_.to(texture_dims(map), f32);
-    const Value sx = g_.extract(size, 0), sy = g_.extract(size, 1);
+    const Value sx = g_.mul(g_.extract(size, 0), scale_x), sy = g_.mul(g_.extract(size, 1), scale_y);
     const Value inv_x = g_.div(one, g_.max(sx, one)), inv_y = g_.div(one, g_.max(sy, one));
     const Value u = g_.extract(at, 0), v = g_.extract(at, 1);
     const Value du_tx = g_.mul(g_.add(g_.abs(g_.extract(du, 0)), g_.abs(g_.extract(dv, 0))), sx);
@@ -5770,7 +5778,7 @@ void FragmentLowering::sample_effect_volume(Value u, Value v, Value eye_w, Value
         const Value tx = g_.sub(z_idx, g_.mul(ty, g_.cf(4.0f)));
         return g_.construct({g_.mul(g_.add(tx, cu), g_.cf(0.25f)), g_.mul(g_.add(ty, cv), g_.cf(0.125f))});
     };
-    const auto sample_depth = [&](Value w_tap, Value& vk, Value& vp) {
+    const auto sample_depth = [&](Value w_tap, bool want_pt, Value& vk, Value& vp) {
         const Value zf =
             g_.clamp(g_.add(g_.mul(g_.log2(g_.max(w_tap, g_.cf(1e-4f))), z_scale), z_bias), zero, g_.cf(31.0f));
         const Value z0 = floor_of(g_, zf);
@@ -5779,23 +5787,34 @@ void FragmentLowering::sample_effect_volume(Value u, Value v, Value eye_w, Value
         const Value s0 = g_.sample_level(shadow_texture_slot, tile_uv(z0), zero);
         const Value s1 = g_.sample_level(shadow_texture_slot, tile_uv(z1), zero);
         const Value k0 = g_.extract(s0, 0), k1 = g_.extract(s1, 0);
-        const Value p0 = g_.extract(s0, 1), p1 = g_.extract(s1, 1);
         vk = g_.add(k0, g_.mul(g_.sub(k1, k0), fz));
-        vp = g_.add(p0, g_.mul(g_.sub(p1, p0), fz));
+        if (want_pt) {
+            const Value p0 = g_.extract(s0, 1), p1 = g_.extract(s1, 1);
+            vp = g_.add(p0, g_.mul(g_.sub(p1, p0), fz));
+        }
     };
 
-    const Value w_taps[3] = {g_.max(g_.sub(eye_w, w_step), g_.cf(1e-3f)), eye_w, g_.add(eye_w, w_step)};
+    Value w_back = g_.add(eye_w, w_step);
+    if (has_soft_scene_w_) {
+        // Clamp back volumetric depth tap against opaque scene geometry behind the particle so near-floor/near-wall
+        // effects never sample underground or inside-wall culled froxels.
+        w_back = g_.min(w_back, g_.max(soft_scene_w_, eye_w));
+    }
+    const Value w_taps[3] = {g_.max(g_.sub(eye_w, w_step), g_.cf(1e-3f)), eye_w, w_back};
     constexpr float weights[3] = {0.25f, 0.50f, 0.25f};
-    Value vk_acc = zero, vp_acc = zero;
+    Value vk_acc = zero, vp_center = one;
     for (uint32_t s = 0; s < 3; ++s) {
         Value vk{}, vp{};
-        sample_depth(w_taps[s], vk, vp);
-        const Value wt = g_.cf(weights[s]);
-        vk_acc = g_.add(vk_acc, g_.mul(vk, wt));
-        vp_acc = g_.add(vp_acc, g_.mul(vp, wt));
+        sample_depth(w_taps[s], s == 1, vk, vp);
+        vk_acc = g_.add(vk_acc, g_.mul(vk, g_.cf(weights[s])));
+        if (s == 1) {
+            // Point-light occlusion V_pt uses the exact center trilinear froxel sample so thin interior pillars and
+            // walls keep crisp light-blocking edges without wide depth-tap bleed.
+            vp_center = vp;
+        }
     }
     v_key_out = g_.sel(has_vol, g_.clamp(vk_acc, zero, one), one);
-    v_pt_out = g_.sel(has_vol, g_.clamp(vp_acc, zero, one), one);
+    v_pt_out = g_.sel(has_vol, g_.clamp(vp_center, zero, one), one);
 }
 
 F3 FragmentLowering::sample_effect_probe_iso(Value row0_word, Value& valid_out) {
@@ -5888,6 +5907,10 @@ void FragmentLowering::sample_soft_depth() {
     const Value ok = g_.land(active, valid_w);
     effect_soft_fade_ = g_.sel(ok, smooth, one);
     effect_soft_fade_emit_ = g_.sel(ok, smooth_e, one);
+    if (variant_.effect_hdr && variant_.effect_shadows == 2) {
+        soft_scene_w_ = g_.sel(ok, scene_w, g_.cf(1.0e30f));
+        has_soft_scene_w_ = true;
+    }
     has_soft_depth_ = true;
 }
 
@@ -5963,6 +5986,8 @@ Value FragmentLowering::sample_sky_bspline(uint32_t map, Value at, Value s0, Val
         const Value cloud_luma =
             g_.mul(smooth01(g_.cf(0.14f), g_.cf(0.32f), luma), smooth01(g_.cf(0.99f), g_.cf(0.84f), luma));
         const Value grad = g_.add(g_.abs(g_.ddx(luma)), g_.abs(g_.ddy(luma)));
+        sky_grad_luma_ = grad;
+        has_sky_grad_ = true;
         const Value edge_w = smooth01(g_.cf(0.0015f), g_.cf(0.018f), grad);
         const Value low_sat = smooth01(g_.cf(0.78f), g_.cf(0.22f), sat);
         const Value detail_gate = g_.mul(mag_w, g_.mul(cloud_luma, g_.max(edge_w, g_.mul(low_sat, g_.cf(0.55f)))));
@@ -5993,6 +6018,12 @@ Value FragmentLowering::sample_sky_bspline(uint32_t map, Value at, Value s0, Val
         const Value contrast = g_.add(one, g_.mul(billow, g_.mul(detail_gate, g_.cf(0.11f))));
         s_out = g_.construct({g_.clamp(g_.mul(wr, contrast), zero, one), g_.clamp(g_.mul(wg, contrast), zero, one),
                               g_.clamp(g_.mul(wb, contrast), zero, one), sa});
+    } else if (!cutouts_ && (((constant(special_alpha_test) >> 24) != 0) || ((constant(special_flags) & 2) != 0))) {
+        const Value luma =
+            g_.add(g_.add(g_.mul(g_.extract(s_out, 0), g_.cf(0.2126f)), g_.mul(g_.extract(s_out, 1), g_.cf(0.7152f))),
+                   g_.mul(g_.extract(s_out, 2), g_.cf(0.0722f)));
+        sky_grad_luma_ = g_.add(g_.abs(g_.ddx(luma)), g_.abs(g_.ddy(luma)));
+        has_sky_grad_ = true;
     }
     return s_out;
 }
@@ -6035,7 +6066,12 @@ Value FragmentLowering::enhance_sky(Value color) {
     const Value a = g_.extract(color, 3);
     const Value sky_luma =
         g_.add(g_.add(g_.mul(r, g_.cf(0.2126f)), g_.mul(gv, g_.cf(0.7152f))), g_.mul(b, g_.cf(0.0722f)));
-    const Value grad_luma = g_.add(g_.abs(g_.ddx(sky_luma)), g_.abs(g_.ddy(sky_luma)));
+    // Alpha-tested skybox materials emit discard_if before finish(); reuse the pre-discard luminance gradient to keep
+    // the IR strictly free of derivative_after_discard while leaving non-discarding skyboxes bit-identical.
+    const bool sky_discards =
+        !cutouts_ && (((constant(special_alpha_test) >> 24) != 0) || ((constant(special_flags) & 2) != 0));
+    const Value grad_luma = sky_discards ? (has_sky_grad_ ? sky_grad_luma_ : zero)
+                                         : g_.add(g_.abs(g_.ddx(sky_luma)), g_.abs(g_.ddy(sky_luma)));
 
     // 1) Visible, art-faithful spherical aerial perspective & Rayleigh zenith depth derived strictly from the scene's
     // own fog & sky colors. Strictly gated by active scene fog and luminance so dark unfogged space domes stay black.
@@ -6362,8 +6398,8 @@ Value FragmentLowering::improved_effect(Value color) {
     }
     const F3 i_points{g_.extract(pts_rgb, 0), g_.extract(pts_rgb, 1), g_.extract(pts_rgb, 2)};
 
-    // 4) Combine scattering irradiance L_scene (fixed reference L_ref = 0.62) and shadow-invariant emission E.
-    const Value inv_l_ref = g_.cf(1.0f / 0.62f);
+    // 4) Combine scattering irradiance L_scene (fixed reference L_ref = 0.56) and shadow-invariant emission E.
+    const Value inv_l_ref = g_.cf(1.0f / 0.56f);
     const F3 l_scene{g_.mul(g_.add(g_.add(i_ambient[0], i_key[0]), i_points[0]), inv_l_ref),
                      g_.mul(g_.add(g_.add(i_ambient[1], i_key[1]), i_points[1]), inv_l_ref),
                      g_.mul(g_.add(g_.add(i_ambient[2], i_key[2]), i_points[2]), inv_l_ref)};

@@ -4159,11 +4159,65 @@ TEST_CASE("classes: Stage 3C effect light clustering, host dedup, temporal smoot
         CHECK(r.f->effect_reflectors.empty());
     }
 
-    // Frame 4: Host-supplied world scene light (SL_SCENE_LIGHT_OWNER_ONLY == 0) at (0, 5, -20) suppresses overlapping
-    // engine effect cluster, while an owner-only scene light at (50, 5, -20) does NOT suppress the effect light there.
+    // Frame 4a (added_lights OFF, improved_effects ON): host scene lights (SL_SCENE_LIGHT_*) and static world fixtures
+    // are skipped; host-light dedup is inactive so both draw 0 and draw 1 emit engine effect cluster lights.
     {
         Recorder r;
         const sl_view w = r.view(world_view(500.0f)); // camera cut resets prior decay trail
+        sl_scene_light_desc host_world{};
+        host_world.position = {0.0f, 5.0f, -20.0f};
+        host_world.radius = 25.0f;
+        host_world.color = {1.0f, 0.5f, 0.1f};
+        REQUIRE_EQ(sl_frame_scene_light(r.f, w, &host_world), SL_OK);
+
+        const sl_xform xf_a[1] = {r.place(xid(970), 2.0f, 5.0f, -20.0f)};
+        sl_draw_desc da = draw_of(quad, add_mat, xf_a, 1);
+        da.cls = SL_DRAW_CLASS_EFFECT;
+        da.textures = b_fire;
+        da.texture_count = 1;
+        r.draw_at(0, w, da);
+
+        const sl_xform xf_b[1] = {r.place(xid(971), 50.0f, 5.0f, -20.0f)};
+        sl_draw_desc db = draw_of(quad, add_mat, xf_b, 1);
+        db.cls = SL_DRAW_CLASS_EFFECT;
+        db.textures = b_white;
+        db.texture_count = 1;
+        db.color = {1.0f, 0.4f, 0.05f, 1.0f};
+        r.draw_at(1, w, db);
+
+        const sl_xform xf_w[1] = {r.place(xid(974), -40.0f, 5.0f, -20.0f)};
+        sl_draw_desc dw = draw_of(quad, add_mat, xf_w, 1);
+        dw.cls = SL_DRAW_CLASS_WORLD;
+        dw.flags = SL_DRAW_GIVES_LIGHT;
+        dw.textures = b_fire;
+        dw.texture_count = 1;
+        r.draw_at(2, w, dw);
+
+        r.submit();
+        uint32_t engine_draw0 = 0, engine_draw1 = 0, world_draw2 = 0, host_lights = 0;
+        for (const sonar::render::FrameLight& l : r.f->given_lights) {
+            if (l.draw == 0)
+                ++engine_draw0;
+            else if (l.draw == 1)
+                ++engine_draw1;
+            else if (l.draw == 2)
+                ++world_draw2;
+            else if (l.draw == UINT32_MAX)
+                ++host_lights;
+        }
+        CHECK_EQ(engine_draw0, 1u);
+        CHECK_EQ(engine_draw1, 1u);
+        CHECK_EQ(world_draw2, 0u);
+        CHECK_EQ(host_lights, 0u);
+    }
+
+    // Frame 4b (added_lights ON, improved_effects ON): host-supplied world scene light (SL_SCENE_LIGHT_OWNER_ONLY == 0)
+    // at (0, 5, -20) is emitted and suppresses overlapping engine effect cluster, while an owner-only scene light at
+    // (50, 5, -20) does NOT suppress draw 1's effect cluster, and the static world fixture IS emitted.
+    classes_want(sonar::render::classes_want_lights, true);
+    {
+        Recorder r;
+        const sl_view w = r.view(world_view(900.0f)); // camera cut resets prior decay trail
         sl_scene_light_desc host_world{};
         host_world.position = {0.0f, 5.0f, -20.0f};
         host_world.radius = 25.0f;
@@ -4194,17 +4248,31 @@ TEST_CASE("classes: Stage 3C effect light clustering, host dedup, temporal smoot
         db.color = {1.0f, 0.4f, 0.05f, 1.0f};
         r.draw_at(1, w, db);
 
+        const sl_xform xf_w[1] = {r.place(xid(974), -40.0f, 5.0f, -20.0f)};
+        sl_draw_desc dw = draw_of(quad, add_mat, xf_w, 1);
+        dw.cls = SL_DRAW_CLASS_WORLD;
+        dw.flags = SL_DRAW_GIVES_LIGHT;
+        dw.textures = b_fire;
+        dw.texture_count = 1;
+        r.draw_at(2, w, dw);
+
         r.submit();
-        // Expect: host_world + host_owner + engine cluster for draw 1 (draw 0 was suppressed by host_world!).
-        uint32_t engine_draw0 = 0, engine_draw1 = 0;
+        // Expect: host_world + host_owner + world fixture (draw 2) + engine cluster for draw 1 (draw 0 suppressed!).
+        uint32_t engine_draw0 = 0, engine_draw1 = 0, world_draw2 = 0, host_lights = 0;
         for (const sonar::render::FrameLight& l : r.f->given_lights) {
             if (l.draw == 0)
                 ++engine_draw0;
             else if (l.draw == 1)
                 ++engine_draw1;
+            else if (l.draw == 2)
+                ++world_draw2;
+            else if (l.draw == UINT32_MAX)
+                ++host_lights;
         }
         CHECK_EQ(engine_draw0, 0u);
         CHECK_EQ(engine_draw1, 1u);
+        CHECK_EQ(world_draw2, 1u);
+        CHECK_EQ(host_lights, 2u);
         // Check that draw 1's reflector carries tint separate from white texture.
         bool saw_draw1_proxy = false;
         for (const sonar::render::FrameEffectReflector& er : r.f->effect_reflectors) {
@@ -4217,41 +4285,81 @@ TEST_CASE("classes: Stage 3C effect light clustering, host dedup, temporal smoot
         CHECK(saw_draw1_proxy);
     }
 
-    // 4. Live toggle OFF resets smoothed cluster history and effect reflectors immediately (even if added_lights stays
-    // on), and toggling back ON cleanly re-populates both.
+    // 5. Orthogonal 4-state live toggle transitions reset decaying history cleanly on each half independently.
     {
-        // First emit an active effect with improved_effects ON so kept_effect_lights is populated.
+        // Seed BOTH a moving world fixture light (kept_lights) and an effect cluster light (kept_effect_lights).
         {
             Recorder r_seed;
-            const sl_view w_seed = r_seed.view(world_view(500.0f));
-            const sl_xform xf[1] = {r_seed.place(xid(972), 10.0f, 5.0f, -20.0f)};
-            sl_draw_desc d = draw_of(quad, add_mat, xf, 1);
-            d.cls = SL_DRAW_CLASS_EFFECT;
-            d.textures = b_fire;
-            d.texture_count = 1;
-            r_seed.draw_at(0, w_seed, d);
+            sl_frame_snap_all(r_seed.f);
+            const sl_view w_seed = r_seed.view(world_view(900.0f));
+            const sl_xform xf_e[1] = {r_seed.place(xid(972), 10.0f, 5.0f, -20.0f)};
+            sl_draw_desc de = draw_of(quad, add_mat, xf_e, 1);
+            de.cls = SL_DRAW_CLASS_EFFECT;
+            de.textures = b_fire;
+            de.texture_count = 1;
+            r_seed.draw_at(0, w_seed, de);
+            const sl_xform xf_w[1] = {r_seed.place(xid(975), -40.0f, 5.0f, -20.0f)};
+            sl_draw_desc dw = draw_of(quad, add_mat, xf_w, 1);
+            dw.cls = SL_DRAW_CLASS_WORLD;
+            dw.flags = SL_DRAW_GIVES_LIGHT;
+            dw.textures = b_fire;
+            dw.texture_count = 1;
+            r_seed.draw_at(1, w_seed, dw);
             r_seed.submit();
             CHECK(!r_seed.f->effect_reflectors.empty());
+            CHECK_EQ(r_seed.f->given_lights.size(), size_t{2});
         }
 
-        // Toggle improved_effects OFF while added_lights stays ON: reflectors and decaying cluster trail clear
-        // immediately on the very next frame (no residual decay light when effect disappears).
-        classes_want(sonar::render::classes_want_lights, true);
+        // Toggle improved_effects OFF while added_lights stays ON: reflectors and effect cluster decay clear
+        // immediately while world fixtures and host lights continue emitting cleanly.
         classes_want(sonar::render::classes_want_improved_effects, false);
         {
-            Recorder r_off;
-            const sl_view w_off = r_off.view(world_view(500.0f));
-            (void)w_off;
-            r_off.submit();
-            CHECK(r_off.f->effect_reflectors.empty());
-            CHECK(r_off.f->given_lights.empty());
+            Recorder r_added_only;
+            const sl_view w_off = r_added_only.view(world_view(900.0f));
+            const sl_xform xf_w[1] = {r_added_only.place(xid(975), -40.0f, 5.0f, -20.0f)};
+            sl_draw_desc dw = draw_of(quad, add_mat, xf_w, 1);
+            dw.cls = SL_DRAW_CLASS_WORLD;
+            dw.flags = SL_DRAW_GIVES_LIGHT;
+            dw.textures = b_fire;
+            dw.texture_count = 1;
+            r_added_only.draw_at(0, w_off, dw);
+            r_added_only.submit();
+            CHECK(r_added_only.f->effect_reflectors.empty());
+            REQUIRE_EQ(r_added_only.f->given_lights.size(), size_t{1});
+            CHECK_EQ(r_added_only.f->given_lights[0].draw, 0u);
         }
 
-        // Toggle both lights & improved_effects OFF (matching sonar.video.improved_effects=false in window settings).
+        // Toggle improved_effects ON and added_lights OFF: world fixtures and legacy kept_lights clear immediately
+        // while emissive effect clusters and reflectors are restored cleanly.
+        classes_want(sonar::render::classes_want_improved_effects, true);
         classes_want(sonar::render::classes_want_lights, false);
         {
+            Recorder r_fx_only;
+            const sl_view w_fx = r_fx_only.view(world_view(900.0f));
+            const sl_xform xf_e[1] = {r_fx_only.place(xid(973), 10.0f, 5.0f, -20.0f)};
+            sl_draw_desc de = draw_of(quad, add_mat, xf_e, 1);
+            de.cls = SL_DRAW_CLASS_EFFECT;
+            de.textures = b_fire;
+            de.texture_count = 1;
+            r_fx_only.draw_at(0, w_fx, de);
+            const sl_xform xf_w[1] = {r_fx_only.place(xid(975), -40.0f, 5.0f, -20.0f)};
+            sl_draw_desc dw = draw_of(quad, add_mat, xf_w, 1);
+            dw.cls = SL_DRAW_CLASS_WORLD;
+            dw.flags = SL_DRAW_GIVES_LIGHT;
+            dw.textures = b_fire;
+            dw.texture_count = 1;
+            r_fx_only.draw_at(1, w_fx, dw);
+            r_fx_only.submit();
+            CHECK(!r_fx_only.f->effect_reflectors.empty());
+            REQUIRE_EQ(r_fx_only.f->given_lights.size(), size_t{1});
+            CHECK_EQ(r_fx_only.f->given_lights[0].draw, 0u);
+        }
+
+        // Toggle BOTH OFF: zero lights and zero effect reflectors.
+        classes_want(sonar::render::classes_want_improved_effects, false);
+        {
             Recorder r_off2;
-            const sl_view w_off2 = r_off2.view(world_view(500.0f));
+            const sl_view w_off2 = r_off2.view(world_view(900.0f));
             const sl_xform xf[1] = {r_off2.place(xid(972), 10.0f, 5.0f, -20.0f)};
             sl_draw_desc d = draw_of(quad, add_mat, xf, 1);
             d.cls = SL_DRAW_CLASS_EFFECT;
@@ -4262,29 +4370,9 @@ TEST_CASE("classes: Stage 3C effect light clustering, host dedup, temporal smoot
             CHECK(r_off2.f->effect_reflectors.empty());
             CHECK(r_off2.f->given_lights.empty());
         }
-
-        // Toggle back ON: cleanly restores both effect cluster light and reflector proxy.
-        classes_want(sonar::render::classes_want_improved_effects, true);
-        {
-            Recorder r_on;
-            const sl_view w_on = r_on.view(world_view(500.0f));
-            const sl_xform xf_on[1] = {r_on.place(xid(973), 10.0f, 5.0f, -20.0f)};
-            sl_draw_desc d_on = draw_of(quad, add_mat, xf_on, 1);
-            d_on.cls = SL_DRAW_CLASS_EFFECT;
-            d_on.textures = b_fire;
-            d_on.texture_count = 1;
-            r_on.draw_at(0, w_on, d_on);
-            r_on.submit();
-            CHECK(!r_on.f->effect_reflectors.empty());
-            uint32_t eff_lights_on = 0;
-            for (const sonar::render::FrameLight& l : r_on.f->given_lights) {
-                if (l.draw == 0)
-                    ++eff_lights_on;
-            }
-            CHECK_EQ(eff_lights_on, 1u);
-        }
     }
 
+    classes_want(sonar::render::classes_want_lights, false);
     classes_want(sonar::render::classes_want_improved_effects, false);
     classes_want(sonar::render::classes_want_reflections, false);
 }

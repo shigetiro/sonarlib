@@ -2637,7 +2637,7 @@ TEST_CASE("improved_effects variants lower cleanly across emissive, volumetric, 
 
 TEST_CASE("effect_shadows and sky enhancement variants lower and pass spirv-val") {
     for (uint8_t fx : {uint8_t{1}, uint8_t{2}, uint8_t{3}}) {
-        for (uint8_t esh : {uint8_t{1}, uint8_t{2}}) {
+        for (uint8_t esh : {uint8_t{0}, uint8_t{1}, uint8_t{2}}) {
             for (bool use_lights : {false, true}) {
                 Specialization s = modulated();
                 Lowered c{"effect_shadows", s, variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)};
@@ -2661,9 +2661,13 @@ TEST_CASE("effect_shadows and sky enhancement variants lower and pass spirv-val"
                         vol_reads += in.op == Op::sample_level && in.literals[0] == 8u;
                     }
                     CHECK_EQ(vol_reads, size_t{6});
-                } else {
+                } else if (esh == 1) {
                     CHECK_EQ(f.ray_scenes(), 0u);
                     CHECK_EQ(f.shadow_textures(), 1u << 8 | 1u << 9);
+                    CHECK_EQ(f.storage_buffers(), use_lights ? 2u : 1u);
+                } else {
+                    CHECK_EQ(f.ray_scenes(), 0u);
+                    CHECK_EQ(f.shadow_textures(), 0u);
                     CHECK_EQ(f.storage_buffers(), use_lights ? 2u : 1u);
                 }
                 CHECK(f.textures() >= sonar::render::march_result_slot + 1);
@@ -2676,18 +2680,24 @@ TEST_CASE("effect_shadows and sky enhancement variants lower and pass spirv-val"
         }
     }
     for (bool sky_hd : {false, true}) {
-        Specialization s = modulated();
-        Lowered c{"sky_enhance", s, variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)};
-        c.variant.floats = true;
-        c.variant.sky = true;
-        c.variant.sky_hd = sky_hd;
-        LoweredPrograms programs;
-        REQUIRE(lower(c, &programs));
-        LoweredShaders shaders;
-        ir::Error err{};
-        REQUIRE_EQ(lower_material(c.special, c.variant, &shaders, &err), SL_OK);
-        CHECK(!shaders.vertex.words.empty());
-        CHECK(!shaders.fragment.words.empty());
+        for (bool alpha_tested : {false, true}) {
+            Specialization s = modulated();
+            if (alpha_tested) {
+                // Exercise alpha-tested skybox draws to verify enhance_sky() never emits derivatives after discard_if.
+                s.constants[special_alpha_test] = (1u << 24) | 4u | (4u << 3) | (0u << 6) | (16u << 8);
+            }
+            Lowered c{"sky_enhance", s, variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)};
+            c.variant.floats = true;
+            c.variant.sky = true;
+            c.variant.sky_hd = sky_hd;
+            LoweredPrograms programs;
+            REQUIRE(lower(c, &programs));
+            LoweredShaders shaders;
+            ir::Error err{};
+            REQUIRE_EQ(lower_material(c.special, c.variant, &shaders, &err), SL_OK);
+            CHECK(!shaders.vertex.words.empty());
+            CHECK(!shaders.fragment.words.empty());
+        }
     }
     for (uint8_t premul : {uint8_t{1}, uint8_t{2}}) {
         for (uint8_t esh : {uint8_t{0}, uint8_t{2}}) {

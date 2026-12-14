@@ -1200,8 +1200,9 @@ void keep_lights(Frame& f, Vector<KeptLight>& kept) {
 // temporally smooth each cluster's position, emission, and reach across frames (with snappy ignition and smooth decay).
 void smooth_effect_clusters(Frame& f, Vector<KeptLight>& kept, Vector<uint8_t>& matched, Vector<FrameLight>& raw_fx,
                             Vector<FrameLight>& clusters, const Vector<uint8_t>& fresh, float world_meter,
-                            uint32_t& unshaped) {
-    // 1) Gather world-illuminating (non-owner-only) host scene lights to suppress duplicate engine effect lights.
+                            bool host_dedup, uint32_t& unshaped) {
+    // 1) Gather world-illuminating (non-owner-only) host scene lights to suppress duplicate engine effect lights
+    //    when SL_LIGHTING_ADDED (added_lights) is actively emitting host scene lights.
     struct HostLight {
         float at[3];
         float r2;
@@ -1209,7 +1210,7 @@ void smooth_effect_clusters(Frame& f, Vector<KeptLight>& kept, Vector<uint8_t>& 
     };
     HostLight hosts[max_given_lights];
     uint32_t host_count = 0;
-    for (uint32_t n = 0; n < f.scene_light_count && host_count < max_given_lights; ++n) {
+    for (uint32_t n = 0; host_dedup && n < f.scene_light_count && host_count < max_given_lights; ++n) {
         const SceneLight& sl = f.scene_lights[n];
         if ((sl.flags & SL_SCENE_LIGHT_OWNER_ONLY) != 0 || !(sl.radius > 0.0f) || sl.view >= f.view_count)
             continue;
@@ -1416,6 +1417,19 @@ void smooth_effect_clusters(Frame& f, Vector<KeptLight>& kept, Vector<uint8_t>& 
         if (matched[j] || kept[j].view >= fresh.size() || fresh[kept[j].view])
             continue;
         const KeptLight& prev = kept[j];
+        bool covered_by_host = false;
+        for (uint32_t h = 0; h < host_count; ++h) {
+            if (hosts[h].view != prev.view)
+                continue;
+            const float dx = prev.at[0] - hosts[h].at[0], dy = prev.at[1] - hosts[h].at[1],
+                        dz = prev.at[2] - hosts[h].at[2];
+            if (dx * dx + dy * dy + dz * dz <= hosts[h].r2) {
+                covered_by_host = true;
+                break;
+            }
+        }
+        if (covered_by_host)
+            continue;
         const float cr = prev.color[0] * decay_step;
         const float cg = prev.color[1] * decay_step;
         const float cb = prev.color[2] * decay_step;
@@ -1476,12 +1490,14 @@ struct Classes::State {
     Vector<uint8_t> kept_effect_matched;   // smooth_effect_clusters' scratch
     Vector<FrameLight> effect_cluster_in;  // smooth_effect_clusters' scratch
     Vector<FrameLight> effect_cluster_out; // smooth_effect_clusters' scratch
-    Vector<uint8_t> view_fresh;          // per view: its first frame, the first after a cut or the first wanting lights
-    Vector<MeshPlace> mesh_places_prev;  // previous frame's (mesh, t) for named transforms, sorted by mesh
-    Vector<MeshPlace> mesh_places_curr;  // current frame's (mesh, t) for named transforms, sorted by mesh
-    uint64_t mesh_places_prev_frame = 0; // frame whose mesh_places_prev is stored
-    uint64_t lights_frame = 0;           // the last frame that wanted lights
-    uint32_t unshaped = 0;               // the frame's
+    Vector<uint8_t> view_fresh;            // per view: first frame, cut, or first frame wanting added_lights
+    Vector<uint8_t> effect_fresh;          // per view: first frame, cut, or first frame wanting improved_effects
+    Vector<MeshPlace> mesh_places_prev;    // previous frame's (mesh, t) for named transforms, sorted by mesh
+    Vector<MeshPlace> mesh_places_curr;    // current frame's (mesh, t) for named transforms, sorted by mesh
+    uint64_t mesh_places_prev_frame = 0;   // frame whose mesh_places_prev is stored
+    uint64_t added_lights_frame = 0;       // the last frame that wanted added_lights (SL_LIGHTING_ADDED)
+    uint64_t improved_fx_frame = 0;        // the last frame that wanted improved_effects (SL_LIGHTING_IMPROVED_EFFECTS)
+    uint32_t unshaped = 0;                 // the frame's
     // Textures' first names, NUL-terminated, each kept once: by its hash, its offset in name_chars.
     Vector<char> name_chars;
     HashMap<uint64_t, uint32_t> name_index;
@@ -1750,15 +1766,18 @@ void Classes::classify(Frame& f, Resources& r) {
     } else {
         if (f.given_lights.capacity())
             f.given_lights.reset();
-        if (s.kept_lights.capacity())
-            s.kept_lights.reset();
     }
+    if (!added_lights && s.kept_lights.capacity())
+        s.kept_lights.reset();
     if (!improved_fx && s.kept_effect_lights.capacity())
         s.kept_effect_lights.reset();
-    // Lights wanted now and not on the last frame, turned on, come at once (view_fresh).
-    const bool lights_new = s.lights_frame + 1 != frame;
-    if (lights)
-        s.lights_frame = frame;
+    // Each lighting subsystem tracks its own freshness independently so toggling either live snaps cleanly.
+    const bool added_new = added_lights && s.added_lights_frame + 1 != frame;
+    const bool improved_new = improved_fx && s.improved_fx_frame + 1 != frame;
+    if (added_lights)
+        s.added_lights_frame = frame;
+    if (improved_fx)
+        s.improved_fx_frame = frame;
     f.light_owner_count = 0;
     if (reflections) {
         f.reflectors.clear();
@@ -1784,7 +1803,7 @@ void Classes::classify(Frame& f, Resources& r) {
 
     // Each view's camera, and whether it moved since the last frame. A scene load (sl_frame_snap_all) cuts every view.
     if (!s.view_moved.resize(f.view_count) || !s.view_cut.resize(f.view_count) || !s.view_fresh.resize(f.view_count) ||
-        !s.view_camera.resize(size_t{f.view_count} * 3))
+        !s.effect_fresh.resize(f.view_count) || !s.view_camera.resize(size_t{f.view_count} * 3))
         return;
     for (uint32_t v = 0; v < f.view_count; ++v) {
         const sl_view_desc& view = f.views[v];
@@ -1794,12 +1813,15 @@ void Classes::classify(Frame& f, Resources& r) {
         s.view_cut[v] = f.cut[v] || f.snap_all;
         s.view_moved[v] = 0;
         s.view_fresh[v] = 1;
+        s.effect_fresh[v] = 1;
         const uint64_t key = view.id ? hash_combine(1, view.id) : hash_combine(2, v);
         const auto entry = s.view_motions.try_emplace(key, ViewMotion{});
         if (!entry.value)
             continue;
         ViewMotion& m = *entry.value;
-        s.view_fresh[v] = entry.inserted || s.view_cut[v] || m.seen + 1 != frame || lights_new;
+        const bool cut_or_gap = entry.inserted || s.view_cut[v] || m.seen + 1 != frame;
+        s.view_fresh[v] = cut_or_gap || added_new;
+        s.effect_fresh[v] = cut_or_gap || improved_new;
         s.view_moved[v] = !entry.inserted && m.seen + 1 == frame && differs(camera, m.camera, 3, moved_distance);
         std::memcpy(m.camera, camera, sizeof camera);
         m.seen = frame;
@@ -2717,9 +2739,10 @@ void Classes::classify(Frame& f, Resources& r) {
         // Its light, at its box's center, its color the rule's or the one it shows.
         if (!lights || !(flags & SL_DRAW_GIVES_LIGHT) || cls == SL_DRAW_CLASS_HUD || darkening_blend)
             continue;
-        // When only improved_effects is enabled without SL_LIGHTING_ADDED (low-level dev API), emit lights from
-        // dynamic effects and glowing character/weapon elements without enabling static world lamp fixtures.
-        if (!added_lights && (opaque_fixture || (cls == SL_DRAW_CLASS_WORLD && (flags & SL_DRAW_STATIC) != 0)))
+        // When only improved_effects is enabled without SL_LIGHTING_ADDED, emit lights solely from emissive effects
+        // and glowing character effect elements (e.g. photon blades), excluding all world/map fixtures.
+        if (!added_lights &&
+            (opaque_fixture || cls == SL_DRAW_CLASS_WORLD || (cls != SL_DRAW_CLASS_EFFECT && out.effect_fx == 0)))
             continue;
         const ClassRule* rule = rule_index != UINT32_MAX ? &s.rules.rules[rule_index] : nullptr;
         const uint32_t rule_color = rule ? rule->light : 0;
@@ -3140,72 +3163,73 @@ void Classes::classify(Frame& f, Resources& r) {
         blobs_hidden_.fetch_add(blobs_hidden, std::memory_order_relaxed);
 
     if (lights) {
-        // The kit's lights of the scene (sl_frame_scene_light). The owners whose draws lights light alone
-        // (SL_SCENE_LIGHT_OWNER_ONLY) take a tag each from 1, the first max_light_owners the lights name; the lights
-        // of any other owner are dropped.
+        // Host scene lights (sl_frame_scene_light) and console positional lights belong strictly to SL_LIGHTING_ADDED.
         uint64_t tagged[max_light_owners];
         uint32_t untagged_lights = 0;
-        for (uint32_t n = 0; n < f.scene_light_count; ++n) {
-            const SceneLight& l = f.scene_lights[n];
-            uint32_t owner = 0;
-            if (l.flags & SL_SCENE_LIGHT_OWNER_ONLY) {
-                owner = static_cast<uint32_t>(std::find(tagged, tagged + f.light_owner_count, l.owner) - tagged) + 1;
-                if (owner > f.light_owner_count && f.light_owner_count == max_light_owners) {
-                    ++untagged_lights;
-                    continue;
+        if (added_lights) {
+            for (uint32_t n = 0; n < f.scene_light_count; ++n) {
+                const SceneLight& l = f.scene_lights[n];
+                uint32_t owner = 0;
+                if (l.flags & SL_SCENE_LIGHT_OWNER_ONLY) {
+                    owner =
+                        static_cast<uint32_t>(std::find(tagged, tagged + f.light_owner_count, l.owner) - tagged) + 1;
+                    if (owner > f.light_owner_count && f.light_owner_count == max_light_owners) {
+                        ++untagged_lights;
+                        continue;
+                    }
+                    if (owner > f.light_owner_count)
+                        tagged[f.light_owner_count++] = l.owner;
                 }
-                if (owner > f.light_owner_count)
-                    tagged[f.light_owner_count++] = l.owner;
+                FrameLight light{UINT32_MAX,
+                                 l.xform,
+                                 {l.position[0], l.position[1], l.position[2]},
+                                 l.radius,
+                                 {l.color[0], l.color[1], l.color[2]},
+                                 1.0f,
+                                 (l.flags & SL_SCENE_LIGHT_FIXED) ? LightKind::fixed : LightKind::moving,
+                                 l.view};
+                light.owner = owner;
+                if (!f.given_lights.push_back(light))
+                    ++unshaped_lights;
             }
-            FrameLight light{UINT32_MAX,
-                             l.xform,
-                             {l.position[0], l.position[1], l.position[2]},
-                             l.radius,
-                             {l.color[0], l.color[1], l.color[2]},
-                             1.0f,
-                             (l.flags & SL_SCENE_LIGHT_FIXED) ? LightKind::fixed : LightKind::moving,
-                             l.view};
-            light.owner = owner;
-            if (!f.given_lights.push_back(light))
-                ++unshaped_lights;
-        }
-        // The console's positional lights the drawn draws bind, a light whose distance attenuation falls (k1 or k2
-        // above 0) and that is no spot (a0 = 1, a1 = a2 = 0), at its color, once each, in the view of the first draw
-        // that binds it: it reaches where its attenuation, k0 + k1 d + k2 d^2, is 32, a 32nd of its light.
-        if (f.light_count && s.console_taken.resize(f.light_count)) {
-            std::fill(s.console_taken.begin(), s.console_taken.end(), uint8_t{0});
-            for (uint32_t i = 0; i < f.draw_count; ++i) {
-                const sl_resolved_draw& rd = f.draws[i];
-                if (!f.draw_ok[i] || rd.view.id < 1 || rd.view.id > f.view_count || !rd.desc.lights)
-                    continue;
-                for (uint32_t n = 0; n < rd.desc.light_count; ++n) {
-                    const uint32_t id = rd.desc.lights[n].id;
-                    if (id < 1 || id > f.light_count || s.console_taken[id - 1])
+            // The console's positional lights the drawn draws bind, a light whose distance attenuation falls (k1 or k2
+            // above 0) and that is no spot (a0 = 1, a1 = a2 = 0), at its color, once each, in the view of the first
+            // draw that binds it: it reaches where its attenuation, k0 + k1 d + k2 d^2, is 32, a 32nd of its light.
+            if (f.light_count && s.console_taken.resize(f.light_count)) {
+                std::fill(s.console_taken.begin(), s.console_taken.end(), uint8_t{0});
+                for (uint32_t i = 0; i < f.draw_count; ++i) {
+                    const sl_resolved_draw& rd = f.draws[i];
+                    if (!f.draw_ok[i] || rd.view.id < 1 || rd.view.id > f.view_count || !rd.desc.lights)
                         continue;
-                    s.console_taken[id - 1] = 1;
-                    const sl_light_desc& l = f.lights[id - 1];
-                    const float* k = l.distance_attenuation;
-                    const float* a = l.angle_attenuation;
-                    if (!(k[1] > 0.0f || k[2] > 0.0f) || a[0] != 1.0f || a[1] != 0.0f || a[2] != 0.0f ||
-                        !(k[0] < 32.0f) || k[1] < 0.0f || k[2] < 0.0f)
-                        continue;
-                    const float reach =
-                        k[2] > 0.0f ? (std::sqrt(k[1] * k[1] + 4.0f * k[2] * (32.0f - k[0])) - k[1]) / (2.0f * k[2])
-                                    : (32.0f - k[0]) / k[1];
-                    if (!(reach > 0.0f) || !std::isfinite(reach) || (l.color[0] | l.color[1] | l.color[2]) == 0)
-                        continue;
-                    FrameLight light{i,
-                                     l.xform.id ? l.xform.id - 1 : UINT32_MAX,
-                                     {0.0f, 0.0f, 0.0f},
-                                     reach,
-                                     {},
-                                     1.0f,
-                                     LightKind::console,
-                                     rd.view.id - 1};
-                    for (int c = 0; c < 3; ++c)
-                        light.color[c] = std::pow(static_cast<float>(l.color[c]) / 255.0f, 2.2f);
-                    if (!f.given_lights.push_back(light))
-                        ++unshaped_lights;
+                    for (uint32_t n = 0; n < rd.desc.light_count; ++n) {
+                        const uint32_t id = rd.desc.lights[n].id;
+                        if (id < 1 || id > f.light_count || s.console_taken[id - 1])
+                            continue;
+                        s.console_taken[id - 1] = 1;
+                        const sl_light_desc& l = f.lights[id - 1];
+                        const float* k = l.distance_attenuation;
+                        const float* a = l.angle_attenuation;
+                        if (!(k[1] > 0.0f || k[2] > 0.0f) || a[0] != 1.0f || a[1] != 0.0f || a[2] != 0.0f ||
+                            !(k[0] < 32.0f) || k[1] < 0.0f || k[2] < 0.0f)
+                            continue;
+                        const float reach =
+                            k[2] > 0.0f ? (std::sqrt(k[1] * k[1] + 4.0f * k[2] * (32.0f - k[0])) - k[1]) / (2.0f * k[2])
+                                        : (32.0f - k[0]) / k[1];
+                        if (!(reach > 0.0f) || !std::isfinite(reach) || (l.color[0] | l.color[1] | l.color[2]) == 0)
+                            continue;
+                        FrameLight light{i,
+                                         l.xform.id ? l.xform.id - 1 : UINT32_MAX,
+                                         {0.0f, 0.0f, 0.0f},
+                                         reach,
+                                         {},
+                                         1.0f,
+                                         LightKind::console,
+                                         rd.view.id - 1};
+                        for (int c = 0; c < 3; ++c)
+                            light.color[c] = std::pow(static_cast<float>(l.color[c]) / 255.0f, 2.2f);
+                        if (!f.given_lights.push_back(light))
+                            ++unshaped_lights;
+                    }
                 }
             }
         }
@@ -3225,8 +3249,9 @@ void Classes::classify(Frame& f, Resources& r) {
         };
         if (improved_fx)
             smooth_effect_clusters(f, s.kept_effect_lights, s.kept_effect_matched, s.effect_cluster_in,
-                                   s.effect_cluster_out, s.view_fresh, world_meter_, unshaped_lights);
-        fade_lights(f, s.kept_lights, s.kept_matched, s.view_fresh, unshaped_lights);
+                                   s.effect_cluster_out, s.effect_fresh, world_meter_, added_lights, unshaped_lights);
+        if (added_lights)
+            fade_lights(f, s.kept_lights, s.kept_matched, s.view_fresh, unshaped_lights);
         for (FrameLight& l : f.given_lights)
             l.score = score(l) * l.fade;
         std::sort(f.given_lights.begin(), f.given_lights.end(), [&](const FrameLight& a, const FrameLight& b) {
@@ -3235,7 +3260,14 @@ void Classes::classify(Frame& f, Resources& r) {
         const size_t count = f.given_lights.size();
         if (count > max_given_lights)
             (void)f.given_lights.resize(max_given_lights); // shrinks, which cannot fail
-        keep_lights(f, s.kept_lights);
+        if (added_lights) {
+            keep_lights(f, s.kept_lights);
+        } else {
+            for (FrameLight& l : f.given_lights)
+                if (l.fade < 1.0f)
+                    for (float& c : l.color)
+                        c *= l.fade;
+        }
         // Each draw's tag: the innermost tagged owner's it was recorded in. An inner owner's run of draws is kept
         // before the one around it (OwnerSpan), so the runs taken from the last are outer ones first.
         if (f.light_owner_count != 0 && f.draw_light_owners.resize(f.draw_count)) {

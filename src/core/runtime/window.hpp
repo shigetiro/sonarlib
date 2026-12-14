@@ -215,7 +215,8 @@ class WindowSystem {
         uint32_t effect_debug_view;
         bool effect_no_dither;
         // SL_LIGHTING_* flags: SL_LIGHTING_PER_PIXEL from sonar.video.pixel_lighting, SL_LIGHTING_ADDED from
-        // sonar.video.added_lights, SL_LIGHTING_MADE_NORMALS from sonar.video.made_normals
+        // sonar.video.added_lights, SL_LIGHTING_MADE_NORMALS from sonar.video.made_normals, and
+        // SL_LIGHTING_IMPROVED_EFFECTS from sonar.video.improved_effects.
         uint32_t lighting;
         sl_shadows shadows;         // sonar.video.shadows, read by its chosen name
         sl_reflections reflections; // sonar.video.reflections, read by its chosen name

@@ -149,13 +149,13 @@ constexpr const char* bounce_lighting = "sonar.video.bounce_lighting";
 constexpr const char* vibrancy = "sonar.video.vibrancy";
 constexpr const char* pixel_lighting = "sonar.video.pixel_lighting";
 constexpr const char* made_normals = "sonar.video.made_normals";
+constexpr const char* added_lights = "sonar.video.added_lights";
 constexpr const char* improved_effects = "sonar.video.improved_effects";
 constexpr const char* effect_scatter_bias = "sonar.video.effect_scatter_bias";
 constexpr const char* effect_emission_exposure = "sonar.video.effect_emission_exposure";
 constexpr const char* effect_ambient_floor = "sonar.video.effect_ambient_floor";
 constexpr const char* effect_debug_view = "sonar.video.effect_debug_view";
 constexpr const char* effect_no_dither = "sonar.video.effect_no_dither";
-constexpr const char* legacy_added_lights = "sonar.video.added_lights";
 constexpr const char* shadows = "sonar.video.shadows";
 constexpr const char* reflections = "sonar.video.reflections";
 constexpr const char* draw_distance = "sonar.video.draw_distance";
@@ -360,6 +360,7 @@ constexpr const char* preset_members[] = {
     video_key::vibrancy,
     video_key::pixel_lighting,
     video_key::made_normals,
+    video_key::added_lights,
     video_key::improved_effects,
     video_key::shadows,
     video_key::reflections,
@@ -367,7 +368,7 @@ constexpr const char* preset_members[] = {
     video_key::ui_scale,
     video_key::texture_packs,
 };
-constexpr uint32_t preset_shared_count = 26;
+constexpr uint32_t preset_shared_count = 27;
 constexpr uint32_t preset_member_count = std::size(preset_members);
 static_assert(preset_member_count <= 32); // WindowSystem::preset_overrode_'s bits
 // Whether a level sets its member m.
@@ -403,6 +404,7 @@ constexpr PresetChange preset_original_changes[] = {
     {video_key::vibrancy, 0, nullptr},
     {video_key::pixel_lighting, 0, nullptr},
     {video_key::made_normals, 0, nullptr},
+    {video_key::added_lights, 0, nullptr},
     {video_key::improved_effects, 0, nullptr},
     {video_key::shadows, 0, "off"},
     {video_key::reflections, 0, "off"},
@@ -432,6 +434,7 @@ constexpr PresetChange preset_enhanced_changes[] = {
     {video_key::vibrancy, 1, nullptr},
     {video_key::pixel_lighting, 1, nullptr},
     {video_key::made_normals, 1, nullptr},
+    {video_key::added_lights, 1, nullptr},
     {video_key::improved_effects, 1, nullptr},
     {video_key::shadows, 0, "medium"},
     {video_key::reflections, 0, "screen"},
@@ -451,6 +454,7 @@ constexpr PresetChange preset_ultra_changes[] = {
     {video_key::vibrancy, 1, nullptr},
     {video_key::pixel_lighting, 1, nullptr},
     {video_key::made_normals, 1, nullptr},
+    {video_key::added_lights, 1, nullptr},
     {video_key::improved_effects, 1, nullptr},
     {video_key::shadows, 0, "high"},
     {video_key::reflections, 0, "planar"},
@@ -470,6 +474,7 @@ constexpr PresetChange preset_rays_changes[] = {
     {video_key::vibrancy, 1, nullptr},
     {video_key::pixel_lighting, 1, nullptr},
     {video_key::made_normals, 1, nullptr},
+    {video_key::added_lights, 1, nullptr},
     {video_key::improved_effects, 1, nullptr},
     {video_key::shadows, 0, "rays"},
     {video_key::reflections, 0, "rays"},
@@ -862,23 +867,24 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
         if (result != SL_OK)
             return result;
     }
-    if (!sl_settings_find(video_key::improved_effects).id) {
-        // Silently migrate legacy sonar.video.added_lights from existing settings files/overrides when
-        // sonar.video.improved_effects was not explicitly set.
-        const bool improved_unset = !settings_chosen_bool(video_key::improved_effects, false) &&
-                                    settings_chosen_bool(video_key::improved_effects, true);
-        const bool migrated = improved_unset && settings_chosen_bool(video_key::legacy_added_lights, false);
+    if (!sl_settings_find(video_key::added_lights).id) {
         const sl_result result = register_bool(
-            video_key::improved_effects, "Improved effects",
-            "Upgrades all effects (spells, particles, trails, rain, shields, smoke and glowing fixtures) with "
-            "dynamic scene lighting, smooth upsampling, 2.5D volumetric shading, soft depth and HDR glow",
+            video_key::added_lights, "Added lights",
+            "Adds dynamic point lights from glowing map fixtures, console lights and host scene lights onto walls, "
+            "floors and characters, with soft-depth blending on intersecting particles",
             false, {.cost = cost_moderate});
         if (result != SL_OK)
             return result;
-        if (migrated) {
-            (void)sl_settings_set_bool(sl_settings_find(video_key::improved_effects), 1);
-            settings_apply(SL_SETTING_APPLY_FRAME);
-        }
+    }
+    if (!sl_settings_find(video_key::improved_effects).id) {
+        const sl_result result = register_bool(
+            video_key::improved_effects, "Improved effects",
+            "Upgrades effects (spells, particles, trails, mist, rain and glowing blades) with emission/scattering "
+            "separation, linear HDR accumulation, smooth upsampling, probe GI, shadows, ray reflections and emissive "
+            "effect cluster lights",
+            false, {.cost = cost_moderate});
+        if (result != SL_OK)
+            return result;
     }
     if (!sl_settings_find(video_key::effect_scatter_bias).id) {
         sl_setting_desc desc{};
@@ -1285,11 +1291,10 @@ uint32_t window_lighting_chosen() {
         flags |= SL_LIGHTING_PER_PIXEL;
     if (settings_chosen_bool(video_key::made_normals))
         flags |= SL_LIGHTING_MADE_NORMALS;
-    const bool improved_unset = !settings_chosen_bool(video_key::improved_effects, false) &&
-                                settings_chosen_bool(video_key::improved_effects, true);
-    if (settings_chosen_bool(video_key::improved_effects) ||
-        (improved_unset && settings_chosen_bool(video_key::legacy_added_lights, false)))
-        flags |= SL_LIGHTING_ADDED | SL_LIGHTING_IMPROVED_EFFECTS;
+    if (settings_chosen_bool(video_key::added_lights))
+        flags |= SL_LIGHTING_ADDED;
+    if (settings_chosen_bool(video_key::improved_effects))
+        flags |= SL_LIGHTING_IMPROVED_EFFECTS;
     return flags;
 }
 
@@ -2368,6 +2373,7 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::vibrancy)) ||
              same(setting, sl_settings_find(video_key::pixel_lighting)) ||
              same(setting, sl_settings_find(video_key::made_normals)) ||
+             same(setting, sl_settings_find(video_key::added_lights)) ||
              same(setting, sl_settings_find(video_key::improved_effects)) ||
              same(setting, sl_settings_find(video_key::effect_scatter_bias)) ||
              same(setting, sl_settings_find(video_key::effect_emission_exposure)) ||
@@ -2562,9 +2568,12 @@ void WindowSystem::apply_video_picture() {
     const sl_setting made_normals = sl_settings_find(video_key::made_normals);
     if (made_normals.id && sl_settings_get_bool(made_normals) != 0)
         lighting_ |= SL_LIGHTING_MADE_NORMALS;
+    const sl_setting added_lights = sl_settings_find(video_key::added_lights);
+    if (added_lights.id && sl_settings_get_bool(added_lights) != 0)
+        lighting_ |= SL_LIGHTING_ADDED;
     const sl_setting improved_effects = sl_settings_find(video_key::improved_effects);
     if (improved_effects.id && sl_settings_get_bool(improved_effects) != 0)
-        lighting_ |= SL_LIGHTING_ADDED | SL_LIGHTING_IMPROVED_EFFECTS;
+        lighting_ |= SL_LIGHTING_IMPROVED_EFFECTS;
     const sl_setting eff_bias = sl_settings_find(video_key::effect_scatter_bias);
     effect_scatter_bias_ =
         eff_bias.id ? static_cast<float>(std::clamp(sl_settings_get_float(eff_bias), -1.0, 1.0)) : 0.0f;

@@ -202,9 +202,10 @@ void main() {
         else
             any_sky = true;
     }
-    // Skip tracing slices strictly behind opaque geometry (prev slice already past max_scene_w).
+    // Skip tracing slices strictly behind opaque geometry (prev slice already past max_scene_w); both sun and local
+    // point lights are occluded inside solid geometry so back-side trilinear taps never leak light through pillars.
     if (!any_sky && w_prev > max_scene_w + 0.25 * wm) {
-        result = vec4(0.0, 1.0, 0.0, 1.0);
+        result = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
     // Clamp the first slice straddling behind an opaque surface just in front of it so trilinear interpolation

@@ -51,7 +51,7 @@ void* __register_global_object(void* object, void* dtor, void* link);
     NaN, and the value rounded toward 0 between. It takes a double, as CodeWarrior's runtime did. A unit that declares
     it on a float worked on the console, whose floating-point registers hold a float as a double, but on the host passes
     a float where this reads a double. Any thread. */
-uint32_t __cvt_fp2unsigned(double value);
+unsigned int __cvt_fp2unsigned(double value);
 
 /** Copies `size` bytes from `from` to `to`, first to last, one at a time, and returns `to`. A null `to` or a `size` of
     0 copies nothing. Any thread. */

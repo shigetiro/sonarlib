@@ -524,14 +524,14 @@ struct StudioState {
     AuxBinding aux[2];
 };
 
-// Prepared native effects associated with game-owned SoundReverb* / SND_AUX_CHORUS* structs:
+// Prepared native effects associated with game-owned SND_AUX_REVERBHI* / SND_AUX_CHORUS* structs:
 #if defined(SL_PLATFORM_CONSOLE)
 inline constexpr uint32_t kMaxPreparedFx = 4;
 #else
 inline constexpr uint32_t kMaxPreparedFx = 16;
 #endif
 struct PreparedEffect {
-    const void* key = nullptr; // SoundReverb* or SND_AUX_CHORUS*
+    const void* key = nullptr; // SND_AUX_REVERBHI* or SND_AUX_CHORUS*
     AuxKind kind = AuxKind::none;
     sl_audio_effect* effect = nullptr;
 };

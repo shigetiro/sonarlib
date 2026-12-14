@@ -119,7 +119,7 @@ void* __register_global_object(void* object, void* dtor, void* link) {
     return object;
 }
 
-uint32_t __cvt_fp2unsigned(double value) {
+unsigned int __cvt_fp2unsigned(double value) {
     // As the console's code branches: a NaN compares unordered, which is not below 0 and not below 2^32.
     if (value < 0.0) {
         return 0;

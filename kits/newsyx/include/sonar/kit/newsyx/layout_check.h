@@ -2,7 +2,7 @@
 /** @file
    Included by one C or C++ unit of a port after its MusyX headers: asserts at compile time that the game's
    declarations of the public MusyX records match kits/newsyx's sizes and field offsets (sonar/kit/newsyx/layouts.h).
-   Define `SL_NEWSYX_CHECK_NO_REVERB` or `SL_NEWSYX_CHECK_NO_CHORUS` if the port's headers omit SoundReverb or
+   Define `SL_NEWSYX_CHECK_NO_REVERB` or `SL_NEWSYX_CHECK_NO_CHORUS` if the port's headers omit SND_AUX_REVERBHI or
    SND_AUX_CHORUS. */
 #ifndef SONAR_KIT_NEWSYX_LAYOUT_CHECK_H
 #define SONAR_KIT_NEWSYX_LAYOUT_CHECK_H
@@ -72,14 +72,14 @@ SL_NEWSYX_SAME_FIELD(SND_AUX_CHORUS, sl_newsyx_aux_chorus, period, period);
 #endif
 
 #ifndef SL_NEWSYX_CHECK_NO_REVERB
-SL_NEWSYX_SAME_SIZE(SoundReverb, sl_newsyx_reverb_hi);
-SL_NEWSYX_SAME_FIELD(SoundReverb, sl_newsyx_reverb_hi, disabled, disabled);
-SL_NEWSYX_SAME_FIELD(SoundReverb, sl_newsyx_reverb_hi, parameterColoration, parameter_coloration);
-SL_NEWSYX_SAME_FIELD(SoundReverb, sl_newsyx_reverb_hi, parameterMix, parameter_mix);
-SL_NEWSYX_SAME_FIELD(SoundReverb, sl_newsyx_reverb_hi, parameterTime, parameter_time);
-SL_NEWSYX_SAME_FIELD(SoundReverb, sl_newsyx_reverb_hi, parameterDamping, parameter_damping);
-SL_NEWSYX_SAME_FIELD(SoundReverb, sl_newsyx_reverb_hi, parameterPreDelay, parameter_pre_delay);
-SL_NEWSYX_SAME_FIELD(SoundReverb, sl_newsyx_reverb_hi, parameterCrossTalk, parameter_cross_talk);
+SL_NEWSYX_SAME_SIZE(SND_AUX_REVERBHI, sl_newsyx_reverb_hi);
+SL_NEWSYX_SAME_FIELD(SND_AUX_REVERBHI, sl_newsyx_reverb_hi, tempDisableFX, disabled);
+SL_NEWSYX_SAME_FIELD(SND_AUX_REVERBHI, sl_newsyx_reverb_hi, coloration, parameter_coloration);
+SL_NEWSYX_SAME_FIELD(SND_AUX_REVERBHI, sl_newsyx_reverb_hi, mix, parameter_mix);
+SL_NEWSYX_SAME_FIELD(SND_AUX_REVERBHI, sl_newsyx_reverb_hi, time, parameter_time);
+SL_NEWSYX_SAME_FIELD(SND_AUX_REVERBHI, sl_newsyx_reverb_hi, damping, parameter_damping);
+SL_NEWSYX_SAME_FIELD(SND_AUX_REVERBHI, sl_newsyx_reverb_hi, preDelay, parameter_pre_delay);
+SL_NEWSYX_SAME_FIELD(SND_AUX_REVERBHI, sl_newsyx_reverb_hi, crosstalk, parameter_cross_talk);
 #endif
 /** @endcond */
 

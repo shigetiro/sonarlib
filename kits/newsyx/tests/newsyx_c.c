@@ -100,34 +100,38 @@ typedef struct SND_AUX_CHORUS {
     u32 period;
 } SND_AUX_CHORUS;
 
-typedef struct SoundReverbDelay {
-    s32 writeOffset;
-    s32 readOffset;
-    s32 byteLength;
-    f32* samples;
-    f32 last;
-} SoundReverbDelay;
+typedef struct _SND_REVHI_DELAYLINE {
+    s32 inPoint;
+    s32 outPoint;
+    s32 length;
+    f32* inputs;
+    f32 lastOutput;
+} _SND_REVHI_DELAYLINE;
 
-typedef struct SoundReverb {
-    SoundReverbDelay allPass[9];
-    SoundReverbDelay comb[9];
-    f32 coloration;
-    f32 feedback[9];
-    f32 lowPassLast[3];
-    f32 mix;
+typedef struct _SND_REVHI_WORK {
+    _SND_REVHI_DELAYLINE AP[9];
+    _SND_REVHI_DELAYLINE C[9];
+    f32 allPassCoeff;
+    f32 combCoef[9];
+    f32 lpLastout[3];
+    f32 level;
     f32 damping;
-    s32 preDelayFrames;
-    f32 crossTalk;
-    f32* preDelay[3];
-    f32* preDelayCurrent[3];
-    u8 disabled;
-    f32 parameterColoration;
-    f32 parameterMix;
-    f32 parameterTime;
-    f32 parameterDamping;
-    f32 parameterPreDelay;
-    f32 parameterCrossTalk;
-} SoundReverb;
+    s32 preDelayTime;
+    f32 crosstalk;
+    f32* preDelayLine[3];
+    f32* preDelayPtr[3];
+} _SND_REVHI_WORK;
+
+typedef struct SND_AUX_REVERBHI {
+    _SND_REVHI_WORK rv;
+    u8 tempDisableFX;
+    f32 coloration;
+    f32 mix;
+    f32 time;
+    f32 damping;
+    f32 preDelay;
+    f32 crosstalk;
+} SND_AUX_REVERBHI;
 
 #include <sonar/kit/newsyx/layout_check.h>
 

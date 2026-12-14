@@ -83,7 +83,7 @@ typedef struct sl_newsyx_hooks {
     void (*free)(void* ptr);        /**< game deallocator callback */
 } sl_newsyx_hooks;
 
-/** MusyX's SoundReverbDelay (SoundReverb.h). */
+/** MusyX's _SND_REVHI_DELAYLINE (musyx.h). */
 typedef struct sl_newsyx_reverb_delay {
     int32_t write_offset; /**< ring-buffer write offset */
     int32_t read_offset;  /**< ring-buffer read offset */
@@ -92,7 +92,7 @@ typedef struct sl_newsyx_reverb_delay {
     float last;           /**< last output sample */
 } sl_newsyx_reverb_delay;
 
-/** MusyX's SoundReverb (SoundReverb.h), passed to sndAuxCallbackPrepareReverbHI and sndAuxCallbackReverbHI. */
+/** MusyX's SND_AUX_REVERBHI (musyx.h), passed to sndAuxCallbackPrepareReverbHI and sndAuxCallbackReverbHI. */
 typedef struct sl_newsyx_reverb_hi {
     sl_newsyx_reverb_delay all_pass[9]; /**< all-pass filter delay lines */
     sl_newsyx_reverb_delay comb[9];     /**< comb filter delay lines */

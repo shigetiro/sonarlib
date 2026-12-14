@@ -163,6 +163,12 @@ constexpr const char* backend = "sonar.video.backend";
 constexpr const char* preset = "sonar.video.preset";
 } // namespace video_key
 
+// Improved effects (Stage 3) is parked as experimental WIP while visual and menu conflicts are reworked.
+// The underlying renderer/shader code remains intact so it can be re-enabled cleanly later.
+constexpr bool improved_effects_enabled = false;
+constexpr const char* improved_effects_wip_note =
+    "Experimental WIP: temporarily disabled while visual and menu conflicts are reworked";
+
 // Where a remembering window was left (SL_WINDOW_REMEMBER): hidden settings, saved with the rest, which create
 // registers and each of its frame_begins records.
 namespace window_key {
@@ -435,7 +441,6 @@ constexpr PresetChange preset_enhanced_changes[] = {
     {video_key::pixel_lighting, 1, nullptr},
     {video_key::made_normals, 1, nullptr},
     {video_key::added_lights, 1, nullptr},
-    {video_key::improved_effects, 1, nullptr},
     {video_key::shadows, 0, "medium"},
     {video_key::reflections, 0, "screen"},
 };
@@ -455,7 +460,6 @@ constexpr PresetChange preset_ultra_changes[] = {
     {video_key::pixel_lighting, 1, nullptr},
     {video_key::made_normals, 1, nullptr},
     {video_key::added_lights, 1, nullptr},
-    {video_key::improved_effects, 1, nullptr},
     {video_key::shadows, 0, "high"},
     {video_key::reflections, 0, "planar"},
 };
@@ -475,7 +479,6 @@ constexpr PresetChange preset_rays_changes[] = {
     {video_key::pixel_lighting, 1, nullptr},
     {video_key::made_normals, 1, nullptr},
     {video_key::added_lights, 1, nullptr},
-    {video_key::improved_effects, 1, nullptr},
     {video_key::shadows, 0, "rays"},
     {video_key::reflections, 0, "rays"},
 };
@@ -878,13 +881,16 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
     }
     if (!sl_settings_find(video_key::improved_effects).id) {
         const sl_result result = register_bool(
-            video_key::improved_effects, "Improved effects",
-            "Upgrades effects (spells, particles, trails, mist, rain and glowing blades) with emission/scattering "
-            "separation, linear HDR accumulation, smooth upsampling, probe GI, shadows, ray reflections and emissive "
-            "effect cluster lights",
+            video_key::improved_effects, "Improved effects (Experimental WIP)",
+            "Experimental WIP (temporarily disabled): upgrades effects with HDR accumulation, volumetric shading and "
+            "smooth upsampling. Dynamic lights on effects remain under Added lights",
             false, {.cost = cost_moderate});
         if (result != SL_OK)
             return result;
+    }
+    if (!improved_effects_enabled) {
+        if (const sl_setting setting = sl_settings_find(video_key::improved_effects); setting.id)
+            (void)sl_settings_set_available(setting, 0, improved_effects_wip_note);
     }
     if (!sl_settings_find(video_key::effect_scatter_bias).id) {
         sl_setting_desc desc{};
@@ -1293,7 +1299,7 @@ uint32_t window_lighting_chosen() {
         flags |= SL_LIGHTING_MADE_NORMALS;
     if (settings_chosen_bool(video_key::added_lights))
         flags |= SL_LIGHTING_ADDED;
-    if (settings_chosen_bool(video_key::improved_effects))
+    if (improved_effects_enabled && settings_chosen_bool(video_key::improved_effects))
         flags |= SL_LIGHTING_IMPROVED_EFFECTS;
     return flags;
 }
@@ -2571,9 +2577,11 @@ void WindowSystem::apply_video_picture() {
     const sl_setting added_lights = sl_settings_find(video_key::added_lights);
     if (added_lights.id && sl_settings_get_bool(added_lights) != 0)
         lighting_ |= SL_LIGHTING_ADDED;
-    const sl_setting improved_effects = sl_settings_find(video_key::improved_effects);
-    if (improved_effects.id && sl_settings_get_bool(improved_effects) != 0)
-        lighting_ |= SL_LIGHTING_IMPROVED_EFFECTS;
+    if (improved_effects_enabled) {
+        const sl_setting improved_effects = sl_settings_find(video_key::improved_effects);
+        if (improved_effects.id && sl_settings_get_bool(improved_effects) != 0)
+            lighting_ |= SL_LIGHTING_IMPROVED_EFFECTS;
+    }
     const sl_setting eff_bias = sl_settings_find(video_key::effect_scatter_bias);
     effect_scatter_bias_ =
         eff_bias.id ? static_cast<float>(std::clamp(sl_settings_get_float(eff_bias), -1.0, 1.0)) : 0.0f;

@@ -2414,11 +2414,20 @@ TEST_CASE("an unavailable setting's row is marked, says why and changes nothing 
     library.click("reset");
     CHECK_EQ(sl_settings_get_bool(flag), 1);
 
+    // An experimental WIP unavailable note renders the EXPERIMENTAL WIP tag and keeps the switch off visually.
+    REQUIRE_EQ(sl_settings_set_bool(flag, 1), SL_OK);
+    REQUIRE_EQ(sl_settings_set_available(flag, 0, "Experimental WIP: temporarily disabled"), SL_OK);
+    library.frame();
+    CHECK(Library::has_class(flag_row.c_str(), "locked"));
+    CHECK(!Library::has_class(("sw-" + flag_row).c_str(), "on"));
+    CHECK(Library::text(flag_row.c_str()).find("EXPERIMENTAL WIP") != std::string::npos);
+
     // Available again: the row is plain and changes.
     REQUIRE_EQ(sl_settings_set_available(flag, 1, nullptr), SL_OK);
     library.frame();
     CHECK(!Library::has_class(flag_row.c_str(), "locked"));
     CHECK(Library::text(flag_row.c_str()).find("NOT AVAILABLE") == std::string::npos);
+    CHECK(Library::text(flag_row.c_str()).find("EXPERIMENTAL WIP") == std::string::npos);
     library.click("sw-" + flag_row);
     CHECK_EQ(sl_settings_get_bool(flag), 0);
 }

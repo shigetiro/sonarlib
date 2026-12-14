@@ -3343,7 +3343,9 @@ TEST_CASE("window: the lighting settings") {
     REQUIRE_EQ(sl_settings_get_info(improved, &info), SL_OK);
     CHECK_EQ(info.type, SL_SETTING_BOOL);
     CHECK_EQ(info.apply, SL_SETTING_APPLY_FRAME);
-    CHECK_EQ(std::strcmp(info.label, "Improved effects"), 0);
+    CHECK_EQ(std::strcmp(info.label, "Improved effects (Experimental WIP)"), 0);
+    CHECK_EQ(info.unavailable, 1);
+    CHECK(std::strncmp(info.unavailable_note, "Experimental WIP", 16) == 0);
     CHECK_EQ(sl_settings_get_bool(pixels), 0);
     CHECK_EQ(sl_settings_get_bool(made), 0);
     CHECK_EQ(sl_settings_get_bool(added), 0);
@@ -3370,29 +3372,24 @@ TEST_CASE("window: the lighting settings") {
     present_frame(window);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL);
-    // All four orthogonal combinations of added_lights x improved_effects propagate cleanly live per frame:
-    // 1) added_lights ON, improved_effects OFF
+    // added_lights propagates live per frame, while parked improved_effects stays forced off even when stored true.
     REQUIRE_EQ(sl_settings_set_bool(added, 1), SL_OK);
     present_frame(window);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED);
-    // 2) added_lights ON, improved_effects ON
     REQUIRE_EQ(sl_settings_set_bool(improved, 1), SL_OK);
     present_frame(window);
     REQUIRE(windows->followed(&followed));
-    CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED | SL_LIGHTING_IMPROVED_EFFECTS);
-    // 3) added_lights OFF, improved_effects ON
+    CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED);
     REQUIRE_EQ(sl_settings_set_bool(added, 0), SL_OK);
     present_frame(window);
     REQUIRE(windows->followed(&followed));
-    CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_IMPROVED_EFFECTS);
-    // 4) added_lights OFF, improved_effects OFF
+    CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL);
     REQUIRE_EQ(sl_settings_set_bool(improved, 0), SL_OK);
     present_frame(window);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL);
-    // Live round-trip toggle OFF -> ON -> OFF plus Stage 3 effect tunables propagate immediately on next frame.
-    REQUIRE_EQ(sl_settings_set_bool(improved, 1), SL_OK);
+    // Hidden Stage 3 effect tunables stay registered and parseable while improved_effects is parked off.
     const sl_setting bias_s = sl_settings_find("sonar.video.effect_scatter_bias");
     const sl_setting exp_s = sl_settings_find("sonar.video.effect_emission_exposure");
     const sl_setting floor_s = sl_settings_find("sonar.video.effect_ambient_floor");
@@ -3406,18 +3403,14 @@ TEST_CASE("window: the lighting settings") {
     REQUIRE_EQ(sl_settings_set_bool(nodith_s, 1), SL_OK);
     present_frame(window);
     REQUIRE(windows->followed(&followed));
-    CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_IMPROVED_EFFECTS);
+    CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL);
     CHECK(std::fabs(followed.effect_scatter_bias - 0.35f) < 1e-4f);
     CHECK(std::fabs(followed.effect_emission_exposure - 0.50f) < 1e-4f);
     CHECK(std::fabs(followed.effect_ambient_floor - 0.08f) < 1e-4f);
     CHECK_EQ(followed.effect_debug_view, 4u);
     CHECK(followed.effect_no_dither);
-    REQUIRE_EQ(sl_settings_set_bool(improved, 0), SL_OK);
-    present_frame(window);
-    REQUIRE(windows->followed(&followed));
-    CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL);
     // Presets tier lighting: original/standard leave it off, performance turns on per-pixel lighting, and
-    // enhanced/ultra/rays enable per-pixel lighting, made normals, added lights, and improved effects.
+    // enhanced/ultra/rays enable per-pixel lighting, made normals, and added lights while keeping improved_effects off.
     const sl_setting preset = sl_settings_find("sonar.video.preset");
     REQUIRE(preset.id != 0);
     for (uint32_t level = 0; level < 6; ++level) {
@@ -3426,11 +3419,11 @@ TEST_CASE("window: the lighting settings") {
         CHECK_EQ(sl_settings_get_bool(pixels), level >= 2 ? 1 : 0);
         CHECK_EQ(sl_settings_get_bool(made), level >= 3 ? 1 : 0);
         CHECK_EQ(sl_settings_get_bool(added), level >= 3 ? 1 : 0);
-        CHECK_EQ(sl_settings_get_bool(improved), level >= 3 ? 1 : 0);
+        CHECK_EQ(sl_settings_get_bool(improved), 0);
     }
     sl_shutdown();
 
-    // CLI / file overrides set added_lights and improved_effects independently with no cross-coupling.
+    // CLI / file overrides set added_lights cleanly, while improved_effects stays forced off at runtime.
     start();
     REQUIRE_EQ(sl_settings_override("sonar.video.added_lights=true"), SL_OK);
     const sl_window added_only_win = sl_window_create(&desc);
@@ -3448,7 +3441,7 @@ TEST_CASE("window: the lighting settings") {
     REQUIRE_EQ(sl_window_settings_bind(fx_only_win), SL_OK);
     CHECK_EQ(sl_settings_get_bool(sl_settings_find("sonar.video.added_lights")), 0);
     CHECK_EQ(sl_settings_get_bool(sl_settings_find("sonar.video.improved_effects")), 1);
-    CHECK_EQ(sonar::window_lighting_chosen(), SL_LIGHTING_IMPROVED_EFFECTS);
+    CHECK_EQ(sonar::window_lighting_chosen(), 0u);
     sl_shutdown();
 }
 
@@ -3878,7 +3871,6 @@ TEST_CASE("window: the preset") {
     enhanced.pixel_lighting = 1;
     enhanced.made_normals = 1;
     enhanced.added_lights = 1;
-    enhanced.improved_effects = 1;
     enhanced.shadows = "medium";
     enhanced.reflections = "screen";
     PresetValues ultra = preset_standard;
@@ -3897,7 +3889,6 @@ TEST_CASE("window: the preset") {
     ultra.pixel_lighting = 1;
     ultra.made_normals = 1;
     ultra.added_lights = 1;
-    ultra.improved_effects = 1;
     ultra.shadows = "high";
     ultra.reflections = "planar";
     PresetValues rays = ultra;

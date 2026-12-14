@@ -32,7 +32,8 @@ unavailable (`sl_settings_set_available`), and the overlay shows them disabled w
 
 | Settings | Unavailable when |
 |---|---|
-| `specialized_shaders`, `exact_materials`, `smooth_text`, `smooth_cutouts`, `pixel_lighting`, `made_normals`, `improved_effects` | The device can't run native shaders (SPIR-V) |
+| `specialized_shaders`, `exact_materials`, `smooth_text`, `smooth_cutouts`, `pixel_lighting`, `made_normals`, `added_lights` | The device can't run native shaders (SPIR-V) |
+| `improved_effects` | Temporarily disabled as experimental WIP |
 | `shadows` | No native shaders or no shadow maps |
 | `msaa` | One sample a pixel only |
 | `antialiasing`, `upscale`, `sharpen`, `sharpness` | No post chain |
@@ -144,7 +145,8 @@ draws a kit marks `SL_DRAW_TEXT`, in the native shaders only.
 | `hdr` | on, off | off | free | Outputs high dynamic range (scRGB or HDR10) on HDR-capable displays |
 | `pixel_lighting` | on, off | off | moderate | Lights each pixel, where the console lights each vertex |
 | `made_normals` | on, off | off | free | Makes normals for shapes the game made without them |
-| `improved_effects` | on, off | off | moderate | Upgrades all effects (spells, particles, trails, rain, shields, smoke and glowing fixtures) with dynamic scene lighting, smooth upsampling, 2.5D volumetric shading, soft depth and HDR glow |
+| `added_lights` | on, off | off | moderate | Dynamic point lights from glowing effects, fixtures, console lights and scene lights, with soft-depth particle blending |
+| `improved_effects` | on, off | off | moderate | Experimental WIP (temporarily disabled): HDR/volumetric effect shader pipeline |
 | `shadows` | `off`, `low`, `medium`, `high`, `rays` | `off` | heavy | Shadows from the key light, in place of the game's round ones |
 | `reflections` | `off`, `planar`, `screen`, `rays` | `off` | heavy | Water and glossy surfaces reflect the scene |
 
@@ -182,15 +184,15 @@ lighting, shadows, reflections and post effects while leaving user preferences f
 | `original` | Render scale 1, bilinear scaling, LOD bias 0, UI scale 100, draw distance `game`, sharpness at its default, and every other setting it sets off. These values are fixed, whatever a port's defaults. |
 | `standard` | Every shared setting at its registered default. |
 | `performance` | `standard` with dynamic resolution on, SMAA, mipmaps on, 4x anisotropy, smooth text, far-plane draw distance, per-pixel lighting and low shadows. |
-| `enhanced` | `standard` with 2x multisampling, smooth cutouts, mipmaps on, 8x anisotropy, smooth text, far-plane draw distance, per-pixel lighting, made normals, improved effects, medium shadows, screen reflections, faint bloom, ambient occlusion, bounce lighting and vibrancy. |
-| `ultra` | `standard` with 2x multisampling, smooth cutouts, SMAA ultra, FSR 1 scaling, RCAS sharpening, mipmaps on, 4x anisotropy, smooth text, far-plane draw distance, per-pixel lighting, made normals, improved effects, bounce lighting, vibrancy, high shadows, planar reflections and faint bloom. |
+| `enhanced` | `standard` with 2x multisampling, smooth cutouts, mipmaps on, 8x anisotropy, smooth text, far-plane draw distance, per-pixel lighting, made normals, added lights, medium shadows, screen reflections, faint bloom, ambient occlusion, bounce lighting and vibrancy. |
+| `ultra` | `standard` with 2x multisampling, smooth cutouts, SMAA ultra, FSR 1 scaling, RCAS sharpening, mipmaps on, 4x anisotropy, smooth text, far-plane draw distance, per-pixel lighting, made normals, added lights, bounce lighting, vibrancy, high shadows, planar reflections and faint bloom. |
 | `rays` | `ultra` with ray-traced shadows and ray-traced reflections (labeled `Ray traced`; marked unavailable without ray queries). |
 | `custom` | Any other mix; choosing it changes nothing. |
 
 Every level sets the shared settings: `render_scale`, `dynamic_resolution`, `supersampling`, `msaa`, `smooth_cutouts`,
 `antialiasing`, `upscale`, `sharpen`, `sharpness`, `mipmaps`, `anisotropy`, `lod_bias`, `widescreen`, `interpolation`,
 `smooth_motion`, `smooth_text`, `draw_distance`, `bloom`, `ambient_occlusion`, `bounce_lighting`, `vibrancy`,
-`pixel_lighting`, `made_normals`, `improved_effects`, `shadows` and `reflections`. Only `original` also sets `ui_scale`
+`pixel_lighting`, `made_normals`, `added_lights`, `improved_effects`, `shadows` and `reflections`. Only `original` also sets `ui_scale`
 and `texture_packs`, so custom HUD size and packs survive the other levels. No level sets timing, the window, `hdr`,
 `exact_materials`, `specialized_shaders`, or `present_delay`. A port's own enhancement setting can follow `original` by
 watching the preset.

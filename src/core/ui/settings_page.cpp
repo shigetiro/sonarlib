@@ -118,7 +118,7 @@ void write_control(Markup& m, sl_setting setting, const sl_setting_info& info, c
     case SL_SETTING_BOOL:
         m.format("<div class=\"switch%s\" id=\"sw-%s\" data-act=\"toggle\" data-v=\"%s\"><div class=\"knob\"></div>"
                  "</div>",
-                 info.target_int ? " on" : "", row, row);
+                 info.target_int && !info.unavailable ? " on" : "", row, row);
         return;
     case SL_SETTING_CHOICE:
         if (segmented(setting, info)) {
@@ -390,9 +390,14 @@ bool write_setting(Markup& m, sl_setting setting, const char* row, bool first, S
     m.text(info.label[0] ? info.label : info.key);
     m.raw("</span>");
     // The setting, or the choice it is set to (sl_settings_set_choice_available), which this system cannot honor.
-    if (info.unavailable || (info.type == SL_SETTING_CHOICE &&
-                             sl_settings_get_choice_note(setting, static_cast<uint32_t>(info.target_int))))
+    if (info.unavailable) {
+        const bool wip = info.unavailable_note && std::strncmp(info.unavailable_note, "Experimental WIP", 16) == 0;
+        m.raw(wip ? "<span class=\"tag locked\">EXPERIMENTAL WIP</span>"
+                  : "<span class=\"tag locked\">NOT AVAILABLE</span>");
+    } else if (info.type == SL_SETTING_CHOICE &&
+               sl_settings_get_choice_note(setting, static_cast<uint32_t>(info.target_int))) {
         m.raw("<span class=\"tag locked\">NOT AVAILABLE</span>");
+    }
     if (locked)
         m.raw("<span class=\"tag locked\">SET BY PORT</span>");
     if (info.apply == SL_SETTING_APPLY_TICK)

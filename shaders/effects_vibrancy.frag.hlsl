@@ -14,8 +14,8 @@ cbuffer Vibrancy : register(b0, space3) {
     float2 bloom_high;   // bloom level 0 max texel center
     float2 bloom_texel;  // 1 / bloom level 0 size
     float bloom_strength;
-    uint flags;          // bit 0: AO active, bit 1: bounce active, bit 2: bloom active
-    float pad0;
+    uint flags; // bit 0: AO, bit 1: bounce, bit 2: scene bloom, bit 3: effects_hdr, bit 4: eff bloom, bit 5: no_dither
+    float eff_bloom_mix;
     float pad1;
 };
 
@@ -27,6 +27,10 @@ Texture2D<float4> bounce_texture : register(t2, space2);
 SamplerState bounce_sampler : register(s2, space2);
 Texture2D<float4> bloom_texture : register(t3, space2);
 SamplerState bloom_sampler : register(s3, space2);
+Texture2D<float4> effects_hdr_texture : register(t4, space2);
+SamplerState effects_hdr_sampler : register(s4, space2);
+Texture2D<float4> effects_bloom_texture : register(t5, space2);
+SamplerState effects_bloom_sampler : register(s5, space2);
 
 float3 decode_srgb(float3 c) {
     const float3 x = saturate(c);
@@ -41,6 +45,21 @@ float3 encode_srgb(float3 y) {
     return saturate(float3(lin.x <= 0.0031308 ? lin.x * 12.92 : poly.x,
                            lin.y <= 0.0031308 ? lin.y * 12.92 : poly.y,
                            lin.z <= 0.0031308 ? lin.z * 12.92 : poly.z));
+}
+
+// C1 per-channel blackbody-faithful HDR highlight shoulder starting at s (identity <= s):
+// preserves exact opaque scene pixels when no effect is present, while rolling stacked HDR fire (R >> G >> B)
+// smoothly through golden-orange before desaturating toward white only at extreme multi-layer cores.
+float3 effect_hdr_shoulder(float3 color, float s) {
+    const float d = max(1.0 - s, 1.0e-4);
+    const float3 pos = max(color, 0.0);
+    const float3 over = max(pos - s, 0.0);
+    const float3 rolled = min(pos, s) + (d * over) / (over + d);
+    const float peak = max(pos.r, max(pos.g, pos.b));
+    const float hot = max(peak - 3.5, 0.0);
+    const float desat = hot / (hot + 16.0);
+    const float r_peak = max(rolled.r, max(rolled.g, rolled.b));
+    return lerp(rolled, float3(r_peak, r_peak, r_peak), desat);
 }
 
 // Khronos PBR Neutral hue-preserving highlight compression (without dark subtraction so shadows keep full detail).
@@ -78,8 +97,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
         }
     }
 
-    // 2. Saturation-protected adaptive perceptual vibrance: boosts muted/mid-chroma surfaces cleanly while leaving
-    // pure greys neutral, protecting deep shadows from noise, and protecting already-vivid neons from clipping.
+    // 2. Saturation-protected adaptive perceptual vibrance on opaque scene only (keeps effect hues exact).
     const float luma = dot(lin, float3(0.2126, 0.7152, 0.0722));
     const float mx = max(lin.r, max(lin.g, lin.b));
     const float mn = min(lin.r, min(lin.g, lin.b));
@@ -88,13 +106,38 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float vib = 1.0 + 0.22 * (1.0 - sat) * dark_guard;
     lin = max(lerp(float3(luma, luma, luma), lin, vib), 0.0);
 
-    // 3. Hue-preserving highlight roll-off and triangular IGN anti-banding dither.
+    // 3. Hue-preserving highlight roll-off on the opaque scene (unchanged where no effect covers the pixel).
     lin = pbr_neutral_rolloff(lin);
+
+    // 3b. Composite linear HDR effects layer (effects_hdr_ + energy-conserving Proposal A bloom) using a single
+    // blackbody-faithful highlight shoulder so stacked fire/lightning keeps vivid golden-orange punch without
+    // double-tonemapping or washing out opaque pixels.
+    if ((flags & 8u) != 0u) {
+        const float4 eff = effects_hdr_texture.Load(int3(px, 0));
+        const float3 eff_rgb = max(eff.rgb, float3(0.0, 0.0, 0.0));
+        const float trans = saturate(eff.a);
+        float3 eff_col = eff_rgb;
+        if ((flags & 16u) != 0u && eff_bloom_mix > 0.0) {
+            const float2 at = clamp((v.position.xy - origin) * bloom_ratio, float2(0.5, 0.5), bloom_high) * bloom_texel;
+            const float3 blur = max(effects_bloom_texture.SampleLevel(effects_bloom_sampler, at, 0.0).rgb,
+                                    float3(0.0, 0.0, 0.0));
+            eff_col = lerp(eff_rgb, blur, eff_bloom_mix);
+        }
+        const float eff_peak = max(eff_col.r, max(eff_col.g, eff_col.b));
+        if (eff_peak > 1.0e-6 || trans < 0.9999) {
+            const float bg_peak = max(lin.r, max(lin.g, lin.b));
+            const float start_comp = clamp(max(0.80, bg_peak), 0.80, 0.995);
+            lin = effect_hdr_shoulder(lin * trans + eff_col, start_comp);
+        }
+    }
     float3 graded = encode_srgb(lin);
-    const float n1 = frac(52.9829189 * frac(dot(v.position.xy, float2(0.06711056, 0.00583715))));
-    const float n2 = frac(52.9829189 * frac(dot(v.position.xy + float2(13.0, 29.0), float2(0.06711056, 0.00583715))));
-    const float tri_dither = (n1 + n2 - 1.0) * (0.5 / 255.0);
-    graded = saturate(graded + tri_dither * smoothstep(0.004, 0.025, max(c.r, max(c.g, c.b))));
+    if ((flags & 32u) == 0u) {
+        const float n1 = frac(52.9829189 * frac(dot(v.position.xy, float2(0.06711056, 0.00583715))));
+        const float n2 = frac(52.9829189 * frac(dot(v.position.xy + float2(13.0, 29.0), float2(0.06711056, 0.00583715))));
+        const float tri_dither = (n1 + n2 - 1.0) * (0.5 / 255.0);
+        const float dither_peak = max(max(c.r, max(c.g, c.b)), max(graded.r, max(graded.g, graded.b)));
+        graded = saturate(graded + tri_dither * smoothstep(0.004, 0.025, dither_peak));
+    }
 
     // Fused MSAA-preserving affine blend factors directly from raw scene color (raw_c) to final graded output
     // (AO + bounce + bloom + vibrancy): out = offset + scale * raw_c == graded, letting EffectChain::composite()

@@ -534,3 +534,97 @@ TEST_CASE("gpu: the scene's ray structures of morphed meshes") {
     check(0.5f, 0.5f, 1.0f, 1);
 #endif
 }
+
+TEST_CASE("gpu: Stage 3C emissive effect crossed-quad proxy hits all 3 axes on BLENDED and never casts shadows") {
+    sl_init_desc init{};
+    init.app_name = "gpu-ray-effect-proxy-test";
+    init.log_level = SL_LOG_ERROR;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_render_desc desc{};
+    desc.sink = SL_RENDER_SINK_GPU;
+    desc.width = desc.height = size;
+    desc.flags = SL_RENDER_RAY_SCENE;
+    desc.lighting = SL_LIGHTING_IMPROVED_EFFECTS | SL_LIGHTING_ADDED;
+    desc.reflections = SL_REFLECTIONS_RAYS;
+    desc.pipeline_cache = "";
+    REQUIRE_EQ(sl_render_init(&desc), SL_OK);
+
+#if SONAR_TEST_RAYS
+    sl_material_desc md{};
+    md.blend = SL_BLEND_ADD;
+    md.cull = SL_CULL_NONE;
+    md.flags = SL_MATERIAL_NO_DEPTH_WRITE;
+    const sl_material add_mat = sl_material_create(&md);
+    REQUIRE(add_mat.id != 0);
+
+    static const float verts[6][3] = {
+        {-1.0f, -1.0f, 0.0f}, {1.0f, -1.0f, 0.0f}, {1.0f, 1.0f, 0.0f},
+        {-1.0f, -1.0f, 0.0f}, {1.0f, 1.0f, 0.0f},  {-1.0f, 1.0f, 0.0f},
+    };
+    static const sl_vertex_attribute pos = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+
+    sl_frame* f = sl_frame_begin();
+    REQUIRE(f != nullptr);
+    sl_view_desc main{};
+    main.id = 1;
+    main.camera.view = translation(0.0f, -1.0f, -8.0f);
+    sl_mat44 projection{};
+    projection.m[0][0] = 1.7f;
+    projection.m[1][1] = 1.7f;
+    projection.m[2][2] = -1.01f;
+    projection.m[2][3] = -0.101f;
+    projection.m[3][2] = -1.0f;
+    main.camera.projection = projection;
+    main.flags = SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH;
+    main.clear_depth = 1.0f;
+    main.anchor = SL_ANCHOR_CENTER;
+    const sl_view v = sl_frame_view(f, &main);
+    REQUIRE(v.id != 0);
+
+    sl_mesh_desc fmd{};
+    fmd.primitive = SL_PRIMITIVE_TRIANGLES;
+    fmd.vertex_count = 6;
+    fmd.vertex_stride = 12;
+    fmd.attributes = &pos;
+    fmd.attribute_count = 1;
+    fmd.vertices = verts;
+    const sl_mesh fmesh = sl_frame_mesh(f, SL_ID(9, 1), &fmd);
+    REQUIRE(fmesh.id != 0);
+
+    const sl_mat34 at = translation(2.0f, 3.0f, -4.0f);
+    const sl_xform xf = sl_xform_set(f, SL_ID(9, 2), &at, 0);
+    sl_draw_desc d{};
+    d.mesh = fmesh;
+    d.range = {0, 6};
+    d.material = add_mat;
+    d.xforms = &xf;
+    d.xform_count = 1;
+    d.color = {1.0f, 0.45f, 0.05f, 1.0f};
+    d.cls = SL_DRAW_CLASS_EFFECT;
+    REQUIRE_EQ(sl_frame_draw(f, v, &d), SL_OK);
+    REQUIRE_EQ(sl_frame_submit(f), SL_OK);
+    REQUIRE_EQ(sl_render_present(1.0f), SL_OK);
+
+    // Trace rays along all 3 orthogonal axes toward (2, 3, -4): even though the original frame mesh was a flat XY
+    // quad (edge-on to -X and -Y rays!), the 3-plane crossed-quad proxy is hit cleanly from every axis on BLENDED.
+    const sl_ray rays[3] = {
+        ray(2.0f, 3.0f, 1.0f, 0.0f, 0.0f, -1.0f),  // along -Z (hits XY plane at z = -4, t = 5)
+        ray(7.0f, 3.0f, -4.0f, -1.0f, 0.0f, 0.0f), // along -X (hits YZ plane at x = 2, t = 5)
+        ray(2.0f, 8.0f, -4.0f, 0.0f, -1.0f, 0.0f), // along -Y (hits XZ plane at y = 3, t = 5)
+    };
+    sl_ray_hit hits[3]{};
+    REQUIRE_EQ(sl_render_trace_rays(rays, 3, SL_RAY_MASK_BLENDED, hits), SL_OK);
+    for (uint32_t i = 0; i < 3; ++i) {
+        CHECK_NEAR(hits[i].t, 5.0f, 1e-2f);
+        CHECK_EQ(hits[i].draw, 0u);
+        CHECK_EQ(hits[i].mask, SL_RAY_MASK_BLENDED);
+    }
+    // Shadow and occlusion ray masks MUST miss every effect proxy (0 rectangular shadows!).
+    sl_ray_hit sh[3]{};
+    REQUIRE_EQ(sl_render_trace_rays(rays, 3, SL_RAY_MASK_CASTS_SHADOWS | SL_RAY_MASK_OCCLUDES, sh), SL_OK);
+    for (uint32_t i = 0; i < 3; ++i)
+        CHECK_EQ(sh[i].t, -1.0f);
+#endif
+    sl_shutdown();
+}

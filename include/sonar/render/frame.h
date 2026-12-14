@@ -475,6 +475,14 @@ typedef enum sl_draw_class {
     order of its own, such as particles' sprites. Off, such a mesh matches nothing and each frame's shows as recorded.
     Core classes nothing by it, and a rule file neither adds nor removes it. */
 #define SL_DRAW_SMOOTH_2D 0x100u
+/** Optional generic effect material hint (bits 9..10) for SL_DRAW_CLASS_EFFECT draws under
+   SL_LIGHTING_IMPROVED_EFFECTS: 0 (auto) derives emission vs scattering from blend mode, load-time texture statistics,
+   and pixel color; hosts may optionally force pure emissive, pure scattering, or mixed handling. Core classes nothing
+   by these bits. */
+#define SL_DRAW_EFFECT_EMISSIVE 0x200u
+#define SL_DRAW_EFFECT_SCATTERING 0x400u
+#define SL_DRAW_EFFECT_MIXED 0x600u
+#define SL_DRAW_EFFECT_HINT_MASK 0x600u
 /** @} */
 
 /** Most textures one draw binds. */

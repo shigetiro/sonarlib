@@ -4063,3 +4063,228 @@ TEST_CASE("classes: giant camera-enclosing unfogged sky shell promotes cleanly t
     CHECK((r.f->classes[0].flags & SL_DRAW_GIVES_LIGHT) == 0);
     CHECK_EQ(r.f->classes[0].occludes, uint8_t{0});
 }
+
+TEST_CASE("classes: Stage 3C effect light clustering, host dedup, temporal smoothing, hints, and reflection proxies") {
+    Scene scene("classes_stage3c_effects", "GAFE01", 10.0f);
+    classes_want(sonar::render::classes_want_improved_effects, true);
+    classes_want(sonar::render::classes_want_reflections, true);
+
+    static const float quad_verts[6 * 3] = {
+        -2.0f, -2.0f, 0.0f, 2.0f, -2.0f, 0.0f, 2.0f,  2.0f, 0.0f,
+        -2.0f, -2.0f, 0.0f, 2.0f, 2.0f,  0.0f, -2.0f, 2.0f, 0.0f,
+    };
+    const sl_vertex_attribute attr = {SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0};
+    sl_mesh_desc qd{};
+    qd.primitive = SL_PRIMITIVE_TRIANGLES;
+    qd.vertex_count = 6;
+    qd.vertex_stride = 3 * sizeof(float);
+    qd.attributes = &attr;
+    qd.attribute_count = 1;
+    qd.vertices = quad_verts;
+    const sl_mesh quad = make_mesh(qd);
+
+    sl_material_desc md_add{};
+    md_add.blend = SL_BLEND_ADD;
+    md_add.cull = SL_CULL_NONE;
+    md_add.flags = SL_MATERIAL_NO_DEPTH_WRITE;
+    const sl_material add_mat = sl_material_create(&md_add);
+    REQUIRE(add_mat.id != 0);
+
+    const uint8_t white_px[4] = {255, 255, 255, 255};
+    const uint8_t fire_px[4] = {255, 110, 20, 255};
+    const sl_texture_binding b_white[1] = {binding(make_texels(white_px, 1))};
+    const sl_texture_binding b_fire[1] = {binding(make_texels(fire_px, 1))};
+
+    // Frame 1: 3 overlapping fireballs at (0, 5, -20) should cluster into 1 light with summed emission > single sprite,
+    // plus a 4th fireball with SL_DRAW_EFFECT_SCATTERING at (40, 5, -20) that emits neither light nor proxy.
+    float single_peak = 0.0f;
+    {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        const sl_xform xf0[1] = {r.place(xid(960), 0.0f, 5.0f, -20.0f)};
+        sl_draw_desc d0 = draw_of(quad, add_mat, xf0, 1);
+        d0.cls = SL_DRAW_CLASS_EFFECT;
+        d0.textures = b_fire;
+        d0.texture_count = 1;
+        r.draw_at(0, w, d0);
+        r.submit();
+        REQUIRE_EQ(r.f->given_lights.size(), size_t{1});
+        single_peak =
+            std::max({r.f->given_lights[0].color[0], r.f->given_lights[0].color[1], r.f->given_lights[0].color[2]});
+        // Flat retained billboard quad emits a non-degenerate reflection proxy with half[2] >= min floor.
+        REQUIRE_EQ(r.f->effect_reflectors.size(), size_t{1});
+        CHECK(r.f->effect_reflectors[0].half[2] > 0.5f);
+    }
+
+    // Frame 2 (same camera -> temporally matched): 3 overlapping fireballs cluster into 1 brighter smoothed light;
+    // scattering-hinted fireball emits 0 lights and 0 proxies.
+    float cluster_peak = 0.0f;
+    {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        const sl_xform xf0[1] = {r.place(xid(961), 0.0f, 5.0f, -20.0f)};
+        const sl_xform xf1[1] = {r.place(xid(962), 1.0f, 5.0f, -20.0f)};
+        const sl_xform xf2[1] = {r.place(xid(963), -1.0f, 5.0f, -20.0f)};
+        const sl_xform xf3[1] = {r.place(xid(964), 40.0f, 5.0f, -20.0f)};
+        for (uint32_t k = 0; k < 3; ++k) {
+            sl_draw_desc d = draw_of(quad, add_mat, k == 0 ? xf0 : (k == 1 ? xf1 : xf2), 1);
+            d.cls = SL_DRAW_CLASS_EFFECT;
+            d.textures = b_fire;
+            d.texture_count = 1;
+            r.draw_at(k, w, d);
+        }
+        sl_draw_desc d_scat = draw_of(quad, add_mat, xf3, 1);
+        d_scat.cls = SL_DRAW_CLASS_EFFECT;
+        d_scat.flags = SL_DRAW_EFFECT_SCATTERING;
+        d_scat.textures = b_fire;
+        d_scat.texture_count = 1;
+        r.draw_at(3, w, d_scat);
+        r.submit();
+        REQUIRE_EQ(r.f->given_lights.size(), size_t{1});
+        cluster_peak =
+            std::max({r.f->given_lights[0].color[0], r.f->given_lights[0].color[1], r.f->given_lights[0].color[2]});
+        CHECK(cluster_peak > single_peak * 1.25f);
+        CHECK_EQ(r.f->effect_reflectors.size(), size_t{3});
+    }
+
+    // Frame 3: Fireballs extinguished (no draws) -> smooth temporal decay trail lingers at ~0.62x instead of popping.
+    {
+        Recorder r;
+        (void)r.view(world_view(0.0f));
+        r.submit();
+        REQUIRE_EQ(r.f->given_lights.size(), size_t{1});
+        const float decay_peak =
+            std::max({r.f->given_lights[0].color[0], r.f->given_lights[0].color[1], r.f->given_lights[0].color[2]});
+        CHECK_NEAR(decay_peak, cluster_peak * 0.62f, 0.02f);
+        CHECK(r.f->effect_reflectors.empty());
+    }
+
+    // Frame 4: Host-supplied world scene light (SL_SCENE_LIGHT_OWNER_ONLY == 0) at (0, 5, -20) suppresses overlapping
+    // engine effect cluster, while an owner-only scene light at (50, 5, -20) does NOT suppress the effect light there.
+    {
+        Recorder r;
+        const sl_view w = r.view(world_view(500.0f)); // camera cut resets prior decay trail
+        sl_scene_light_desc host_world{};
+        host_world.position = {0.0f, 5.0f, -20.0f};
+        host_world.radius = 25.0f;
+        host_world.color = {1.0f, 0.5f, 0.1f};
+        REQUIRE_EQ(sl_frame_scene_light(r.f, w, &host_world), SL_OK);
+
+        sl_owner_begin_keyed(r.f, 700);
+        sl_scene_light_desc host_owner{};
+        host_owner.position = {50.0f, 5.0f, -20.0f};
+        host_owner.radius = 25.0f;
+        host_owner.color = {0.2f, 0.5f, 1.0f};
+        host_owner.flags = SL_SCENE_LIGHT_OWNER_ONLY;
+        REQUIRE_EQ(sl_frame_scene_light(r.f, w, &host_owner), SL_OK);
+        sl_owner_end(r.f);
+
+        const sl_xform xf_a[1] = {r.place(xid(970), 2.0f, 5.0f, -20.0f)};
+        sl_draw_desc da = draw_of(quad, add_mat, xf_a, 1);
+        da.cls = SL_DRAW_CLASS_EFFECT;
+        da.textures = b_fire;
+        da.texture_count = 1;
+        r.draw_at(0, w, da);
+
+        const sl_xform xf_b[1] = {r.place(xid(971), 50.0f, 5.0f, -20.0f)};
+        sl_draw_desc db = draw_of(quad, add_mat, xf_b, 1);
+        db.cls = SL_DRAW_CLASS_EFFECT;
+        db.textures = b_white;
+        db.texture_count = 1;
+        db.color = {1.0f, 0.4f, 0.05f, 1.0f};
+        r.draw_at(1, w, db);
+
+        r.submit();
+        // Expect: host_world + host_owner + engine cluster for draw 1 (draw 0 was suppressed by host_world!).
+        uint32_t engine_draw0 = 0, engine_draw1 = 0;
+        for (const sonar::render::FrameLight& l : r.f->given_lights) {
+            if (l.draw == 0)
+                ++engine_draw0;
+            else if (l.draw == 1)
+                ++engine_draw1;
+        }
+        CHECK_EQ(engine_draw0, 0u);
+        CHECK_EQ(engine_draw1, 1u);
+        // Check that draw 1's reflector carries tint separate from white texture.
+        bool saw_draw1_proxy = false;
+        for (const sonar::render::FrameEffectReflector& er : r.f->effect_reflectors) {
+            if (er.draw == 1) {
+                saw_draw1_proxy = true;
+                CHECK((er.tint & 255u) > 200u);
+                CHECK(((er.tint >> 16) & 255u) < 40u);
+            }
+        }
+        CHECK(saw_draw1_proxy);
+    }
+
+    // 4. Live toggle OFF resets smoothed cluster history and effect reflectors immediately (even if added_lights stays
+    // on), and toggling back ON cleanly re-populates both.
+    {
+        // First emit an active effect with improved_effects ON so kept_effect_lights is populated.
+        {
+            Recorder r_seed;
+            const sl_view w_seed = r_seed.view(world_view(500.0f));
+            const sl_xform xf[1] = {r_seed.place(xid(972), 10.0f, 5.0f, -20.0f)};
+            sl_draw_desc d = draw_of(quad, add_mat, xf, 1);
+            d.cls = SL_DRAW_CLASS_EFFECT;
+            d.textures = b_fire;
+            d.texture_count = 1;
+            r_seed.draw_at(0, w_seed, d);
+            r_seed.submit();
+            CHECK(!r_seed.f->effect_reflectors.empty());
+        }
+
+        // Toggle improved_effects OFF while added_lights stays ON: reflectors and decaying cluster trail clear
+        // immediately on the very next frame (no residual decay light when effect disappears).
+        classes_want(sonar::render::classes_want_lights, true);
+        classes_want(sonar::render::classes_want_improved_effects, false);
+        {
+            Recorder r_off;
+            const sl_view w_off = r_off.view(world_view(500.0f));
+            (void)w_off;
+            r_off.submit();
+            CHECK(r_off.f->effect_reflectors.empty());
+            CHECK(r_off.f->given_lights.empty());
+        }
+
+        // Toggle both lights & improved_effects OFF (matching sonar.video.improved_effects=false in window settings).
+        classes_want(sonar::render::classes_want_lights, false);
+        {
+            Recorder r_off2;
+            const sl_view w_off2 = r_off2.view(world_view(500.0f));
+            const sl_xform xf[1] = {r_off2.place(xid(972), 10.0f, 5.0f, -20.0f)};
+            sl_draw_desc d = draw_of(quad, add_mat, xf, 1);
+            d.cls = SL_DRAW_CLASS_EFFECT;
+            d.textures = b_fire;
+            d.texture_count = 1;
+            r_off2.draw_at(0, w_off2, d);
+            r_off2.submit();
+            CHECK(r_off2.f->effect_reflectors.empty());
+            CHECK(r_off2.f->given_lights.empty());
+        }
+
+        // Toggle back ON: cleanly restores both effect cluster light and reflector proxy.
+        classes_want(sonar::render::classes_want_improved_effects, true);
+        {
+            Recorder r_on;
+            const sl_view w_on = r_on.view(world_view(500.0f));
+            const sl_xform xf_on[1] = {r_on.place(xid(973), 10.0f, 5.0f, -20.0f)};
+            sl_draw_desc d_on = draw_of(quad, add_mat, xf_on, 1);
+            d_on.cls = SL_DRAW_CLASS_EFFECT;
+            d_on.textures = b_fire;
+            d_on.texture_count = 1;
+            r_on.draw_at(0, w_on, d_on);
+            r_on.submit();
+            CHECK(!r_on.f->effect_reflectors.empty());
+            uint32_t eff_lights_on = 0;
+            for (const sonar::render::FrameLight& l : r_on.f->given_lights) {
+                if (l.draw == 0)
+                    ++eff_lights_on;
+            }
+            CHECK_EQ(eff_lights_on, 1u);
+        }
+    }
+
+    classes_want(sonar::render::classes_want_improved_effects, false);
+    classes_want(sonar::render::classes_want_reflections, false);
+}

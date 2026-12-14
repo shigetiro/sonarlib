@@ -80,6 +80,7 @@ add_library(sonar_core STATIC
     render/resolve.cpp
     render/shadows.cpp
     render/texture_convert.cpp
+    render/texture_effect.cpp
     render/texture_levels.cpp
     render/texture_pack.cpp
     render/user_files.cpp

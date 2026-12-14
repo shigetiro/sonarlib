@@ -293,6 +293,10 @@ RayScene::~RayScene() {
         device_.release(top_);
     if (empty_)
         device_.release(empty_);
+    if (effect_quad_blas_)
+        device_.release(effect_quad_blas_);
+    device_.release(effect_quad_buffer_);
+    device_.release(effect_quad_transfer_);
     device_.release(skin_out_);
     device_.release(handle_buffer_);
     device_.release(handle_transfer_);
@@ -850,6 +854,101 @@ RayScene::Bottom* RayScene::bottom(Traced& t, uint32_t first, uint32_t count, ui
     return b;
 }
 
+gpu::TriangleGeometry RayScene::effect_quad_geometry() const {
+    gpu::TriangleGeometry g{};
+    g.vertices = effect_quad_buffer_;
+    g.vertex_stride = 12;
+    g.vertex_count = 18;
+    g.triangle_count = 6;
+    g.opaque = true;
+    return g;
+}
+
+bool RayScene::ensure_effect_quad(gpu::CommandBuffer* cmd) {
+    // 3 orthogonal unit quads spanning [-1, 1]^2 (XY at z=0, YZ at x=0, XZ at y=0): 6 triangles, 18 vertices.
+    struct QuadVert {
+        float p[3];
+        float uv[2];
+    };
+    static constexpr QuadVert k_verts[18] = {
+        // Plane 0: XY (normal +Z)
+        {{-1.0f, -1.0f, 0.0f}, {0.0f, 0.0f}},
+        {{1.0f, -1.0f, 0.0f}, {1.0f, 0.0f}},
+        {{1.0f, 1.0f, 0.0f}, {1.0f, 1.0f}},
+        {{-1.0f, -1.0f, 0.0f}, {0.0f, 0.0f}},
+        {{1.0f, 1.0f, 0.0f}, {1.0f, 1.0f}},
+        {{-1.0f, 1.0f, 0.0f}, {0.0f, 1.0f}},
+        // Plane 1: YZ (normal +X)
+        {{0.0f, -1.0f, -1.0f}, {0.0f, 0.0f}},
+        {{0.0f, -1.0f, 1.0f}, {1.0f, 0.0f}},
+        {{0.0f, 1.0f, 1.0f}, {1.0f, 1.0f}},
+        {{0.0f, -1.0f, -1.0f}, {0.0f, 0.0f}},
+        {{0.0f, 1.0f, 1.0f}, {1.0f, 1.0f}},
+        {{0.0f, 1.0f, -1.0f}, {0.0f, 1.0f}},
+        // Plane 2: XZ (normal +Y)
+        {{-1.0f, 0.0f, -1.0f}, {0.0f, 0.0f}},
+        {{1.0f, 0.0f, -1.0f}, {1.0f, 0.0f}},
+        {{1.0f, 0.0f, 1.0f}, {1.0f, 1.0f}},
+        {{-1.0f, 0.0f, -1.0f}, {0.0f, 0.0f}},
+        {{1.0f, 0.0f, 1.0f}, {1.0f, 1.0f}},
+        {{-1.0f, 0.0f, 1.0f}, {0.0f, 1.0f}},
+    };
+    constexpr uint32_t k_pos_bytes = 18u * 12u;
+    if (effect_quad_attr_ == hit_none) {
+        uint32_t words[18u * (hit_vertex_bytes / 4u)];
+        for (uint32_t i = 0; i < 18u; ++i) {
+            uint32_t* w = words + i * (hit_vertex_bytes / 4u);
+            std::memcpy(w, k_verts[i].p, 12);
+            std::memcpy(w + 3, k_verts[i].uv, 8);
+            w[5] = 0xFFFFFFFFu;
+        }
+        const std::lock_guard<std::mutex> lock(cutout_mutex_);
+        effect_quad_attr_ = words_.put(words, 18u * (hit_vertex_bytes / 4u));
+        if (effect_quad_attr_ == hit_none)
+            return false;
+        cutout_words_.store(words_.used(), std::memory_order_relaxed);
+    }
+    if (!effect_quad_buffer_) {
+        effect_quad_buffer_ = device_.create_buffer({gpu::buffer_ray_input, k_pos_bytes, "ray effect proxy positions"});
+        if (!effect_quad_buffer_)
+            return false;
+    }
+    if (!effect_quad_built_) {
+        if (!effect_quad_transfer_) {
+            effect_quad_transfer_ =
+                device_.create_transfer_buffer({gpu::TransferUsage::upload, k_pos_bytes, "ray effect proxy positions"});
+            if (!effect_quad_transfer_)
+                return false;
+        }
+        auto* to = static_cast<float*>(device_.map(effect_quad_transfer_, true));
+        if (!to)
+            return false;
+        for (uint32_t i = 0; i < 18u; ++i)
+            std::memcpy(to + i * 3u, k_verts[i].p, 12);
+        device_.unmap(effect_quad_transfer_);
+        gpu::CopyPass* copy = device_.begin_copy_pass(cmd);
+        if (!copy)
+            return false;
+        const bool uploaded =
+            device_.upload(copy, effect_quad_transfer_, 0, {effect_quad_buffer_, 0, k_pos_bytes}, false);
+        device_.end_copy_pass(copy);
+        if (!uploaded)
+            return false;
+    }
+    if (!effect_quad_blas_) {
+        const gpu::TriangleGeometry g = effect_quad_geometry();
+        gpu::AccelerationStructureDesc desc{};
+        desc.level = gpu::AccelerationLevel::bottom;
+        desc.geometries = &g;
+        desc.geometry_count = 1;
+        desc.debug_name = "ray effect proxy bottom level";
+        effect_quad_blas_ = device_.create_acceleration_structure(desc);
+        if (!effect_quad_blas_)
+            return false;
+    }
+    return true;
+}
+
 bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t transform_count, gpu::Buffer* morphed) {
     // A top level built with a released mesh's bottom levels is not traced again.
     if (release_retired())
@@ -865,17 +964,20 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
     skin_draws_.clear();
     top_pending_ = false;
     empty_pending_ = false;
+    effect_quad_pending_ = false;
     hits_built_ = false;
-    if (!cmd || draws_.size() > max_instances)
+    if (!cmd || uint64_t{draws_.size()} + effect_proxies_.size() > max_instances)
         return false;
 
     // The draws' bottom levels, each new rigid one built once though drawn many times; the skinned draws' outputs,
     // one for each mesh, list of handles and morph.
-    if (!instances_.reserve(draws_.size()))
+    if (!instances_.reserve(draws_.size() + effect_proxies_.size()))
         return false;
     uint64_t out_at = 0;
     for (uint32_t d = 0; d < draws_.size(); ++d) {
         const RayDraw& r = draws_[d];
+        if (!r.mask)
+            continue;
         Traced* t = slot(r.mesh);
         if (!t || t->id != r.mesh)
             continue;
@@ -955,6 +1057,27 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
         in->bottom = k->structure;
     }
 
+    // Dynamic emissive effect crossed-quad proxies: strictly SL_RAY_MASK_BLENDED (0x20), never casting or occluding
+    // shadows, sharing the single static unit crossed-quad BLAS.
+    uint32_t proxies_added = 0;
+    const uint32_t proxy_base = static_cast<uint32_t>(draws_.size());
+    if (!effect_proxies_.empty() && proxy_base + effect_proxies_.size() <= (1u << 22) && ensure_effect_quad(cmd)) {
+        if (!effect_quad_built_)
+            effect_quad_pending_ = true;
+        for (uint32_t p = 0; p < effect_proxies_.size(); ++p) {
+            const EffectProxy& ep = effect_proxies_[p];
+            gpu::AccelerationInstance* in = instances_.emplace_back();
+            if (!in)
+                break;
+            std::memcpy(in->transform, ep.transform, sizeof in->transform);
+            in->id = (proxy_base + p) & 0x3FFFFFu;
+            in->mask = SL_RAY_MASK_BLENDED;
+            in->flags = static_cast<uint8_t>(gpu::instance_cull_disable | gpu::instance_force_no_opaque);
+            in->bottom = effect_quad_blas_;
+            ++proxies_added;
+        }
+    }
+
     const auto undo = [this] {
         for (const Pending& p : pending_)
             meshes_[p.slot].bottoms[p.bottom].pending = false;
@@ -962,6 +1085,7 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
             skinned_[p.skinned].pending = false;
         pending_.clear();
         skinned_pending_.clear();
+        effect_quad_pending_ = false;
         return false;
     };
     const uint32_t instance_count = static_cast<uint32_t>(instances_.size());
@@ -992,9 +1116,14 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
     if (!empty_ && !empty_ready_.load(std::memory_order_relaxed) && !make_empty())
         return undo();
 
-    const size_t bottoms = pending_.size() + skinned_pending_.size();
+    const size_t bottoms = pending_.size() + skinned_pending_.size() + (effect_quad_pending_ ? 1u : 0u);
     if (!geometries_.reserve(bottoms) || !builds_.reserve(bottoms + 2))
         return undo();
+    if (effect_quad_pending_) {
+        const gpu::TriangleGeometry* g = geometries_.emplace_back(effect_quad_geometry());
+        if (!g || !builds_.push_back({effect_quad_blas_, false, g, 1, nullptr, 0}))
+            return undo();
+    }
     for (const Pending& p : pending_) {
         const Traced& t = meshes_[p.slot];
         const Bottom& b = t.bottoms[p.bottom];
@@ -1015,11 +1144,24 @@ bool RayScene::build(gpu::CommandBuffer* cmd, gpu::Buffer* transforms, uint32_t 
     const bool empty = !empty_ready_.load(std::memory_order_relaxed);
     if (empty && !builds_.push_back({empty_, false, nullptr, 0, nullptr, 0}))
         return undo();
-    // The hit records, by the draws' places, with the skinned draws' positions as skinned above.
+    // The hit records, by the draws' places, with the skinned draws' positions as skinned above, followed by any
+    // dynamic emissive effect crossed-quad proxy records.
     if (hits_wanted_ && hits_.size() == draws_.size()) {
         for (const SkinDraw& s : skin_draws_)
             hits_[s.draw].positions = outputs_[s.output].out_at;
-        hits_built_ = upload_hits(cmd);
+        bool proxy_hits_ok = true;
+        for (uint32_t p = 0; p < proxies_added; ++p) {
+            HitRecord hr = effect_proxies_[p].hit;
+            hr.attributes = effect_quad_attr_;
+            hr.indices = hit_none;
+            hr.first = 0;
+            hr.positions = hit_none;
+            if (!hits_.push_back(hr)) {
+                proxy_hits_ok = false;
+                break;
+            }
+        }
+        hits_built_ = proxy_hits_ok && upload_hits(cmd);
         if (!hits_built_ && !hits_logged_) {
             hits_logged_ = true;
             SL_WARN("render", "the GPU sink could not copy the draws' hit records: reflections by rays are drawn from "
@@ -1104,11 +1246,16 @@ void RayScene::submitted(bool ok) {
     if (empty_pending_ && ok)
         empty_ready_.store(true, std::memory_order_release);
     empty_pending_ = false;
+    if (effect_quad_pending_ && ok)
+        effect_quad_built_ = true;
+    effect_quad_pending_ = false;
     if (!top_pending_)
         return;
     top_pending_ = false;
-    if (ok)
+    if (ok) {
         built_.swap(draws_);
+        built_proxies_.swap(effect_proxies_);
+    }
     top_valid_.store(ok, std::memory_order_relaxed);
 }
 
@@ -1124,7 +1271,7 @@ sl_result RayScene::trace(const sl_ray* rays, uint32_t count, uint32_t mask, sl_
         return SL_ERROR_NOT_FOUND;
     for (uint32_t i = 0; i < count; ++i)
         hits[i] = sl_ray_hit{-1.0f, 0, 0, 0, {0.0f, 0.0f}};
-    if (!count || built_.empty() || !(mask & 0xFFu))
+    if (!count || (built_.empty() && built_proxies_.empty()) || !(mask & 0xFFu))
         return SL_OK;
 
     const uint32_t bytes = count * static_cast<uint32_t>(sizeof(RayRecord));
@@ -1177,11 +1324,17 @@ sl_result RayScene::trace(const sl_ray* rays, uint32_t count, uint32_t mask, sl_
                 const auto* records = static_cast<const TraceHit*>(from);
                 for (uint32_t i = 0; i < count; ++i) {
                     const TraceHit& h = records[i];
-                    if (h.t < 0.0f || h.draw >= built_.size())
+                    if (h.t < 0.0f)
                         continue;
-                    const RayDraw& r = built_[h.draw];
-                    hits[i] = sl_ray_hit{
-                        h.t, r.draw, h.primitive, r.mask & ray_kinds, {h.barycentrics[0], h.barycentrics[1]}};
+                    if (h.draw < built_.size()) {
+                        const RayDraw& r = built_[h.draw];
+                        hits[i] = sl_ray_hit{
+                            h.t, r.draw, h.primitive, r.mask & ray_kinds, {h.barycentrics[0], h.barycentrics[1]}};
+                    } else if (h.draw - built_.size() < built_proxies_.size()) {
+                        const EffectProxy& ep = built_proxies_[h.draw - built_.size()];
+                        hits[i] = sl_ray_hit{
+                            h.t, ep.draw, h.primitive, SL_RAY_MASK_BLENDED, {h.barycentrics[0], h.barycentrics[1]}};
+                    }
                 }
                 device_.unmap(down);
                 result = SL_OK;

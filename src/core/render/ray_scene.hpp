@@ -138,6 +138,16 @@ class RayScene {
     Vector<RayDraw>& draws() { return draws_; }
     Vector<uint32_t>& handles() { return handles_; }
 
+    // Reflection-only 3-plane orthogonal crossed-quad proxies for dynamic emissive effects (Stage 3C).
+    // Entered into the TLAS strictly with SL_RAY_MASK_BLENDED (excluded from shadow and occlusion masks)
+    // referencing a single lazy static unit crossed-quad BLAS so secondary reflection rays never hit edge-on.
+    struct EffectProxy {
+        float transform[3][4];
+        uint32_t draw = 0;
+        HitRecord hit{};
+    };
+    Vector<EffectProxy>& effect_proxies() { return effect_proxies_; }
+
     // Records the builds of the draws' new bottom levels and of a top level over the draws in cmd, outside any pass,
     // after the copies that staged their meshes. The skinned draws' positions are skinned first by transforms, the
     // buffer of the present's transform_count transforms as the mesh shaders read them (copy_transforms), which cmd
@@ -167,7 +177,8 @@ class RayScene {
     uint32_t skinned_count() const { return skinned_count_.load(std::memory_order_relaxed); }
     uint64_t input_bytes() const { return input_bytes_.load(std::memory_order_relaxed); }
     uint32_t instance_count() const {
-        return top_valid_.load(std::memory_order_relaxed) ? static_cast<uint32_t>(built_.size()) : 0;
+        return top_valid_.load(std::memory_order_relaxed) ? static_cast<uint32_t>(built_.size() + built_proxies_.size())
+                                                          : 0;
     }
 
     // The top level a pass recorded after build reads by ray queries: the one that build recorded, else the latest
@@ -252,6 +263,9 @@ class RayScene {
     Skinned* skinned(const RayDraw& r, const gpu::TriangleGeometry& g, uint32_t& index);
     // Releases the skinned bottom levels no build placed for a while.
     void sweep_skinned();
+    // Builds or verifies the static unit 3-plane crossed-quad geometry/BLAS/attributes for effect reflection proxies.
+    bool ensure_effect_quad(gpu::CommandBuffer* cmd);
+    gpu::TriangleGeometry effect_quad_geometry() const;
 
     gpu::Device& device_;
     gpu::ComputePipeline* trace_ = nullptr;
@@ -260,6 +274,14 @@ class RayScene {
     Vector<RayDraw> draws_;
     Vector<uint32_t> handles_; // the skinned draws' transforms' handles
     Vector<RayDraw> built_;    // the draws of the top level traced, by instance
+    Vector<EffectProxy> effect_proxies_;
+    Vector<EffectProxy> built_proxies_;
+    gpu::Buffer* effect_quad_buffer_ = nullptr;
+    gpu::TransferBuffer* effect_quad_transfer_ = nullptr;
+    gpu::AccelerationStructure* effect_quad_blas_ = nullptr;
+    uint32_t effect_quad_attr_ = hit_none;
+    bool effect_quad_built_ = false;
+    bool effect_quad_pending_ = false;
     Vector<gpu::AccelerationInstance> instances_;
     Vector<gpu::AccelerationBuild> builds_;
     Vector<gpu::TriangleGeometry> geometries_;

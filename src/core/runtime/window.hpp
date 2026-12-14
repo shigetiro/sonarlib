@@ -209,6 +209,11 @@ class WindowSystem {
         bool occlusion;           // sonar.video.ambient_occlusion
         bool bounce;              // sonar.video.bounce_lighting
         bool vibrancy;            // sonar.video.vibrancy
+        float effect_scatter_bias;
+        float effect_emission_exposure;
+        float effect_ambient_floor;
+        uint32_t effect_debug_view;
+        bool effect_no_dither;
         // SL_LIGHTING_* flags: SL_LIGHTING_PER_PIXEL from sonar.video.pixel_lighting, SL_LIGHTING_ADDED from
         // sonar.video.added_lights, SL_LIGHTING_MADE_NORMALS from sonar.video.made_normals
         uint32_t lighting;
@@ -275,6 +280,28 @@ class WindowSystem {
                 *bounce = bounce_;
             if (vibrancy)
                 *vibrancy = vibrancy_;
+        }
+        return bound_.id != 0;
+    }
+    bool followed_effect_params(float* scatter_bias, float* emission_exposure, float* ambient_floor,
+                                uint32_t* debug_view, bool* no_dither) const {
+        if (following_) {
+            *scatter_bias = followed_.effect_scatter_bias;
+            *emission_exposure = followed_.effect_emission_exposure;
+            *ambient_floor = followed_.effect_ambient_floor;
+            *debug_view = followed_.effect_debug_view;
+            *no_dither = followed_.effect_no_dither;
+        }
+        return following_;
+    }
+    bool bound_effect_params(float* scatter_bias, float* emission_exposure, float* ambient_floor, uint32_t* debug_view,
+                             bool* no_dither) const {
+        if (bound_.id) {
+            *scatter_bias = effect_scatter_bias_;
+            *emission_exposure = effect_emission_exposure_;
+            *ambient_floor = effect_ambient_floor_;
+            *debug_view = effect_debug_view_;
+            *no_dither = effect_no_dither_;
         }
         return bound_.id != 0;
     }
@@ -534,6 +561,11 @@ class WindowSystem {
     bool occlusion_ = false;                           // sonar.video.ambient_occlusion
     bool bounce_ = false;                              // sonar.video.bounce_lighting
     bool vibrancy_ = false;                            // sonar.video.vibrancy
+    float effect_scatter_bias_ = 0.0f;                 // sonar.video.effect_scatter_bias
+    float effect_emission_exposure_ = 0.15f;           // sonar.video.effect_emission_exposure
+    float effect_ambient_floor_ = 0.0f;                // sonar.video.effect_ambient_floor
+    uint32_t effect_debug_view_ = 0;                   // sonar.video.effect_debug_view
+    bool effect_no_dither_ = false;                    // sonar.video.effect_no_dither
     bool hdr_ = false;                                 // sonar.video.hdr
     uint32_t lighting_ = 0;                            // the lighting settings, as Followed has them
     sl_shadows shadows_ = SL_SHADOWS_OFF;              // sonar.video.shadows

@@ -2558,34 +2558,42 @@ TEST_CASE("improved_effects variants lower cleanly across emissive, volumetric, 
     for (uint8_t fx : {uint8_t{1}, uint8_t{2}, uint8_t{3}}) {
         for (bool subtractive : {false, true}) {
             for (bool use_lights : {false, true}) {
-                if (use_lights && (fx < 2 || subtractive))
+                if (use_lights && subtractive)
                     continue;
                 for (uint8_t soft : {uint8_t{0}, uint8_t{1}, uint8_t{2}}) {
                     for (bool use_floats : {false, true}) {
-                        Specialization s = modulated();
-                        if (fx == 1) {
-                            // Also exercise alpha test to verify pre-discard derivatives never violate SPIR-V rules.
-                            s.constants[special_alpha_test] = (1u << 24) | 4u | (4u << 3) | (0u << 6) | (16u << 8);
+                        for (bool hdr : {false, true}) {
+                            if (hdr && subtractive)
+                                continue;
+                            Specialization s = modulated();
+                            if (fx == 1) {
+                                // Also exercise alpha test to verify pre-discard derivatives never violate SPIR-V
+                                // rules.
+                                s.constants[special_alpha_test] = (1u << 24) | 4u | (4u << 3) | (0u << 6) | (16u << 8);
+                            }
+                            Lowered c{"improved_fx", s,
+                                      variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)};
+                            c.variant.floats = use_floats;
+                            c.variant.effect_fx = fx;
+                            c.variant.effect_lights = use_lights;
+                            c.variant.effect_subtractive = subtractive;
+                            c.variant.effect_hdr = hdr;
+                            c.variant.soft_particle = soft;
+                            LoweredPrograms programs;
+                            REQUIRE(lower(c, &programs));
+                            const ir::Program& f = programs.fragment;
+                            CHECK_EQ(f.storage_buffers(), (use_lights && hdr) ? 2u : 1u);
+                            if (soft != 0 && hdr)
+                                CHECK(f.textures() >= sonar::render::reflect_texture_slot + 1);
+                            if (hdr)
+                                CHECK(f.textures() >= sonar::render::march_result_slot + 1);
+                            // Verify SPIR-V compiles and passes spirv-val via lower_material.
+                            LoweredShaders shaders;
+                            ir::Error err{};
+                            REQUIRE_EQ(lower_material(c.special, c.variant, &shaders, &err), SL_OK);
+                            CHECK(!shaders.vertex.words.empty());
+                            CHECK(!shaders.fragment.words.empty());
                         }
-                        Lowered c{"improved_fx", s,
-                                  variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)};
-                        c.variant.floats = use_floats;
-                        c.variant.effect_fx = fx;
-                        c.variant.effect_lights = use_lights;
-                        c.variant.effect_subtractive = subtractive;
-                        c.variant.soft_particle = soft;
-                        LoweredPrograms programs;
-                        REQUIRE(lower(c, &programs));
-                        const ir::Program& f = programs.fragment;
-                        CHECK_EQ(f.storage_buffers(), use_lights ? 2u : 1u);
-                        if (soft != 0)
-                            CHECK(f.textures() >= sonar::render::reflect_texture_slot + 1);
-                        // Verify SPIR-V compiles and passes spirv-val via lower_material.
-                        LoweredShaders shaders;
-                        ir::Error err{};
-                        REQUIRE_EQ(lower_material(c.special, c.variant, &shaders, &err), SL_OK);
-                        CHECK(!shaders.vertex.words.empty());
-                        CHECK(!shaders.fragment.words.empty());
                     }
                 }
             }
@@ -2613,33 +2621,52 @@ TEST_CASE("improved_effects variants lower cleanly across emissive, volumetric, 
     bad.effect_subtractive = false;
     bad.caster = true;
     CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad = variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh);
+    bad.effect_hdr = true;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad.effect_fx = 1;
+    bad.effect_subtractive = true;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad.effect_subtractive = false;
+    bad.motion = true;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
+    bad.motion = false;
+    bad.cover = sonar::render::cover_color;
+    CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
 }
 
 TEST_CASE("effect_shadows and sky enhancement variants lower and pass spirv-val") {
     for (uint8_t fx : {uint8_t{1}, uint8_t{2}, uint8_t{3}}) {
         for (uint8_t esh : {uint8_t{1}, uint8_t{2}}) {
             for (bool use_lights : {false, true}) {
-                if (use_lights && fx < 2)
-                    continue;
                 Specialization s = modulated();
                 Lowered c{"effect_shadows", s, variant_of(s, full_layout, combiner_plain, false, false, Draw::mesh)};
                 c.variant.floats = true;
                 c.variant.effect_fx = fx;
                 c.variant.effect_lights = use_lights;
                 c.variant.effect_shadows = esh;
+                c.variant.effect_hdr = true;
                 c.variant.soft_particle = 1;
                 LoweredPrograms programs;
                 REQUIRE(lower(c, &programs));
                 const ir::Program& f = programs.fragment;
                 if (esh == 2) {
-                    CHECK_EQ(f.ray_scenes(), 1u);
-                    CHECK_EQ(f.storage_buffers(), 4u);
+                    // Decoupled 3D froxel RT visibility volume: effect fragment shader samples shadow_texture_slot as
+                    // a plain 2D texture rather than tracing per-fragment rays.
+                    CHECK_EQ(f.ray_scenes(), 0u);
+                    CHECK_EQ(f.shadow_textures(), 0u);
+                    CHECK_EQ(f.storage_buffers(), use_lights ? 2u : 1u);
+                    size_t vol_reads = 0;
+                    for (const ir::Instruction& in : f.instructions()) {
+                        vol_reads += in.op == Op::sample_level && in.literals[0] == 8u;
+                    }
+                    CHECK_EQ(vol_reads, size_t{6});
                 } else {
                     CHECK_EQ(f.ray_scenes(), 0u);
                     CHECK_EQ(f.shadow_textures(), 1u << 8 | 1u << 9);
+                    CHECK_EQ(f.storage_buffers(), use_lights ? 2u : 1u);
                 }
-                if (fx == 2)
-                    CHECK(f.textures() >= sonar::render::march_result_slot + 1);
+                CHECK(f.textures() >= sonar::render::march_result_slot + 1);
                 LoweredShaders shaders;
                 ir::Error err{};
                 REQUIRE_EQ(lower_material(c.special, c.variant, &shaders, &err), SL_OK);
@@ -2670,6 +2697,7 @@ TEST_CASE("effect_shadows and sky enhancement variants lower and pass spirv-val"
             c.variant.effect_fx = 1;
             c.variant.effect_premul = premul;
             c.variant.effect_shadows = esh;
+            c.variant.effect_hdr = true;
             c.variant.soft_particle = 1;
             LoweredPrograms programs;
             REQUIRE(lower(c, &programs));
@@ -2689,7 +2717,7 @@ TEST_CASE("effect_shadows and sky enhancement variants lower and pass spirv-val"
     bad.effect_fx = 1;
     CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
     bad.effect_premul = 1;
-    bad.effect_fx = 2;
+    bad.effect_fx = 0;
     CHECK_EQ(lower_programs(s, bad, &out, &err), SL_ERROR_INVALID_ARGUMENT);
     bad.effect_fx = 1;
     bad.effect_subtractive = true;

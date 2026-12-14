@@ -26,6 +26,7 @@
 #include "render/sampler_key.hpp"
 #include "render/shadows.hpp"
 #include "render/texture_convert.hpp"
+#include "render/texture_effect.hpp"
 #include "render/texture_pack.hpp"
 #include "render/valid_combiner.hpp"
 #include "runtime/settings.hpp"
@@ -160,14 +161,15 @@ constexpr uint8_t key_effect_shadow_mask = 0x60;
 constexpr bool has_dynamic_lights(uint32_t lighting) {
     return (lighting & (SL_LIGHTING_ADDED | SL_LIGHTING_IMPROVED_EFFECTS)) != 0;
 }
-constexpr bool is_darkening_blend(uint32_t blend, const sl_blend_equation& equation) {
-    if (blend != SL_BLEND_CUSTOM)
-        return false;
-    if (equation.color_op == SL_BLEND_OP_SUBTRACT)
+constexpr bool is_effect_hdr_blend(uint32_t blend, const sl_blend_equation& equation) {
+    if (blend == SL_BLEND_ADD || blend == SL_BLEND_ALPHA)
         return true;
-    return equation.color_src == SL_BLEND_FACTOR_ZERO &&
-           (equation.color_dst == SL_BLEND_FACTOR_INV_SRC_COLOR || equation.color_dst == SL_BLEND_FACTOR_SRC_COLOR ||
-            equation.color_dst == SL_BLEND_FACTOR_INV_SRC_ALPHA);
+    if (blend != SL_BLEND_CUSTOM || equation.color_op != SL_BLEND_OP_ADD)
+        return false;
+    const bool src_ok = equation.color_src == SL_BLEND_FACTOR_SRC_ALPHA || equation.color_src == SL_BLEND_FACTOR_ONE;
+    const bool dst_ok =
+        equation.color_dst == SL_BLEND_FACTOR_ONE || equation.color_dst == SL_BLEND_FACTOR_INV_SRC_ALPHA;
+    return src_ok && dst_ok;
 }
 // A reflect mode: the blend of the mirror in its low 2 bits, 1 above them for a rough surface.
 constexpr uint32_t reflect_mode(uint32_t blend, uint32_t rough) { return blend == 0 ? 0u : blend | rough << 2; }
@@ -327,6 +329,9 @@ constexpr uint8_t world_caster_target = 0xFC;
 // Pass 0 prelit depth pre-pass PipelineKey::target: double-sided, unbiased depth-only pipeline with no fragment discard
 // (ShaderVariant::blocker == false) so opaque prelit geometry runs at full hardware depth-only / Early-Z / Hi-Z rate.
 constexpr uint8_t prepass_target = 0xFB;
+constexpr uint8_t effects_hdr_target = 0xFA;
+constexpr gpu::Format effects_hdr_format = gpu::Format::rgba16_float;
+constexpr uint32_t stand_in_effect_dequant = 4u;
 constexpr float caster_bias_constant = 1.0f, caster_bias_slope = 2.0f;
 
 // The pipeline list's two tables (render/pipeline_list.hpp). Table 0, specializations: each one's words in order,
@@ -523,15 +528,16 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
                       : uint8_t{0};
     extras =
         extras &&
-        (soft_particle ? ((key.shadows & ~(key_soft_particle | key_effect_fx_mask | key_effect_soft_depth |
-                                           key_effect_lights | key_effect_subtractive | key_effect_shadow_mask)) == 0 &&
-                          key.target == 0 && key.combiner != 0 && key.primitive != SL_PRIMITIVE_PARTICLES &&
-                          shader != combiner_writes_depth &&
-                          (effect_fx != 0 || (!effect_lights && !effect_sub && effect_shadows == 0 &&
-                                              (key.shadows & key_effect_soft_depth) == 0)) &&
-                          (!effect_soft || soft_particle_mode(key.blend, key.equation) != 0) &&
-                          (!effect_lights || (effect_fx >= 2 && !effect_sub)) && effect_shadows <= 2 &&
-                          (effect_shadows == 0 || (effect_fx != 0 && !effect_sub)))
+        (soft_particle
+             ? ((key.shadows & ~(key_soft_particle | key_effect_fx_mask | key_effect_soft_depth | key_effect_lights |
+                                 key_effect_subtractive | key_effect_shadow_mask)) == 0 &&
+                (key.target == 0 || (key.target == effects_hdr_target && effect_fx != 0 && !effect_sub)) &&
+                key.combiner != 0 && key.primitive != SL_PRIMITIVE_PARTICLES && shader != combiner_writes_depth &&
+                (effect_fx != 0 || (!effect_lights && !effect_sub && effect_shadows == 0 &&
+                                    (key.shadows & key_effect_soft_depth) == 0)) &&
+                (!effect_soft || soft_particle_mode(key.blend, key.equation) != 0) &&
+                (!effect_lights || (effect_fx != 0 && !effect_sub)) && effect_shadows <= 2 &&
+                (effect_shadows == 0 || (effect_fx != 0 && !effect_sub)))
          : sky_key
              ? (key.target == 0 && key.combiner != 0 && key.primitive != SL_PRIMITIVE_PARTICLES &&
                 shader != combiner_writes_depth && (key.combiner & (combiner_pixel_lit | combiner_added_lights)) == 0 &&
@@ -560,8 +566,9 @@ bool decode_key(const uint8_t* in, PipelineKey& key, bool specialized) {
     return key.primitive <= SL_PRIMITIVE_TRIANGLE_STRIP &&
            (key.primitive != SL_PRIMITIVE_PARTICLES || key.vertex_blend == 1) && key.blend <= SL_BLEND_CUSTOM &&
            equation && (key.writes & ~(SL_MATERIAL_NO_COLOR_WRITE | SL_MATERIAL_NO_ALPHA_WRITE)) == 0 &&
-           (key.target == 0 || caster || mirror || surfaced || layer_format(key.target)) && key.vertex_blend <= 3 &&
-           key.cull <= SL_CULL_NONE && (is_tri || key.cull == SL_CULL_NONE) &&
+           (key.target == 0 || caster || mirror || surfaced || key.target == effects_hdr_target ||
+            layer_format(key.target)) &&
+           key.vertex_blend <= 3 && key.cull <= SL_CULL_NONE && (is_tri || key.cull == SL_CULL_NONE) &&
            (key.depth & ~(SL_MATERIAL_NO_DEPTH_TEST | SL_MATERIAL_NO_DEPTH_WRITE | depth_compare_bits)) == 0 &&
            key.depth >> depth_compare_shift <= SL_DEPTH_NEVER && key.stride <= max_stride &&
            fits(key.position_format, key.position_offset) && color_fits(key.color_format, key.color_offset) &&
@@ -779,6 +786,12 @@ struct TextureMirror {
     uint8_t mips = 1;
     uint32_t hit_layer = hit_none;
     CutoutMaskKind alpha_kind = CutoutMaskKind::unknown;
+    // Stage 3 load-time effect texture stats and level-0 source bytes (kept until first effect bind dequantizes).
+    EffectTextureStats effect_stats{};
+    uint32_t effect_stats_packed = 0; // atomic_ref published by game thread, read by prepare_view
+    sl_texture_format orig_format = SL_TEXTURE_RGBA8;
+    Vector<uint8_t> effect_level0;
+    bool effect_tried = false;
 };
 
 // The format a texture's made levels are held in: its own, or RGBA8 for a block-compressed one, which no device
@@ -795,6 +808,7 @@ struct ScaledCopy {
     gpu::Texture* texture = nullptr;
     uint32_t scale = 0;
     gpu::Texture* levels = nullptr;
+    gpu::Texture* effect_dequant = nullptr;
 };
 
 struct MaterialMirror {
@@ -1078,8 +1092,9 @@ struct SamplerSet {
     const TextureMirror* textures[SL_DRAW_MAX_TEXTURES] = {};
     gpu::Sampler* samplers[SL_DRAW_MAX_TEXTURES] = {};
     uint32_t count = 0;
-    uint32_t replaced = 0; // bit n: slot n binds its texture's pack replacement, which its swizzle was chosen for
-    uint32_t levels = 0;   // bit n: slot n binds its texture's made levels, where they are in place
+    uint32_t replaced = 0;       // bit n: slot n binds its texture's pack replacement, which its swizzle was chosen for
+    uint32_t levels = 0;         // bit n: slot n binds its texture's made levels, where they are in place
+    uint32_t effect_dequant = 0; // bit n: slot n binds its rgba16_float dequantized copy (swizzle RGBA)
     bool operator==(const SamplerSet&) const = default;
 };
 static_assert(SL_DRAW_MAX_TEXTURES <= 32);
@@ -1155,6 +1170,7 @@ struct PreparedBatch {
     bool opaque_depth = false;
     bool soft_particle = false;
     bool effect_probe = false;
+    bool effects_hdr = false;
     bool blended = false;
     uint8_t cull = SL_CULL_NONE;
 };
@@ -2341,14 +2357,22 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // target's is the one rescale_copy_target() made, holding what copies wrote since; for a draw prepared to bind a
     // texture's pack replacement (SamplerSet::replaced), the replacement; and for one prepared to bind its made
     // levels (SamplerSet::levels), those while they are in place, the texture itself once they are dropped.
-    gpu::Texture* device_texture(const TextureMirror& t, bool replaced = false, bool levels = false) const {
-        if (!t.copy_target && !replaced && !levels)
+    gpu::Texture* device_texture(const TextureMirror& t, bool replaced = false, bool levels = false,
+                                 bool effect_dequant = false) const {
+        if (!t.copy_target && !replaced && !levels && !effect_dequant)
             return t.texture;
         const ScaledCopy& c = scaled_copies_[handle_index(t.id)];
         if (c.id != t.id)
             return t.texture;
+        if (effect_dequant && !replaced && c.effect_dequant)
+            return c.effect_dequant;
         gpu::Texture* const stand_in = levels ? c.levels : c.texture;
         return stand_in ? stand_in : t.texture;
+    }
+    bool has_effect_dequant(const TextureMirror& t) const {
+        const size_t idx = handle_index(t.id);
+        return idx < effect_dequant_ready_.size() &&
+               std::atomic_ref<uint32_t>(effect_dequant_ready_[idx]).load(std::memory_order_acquire) == t.id;
     }
     // What stands in for the texture in a draw prepared now (stand_ins_): a pack's replacement, its swizzle then
     // RGBA's, or its made levels, with its own. Any thread.
@@ -2642,15 +2666,15 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const uint8_t dc_efx = static_cast<uint8_t>(dc.effect_fx & key_effect_fx_mask);
         const bool can_soft = depth_samplable_ && dc.soft_particle && soft_particle_mode(key.blend, key.equation) != 0;
         if ((lit_flags & SL_LIGHTING_IMPROVED_EFFECTS) != 0 && dc_efx != 0) {
-            const bool dark = is_darkening_blend(key.blend, key.equation);
+            const bool passthrough = !is_effect_hdr_blend(key.blend, key.equation);
             uint8_t bits = static_cast<uint8_t>(key_soft_particle | dc_efx);
             if (can_soft)
                 bits |= key_effect_soft_depth;
-            if (dark)
+            if (passthrough)
                 bits |= key_effect_subtractive;
-            if (dc_efx >= 2 && !dark && (added_.data != nullptr || lighting != UINT32_MAX))
+            if (!passthrough && (added_.data != nullptr || lighting != UINT32_MAX))
                 bits |= key_effect_lights;
-            if (!dark && sl != 0) {
+            if (!passthrough && sl != 0) {
                 const bool ray_ok = sl == shadow_rays && (shadow_level != UINT32_MAX || rays_traced());
                 const uint8_t esh = ray_ok ? uint8_t{2} : (sl != shadow_rays ? uint8_t{1} : uint8_t{0});
                 bits |= static_cast<uint8_t>(esh << key_effect_shadow_shift);
@@ -2967,6 +2991,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Texture* depth_color_ms = nullptr;
         gpu::Texture* cover = nullptr;
         gpu::Texture* cover_ms = nullptr;
+        gpu::Texture* effects_hdr = nullptr;
+        gpu::Texture* effects_hdr_ms = nullptr;
     };
     // The most samples a pixel, of 8, 4 and 2 and not above those asked for, that every format of the main target
     // takes, its color in format; 1 when it takes none of them.
@@ -2980,14 +3006,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool can_cover(uint32_t samples) const {
         return cover_format_ && (samples == 1 || device_->supports_samples(cover_format, samples));
     }
-    // Makes every general pipeline of the main target again, at samples_, together on jobs_, and releases the old
-    // ones. One that cannot be made is left null, its draws skipped, and the next change tries it again. A
-    // specialized one is released and noted in requeued_, for the change to queue once it lets go of the lock; one
-    // whose job has not run yet is left to it. In a change, alone under change_lock_.
+    bool can_effects_hdr(uint32_t samples) const {
+        return effects_hdr_format_ && (samples == 1 || device_->supports_samples(effects_hdr_format, samples));
+    }
     void remake_pipelines();
     bool create_targets(uint32_t width, uint32_t height, Targets& out);
     Targets targets() const {
-        return {color_, depth_, motion_, color_ms_, motion_ms_, depth_color_, depth_color_ms_, cover_, cover_ms_};
+        return {color_,          depth_, motion_,   color_ms_,    motion_ms_,     depth_color_,
+                depth_color_ms_, cover_, cover_ms_, effects_hdr_, effects_hdr_ms_};
     }
     void set_targets(const Targets& t);
     void release(const Targets& t);
@@ -3221,21 +3247,22 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // and its samples when multisampled.
     gpu::RenderPass* begin_main_pass(gpu::CommandBuffer* cmd, bool first, bool keep, gpu::Texture* image = nullptr,
                                      gpu::Texture* image_depth = nullptr);
+    struct MainPassState;
+    gpu::RenderPass* begin_effects_hdr_pass(gpu::CommandBuffer* cmd, bool clear, bool keep);
+    bool flush_effects_hdr(gpu::CommandBuffer* cmd, MainPassState& ps, bool resume_main);
+    void ensure_effect_dequant(TextureMirror& t);
+    bool stage_effect_texture(uint32_t id, gpu::Texture* made, uint32_t width, uint32_t height, uint32_t mips,
+                              const Vector<uint16_t>& half_texels);
     gpu::GraphicsPipeline* main_zprepass_pipeline(const MeshMirror& mesh, uint8_t cull, bool depth_only = false);
     void draw_soft_depth(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current, uint32_t views,
                          const PreparedDraws& prepared);
+    void draw_effect_volume(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current,
+                            uint32_t views, const PreparedDraws& prepared, const Mapping& map);
     // Runs a copy that passed the checks, outside any pass, from its source moved right by offset logical pixels.
     // Main thread.
     void run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, const Place& copied, const Mapping& map);
-    // Main thread, at the start of a present: makes the main target at a render scale and display width, of
-    // target_width x target_height pixels, the whole scale's or a followed window's box (followed_target,
-    // render/place.hpp), with the most samples a pixel the GPU can of those asked for, and points the windows at it.
-    // Where the count changes, or the cover comes or goes with the occlusion, its clears and every pipeline that
-    // draws to it are made again too and the frames' preparations forgotten, alone under change_lock_; an ask that
-    // gives the count, cover, scale, display and size the target has makes nothing. False, keeping the old target,
-    // count, cover and pipelines, when the GPU cannot make the target or a clear.
     bool apply_target(uint32_t scale, uint32_t display_width, uint32_t target_width, uint32_t target_height,
-                      uint32_t asked_samples, gpu::Format format, bool asked_covers);
+                      uint32_t asked_samples, gpu::Format format, bool asked_covers, bool asked_effects_hdr);
     // The render scale, display width and target that follow a window (WindowSystem::followed): the window's aspect
     // ratio while widescreen, the scale its settings ask for (window_scale, render/place.hpp), and at the render
     // scale 0 or with supersampling the window's box or a whole multiple of it (followed_target), else the whole
@@ -3443,9 +3470,17 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     enum class Calls : uint8_t { all, scene, hud };
     // Records view v of the frame into a pass begun on its target: its clears, then its calls. `target` is 0 for
     // the main target, otherwise the gpu::Format of the window image the 2D layer is drawn into.
+    struct MainPassState {
+        gpu::RenderPass* pass = nullptr;
+        bool in_effects_hdr = false;
+        bool effects_hdr_dirty = false;
+        gpu::Rect effects_region{};
+        bool keep = false;
+        bool after_effects = false;
+    };
     void draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame, const Frame& current,
                    uint32_t v, uint8_t target, const PreparedDraws& prepared, const Records& r, const ViewRecords& view,
-                   Calls calls = Calls::all, bool allow_zprepass = false);
+                   Calls calls = Calls::all, bool allow_zprepass = false, MainPassState* pass_state = nullptr);
     // A combiner draw's generate block, and its size in bytes: a material without generators has a block of none.
     uint32_t make_generate(const sl_resolved_frame& frame, const sl_draw_desc& d, const MeshMirror& mesh,
                            const MaterialMirror* material, GenerateUniforms& g) const;
@@ -3567,6 +3602,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // resolves into cover_ where the target is multisampled. Else null.
     gpu::Texture* cover_ = nullptr;
     gpu::Texture* cover_ms_ = nullptr;
+    // Stage 3 dedicated linear HDR effects accumulation target (rgba16_float premul RGB + transmittance A).
+    gpu::Texture* effects_hdr_ = nullptr;
+    gpu::Texture* effects_hdr_ms_ = nullptr;
     // The main target's samples a pixel, which its textures, clears and pipelines bake, and with it how depth
     // copies read the depth (use_samples): written at init and by a change of the count, which holds change_lock_
     // alone, and read on the main thread or holding it shared.
@@ -3577,6 +3615,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     bool covers_ = false;
     bool asked_covers_ = false; // the occlusion's, as the target took it last
     bool failed_covers_ = false;
+    bool effects_hdr_format_ = false; // set by init: GPU draws and samples rgba16_float
+    bool effects_hdr_on_ = false;
+    bool asked_effects_hdr_ = false;
+    bool failed_effects_hdr_ = false;
     std::atomic<uint32_t> shown_samples_{1}; // samples_ for any thread (samples()), set once a change is made
     uint32_t asked_samples_ = 1;             // the count asked for last that the target took: samples_ or above
     uint32_t pending_samples_ = 0;           // sl_render_set_samples', for the next present; 0: none
@@ -3733,10 +3775,12 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // draw_mutex_.
     Effects effects_;
     std::atomic<bool> effects_bounce_{false};
+    std::atomic<uint32_t> effects_debug_view_{0};
+    std::atomic<bool> effects_probe_{false};
     EffectChain* effects_chain_ = nullptr;
     // Ends the main pass at the effect point, draws the effects, and begins it again with their composite drawn.
     // Null when it cannot begin again, logged.
-    gpu::RenderPass* draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass* pass);
+    gpu::RenderPass* draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, gpu::Texture* effects_hdr = nullptr);
     std::atomic<uint64_t> bloom_presents_{0};          // sl_render_stats::bloom_presents
     std::atomic<uint64_t> occlusion_presents_{0};      // ::occlusion_presents
     std::atomic<uint64_t> effects_unplaced_{0};        // ::effects_unplaced
@@ -3810,7 +3854,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // thread. A draw's swizzle and binding are chosen together when it is prepared, so a frame never samples a
     // replacement with a one-channel texture's swizzle or the reverse.
     mutable Vector<uint64_t> stand_ins_;
+    mutable Vector<uint32_t> effect_dequant_ready_;
     static_assert(std::atomic_ref<uint64_t>::is_always_lock_free);
+    static_assert(std::atomic_ref<uint32_t>::is_always_lock_free);
     std::atomic<bool> any_stand_in_{false}; // stand_ins_ holds a texture's
     // The textures' detail (set_texture_detail): the main thread's, which changes it holding change_lock_ alone; the
     // submit and the preparation read it under the lock.
@@ -4191,6 +4237,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t soft_depth_width_ = 0, soft_depth_height_ = 0;
     bool soft_depth_drawn_ = false;
     uint32_t soft_depth_view_ = UINT32_MAX;
+    bool effect_volume_drawn_ = false;
+    uint32_t effect_volume_view_ = UINT32_MAX;
     double effect_seconds_ = 0.0; // wrapped simulation time in seconds for procedural improved effects
     struct ZPrepassItem {
         uint32_t k;
@@ -4328,9 +4376,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint8_t blocker_dirty = 0xFFu; // layer bit i set if blocker layer i may hold non-1.0 depth
         uint32_t fitted = UINT32_MAX;  // the present's fitted view; UINT32_MAX: none
         CascadeFit fit;
-        ShadowUniforms uniforms; // the fitted view's receivers'
-        RayShadowUniforms rays;  // the same at shadow_rays, which no cascades are fitted for
-        ShadowUniforms empty;    // every other view's, at every level
+        ShadowUniforms uniforms;                   // the fitted view's receivers'
+        RayShadowUniforms rays;                    // the same at shadow_rays, which no cascades are fitted for
+        ShadowUniforms empty;                      // every other view's, at every level
+        float ambient_rgb[3] = {0.0f, 0.0f, 0.0f}; // mean linear console ambient of lit scene draws (probe fallback)
     } shadow_;
     // Reflections (M6 step 17k.1), their mode kept as shadow_level_ is, from sl_render_set_reflections and the window,
     // and held off with lighting by the goldens library. Main thread but for the mode, which the submit and the
@@ -4396,6 +4445,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         gpu::Format format = gpu::Format::invalid;
         bool ready = false;
         bool just_started = false;
+        bool last_cut = false;
         uint32_t next_face = 0;
         double pending_center[3] = {};
         double far = 0.0;
@@ -4588,6 +4638,7 @@ GpuSink::~GpuSink() {
     for (ScaledCopy& c : scaled_copies_) {
         device_->release(c.texture);
         device_->release(c.levels);
+        device_->release(c.effect_dequant);
     }
     for (gpu::Texture* t : retired_)
         device_->release(t);
@@ -4665,11 +4716,11 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
         return SL_ERROR_OUT_OF_MEMORY;
     if (!meshes_.resize(max_meshes) || !mesh_bounds_.resize(max_meshes) || !materials_.resize(max_materials) ||
         !textures_.resize(max_textures) || !scaled_copies_.resize(max_textures) || !stand_ins_.resize(max_textures) ||
-        !retired_.reserve(2 * size_t{max_textures}) || !levels_queue_.reserve(max_textures) ||
-        !destroyed_copies_.reserve(max_textures) || !claimed_.reserve(pipeline_slots_) ||
-        !remade_.reserve(pipeline_slots_) || !special_claimed_.reserve(pipeline_slots_) ||
-        !requeued_.reserve(pipeline_slots_) || !special_listed_.reserve(pipeline_slots_) ||
-        !special_args_.resize(pipeline_slots_))
+        !effect_dequant_ready_.resize(max_textures) || !retired_.reserve(2 * size_t{max_textures}) ||
+        !levels_queue_.reserve(max_textures) || !destroyed_copies_.reserve(max_textures) ||
+        !claimed_.reserve(pipeline_slots_) || !remade_.reserve(pipeline_slots_) ||
+        !special_claimed_.reserve(pipeline_slots_) || !requeued_.reserve(pipeline_slots_) ||
+        !special_listed_.reserve(pipeline_slots_) || !special_args_.resize(pipeline_slots_))
         return SL_ERROR_OUT_OF_MEMORY;
     for (uint32_t i = 0; i < pipeline_slots_; ++i)
         special_args_[i] = {this, i};
@@ -4815,6 +4866,8 @@ sl_result GpuSink::init(const sl_render_desc& desc, uint32_t max_meshes, uint32_
     }
     cover_format_ = device_->supports_format(cover_format, gpu::TextureType::tex2d,
                                              gpu::texture_color_target | gpu::texture_sampler);
+    effects_hdr_format_ = device_->supports_format(effects_hdr_format, gpu::TextureType::tex2d,
+                                                   gpu::texture_color_target | gpu::texture_sampler);
     rays_built_ = device_->caps().ray_queries_built;
     rays_capable_ = device_->caps().ray_queries;
     rays_meshes_ = max_meshes;
@@ -5375,6 +5428,15 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
         return;
     }
     t.texture = made;
+    t.orig_format = logical.format;
+    if (!t.copy_target && !dynamic && given) {
+        (void)compute_effect_texture_stats(logical.format, logical.width, logical.height, given, t.effect_stats);
+        if (logical.width <= 256 && logical.height <= 256 && logical.format != SL_TEXTURE_BC7) {
+            const uint64_t l0_bytes = texture_level_bytes(logical.format, logical.width, logical.height);
+            if (l0_bytes > 0 && l0_bytes <= (1u << 20) && t.effect_level0.resize(static_cast<size_t>(l0_bytes)))
+                std::memcpy(t.effect_level0.data(), given, static_cast<size_t>(l0_bytes));
+        }
+    }
     if (dynamic) {
         t.alpha_kind = CutoutMaskKind::unknown;
         return;
@@ -5455,6 +5517,8 @@ void GpuSink::texture_destroyed(uint32_t id) {
             staged_.replacements.erase(i);
         }
     }
+    if (const size_t idx = handle_index(id); idx < effect_dequant_ready_.size())
+        std::atomic_ref<uint32_t>(effect_dequant_ready_[idx]).store(0u, std::memory_order_release);
     device_->release(t.texture);
     if ((t.copy_target && rescaled_.load(std::memory_order_acquire)) || replaced) {
         const std::lock_guard<std::mutex> lock(destroyed_mutex_);
@@ -5586,6 +5650,88 @@ bool GpuSink::stage_texture(uint32_t id, gpu::Texture* made, const Texture& text
         offset += gpu::format_bytes(format, w, h);
     }
     return true;
+}
+
+bool GpuSink::stage_effect_texture(uint32_t id, gpu::Texture* made, uint32_t width, uint32_t height, uint32_t mips,
+                                   const Vector<uint16_t>& half_texels) {
+    const std::lock_guard<std::mutex> lock(staged_.mutex);
+    const size_t start = staged_.bytes.size(), copies = staged_.copies.size();
+    uint64_t total = 0;
+    for (uint32_t lv = 0; lv < mips; ++lv) {
+        const uint32_t w = texture_level_side(width, lv), h = texture_level_side(height, lv);
+        total = (total + level_alignment - 1) & ~uint64_t{level_alignment - 1};
+        total += gpu::format_bytes(effects_hdr_format, w, h);
+    }
+    if (total > UINT32_MAX || !grow_staged(total))
+        return false;
+    uint8_t* bytes = staged_.bytes.data() + start;
+    const uint16_t* src = half_texels.data();
+    uint32_t offset = 0;
+    for (uint32_t lv = 0; lv < mips; ++lv) {
+        const uint32_t w = texture_level_side(width, lv), h = texture_level_side(height, lv);
+        const uint32_t level_bytes = gpu::format_bytes(effects_hdr_format, w, h);
+        offset = (offset + level_alignment - 1) & ~(level_alignment - 1);
+        std::memcpy(bytes + offset, src, level_bytes);
+        src += size_t{w} * h * 4;
+        if (!staged_.copies.push_back({id, static_cast<uint32_t>(start) + offset, made, nullptr, lv, w, h, 0, 0})) {
+            (void)staged_.copies.resize(copies);
+            (void)staged_.bytes.resize(start);
+            return false;
+        }
+        offset += level_bytes;
+    }
+    if (!staged_.replacements.push_back({id, made, false, stand_in_effect_dequant})) {
+        (void)staged_.copies.resize(copies);
+        (void)staged_.bytes.resize(start);
+        return false;
+    }
+    return true;
+}
+
+void GpuSink::ensure_effect_dequant(TextureMirror& t) {
+    if (t.effect_tried || t.effect_level0.empty() || t.copy_target || !t.texture || !effects_hdr_format_)
+        return;
+    t.effect_tried = true;
+    const uint32_t w = t.size & 0xFFFFu, h = t.size >> 16;
+    if (w == 0 || h == 0) {
+        t.effect_level0.reset();
+        return;
+    }
+    const bool want_mips = t.mips > 1 || (levels_serial_.load(std::memory_order_acquire) != 0 && t.levels_fit);
+    uint32_t mips = 1;
+    if (want_mips) {
+        uint32_t s = std::max(w, h);
+        while (s > 1) {
+            s >>= 1;
+            ++mips;
+        }
+    }
+    Vector<uint16_t> half_texels;
+    EffectTextureStats stats{};
+    if (!reconstruct_effect_texture(t.orig_format, w, h, mips, t.effect_level0.data(), half_texels, stats)) {
+        t.effect_level0.reset();
+        return;
+    }
+    t.effect_stats = stats;
+    const uint32_t packed_stats = uint32_t{stats.mean_sat} | (uint32_t{stats.peak_luma} << 8u) |
+                                  (uint32_t{stats.dark_alpha} << 16u) | (stats.crisp ? (1u << 24u) : 0u) |
+                                  (stats.computed ? (1u << 25u) : 0u);
+    std::atomic_ref<uint32_t>(t.effect_stats_packed).store(packed_stats, std::memory_order_release);
+    t.effect_level0.reset();
+    gpu::TextureDesc desc{};
+    desc.type = gpu::TextureType::tex2d;
+    desc.format = effects_hdr_format;
+    desc.usage = gpu::texture_sampler;
+    desc.width = w;
+    desc.height = h;
+    desc.mip_levels = mips;
+    desc.debug_name = "effect dequant";
+    gpu::Texture* made = device_->create_texture(desc);
+    if (!made || !stage_effect_texture(t.id, made, w, h, mips, half_texels)) {
+        device_->release(made);
+        return;
+    }
+    replaced_any_.store(true, std::memory_order_relaxed);
 }
 
 bool GpuSink::stage_buffer(uint32_t id, gpu::Buffer* buffer, const void* data, uint32_t size) {
@@ -6084,9 +6230,27 @@ void GpuSink::staged_done(bool submitted) {
             continue;
         }
         ScaledCopy& c = scaled_copies_[index];
+        if (r.stand_in == stand_in_effect_dequant) {
+            if (c.id != r.id) {
+                retire(c.texture);
+                retire(c.levels);
+                retire(c.effect_dequant);
+                c = {r.id, nullptr, 1, nullptr, r.texture};
+            } else {
+                retire(c.effect_dequant);
+                c.effect_dequant = r.texture;
+            }
+            if (index < effect_dequant_ready_.size())
+                std::atomic_ref<uint32_t>(effect_dequant_ready_[index]).store(r.id, std::memory_order_release);
+            continue;
+        }
+        gpu::Texture* const kept_dequant = c.id == r.id ? c.effect_dequant : nullptr;
+        if (c.id != r.id)
+            retire(c.effect_dequant);
         retire(c.texture);
         retire(c.levels);
-        c = r.from ? ScaledCopy{r.id, nullptr, 1, r.texture} : ScaledCopy{r.id, r.texture, 1, nullptr};
+        c = r.from ? ScaledCopy{r.id, nullptr, 1, r.texture, kept_dequant}
+                   : ScaledCopy{r.id, r.texture, 1, nullptr, kept_dequant};
         stand_in.store(uint64_t{r.id} | uint64_t{r.stand_in} << 32, std::memory_order_release);
         any_stand_in_.store(true, std::memory_order_release);
     }
@@ -6287,14 +6451,19 @@ void GpuSink::set_texture_detail(const TextureDetail& detail) {
 void GpuSink::set_effects(const Effects& effects) {
     const std::lock_guard<std::mutex> drawing(draw_mutex_);
     const bool bounce_changed = effects.bounce != effects_.bounce;
+    const bool neutral_changed = (effects.effect_params.debug_view == 1u) != (effects_.effect_params.debug_view == 1u);
+    const bool params_changed = !(effects.effect_params == effects_.effect_params);
     effects_ = effects;
     effects_bounce_.store(effects.bounce, std::memory_order_relaxed);
+    effects_debug_view_.store(effects.effect_params.debug_view, std::memory_order_release);
     classes_want(classes_want_effects, effects.bloom != SL_BLOOM_OFF || effects.occlusion || effects.bounce);
     // The device defers each release until the GPU is done with it.
-    if (!effects.on() && effects_chain_)
+    if (!effects.on() && !effects_hdr_on_ && effects_chain_)
         effects_chain_->release_textures();
-    if (bounce_changed) {
-        if (!effects.bounce && !reflections_) {
+    if (params_changed)
+        ++pair_generation_;
+    if (bounce_changed || neutral_changed) {
+        if (bounce_changed && !effects.bounce && !reflections_ && !(lighting_ & SL_LIGHTING_IMPROVED_EFFECTS)) {
             if (effects_chain_)
                 effects_chain_->release_history();
             surround_ = {};
@@ -6608,21 +6777,28 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
                key.target == prepass_target;
     v.blocker = key.target == blocker_target || key.target == world_caster_target;
     v.mirrored = key.target == mirror_target;
-    const bool is_effect_key = main && (key.shadows & key_soft_particle) != 0;
+    const bool is_effects_hdr = key.target == effects_hdr_target;
+    const bool is_effect_key = (main || is_effects_hdr) && (key.shadows & key_soft_particle) != 0;
     const bool is_sky_key =
         main && !is_effect_key && (key.shadows == key_sky_enhance || key.shadows == key_sky_enhance_hd);
     if (is_effect_key) {
+        if (is_effects_hdr) {
+            v.motion = false;
+            v.depth_color = false;
+            v.cover = cover_none;
+        }
         v.shadows = 0;
         v.reflects = 0;
         v.reflect_rough = 0;
         v.effect_fx = static_cast<uint8_t>(key.shadows & key_effect_fx_mask);
         v.effect_subtractive = v.effect_fx != 0 && (key.shadows & key_effect_subtractive) != 0;
-        v.effect_lights = v.effect_fx >= 2 && !v.effect_subtractive && (key.shadows & key_effect_lights) != 0;
+        v.effect_lights = v.effect_fx != 0 && !v.effect_subtractive && (key.shadows & key_effect_lights) != 0;
         v.effect_shadows = (v.effect_fx != 0 && !v.effect_subtractive)
                                ? static_cast<uint8_t>((key.shadows & key_effect_shadow_mask) >> key_effect_shadow_shift)
                                : uint8_t{0};
         v.effect_premul =
-            (v.effect_fx == 1 && !v.effect_subtractive) ? effect_premul_mode(key.blend, key.equation) : uint8_t{0};
+            (v.effect_fx != 0 && !v.effect_subtractive) ? effect_premul_mode(key.blend, key.equation) : uint8_t{0};
+        v.effect_hdr = is_effects_hdr && v.effect_fx != 0 && !v.effect_subtractive;
         const bool want_soft = v.effect_fx == 0 || (key.shadows & key_effect_soft_depth) != 0;
         v.soft_particle = want_soft ? soft_particle_mode(key.blend, key.equation) : uint8_t{0};
         v.coverage = 0;
@@ -6638,6 +6814,7 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
         v.effect_subtractive = false;
         v.effect_shadows = 0;
         v.effect_premul = 0;
+        v.effect_hdr = false;
         v.coverage = 0;
         v.made_normals = false;
         v.relief = false;
@@ -6655,6 +6832,7 @@ ShaderVariant GpuSink::shader_variant(const PipelineKey& key, const Specializati
         v.effect_subtractive = false;
         v.effect_shadows = 0;
         v.effect_premul = 0;
+        v.effect_hdr = false;
         v.sky = false;
         v.sky_hd = false;
         // A smoothed cutout covers the main target's samples, a count baked as its pipeline's is.
@@ -6822,6 +7000,7 @@ void GpuSink::use_lighting(uint32_t flags) {
     classes_want(classes_want_lights, specialized_ && (flags & SL_LIGHTING_ADDED) != 0);
     classes_want(classes_want_improved_effects, specialized_ && (flags & SL_LIGHTING_IMPROVED_EFFECTS) != 0);
     reach_lights_.store(specialized_ && has_dynamic_lights(flags), std::memory_order_relaxed);
+    effects_probe_.store((flags & SL_LIGHTING_IMPROVED_EFFECTS) != 0, std::memory_order_relaxed);
     if (flags == lighting_)
         return;
     {
@@ -6829,6 +7008,18 @@ void GpuSink::use_lighting(uint32_t flags) {
         lighting_ = flags;
         for (PreparedDraws& prepared : prepared_)
             prepared.serial = 0;
+    }
+    if (!(flags & SL_LIGHTING_IMPROVED_EFFECTS)) {
+        if (effects_chain_) {
+            effects_chain_->invalidate_effect_irradiance();
+            effects_chain_->invalidate_effect_volume();
+        }
+        if (!effects_.bounce && !reflections_) {
+            if (effects_chain_)
+                effects_chain_->release_history();
+            surround_ = {};
+            release_probe();
+        }
     }
     ++pair_generation_;
 }
@@ -7428,6 +7619,7 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
     // (sl_frame_unseen): the register ambient of their lit color channel 0 plus half the luminance of any other
     // enabled console lights on the same draw (hemisphere average diffuse fill).
     double ambient = 0.0;
+    double amb_rgb[3] = {0.0, 0.0, 0.0};
     uint32_t lit = 0;
     for (uint32_t d = 0; d < current.draw_count; ++d) {
         const sl_draw_desc& desc = current.draws[d].desc;
@@ -7462,7 +7654,15 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
         const uint8_t (&a)[4] = desc.combiner_params->ambient[0];
         const float rgb[3] = {static_cast<float>(a[0]), static_cast<float>(a[1]), static_cast<float>(a[2])};
         ambient += color_luminance(rgb) + fill;
+        for (int c = 0; c < 3; ++c)
+            amb_rgb[c] += std::pow(static_cast<double>(a[c]) / 255.0, 2.2);
         ++lit;
+    }
+    if (lit > 0) {
+        for (int c = 0; c < 3; ++c)
+            shadow_.ambient_rgb[c] = static_cast<float>(amb_rgb[c] / static_cast<double>(lit));
+    } else {
+        shadow_.ambient_rgb[0] = shadow_.ambient_rgb[1] = shadow_.ambient_rgb[2] = 0.08f;
     }
     shadow_.shade = shadow_shade(color_luminance(key.color), ambient, lit, shadow_.sky, effects_.tuning.shadow_prelit);
 }
@@ -7691,9 +7891,10 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         blocker_ndc[c][1] = 1.0;
         blocker_ndc[c][2] = -1.0;
         blocker_ndc[c][3] = 1.0;
-        if (!(blocker_cascades >> c & 1u) || !(caster_cascades >> c & 1u))
+        if (!(blocker_cascades >> c & 1u) ||
+            (!(caster_cascades >> c & 1u) && !(lighting_ & SL_LIGHTING_IMPROVED_EFFECTS)))
             continue;
-        if (!(caster_full >> c & 1u)) {
+        if (!(caster_full >> c & 1u) && !(lighting_ & SL_LIGHTING_IMPROVED_EFFECTS)) {
             const double u0 = (caster_ndc[c][0] + 1.0) * 0.5;
             const double u1 = (caster_ndc[c][1] + 1.0) * 0.5;
             const double v0 = (1.0 - caster_ndc[c][3]) * 0.5;
@@ -8565,6 +8766,8 @@ void GpuSink::release_probe() {
 }
 
 bool GpuSink::probe_targets() {
+    if (!reflect_sampler())
+        return false;
     if (probe_.color && probe_.depth && probe_.format == color_format_)
         return true;
     release_probe();
@@ -8595,6 +8798,7 @@ bool GpuSink::probe_targets() {
 
 void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current, uint32_t views,
                          const PreparedDraws& prepared, const Mapping& map, bool recorded) {
+    probe_.last_cut = false;
     if (!recorded || !mirror_.eyed || !effects_chain_)
         return;
     const uint32_t fv = first_world_view(frame.views, views);
@@ -8641,6 +8845,7 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
     } else {
         probe_.idle_ticks = 0;
     }
+    probe_.last_cut = full_refresh;
     const uint32_t first_face = full_refresh ? 0u : probe_.next_face;
     const uint32_t last_face = full_refresh ? 5u : probe_.next_face;
     if (full_refresh || probe_.next_face == 0)
@@ -9239,10 +9444,11 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Na
     // depth color is always the next target.
     const bool caster = key.target == shadow_target || key.target == blocker_target ||
                         key.target == world_caster_target || key.target == prepass_target,
-               mirror = key.target == mirror_target, surface = key.target == surface_target;
-    if ((caster || mirror || surface) && !native)
+               mirror = key.target == mirror_target, surface = key.target == surface_target,
+               effects_hdr = key.target == effects_hdr_target;
+    if ((caster || mirror || surface || effects_hdr) && !native)
         return nullptr;
-    const bool main = key.target == 0, layer = !main && !caster && !mirror && !surface;
+    const bool main = key.target == 0, layer = !main && !caster && !mirror && !surface && !effects_hdr;
     const bool motion = motion_vectors_ && main, moves = motion && writes_motion(key);
     const bool depth_color = depth_colors_ && main;
     const uint32_t vs = skinned ? (motion ? skin_motion_vertex : 0) + (key.weights == key_terms ? terms_vertex
@@ -9352,7 +9558,7 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Na
     d.rasterizer.front_face = mirror ? gpu::FrontFace::clockwise : gpu::FrontFace::counter_clockwise;
     // Without its test a draw still writes depth unless told not to, so the test stays on and always passes.
     d.depth_stencil.depth_test = !layer;
-    d.depth_stencil.depth_write = !layer && !(key.depth & SL_MATERIAL_NO_DEPTH_WRITE);
+    d.depth_stencil.depth_write = !layer && !effects_hdr && !(key.depth & SL_MATERIAL_NO_DEPTH_WRITE);
     d.depth_stencil.depth_compare =
         key.depth & SL_MATERIAL_NO_DEPTH_TEST
             ? gpu::CompareOp::always
@@ -9361,18 +9567,16 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Na
         d.color_targets[0] = color_target(SL_BLEND_OPAQUE, {}, 0, surface_eye_format);
         d.color_targets[1] = color_target(SL_BLEND_OPAQUE, {}, 0, surface_face_format);
         d.color_target_count = 2;
+    } else if (effects_hdr) {
+        // Stage 3 linear HDR premultiplied accumulation: RGB = rgb_out + (1 - a_s) * dst_rgb, A = (1 - a_s) * dst_a.
+        const sl_blend_equation hdr_premul{SL_BLEND_FACTOR_ONE,  SL_BLEND_FACTOR_INV_SRC_ALPHA, SL_BLEND_OP_ADD,
+                                           SL_BLEND_FACTOR_ZERO, SL_BLEND_FACTOR_INV_SRC_ALPHA, SL_BLEND_OP_ADD};
+        const uint8_t hdr_writes = static_cast<uint8_t>(key.writes & ~uint8_t{SL_MATERIAL_NO_ALPHA_WRITE});
+        d.color_targets[0] = color_target(SL_BLEND_CUSTOM, hdr_premul, hdr_writes, effects_hdr_format);
+        d.color_target_count = 1;
     } else if (!caster) {
-        const bool premul_fx = native && main && (key.shadows & key_soft_particle) != 0 &&
-                               (key.shadows & key_effect_fx_mask) == 1 && (key.shadows & key_effect_subtractive) == 0 &&
-                               effect_premul_mode(key.blend, key.equation) != 0;
-        if (premul_fx) {
-            const sl_blend_equation premul{SL_BLEND_FACTOR_ONE,  SL_BLEND_FACTOR_INV_SRC_ALPHA, SL_BLEND_OP_ADD,
-                                           SL_BLEND_FACTOR_ZERO, SL_BLEND_FACTOR_ONE,           SL_BLEND_OP_ADD};
-            d.color_targets[0] = color_target(SL_BLEND_CUSTOM, premul, key.writes, color_format_);
-        } else {
-            d.color_targets[0] = color_target(key.blend, key.equation, key.writes,
-                                              layer ? static_cast<gpu::Format>(key.target) : color_format_);
-        }
+        d.color_targets[0] = color_target(key.blend, key.equation, key.writes,
+                                          layer ? static_cast<gpu::Format>(key.target) : color_format_);
         d.color_target_count = 1;
     } else {
         // Into the maps, less-or-equal (its key's depth 0), clamped rather than clipped toward the light. Shadow map
@@ -9395,10 +9599,11 @@ gpu::GraphicsPipeline* GpuSink::create_pipeline(const PipelineKey& key, const Na
             native ? cover_kind(key, key.specialization ? &specializations_[key.specialization - 1u] : nullptr)
                    : cover_none);
     d.depth_format = caster ? shadow_format_ : layer ? gpu::Format::invalid : depth_format_;
-    d.samples = main ? samples_ : 1;
+    d.samples = (main || effects_hdr) ? samples_ : 1;
     d.debug_name = key.target == blocker_target        ? "blocker"
                    : key.target == prepass_target      ? "prepass"
                    : key.target == world_caster_target ? "world caster"
+                   : key.target == effects_hdr_target  ? "effects_hdr"
                    : caster                            ? "caster"
                    : mirror                            ? "mirror"
                    : surface                           ? "surface"
@@ -9489,7 +9694,8 @@ void GpuSink::remake_pipelines() {
     for (uint32_t i = 0; i < pipeline_slots_; ++i) {
         PipelineSlot& slot = pipelines_[i];
         // Every slot claimed is used: a submit claims and makes its pipelines in one hold of the lock.
-        if (!slot.used.load(std::memory_order_acquire) || (slot.key.target != 0 && slot.key.target != mirror_target))
+        if (!slot.used.load(std::memory_order_acquire) ||
+            (slot.key.target != 0 && slot.key.target != mirror_target && slot.key.target != effects_hdr_target))
             continue;
         if (!slot.key.specialization) {
             (void)remade_.push_back({i, slot.pipeline.load(std::memory_order_relaxed)}); // reserved for every slot
@@ -9554,8 +9760,14 @@ bool GpuSink::create_targets(uint32_t width, uint32_t height, Targets& out) {
         if (ms)
             t.cover_ms = make(cover_format, gpu::texture_color_target, samples_, "main cover samples");
     }
-    if ((covers_ && (!t.cover || (ms && !t.cover_ms))) || !t.color || !t.depth || (motion_vectors_ && !t.motion) ||
-        (ms && !t.color_ms) || (ms && motion_vectors_ && !t.motion_ms) ||
+    if (effects_hdr_on_) {
+        t.effects_hdr = make(effects_hdr_format, sampled, 1, "effects hdr");
+        if (ms)
+            t.effects_hdr_ms = make(effects_hdr_format, gpu::texture_color_target, samples_, "effects hdr samples");
+    }
+    if ((covers_ && (!t.cover || (ms && !t.cover_ms))) ||
+        (effects_hdr_on_ && (!t.effects_hdr || (ms && !t.effects_hdr_ms))) || !t.color || !t.depth ||
+        (motion_vectors_ && !t.motion) || (ms && !t.color_ms) || (ms && motion_vectors_ && !t.motion_ms) ||
         (depth_colors_ && (!t.depth_color || !t.depth_color_ms))) {
         release(t);
         return false;
@@ -9574,11 +9786,13 @@ void GpuSink::set_targets(const Targets& t) {
     depth_color_ms_ = t.depth_color_ms;
     cover_ = t.cover;
     cover_ms_ = t.cover_ms;
+    effects_hdr_ = t.effects_hdr;
+    effects_hdr_ms_ = t.effects_hdr_ms;
 }
 
 void GpuSink::release(const Targets& t) {
-    for (gpu::Texture* texture :
-         {t.color, t.depth, t.motion, t.color_ms, t.motion_ms, t.depth_color, t.depth_color_ms, t.cover, t.cover_ms})
+    for (gpu::Texture* texture : {t.color, t.depth, t.motion, t.color_ms, t.motion_ms, t.depth_color, t.depth_color_ms,
+                                  t.cover, t.cover_ms, t.effects_hdr, t.effects_hdr_ms})
         device_->release(texture);
 }
 
@@ -9921,8 +10135,9 @@ void GpuSink::classified(const Frame& frame) {
     std::shared_lock<ChangeLock> lock(change_lock_);
     // Reflections, shadows, and lighting on or chosen for the next present: claim pipelines before it draws.
     const uint32_t reflecting = reflections_ ? reflections_ : reflections_chosen_;
-    const bool probing = reflecting != 0 || effects_bounce_.load(std::memory_order_relaxed) || bounce_chosen_;
     const uint32_t lighting = lighting_ | lighting_chosen_;
+    const bool probing = reflecting != 0 || effects_bounce_.load(std::memory_order_relaxed) || bounce_chosen_ ||
+                         (lighting & SL_LIGHTING_IMPROVED_EFFECTS) != 0;
     const uint32_t shadow_level = shadow_level_ ? shadow_level_ : shadows_chosen_;
     if (!(has_dynamic_lights(lighting) || shadow_level || probing) || !specialized_ ||
         frame.classes.size() < frame.draw_count)
@@ -10124,9 +10339,24 @@ void GpuSink::classified(const Frame& frame) {
             const uint8_t ebits =
                 effect_pipeline_bits(frame, i, mesh, material, passes[0].key, known_world, lighting, shadow_level);
             if (ebits != 0) {
+                const bool non_sub_fx = (ebits & key_effect_fx_mask) != 0 && (ebits & key_effect_subtractive) == 0;
+                if (non_sub_fx && d.textures) {
+                    for (uint32_t t = 0; t < d.texture_count; ++t) {
+                        const uint32_t tid = d.textures[t].texture.id;
+                        if (tid && handle_index(tid) < textures_.size()) {
+                            TextureMirror& tm = textures_[handle_index(tid)];
+                            if (tm.id == tid && !tm.effect_tried)
+                                ensure_effect_dequant(tm);
+                        }
+                    }
+                }
                 PipelineKey key = specialized_key(passes[0].key, own);
-                if (key.target == 0)
+                if (key.target == 0) {
                     key.shadows = ebits;
+                    if (non_sub_fx && can_effects_hdr(samples_) &&
+                        effects_debug_view_.load(std::memory_order_acquire) != 1u)
+                        key.target = effects_hdr_target;
+                }
                 if (!(key == last_soft)) {
                     last_soft = key;
                     claim_once(key);
@@ -10720,7 +10950,9 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
     const bool shadowed = shadow_level_ && (shadow_level_ != shadow_rays || rays_traced()) && world_view;
     // And whether they are drawn in the mirror, or blend it in: reflections are on and it is a view of the world.
     const bool reflecting = reflections_ && world_view;
-    const bool probing = (reflections_ || effects_bounce_.load(std::memory_order_relaxed)) && world_view;
+    const bool probing = (reflections_ || effects_bounce_.load(std::memory_order_relaxed) ||
+                          effects_probe_.load(std::memory_order_relaxed)) &&
+                         world_view;
     // And whether its batches can be the HUD's, which the main pass draws at the effect point (effects.hpp,
     // hud_at_point): the frame is classed, and it is a view of the main target marked none of SL_VIEW_OVER_SCENE,
     // SL_VIEW_2D and SL_VIEW_SHADOW_MAP. A batch's draws are all the HUD's or none (frame.hpp, batch).
@@ -10841,7 +11073,9 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         bool soft_particle = false;
         bool effect_probe = false;
         bool effect_csm = false;
+        bool use_effects_hdr = false;
         uint8_t special_shadow_bits = 0;
+        uint8_t chosen_ebits = 0;
         bool use_effect_pipe = false;
         if (reflects == reflects_none && specialized && !unseen && !(own & own_shadows) && pass_count == 1) {
             const uint8_t ebits = effect_pipeline_bits(frame, order[head], mesh, material, passes[0].key, known_world,
@@ -10851,9 +11085,16 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                            : sky_pipeline_bits(frame, order[head], mesh, material, passes[0].key, known_world);
             const uint8_t bits_use = ebits != 0 ? ebits : sbits;
             if (bits_use != 0) {
+                const uint8_t efx = ebits != 0 ? static_cast<uint8_t>(ebits & key_effect_fx_mask) : uint8_t{0};
+                const bool non_sub_fx = efx != 0 && (ebits & key_effect_subtractive) == 0;
+                const bool want_hdr =
+                    non_sub_fx && effects_hdr_on_ && effects_debug_view_.load(std::memory_order_acquire) != 1u;
                 PipelineKey key = specialized_key(passes[0].key, own);
-                if (key.target == 0)
+                if (key.target == 0) {
                     key.shadows = bits_use;
+                    if (want_hdr)
+                        key.target = effects_hdr_target;
+                }
                 if (!(key == last_soft_key)) {
                     last_soft_key = key;
                     last_soft = lookup_pipeline(key);
@@ -10861,12 +11102,23 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                 if (last_soft != nullptr) {
                     use_effect_pipe = true;
                     special_shadow_bits = bits_use;
+                    chosen_ebits = ebits;
                     if (ebits != 0) {
-                        const uint8_t efx = static_cast<uint8_t>(ebits & key_effect_fx_mask);
                         soft_particle = efx == 0 || (ebits & key_effect_soft_depth) != 0;
-                        effect_probe = (efx == 1 || efx == 2) && (ebits & key_effect_subtractive) == 0;
+                        effect_probe = non_sub_fx;
                         effect_csm = ((ebits & key_effect_shadow_mask) >> key_effect_shadow_shift) == 1u;
+                        use_effects_hdr = want_hdr;
                     }
+                }
+            }
+        }
+        if (use_effects_hdr) {
+            for (uint32_t t = 0; t < set.count; ++t) {
+                if (!set.textures[t] || ((set.replaced >> t) & 1u) != 0)
+                    continue;
+                if (has_effect_dequant(*set.textures[t])) {
+                    set.effect_dequant |= 1u << t;
+                    swizzles &= ~(3u << (2u * t));
                 }
             }
         }
@@ -10915,6 +11167,37 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                                            ? static_cast<float>(std::max({c.shine[1], c.shine[2], c.shine[3]})) / 255.0f
                                            : 0.0f;
                 fs.reflect_shine = reflect_shine(std::max(c.f0, shine_f0), rough);
+            } else if (use_effect_pipe && chosen_ebits != 0 && (chosen_ebits & key_effect_fx_mask) != 0 &&
+                       order[head] < frame.classes.size()) {
+                const DrawClass& c = frame.classes[order[head]];
+                const float wm = world_meter_ > 0.0f ? world_meter_ : 1.0f;
+                fs.reflect_strength =
+                    c.effect_radius > 0.0f ? std::clamp(c.effect_radius, 0.15f * wm, 1.2f * wm) : 0.45f * wm;
+                uint32_t packed = 0;
+                for (uint32_t t = 0; t < set.count; ++t) {
+                    if (!set.textures[t])
+                        continue;
+                    const uint32_t s = std::atomic_ref<const uint32_t>(set.textures[t]->effect_stats_packed)
+                                           .load(std::memory_order_acquire);
+                    if ((s & (1u << 25u)) != 0) {
+                        packed = s;
+                        break;
+                    }
+                }
+                const uint32_t hint = (d.flags & SL_DRAW_EFFECT_HINT_MASK) >> 9u;
+                const uint8_t pm = effect_premul_mode(material.blend, material.equation);
+                const bool is_add = pm != 0;
+                const bool src_one = pm == 2u || (material.blend == SL_BLEND_CUSTOM &&
+                                                  material.equation.color_src == SL_BLEND_FACTOR_ONE);
+                packed |= (hint & 3u) << 26u;
+                if (is_add)
+                    packed |= 1u << 28u;
+                if (src_one)
+                    packed |= 1u << 29u;
+                if (c.effect_fx == effect_fx_emissive && c.reason != static_cast<uint8_t>(ClassReason::frame_mesh) &&
+                    c.reason != static_cast<uint8_t>(ClassReason::particles))
+                    packed |= 1u << 30u;
+                fs.reflect_shine = packed;
             }
             if (need_stages && material.stage_count)
                 std::memcpy(fs.stages, material.stages, material.stage_count * sizeof(fs.stages[0]));
@@ -10933,7 +11216,8 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             const DrawUniforms plain = {{d.color.x, d.color.y, d.color.z, d.color.w},
                                         material.alpha_cutoff,
                                         texture ? texture_bias(d.textures[0].sampler.lod_bias) : 0.0f,
-                                        texture && !set.replaced ? texture->swizzle : uint32_t{swizzle_rgba},
+                                        texture && !set.replaced && !set.effect_dequant ? texture->swizzle
+                                                                                        : uint32_t{swizzle_rgba},
                                         target ? 1u : samples_};
             if (!add(out.plain, plain, uniforms))
                 return false;
@@ -10980,10 +11264,11 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
         batch->blended = material.blend != SL_BLEND_OPAQUE;
         batch->soft_particle = soft_particle;
         batch->effect_probe = effect_probe;
+        batch->effects_hdr = use_effects_hdr;
         batch->cull = material.cull;
         const uint32_t depth_cmp = material.depth >> depth_compare_shift;
-        const bool want_opaque_depth = target == 0 && !batch->blended && pass_count == 1 && !unseen &&
-                                       !effective_alpha_tested &&
+        const bool want_opaque_depth = target == 0 && !batch->blended && !use_effects_hdr && pass_count == 1 &&
+                                       !unseen && !effective_alpha_tested &&
                                        !(material.depth & (SL_MATERIAL_NO_DEPTH_WRITE | SL_MATERIAL_NO_DEPTH_TEST)) &&
                                        !(material.writes & SL_MATERIAL_NO_COLOR_WRITE) &&
                                        (depth_cmp == SL_DEPTH_LEQUAL || depth_cmp == SL_DEPTH_LESS) &&
@@ -11174,7 +11459,7 @@ void GpuSink::follow(const WindowSystem::Followed& window, uint32_t* scale, uint
 }
 
 bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t target_width, uint32_t target_height,
-                           uint32_t asked_samples, gpu::Format format, bool asked_covers) {
+                           uint32_t asked_samples, gpu::Format format, bool asked_covers, bool asked_effects_hdr) {
     // An ask the target has not taken yet gives the count the GPU can, said once: the ask is kept below. So does a
     // format it has not taken.
     const bool reformatted = format != color_format_;
@@ -11187,13 +11472,17 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t targ
     const uint32_t old_samples = samples_;
     const gpu::Format old_format = color_format_;
     const bool old_covers = covers_;
+    const bool old_effects_hdr = effects_hdr_on_;
     const bool covers = asked_covers && can_cover(samples);
+    const bool effects_hdr = asked_effects_hdr && can_effects_hdr(samples);
     const bool resampled = samples != old_samples;
-    const bool remade = resampled || reformatted || covers != old_covers; // what bakes them is made again
+    const bool remade = resampled || reformatted || covers != old_covers ||
+                        effects_hdr != old_effects_hdr; // what bakes them is made again
     if (!remade && scale == scale_ && display_width == display_width_ && target_width == target_width_ &&
         target_height == target_height_) {
         asked_samples_ = asked_samples; // the count and size the target has: nothing is made again
         asked_covers_ = asked_covers;
+        asked_effects_hdr_ = asked_effects_hdr;
         return true;
     }
     // A change of the count or the format waits for the submit and the preparation that are running, and holds off
@@ -11205,6 +11494,7 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t targ
             use_samples(samples);
         color_format_ = format;
         covers_ = covers;
+        effects_hdr_on_ = effects_hdr;
     }
     const Targets old = targets();
     Targets made;
@@ -11225,6 +11515,7 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t targ
             use_samples(old_samples);
         color_format_ = old_format;
         covers_ = old_covers;
+        effects_hdr_on_ = old_effects_hdr;
         SL_ERROR("render",
                  "the GPU cannot make a target of %u x %u with %u samples a pixel: it stays at %u x %u with %u",
                  target_width, target_height, samples, target_width_, target_height_, old_samples);
@@ -11261,6 +11552,7 @@ bool GpuSink::apply_target(uint32_t scale, uint32_t display_width, uint32_t targ
     }
     asked_samples_ = asked_samples;
     asked_covers_ = asked_covers;
+    asked_effects_hdr_ = asked_effects_hdr;
     if (scale != scale_) {
         copy_scale_.store(scale, std::memory_order_release);
         rescaled_.store(true, std::memory_order_release);
@@ -11837,6 +12129,72 @@ gpu::RenderPass* GpuSink::begin_main_pass(gpu::CommandBuffer* cmd, bool first, b
     return device_->begin_render_pass(cmd, desc);
 }
 
+gpu::RenderPass* GpuSink::begin_effects_hdr_pass(gpu::CommandBuffer* cmd, bool clear, bool keep) {
+    if (!effects_hdr_)
+        return nullptr;
+    gpu::RenderPassDesc desc{};
+    desc.color[0] = main_attachment(effects_hdr_, effects_hdr_ms_, clear ? gpu::LoadOp::clear : gpu::LoadOp::load, true,
+                                    clear, {0.0f, 0.0f, 0.0f, 1.0f});
+    desc.color_count = 1;
+    desc.depth = {depth_,
+                  gpu::LoadOp::load,
+                  keep ? gpu::StoreOp::store : gpu::StoreOp::dont_care,
+                  gpu::LoadOp::dont_care,
+                  gpu::StoreOp::dont_care,
+                  1.0f,
+                  0,
+                  false,
+                  0};
+    return device_->begin_render_pass(cmd, desc);
+}
+
+bool GpuSink::flush_effects_hdr(gpu::CommandBuffer* cmd, MainPassState& ps, bool resume_main) {
+    if (ps.in_effects_hdr && ps.pass) {
+        device_->end_render_pass(ps.pass);
+        ps.pass = nullptr;
+        ps.in_effects_hdr = false;
+    }
+    const uint32_t dbg_view = effects_debug_view_.load(std::memory_order_acquire);
+    const bool keep_for_debug = dbg_view >= 2u && !ps.after_effects;
+    const bool do_flush = ps.effects_hdr_dirty && effects_hdr_ && effects_chain_ && !keep_for_debug &&
+                          ps.effects_region.width > 0 && ps.effects_region.height > 0;
+    if (do_flush) {
+        if (ps.pass) {
+            device_->end_render_pass(ps.pass);
+            ps.pass = nullptr;
+        }
+        const bool prepared = effects_chain_->prepare_effects_hdr_flush(
+            cmd, color_, effects_hdr_, ps.effects_region, target_width_, target_height_,
+            effects_.effect_params.no_dither, dbg_view >= 2u ? dbg_view : 0u, dbg_view >= 2u);
+        ps.pass = begin_main_pass(cmd, false, ps.keep);
+        if (!ps.pass)
+            return false;
+        if (prepared) {
+            const EffectChain::Attachments attachments{color_format_,
+                                                       motion_ ? motion_format : gpu::Format::invalid,
+                                                       depth_color_ms_ ? depth_color_format : gpu::Format::invalid,
+                                                       cover_ ? cover_format : gpu::Format::invalid,
+                                                       depth_format_,
+                                                       samples_};
+            effects_chain_->composite_effects_hdr_flush(cmd, ps.pass, attachments, ps.effects_region);
+        }
+        ps.effects_hdr_dirty = false;
+        ps.effects_region = {};
+    }
+    if (!resume_main) {
+        if (ps.pass) {
+            device_->end_render_pass(ps.pass);
+            ps.pass = nullptr;
+        }
+        return true;
+    }
+    if (!ps.pass) {
+        ps.pass = begin_main_pass(cmd, false, ps.keep);
+        return ps.pass != nullptr;
+    }
+    return true;
+}
+
 void GpuSink::rescale_copy_targets(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current) {
     for (uint32_t i = 0; i < frame.draw_count; ++i)
         if (current.draw_ok[i])
@@ -12161,6 +12519,7 @@ void GpuSink::fit_target() {
     const bool next_covers =
         (effects_.occlusion || effects_.bounce || (next_lighting & SL_LIGHTING_IMPROVED_EFFECTS) != 0) &&
         effects_chain_ != nullptr;
+    const bool next_effects_hdr = (next_lighting & SL_LIGHTING_IMPROVED_EFFECTS) != 0 && effects_chain_ != nullptr;
     // A scale or display set makes the whole scale's target; with neither the target keeps its size, a box a window
     // followed last included.
     const TargetSize target{target_width_, target_height_};
@@ -12185,18 +12544,21 @@ void GpuSink::fit_target() {
     }
     const bool failed = followed && next_scale == failed_scale_ && next_display == failed_display_ &&
                         next_target == failed_target_ && next_samples == failed_samples_ &&
-                        next_format == failed_format_ && next_covers == failed_covers_;
+                        next_format == failed_format_ && next_covers == failed_covers_ &&
+                        next_effects_hdr == failed_effects_hdr_;
     if ((next_scale != scale_ || next_display != display_width_ || next_target != target ||
-         next_samples != asked_samples_ || next_format != color_format_ || next_covers != asked_covers_) &&
+         next_samples != asked_samples_ || next_format != color_format_ || next_covers != asked_covers_ ||
+         next_effects_hdr != asked_effects_hdr_) &&
         !failed) {
         const bool made = apply_target(next_scale, next_display, next_target.width, next_target.height, next_samples,
-                                       next_format, next_covers); // logs a failure
+                                       next_format, next_covers, next_effects_hdr); // logs a failure
         failed_scale_ = made ? 0 : next_scale;
         failed_display_ = made ? 0 : next_display;
         failed_target_ = made ? TargetSize{} : next_target;
         failed_samples_ = made ? 0 : next_samples;
         failed_format_ = made ? gpu::Format::invalid : next_format;
         failed_covers_ = made ? false : next_covers;
+        failed_effects_hdr_ = made ? false : next_effects_hdr;
     }
     // A bound window that presents draws the present (pending_), in a command buffer it records its own drawing into.
     // Not with the tests' blend hook, which reads what the present wrote once it is submitted.
@@ -12233,6 +12595,7 @@ void GpuSink::fit_target() {
             if (c.id == id) {
                 device_->release(c.texture);
                 device_->release(c.levels);
+                device_->release(c.effect_dequant);
                 c = {};
             }
         }
@@ -12489,8 +12852,9 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
     // across the split, as it does at a copy.
     Effects effects = presented && effects_chain_ ? effects_ : Effects{};
     effects.history = presented && effects_chain_ && reflections_ != 0;
-    effects.effect_bloom =
-        presented && effects_chain_ && (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0 && cover_ != nullptr;
+    effects.effect_bloom = presented && effects_chain_ && (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0 &&
+                           effects_debug_view_.load(std::memory_order_acquire) != 1u &&
+                           (effects_hdr_ != nullptr || cover_ != nullptr);
     EffectPoint effects_at{views, EffectPoint::no_scene, views, views};
     if (effects.on())
         effects_at = effect_point(
@@ -12502,7 +12866,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
                         return true;
                 return false;
             });
-    const bool keep = frame.copy_count != 0 || effects_at.scene != EffectPoint::no_scene;
+    const bool keep = frame.copy_count != 0 || effects_at.scene != EffectPoint::no_scene || effects_hdr_ != nullptr;
     // Views are in logical pixels; the target has scale_ pixels a side for each, and display_width_ columns of them,
     // where each view is placed by its anchor.
     const Mapping map = main_mapping();
@@ -12525,7 +12889,8 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         if (!is_ready)
             view_draws_.clear();
         bool written = begin_records(r, frame.view_count);
-        r.bounded = (shadow_level_ && shadow_level_ != shadow_rays) || reflections_ || effects_.bounce;
+        r.bounded = (shadow_level_ && shadow_level_ != shadow_rays) || reflections_ || effects_.bounce ||
+                    (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0;
         for (uint32_t v = 0; written && v < views; ++v) {
             const sl_view_desc& view = frame.views[v];
             if (view.target != SL_TARGET_MAIN || !drawable(view))
@@ -12541,6 +12906,9 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
     // volumetric lighting / rain glints, and reflections by rays.
     if (shadow_level_ || reflections_ == SL_REFLECTIONS_RAYS || has_dynamic_lights(lighting_))
         choose_key(current, views);
+    if ((lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0 && effects_chain_ &&
+        first_world_view(frame.views, views) != UINT32_MAX)
+        (void)probe_targets();
     // The copies of the resources made since the last command buffer go first, before anything reads them.
     if (cmd && !record_staged(cmd)) {
         device_->cancel(cmd);
@@ -12604,14 +12972,65 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
             }
             // Each draw's hit record, for reflections by rays, once the small copies this command buffer records are
             // there (record_hit_copies): the first present after a live choice shades its hits as a start's does.
+            rays_->effect_proxies().clear();
             if (reflections_ == SL_REFLECTIONS_RAYS) {
                 Vector<HitRecord>& hits = rays_->hit_records();
-                const Vector<RayDraw>& draws = rays_->draws();
+                Vector<RayDraw>& draws = rays_->draws();
                 if (hits.resize(draws.size())) {
                     for (size_t i = 0; i < draws.size(); ++i)
                         hits[i] = hit_record_of(frame, draws[i]);
                 } else
                     hits.clear(); // out of memory: the build uploads none, and the march stands in
+                if ((lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0 && !current.effect_reflectors.empty()) {
+                    Vector<RayScene::EffectProxy>& proxies = rays_->effect_proxies();
+                    (void)proxies.reserve(current.effect_reflectors.size());
+                    for (const FrameEffectReflector& er : current.effect_reflectors) {
+                        if (er.draw >= frame.draw_count)
+                            continue;
+                        const sl_draw_desc& d = frame.draws[er.draw].desc;
+                        const MaterialMirror& mat = materials_[handle_index(d.material.id)];
+                        const HitRecipe& recipe = mat.hits;
+                        uint32_t layer = hit_none, sampling = 0;
+                        const uint32_t slot = recipe.texture != HitRecipe::none ? recipe.texture : 0u;
+                        if (er.has_tex && slot < d.texture_count && d.textures) {
+                            const uint32_t tid = d.textures[slot].texture.id;
+                            const size_t tindex = handle_index(tid);
+                            if (tid && tindex < hits_.ready.size() &&
+                                static_cast<uint32_t>(hits_.ready[tindex]) == tid) {
+                                const TextureMirror& tm = textures_[tindex];
+                                layer = static_cast<uint32_t>(hits_.ready[tindex] >> 32);
+                                sampling = hit_sampling(static_cast<uint32_t>(SL_WRAP_CLAMP),
+                                                        static_cast<uint32_t>(SL_WRAP_CLAMP), tm.swizzle);
+                            }
+                        }
+                        RayScene::EffectProxy ep{};
+                        ep.transform[0][0] = er.half[0];
+                        ep.transform[0][3] = er.center[0];
+                        ep.transform[1][1] = er.half[1];
+                        ep.transform[1][3] = er.center[1];
+                        ep.transform[2][2] = er.half[2];
+                        ep.transform[2][3] = er.center[2];
+                        ep.draw = er.draw;
+                        ep.hit.layer = layer;
+                        ep.hit.matrix[0][0] = 1.0f;
+                        ep.hit.matrix[1][1] = 1.0f;
+                        ep.hit.constant = layer != hit_none ? er.tint : er.color;
+                        ep.hit.material = 0xFFFFFFFFu;
+                        ep.hit.ambient = 0xFFFFFFFFu;
+                        uint32_t hflags =
+                            hit_blended | hit_effect_proxy | hit_rasterized | (er.src_one ? hit_add_one : hit_additive);
+                        if (layer != hit_none && ((recipe.flags & hit_alpha_tex) || !er.src_one))
+                            hflags |= hit_alpha_tex;
+                        ep.hit.flags = hflags;
+                        ep.hit.sampling = sampling;
+                        if (!proxies.push_back(ep))
+                            break;
+                        // Avoid double-counting a flat retained billboard already placed as a blended RayDraw.
+                        for (RayDraw& rd : draws)
+                            if (rd.draw == er.draw && rd.mask == SL_RAY_MASK_BLENDED)
+                                rd.mask = 0;
+                    }
+                }
             }
             const bool skins = ray_skins && (gpu ? recorded && transform_count : skin_transforms_.ready);
             rays_building_ =
@@ -12649,8 +13068,12 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         }
         if (reflections_ == SL_REFLECTIONS_PLANAR)
             draw_reflection(cmd, frame, current, views, prepared, map, recorded, presented);
-        if ((reflections_ || effects_.bounce) && recorded)
+        if ((reflections_ || effects_.bounce || (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0) && recorded) {
             draw_probe(cmd, frame, current, views, prepared, map, recorded);
+            if (effects_chain_)
+                effects_chain_->update_irradiance(cmd, probe_.last_cut, effects_.bounce,
+                                                  (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0);
+        }
         // Off the plane, the march through the kept scene and live 6-face probe, at half size, which the reflective
         // draws read.
         surfaces_.marched = false;
@@ -12660,8 +13083,14 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         // Opaque scene depth snapshot (1x) for soft-particle depth fade, drawn only when a 3D view has soft effects.
         soft_depth_drawn_ = false;
         soft_depth_view_ = UINT32_MAX;
-        if (recorded && depth_samplable_ && has_dynamic_lights(lighting_))
+        effect_volume_drawn_ = false;
+        effect_volume_view_ = UINT32_MAX;
+        if (recorded && depth_samplable_ && has_dynamic_lights(lighting_)) {
             draw_soft_depth(cmd, frame, current, views, prepared);
+            if (soft_depth_drawn_ && (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0 && shadow_level_ == shadow_rays &&
+                rays_traced() && effects_chain_ && added_.data)
+                draw_effect_volume(cmd, frame, current, views, prepared, map);
+        }
         // The main pass, kept for record_main_pass: held for the bound window's present, which may draw it straight
         // into its image, or recorded here.
         main_pass_ = {frame, &current, &prepared, views, recorded, keep, draw_scale_, map, effects, effects_at};
@@ -12805,22 +13234,47 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
     // draw_effects() so projected particle sprites (fireballs, explosions, tech sparks, flares) write HDR radiance
     // into cover and participate in multi-scale HDR bloom while staying protected from ambient occlusion.
     const bool over_in_scene = (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0;
+    MainPassState ps{pass, false, false, {}, m.keep, false};
     // The effects, then the views over the scene and the HUD's draws drawn at their point, over the finished scene,
     // in their views' order.
     const auto effects_and_over = [&] {
         close_main_group();
-        pass = draw_effects(cmd, pass);
+        if (ps.in_effects_hdr && ps.pass) {
+            device_->end_render_pass(ps.pass);
+            ps.pass = nullptr;
+            ps.in_effects_hdr = false;
+        }
+        gpu::Texture* eff_tex = nullptr;
+        if (effects_hdr_) {
+            if (ps.effects_hdr_dirty) {
+                eff_tex = effects_hdr_;
+            } else if (effects_debug_view_.load(std::memory_order_acquire) >= 2u) {
+                if (ps.pass) {
+                    device_->end_render_pass(ps.pass);
+                    ps.pass = nullptr;
+                }
+                if (gpu::RenderPass* clr = begin_effects_hdr_pass(cmd, true, ps.keep)) {
+                    device_->end_render_pass(clr);
+                    eff_tex = effects_hdr_;
+                }
+            }
+        }
+        ps.pass = draw_effects(cmd, ps.pass, eff_tex);
+        ps.effects_hdr_dirty = false;
+        ps.effects_region = {};
+        ps.in_effects_hdr = false;
+        ps.after_effects = true;
         gpu::DebugGroup over_group(*device_, cmd, "main_over_hud");
-        for (uint32_t v = m.effects_at.hud_from; pass && m.recorded && v < m.effects_at.before; ++v) {
+        for (uint32_t v = m.effects_at.hud_from; ps.pass && m.recorded && v < m.effects_at.before; ++v) {
             const sl_view_desc& view = frame.views[v];
             if (view.target != SL_TARGET_MAIN || !drawable(view) || !r.views[v].written)
                 continue;
             if (!over_in_scene && drawn_at_point(m.effects_at, view, v))
-                draw_view(cmd, pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v]);
+                draw_view(cmd, ps.pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v]);
             else if (hud_at_point(m.effects_at, view, v))
-                draw_view(cmd, pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v], Calls::hud);
+                draw_view(cmd, ps.pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v], Calls::hud);
         }
-        return pass != nullptr;
+        return ps.pass != nullptr;
     };
     for (uint32_t v = 0; v < m.views; ++v) {
         const sl_view_desc& view = frame.views[v];
@@ -12831,44 +13285,54 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
         if (placed && !over_in_scene && drawn_at_point(m.effects_at, view, v))
             continue; // no copy follows it (effect_point)
         if (m.recorded && r.views[v].written)
-            draw_view(cmd, pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v],
-                      placed && hud_at_point(m.effects_at, view, v) ? Calls::scene : Calls::all, !image);
+            draw_view(cmd, ps.pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v],
+                      placed && hud_at_point(m.effects_at, view, v) ? Calls::scene : Calls::all, !image,
+                      !image ? &ps : nullptr);
 
         // The view's copies, each between passes on the main target, then its clear in the next. A stretched view's
         // read the logical size in the middle, and a view's of the game's 2D where it stands at a UI scale of 100.
         // A frame with copies is not drawn into a window's image (draws_straight).
         const Place copied = frame_place(view);
-        for (uint32_t c = 0; pass && c < frame.copy_count; ++c) {
+        for (uint32_t c = 0; ps.pass && c < frame.copy_count; ++c) {
             const sl_copy_desc& copy = frame.copies[c];
             if (copy.view.id != v + 1 || !m.current->copy_ok[c])
                 continue;
-            device_->end_render_pass(pass);
+            if (ps.in_effects_hdr || ps.effects_hdr_dirty) {
+                if (!flush_effects_hdr(cmd, ps, false))
+                    break;
+            } else {
+                device_->end_render_pass(ps.pass);
+                ps.pass = nullptr;
+            }
             run_copy(cmd, copy, copied, m.map);
-            pass = begin_main_pass(cmd, false, m.keep);
+            ps.pass = begin_main_pass(cmd, false, m.keep);
             const uint32_t after = copy.flags & (SL_COPY_FLAG_CLEAR_COLOR | SL_COPY_FLAG_CLEAR_DEPTH);
-            if (pass && after) {
+            if (ps.pass && after) {
                 const bool whole = copy.source.width == 0;
-                device_->set_viewport(pass, {0.0f, 0.0f, drawn_w, drawn_h, 0.0f, 1.0f});
-                device_->set_scissor(pass, whole ? columns(copied, m.map, 0, 0, width_, height_)
-                                                 : columns(copied, m.map, copy.source.x, copy.source.y,
-                                                           int64_t{copy.source.x} + copy.source.width,
-                                                           int64_t{copy.source.y} + copy.source.height));
-                draw_clear(cmd, pass,
+                device_->set_viewport(ps.pass, {0.0f, 0.0f, drawn_w, drawn_h, 0.0f, 1.0f});
+                device_->set_scissor(ps.pass, whole ? columns(copied, m.map, 0, 0, width_, height_)
+                                                    : columns(copied, m.map, copy.source.x, copy.source.y,
+                                                              int64_t{copy.source.x} + copy.source.width,
+                                                              int64_t{copy.source.y} + copy.source.height));
+                draw_clear(cmd, ps.pass,
                            clear_pipelines_[after == SL_COPY_FLAG_CLEAR_COLOR   ? clear_color
                                             : after == SL_COPY_FLAG_CLEAR_DEPTH ? clear_depth
                                                                                 : clear_both],
                            copy.clear_depth, copy.clear_color);
             }
         }
-        if (!pass)
+        if (!ps.pass)
             break;
     }
-    if (pass && placed && m.effects_at.before == m.views)
+    if (ps.pass && placed && m.effects_at.before == m.views)
         effects_and_over();
+    const bool pass_ok = ps.pass != nullptr;
+    if (ps.in_effects_hdr || ps.effects_hdr_dirty)
+        (void)flush_effects_hdr(cmd, ps, false);
     load_view_ = 0;
-    if (pass)
-        device_->end_render_pass(pass);
-    else if (!present_failed_logged_) {
+    if (ps.pass)
+        device_->end_render_pass(ps.pass);
+    else if (!pass_ok && !present_failed_logged_) {
         SL_ERROR("render", "the GPU sink could not resume a frame after a copy or its effects: the rest is not drawn");
         present_failed_logged_ = true;
     }
@@ -12876,7 +13340,7 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
     return true;
 }
 
-gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass* pass) {
+gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, gpu::Texture* effects_hdr) {
     const MainPass& m = main_pass_;
     const uint32_t v = m.effects_at.scene;
     const sl_view_desc& view = m.frame.views[v];
@@ -12898,8 +13362,9 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
         samples_ > 1 ? (depth_colors_ ? depth_color_ : nullptr) : (depth_sampled_ ? depth_ : nullptr);
     if (pass)
         device_->end_render_pass(pass);
-    const bool drew =
-        effects_chain_->draw(cmd, m.effects, {color_, depth, cover_, target_width_, target_height_}, scene);
+    const bool keep_probe = (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0;
+    const bool drew = effects_chain_->draw(
+        cmd, m.effects, {color_, depth, cover_, target_width_, target_height_, effects_hdr, keep_probe}, scene);
     // The scene kept for the next present's screen-space reflections, with the camera it was drawn from.
     if (effects_chain_->drew_history()) {
         const EffectChain::History& h = effects_chain_->history();
@@ -12915,9 +13380,9 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
             screen_kept_.far = reach.far;
         }
     }
-    // After effects finish, only keep MSAA/depth attachments if another copy pass occurs in a later view; otherwise
-    // resolve color directly and drop depth/depth_color/cover stores to save substantial MSAA writeback bandwidth.
-    bool keep_after = false;
+    // After effects finish, keep MSAA/depth attachments if another copy pass occurs in a later view or if effects_hdr_
+    // is active (later 3D views such as post-marker technique strips may switch into effects_hdr_ and flush back).
+    bool keep_after = effects_hdr_ != nullptr;
     for (uint32_t c = 0; c < m.frame.copy_count; ++c)
         if (m.current->copy_ok[c] && m.frame.copies[c].view.id > m.effects_at.before) {
             keep_after = true;
@@ -12943,8 +13408,9 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
 
 bool GpuSink::draws_straight(gpu::Texture* image, uint32_t width, uint32_t height, gpu::HdrMode hdr) {
     const uint32_t tw = target_width_, th = target_height_;
-    if (hdr != gpu::HdrMode::none || !straight_ || main_pass_.keep || color_ms_ || main_pass_.draw_scale < ceiling_ ||
-        width < tw || height < th || device_->texture_desc(image).format != color_format_)
+    if (hdr != gpu::HdrMode::none || !straight_ || main_pass_.keep || color_ms_ || effects_hdr_ ||
+        main_pass_.draw_scale < ceiling_ || width < tw || height < th ||
+        device_->texture_desc(image).format != color_format_)
         return false;
     // Motion vectors are drawn at the target's size, which a larger image's attachments cannot mix with.
     const bool larger = width != tw || height != th;
@@ -13631,8 +14097,15 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                                 }
                             }
                         }
-                        const float probe_side =
-                            (effects_chain_ && effects_chain_->irradiance() != nullptr) ? 16.0f : 0.0f;
+                        const float probe_side = (effects_chain_ && (effects_chain_->effect_irradiance() != nullptr ||
+                                                                     probe_.color != nullptr))
+                                                     ? 16.0f
+                                                     : 0.0f;
+                        const float vol_w_near = std::max(0.40f * world_meter_, 0.1f);
+                        const float vol_w_far = std::max(128.0f * world_meter_, 32.0f);
+                        const float vol_z_scale = 31.0f / std::log2(vol_w_far / vol_w_near);
+                        const float vol_z_bias = -std::log2(vol_w_near) * vol_z_scale;
+                        const float key_scale = has_dir_key > 0.5f ? 1.40f : 0.0f;
                         Mat44 eff_proj(frame.views[scene_v].camera.projection);
                         if (at.stretched)
                             apply_columns(eff_proj, column_place(SL_ANCHOR_CENTER));
@@ -13645,7 +14118,7 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                         const float ox = ((-1.0f - 2.0f * vp.x * inv_w) - eff_proj.m[0][2] / p32) / p00;
                         const float sy = (-2.0f * inv_h) / p11;
                         const float oy = ((1.0f + 2.0f * vp.y * inv_h) - eff_proj.m[1][2] / p32) / p11;
-                        const float pixels[44] = {vp.width * 0.5f,
+                        const float pixels[52] = {vp.width * 0.5f,
                                                   vp.height * -0.5f,
                                                   std::bit_cast<float>(tag * frame.view_count + v),
                                                   std::bit_cast<float>(lights_slot),
@@ -13684,11 +14157,19 @@ bool GpuSink::write_view(Records& r, const sl_resolved_frame& frame, const Frame
                                                   probe_side,
                                                   has_dir_key,
                                                   has_fog,
-                                                  0.0f,
+                                                  vol_z_scale,
                                                   fog_rgb[0],
                                                   fog_rgb[1],
                                                   fog_rgb[2],
-                                                  0.0f};
+                                                  vol_z_bias,
+                                                  effects_.effect_params.scatter_bias,
+                                                  effects_.effect_params.emission_exposure,
+                                                  effects_.effect_params.ambient_floor,
+                                                  std::bit_cast<float>(effects_.effect_params.debug_view),
+                                                  shadow_.ambient_rgb[0],
+                                                  shadow_.ambient_rgb[1],
+                                                  shadow_.ambient_rgb[2],
+                                                  key_scale};
                         view_row = add_rows(pixels, sizeof pixels);
                     } else {
                         const float pixels[12] = {vp.width * 0.5f,
@@ -14197,7 +14678,9 @@ void GpuSink::draw_soft_depth(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
     const bool improved_fx = (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0;
     uint32_t chosen = UINT32_MAX;
     uint32_t opaque_view = UINT32_MAX;
+    bool any_soft = false;
     bool any_soft_over = false;
+    bool fitted_has_opaque = false;
     for (uint32_t v = 0; v < views; ++v) {
         const sl_view_desc& view = frame.views[v];
         if (view.target != SL_TARGET_MAIN || !drawable(view) || !lights_view(view) || !r.views[v].written)
@@ -14209,23 +14692,27 @@ void GpuSink::draw_soft_depth(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
             const PreparedBatch& entry = prepared.batches[call.batch];
             const uint32_t run = std::max(call.run, 1u);
             if (!entry.unseen && call.pass == 0) {
-                has_soft = has_soft || entry.soft_particle;
+                has_soft = has_soft || entry.soft_particle || entry.effects_hdr;
                 has_opaque = has_opaque || entry.opaque_depth;
                 if (has_soft && has_opaque)
                     break;
             }
             k += run;
         }
+        if (has_soft)
+            any_soft = true;
+        if (has_opaque && v == shadow_.fitted)
+            fitted_has_opaque = true;
         if (has_opaque && opaque_view == UINT32_MAX && (view.flags & SL_VIEW_OVER_SCENE) == 0)
             opaque_view = v;
         if (has_soft && (view.flags & SL_VIEW_OVER_SCENE) != 0)
             any_soft_over = true;
-        if (has_soft && has_opaque) {
+        if (has_soft && has_opaque && chosen == UINT32_MAX)
             chosen = v;
-            break;
-        }
     }
-    if (chosen == UINT32_MAX && improved_fx && any_soft_over && opaque_view != UINT32_MAX)
+    if (improved_fx && fitted_has_opaque && any_soft && shadow_.fitted < views)
+        chosen = shadow_.fitted;
+    else if (chosen == UINT32_MAX && improved_fx && any_soft_over && opaque_view != UINT32_MAX)
         chosen = opaque_view;
     if (chosen == UINT32_MAX)
         return;
@@ -14362,9 +14849,112 @@ void GpuSink::draw_soft_depth(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
     soft_depth_view_ = chosen;
 }
 
+void GpuSink::draw_effect_volume(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current,
+                                 uint32_t views, const PreparedDraws& prepared, const Mapping& map) {
+    if (!soft_depth_drawn_ || soft_depth_view_ >= views || !soft_depth_ || !soft_depth_sampler_ || !effects_chain_ ||
+        !rays_traced() || !added_.data || !target_width_ || !target_height_)
+        return;
+    const Records& r = records_;
+    bool has_hdr_effects = false;
+    for (uint32_t v = 0; v < views && !has_hdr_effects; ++v) {
+        const sl_view_desc& view = frame.views[v];
+        if (view.target != SL_TARGET_MAIN || !drawable(view) || !r.views[v].written)
+            continue;
+        if (v != soft_depth_view_ && (view.flags & SL_VIEW_OVER_SCENE) == 0)
+            continue;
+        const ViewRecords& vr = r.views[v];
+        for (uint32_t k = vr.first; k < vr.end;) {
+            const RecordCall& call = r.calls[k];
+            const PreparedBatch& entry = prepared.batches[call.batch];
+            const uint32_t run = std::max(call.run, 1u);
+            if (!entry.unseen && call.pass == 0 && entry.effects_hdr) {
+                has_hdr_effects = true;
+                break;
+            }
+            k += run;
+        }
+    }
+    if (!has_hdr_effects)
+        return;
+
+    const uint32_t sv = soft_depth_view_;
+    const sl_view_desc& view = frame.views[sv];
+    const ViewArea area = view_area(view, map);
+    const gpu::Viewport& vp = r.views[sv].area.viewport;
+    const DepthToW to = depth_to_w(current.views[sv].camera.projection, vp.min_depth, vp.max_depth);
+    if (!to.valid)
+        return;
+    Mat44 eff_proj(view.camera.projection);
+    if (area.at.stretched)
+        apply_columns(eff_proj, column_place(SL_ANCHOR_CENTER));
+    const float p00 = std::fabs(eff_proj.m[0][0]) > 1e-6f ? eff_proj.m[0][0] : 1.0f;
+    const float p11 = std::fabs(eff_proj.m[1][1]) > 1e-6f ? eff_proj.m[1][1] : 1.0f;
+    const float p32 = std::fabs(eff_proj.m[3][2]) > 1e-6f ? eff_proj.m[3][2] : -1.0f;
+    const float inv_w = vp.width > 0.0f ? 1.0f / vp.width : 0.0f;
+    const float inv_h = vp.height > 0.0f ? 1.0f / vp.height : 0.0f;
+    const float sx = (2.0f * inv_w) / p00;
+    const float ox = ((-1.0f - 2.0f * vp.x * inv_w) - eff_proj.m[0][2] / p32) / p00;
+    const float sy = (-2.0f * inv_h) / p11;
+    const float oy = ((1.0f + 2.0f * vp.y * inv_h) - eff_proj.m[1][2] / p32) / p11;
+
+    const float vol_w_near = std::max(0.40f * world_meter_, 0.1f);
+    const float vol_w_far = std::max(128.0f * world_meter_, 32.0f);
+    const float vol_z_scale = 31.0f / std::log2(vol_w_far / vol_w_near);
+    const float vol_z_bias = -std::log2(vol_w_near) * vol_z_scale;
+    const bool shadow_view = shadow_.fitted == sv;
+
+    EffectChain::EffectVolumeUniforms u{};
+    u.eye_map[0] = sx;
+    u.eye_map[1] = ox;
+    u.eye_map[2] = sy;
+    u.eye_map[3] = oy;
+    u.depth_a[0] = 1.0f / static_cast<float>(target_width_);
+    u.depth_a[1] = 1.0f / static_cast<float>(target_height_);
+    u.depth_a[2] = vol_z_scale;
+    u.depth_a[3] = vol_z_bias;
+    u.depth_b[0] = to.numerator;
+    u.depth_b[1] = to.p32;
+    u.depth_b[2] = to.p22;
+    u.depth_b[3] = to.min_depth;
+    u.depth_c[0] = to.scale;
+    u.depth_c[1] = world_meter_;
+    u.depth_c[2] = static_cast<float>(target_width_);
+    u.depth_c[3] = static_cast<float>(target_height_);
+    u.volume_cfg[0] = vol_w_near;
+    u.volume_cfg[1] = (shadow_view && shadow_.rays.info[0] != 0.0f) ? 1.0f : 0.0f;
+    u.volume_cfg[2] = (shadow_view && shadow_.rays.info[2] != 0.0f) ? 1.0f : 0.0f;
+    u.volume_cfg[3] = std::bit_cast<float>(sv);
+    if (shadow_view) {
+        std::memcpy(u.world_x, shadow_.rays.world[0], sizeof u.world_x);
+        std::memcpy(u.world_y, shadow_.rays.world[1], sizeof u.world_y);
+        std::memcpy(u.world_z, shadow_.rays.world[2], sizeof u.world_z);
+        std::memcpy(u.ray_lift, shadow_.rays.lift, sizeof u.ray_lift);
+        std::memcpy(u.ray_toward, shadow_.rays.toward, sizeof u.ray_toward);
+        std::memcpy(u.ray_across, shadow_.rays.across, sizeof u.ray_across);
+        std::memcpy(u.ray_up, shadow_.rays.up, sizeof u.ray_up);
+        std::memcpy(u.disc, shadow_.rays.disc, sizeof u.disc);
+    }
+
+    EffectChain::EffectVolumeRays rays_in{};
+    rays_in.soft_depth = soft_depth_;
+    rays_in.soft_depth_sampler = soft_depth_sampler_;
+    rays_in.lights = added_.data;
+    rays_in.cutout_records = rays_->records_buffer();
+    rays_in.cutout_words = rays_->words_buffer();
+    rays_in.scene = rays_->shader_top();
+    if (effects_chain_->trace_effect_volume(cmd, sl_shader_blob_library_find(&ray_shaders, "effects_volume_rays.frag"),
+                                            rays_in, u)) {
+        effect_volume_drawn_ = true;
+        effect_volume_view_ = sv;
+    }
+}
+
 void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl_resolved_frame& frame,
                         const Frame& current, uint32_t v, uint8_t target, const PreparedDraws& prepared,
-                        const Records& r, const ViewRecords& records, Calls calls, bool allow_zprepass) {
+                        const Records& r, const ViewRecords& records, Calls calls, bool allow_zprepass,
+                        MainPassState* pass_state) {
+    if (pass_state)
+        pass = pass_state->pass;
     const sl_view_desc& view = frame.views[v];
     const gpu::Viewport& vp = records.area.viewport;
     device_->set_scissor(pass, records.area.scissor);
@@ -14385,6 +14975,11 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     const bool loaded = target == 0 && load_view_ == v + 1;
     const gpu::Rect cleared = clear && !loaded ? covered_pixels(vp, records.area.scissor) : gpu::Rect{};
     if (cleared.width > 0 && cleared.height > 0) {
+        if (pass_state && (pass_state->in_effects_hdr || pass_state->effects_hdr_dirty)) {
+            if (!flush_effects_hdr(cmd, *pass_state, true))
+                return;
+            pass = pass_state->pass;
+        }
         device_->set_scissor(pass, cleared);
         // Use the integer cleared pixel bounds as the viewport so MSAA never leaves fractional-edge subsamples
         // uncleared along a sub-view's border.
@@ -14416,6 +15011,13 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             k += run - 1;
         }
         if (eligible >= 16) {
+            if (pass_state && (pass_state->in_effects_hdr || pass_state->effects_hdr_dirty)) {
+                if (!flush_effects_hdr(cmd, *pass_state, true))
+                    return;
+                pass = pass_state->pass;
+                device_->set_scissor(pass, records.area.scissor);
+                device_->set_viewport(pass, vp);
+            }
             std::sort(zprepass_sort_.begin(), zprepass_sort_.end(), [](const ZPrepassItem& a, const ZPrepassItem& b) {
                 if (a.pipe != b.pipe)
                     return a.pipe < b.pipe;
@@ -14496,24 +15098,6 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     // While reflections are on, the mirror's block follows (ReflectBlock), of no plane where none was drawn.
     const bool shadowed = shadow_level_ && target == 0 && lights_view(view);
     const bool reflecting = reflections_ && target == 0 && lights_view(view);
-    if (reflecting) {
-        ReflectBlock block;
-        reflect_block(view, v, main_pass_.map, block);
-        device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &block, sizeof block);
-    } else if (shadowed) {
-        const bool shadow_view =
-            shadow_.fitted == v || ((view.flags & SL_VIEW_OVER_SCENE) != 0 && shadow_.fitted != UINT32_MAX);
-        const void* block = !shadow_view                   ? static_cast<const void*>(&shadow_.empty)
-                            : shadow_level_ == shadow_rays ? static_cast<const void*>(&shadow_.rays)
-                                                           : &shadow_.uniforms;
-        device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, block, sizeof(ShadowUniforms));
-    }
-    // Ray receivers query the scene of rays, bound once a pass: the top level the build recorded or the last one.
-    if (shadowed && rays_traced()) {
-        gpu::AccelerationStructure* top = rays_->shader_top();
-        device_->bind_acceleration_structures(pass, 0, &top, 1);
-    }
-
     const bool motion = motion_ && target == 0;
     gpu::GraphicsPipeline* bound = nullptr;
     // The vertex buffers and index buffer last bound, which a call binds again only when its own differ.
@@ -14536,6 +15120,40 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     // texture, a reflective draw's that receives none declares it as any other.
     uint8_t bound_shadow = 0;
     uint8_t bound_reflects = 0;
+    bool first = true; // no call drawn yet
+    const auto setup_pass = [&](gpu::RenderPass* p) {
+        device_->set_scissor(p, records.area.scissor);
+        device_->set_viewport(p, vp);
+        if (reflecting) {
+            ReflectBlock block;
+            reflect_block(view, v, main_pass_.map, block);
+            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &block, sizeof block);
+        } else if (shadowed) {
+            const bool shadow_view =
+                shadow_.fitted == v || ((view.flags & SL_VIEW_OVER_SCENE) != 0 && shadow_.fitted != UINT32_MAX);
+            const void* block = !shadow_view                   ? static_cast<const void*>(&shadow_.empty)
+                                : shadow_level_ == shadow_rays ? static_cast<const void*>(&shadow_.rays)
+                                                               : &shadow_.uniforms;
+            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, block, sizeof(ShadowUniforms));
+        }
+        // Ray receivers query the scene of rays, bound once a pass: the top level the build recorded or the last one.
+        if (shadowed && rays_traced()) {
+            gpu::AccelerationStructure* top = rays_->shader_top();
+            device_->bind_acceleration_structures(p, 0, &top, 1);
+        }
+        bound = nullptr;
+        std::memset(bound_vertices, 0, sizeof bound_vertices);
+        bound_vertex_count = 0;
+        bound_indices = {};
+        bound_index_size = gpu::IndexSize::u16;
+        bound_weights = nullptr;
+        std::memset(bound_samplers, 0, sizeof bound_samplers);
+        bound_set = UINT32_MAX;
+        bound_shadow = 0;
+        bound_reflects = 0;
+        first = true;
+    };
+    setup_pass(pass);
     const auto same = [](const gpu::BufferBinding& a, const gpu::BufferBinding& b) {
         return a.buffer == b.buffer && a.offset == b.offset;
     };
@@ -14544,7 +15162,6 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     // What this view encodes for its draws, added to the sink's counts at its end (sl_render_stats).
     uint64_t draw_calls = 0, pipeline_binds = 0, buffer_binds = 0, texture_binds = 0, storage_binds = 0,
              uniform_pushes = 0;
-    bool first = true; // no call drawn yet
     for (uint32_t c = records.first; c < records.end; ++c) {
         const RecordCall& call = r.calls[c];
         const PreparedBatch& entry = prepared.batches[call.batch];
@@ -14553,6 +15170,45 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         if (entry.unseen || (calls != Calls::all && entry.hud != (calls == Calls::hud))) {
             c += std::max(call.run, 1u) - 1;
             continue;
+        }
+        const bool want_hdr = pass_state != nullptr && effects_hdr_ != nullptr && entry.effects_hdr && call.pass == 0;
+        if (pass_state) {
+            if (want_hdr && !pass_state->in_effects_hdr) {
+                if (pass) {
+                    device_->end_render_pass(pass);
+                    pass = nullptr;
+                    pass_state->pass = nullptr;
+                }
+                const bool clear_hdr = !pass_state->effects_hdr_dirty;
+                pass = begin_effects_hdr_pass(cmd, clear_hdr, pass_state->keep);
+                pass_state->pass = pass;
+                if (!pass)
+                    return;
+                pass_state->in_effects_hdr = true;
+                setup_pass(pass);
+            } else if (!want_hdr && pass_state->in_effects_hdr) {
+                if (!flush_effects_hdr(cmd, *pass_state, true))
+                    return;
+                pass = pass_state->pass;
+                setup_pass(pass);
+            }
+            if (want_hdr) {
+                pass_state->effects_hdr_dirty = true;
+                const gpu::Rect r_view = covered_pixels(vp, records.area.scissor);
+                if (r_view.width > 0 && r_view.height > 0) {
+                    if (pass_state->effects_region.width <= 0 || pass_state->effects_region.height <= 0) {
+                        pass_state->effects_region = r_view;
+                    } else {
+                        const int32_t x0 = std::min(pass_state->effects_region.x, r_view.x);
+                        const int32_t y0 = std::min(pass_state->effects_region.y, r_view.y);
+                        const int32_t x1 = std::max(pass_state->effects_region.x + pass_state->effects_region.width,
+                                                    r_view.x + r_view.width);
+                        const int32_t y1 = std::max(pass_state->effects_region.y + pass_state->effects_region.height,
+                                                    r_view.y + r_view.height);
+                        pass_state->effects_region = {x0, y0, x1 - x0, y1 - y0};
+                    }
+                }
+            }
         }
         const MeshMirror& mesh = *entry.mesh;
         gpu::GraphicsPipeline* const pipeline =
@@ -14631,10 +15287,12 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         // A set binds what it bound last time unless a texture was rescaled since, which device_texture() follows.
         // A receiver binds the maps after it, whatever its set.
         const bool maps = shadowed && entry.receives && shadow_level_ != shadow_rays; // a receiver of the maps
+        const bool effect_vol = effect_volume_drawn_ && entry.effects_hdr && shadow_level_ == shadow_rays &&
+                                call.pass == 0 && (effect_volume_view_ == v || (view.flags & SL_VIEW_OVER_SCENE) != 0);
         const bool reflects = reflecting && entry.reflects != 0 && call.pass == 0;
         const bool soft = entry.soft_particle && call.pass == 0;
         const bool effect_probe = entry.effect_probe && call.pass == 0;
-        const uint8_t at_shadow = maps ? 1 : (reflects || soft || effect_probe) ? 2 : 0;
+        const uint8_t at_shadow = maps ? 1 : effect_vol ? 3 : (reflects || soft || effect_probe) ? 2 : 0;
         const uint8_t at_reflect = reflects ? 1 : (soft && effect_probe) ? 4 : soft ? 2 : effect_probe ? 3 : 0;
         if ((entry.has_samplers && entry.samplers != bound_set) || (at_shadow && at_shadow != bound_shadow) ||
             (at_reflect && at_reflect != bound_reflects)) {
@@ -14644,16 +15302,20 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 const SamplerSet& set = prepared.sampler_sets[entry.samplers];
                 for (uint32_t t = 0; t < set.count; ++t)
                     bindings[t] = {set.textures[t] ? device_texture(*set.textures[t], (set.replaced >> t & 1u) != 0,
-                                                                    (set.levels >> t & 1u) != 0)
+                                                                    (set.levels >> t & 1u) != 0,
+                                                                    (set.effect_dequant >> t & 1u) != 0)
                                                    : white_,
                                    set.samplers[t]};
                 count = set.count;
             }
-            if (maps || reflects || soft || effect_probe) {
+            if (maps || effect_vol || reflects || soft || effect_probe) {
                 for (uint32_t t = count; t < shadow_slot; ++t)
                     bindings[t] = {white_, white_sampler_};
+                gpu::Texture* const vol_tex = effect_vol && effects_chain_ ? effects_chain_->effect_volume() : nullptr;
                 bindings[shadow_slot] = maps ? gpu::TextureSamplerBinding{shadow_.maps, shadow_.sampler}
-                                             : gpu::TextureSamplerBinding{white_, white_sampler_};
+                                        : vol_tex && reflect_sampler_
+                                            ? gpu::TextureSamplerBinding{vol_tex, reflect_sampler_}
+                                            : gpu::TextureSamplerBinding{white_, white_sampler_};
                 bindings[blocker_slot] = maps ? gpu::TextureSamplerBinding{shadow_.blocker, shadow_.sampler}
                                               : gpu::TextureSamplerBinding{white_, white_sampler_};
                 count = blocker_slot + 1;
@@ -14673,9 +15335,10 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                                                  : gpu::TextureSamplerBinding{white_, white_sampler_};
                 count = mirror_slot + 1;
                 if (effect_probe) {
-                    gpu::Texture* const irr_tex = effects_chain_ ? effects_chain_->irradiance() : nullptr;
-                    bindings[march_result_slot] = irr_tex ? gpu::TextureSamplerBinding{irr_tex, reflect_sampler_}
-                                                          : gpu::TextureSamplerBinding{white_, white_sampler_};
+                    gpu::Texture* const irr_tex = effects_chain_ ? effects_chain_->effect_irradiance() : nullptr;
+                    bindings[march_result_slot] = irr_tex && reflect_sampler_
+                                                      ? gpu::TextureSamplerBinding{irr_tex, reflect_sampler_}
+                                                      : gpu::TextureSamplerBinding{white_, white_sampler_};
                     count = march_result_slot + 1;
                 }
             }

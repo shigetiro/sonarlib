@@ -150,6 +150,11 @@ constexpr const char* vibrancy = "sonar.video.vibrancy";
 constexpr const char* pixel_lighting = "sonar.video.pixel_lighting";
 constexpr const char* made_normals = "sonar.video.made_normals";
 constexpr const char* improved_effects = "sonar.video.improved_effects";
+constexpr const char* effect_scatter_bias = "sonar.video.effect_scatter_bias";
+constexpr const char* effect_emission_exposure = "sonar.video.effect_emission_exposure";
+constexpr const char* effect_ambient_floor = "sonar.video.effect_ambient_floor";
+constexpr const char* effect_debug_view = "sonar.video.effect_debug_view";
+constexpr const char* effect_no_dither = "sonar.video.effect_no_dither";
 constexpr const char* legacy_added_lights = "sonar.video.added_lights";
 constexpr const char* shadows = "sonar.video.shadows";
 constexpr const char* reflections = "sonar.video.reflections";
@@ -874,6 +879,69 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
             (void)sl_settings_set_bool(sl_settings_find(video_key::improved_effects), 1);
             settings_apply(SL_SETTING_APPLY_FRAME);
         }
+    }
+    if (!sl_settings_find(video_key::effect_scatter_bias).id) {
+        sl_setting_desc desc{};
+        desc.key = video_key::effect_scatter_bias;
+        desc.type = SL_SETTING_FLOAT;
+        desc.apply = SL_SETTING_APPLY_FRAME;
+        desc.flags = SL_SETTING_HIDDEN | SL_SETTING_TRANSIENT;
+        desc.default_float = 0.0;
+        desc.min_float = -1.0;
+        desc.max_float = 1.0;
+        sl_setting setting;
+        if (const sl_result result = sl_settings_register(&desc, &setting); result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::effect_emission_exposure).id) {
+        sl_setting_desc desc{};
+        desc.key = video_key::effect_emission_exposure;
+        desc.type = SL_SETTING_FLOAT;
+        desc.apply = SL_SETTING_APPLY_FRAME;
+        desc.flags = SL_SETTING_HIDDEN | SL_SETTING_TRANSIENT;
+        desc.default_float = 0.15;
+        desc.min_float = 0.0;
+        desc.max_float = 1.0;
+        sl_setting setting;
+        if (const sl_result result = sl_settings_register(&desc, &setting); result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::effect_ambient_floor).id) {
+        sl_setting_desc desc{};
+        desc.key = video_key::effect_ambient_floor;
+        desc.type = SL_SETTING_FLOAT;
+        desc.apply = SL_SETTING_APPLY_FRAME;
+        desc.flags = SL_SETTING_HIDDEN | SL_SETTING_TRANSIENT;
+        desc.default_float = 0.0;
+        desc.min_float = 0.0;
+        desc.max_float = 0.25;
+        sl_setting setting;
+        if (const sl_result result = sl_settings_register(&desc, &setting); result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::effect_debug_view).id) {
+        sl_setting_desc desc{};
+        desc.key = video_key::effect_debug_view;
+        desc.type = SL_SETTING_INT;
+        desc.apply = SL_SETTING_APPLY_FRAME;
+        desc.flags = SL_SETTING_HIDDEN | SL_SETTING_TRANSIENT;
+        desc.default_int = 0;
+        desc.min_int = 0;
+        desc.max_int = 10;
+        sl_setting setting;
+        if (const sl_result result = sl_settings_register(&desc, &setting); result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::effect_no_dither).id) {
+        sl_setting_desc desc{};
+        desc.key = video_key::effect_no_dither;
+        desc.type = SL_SETTING_BOOL;
+        desc.apply = SL_SETTING_APPLY_FRAME;
+        desc.flags = SL_SETTING_HIDDEN | SL_SETTING_TRANSIENT;
+        desc.default_int = 0;
+        sl_setting setting;
+        if (const sl_result result = sl_settings_register(&desc, &setting); result != SL_OK)
+            return result;
     }
     if (!sl_settings_find(video_key::shadows).id) {
         const sl_result result = register_choice(
@@ -2301,6 +2369,11 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::pixel_lighting)) ||
              same(setting, sl_settings_find(video_key::made_normals)) ||
              same(setting, sl_settings_find(video_key::improved_effects)) ||
+             same(setting, sl_settings_find(video_key::effect_scatter_bias)) ||
+             same(setting, sl_settings_find(video_key::effect_emission_exposure)) ||
+             same(setting, sl_settings_find(video_key::effect_ambient_floor)) ||
+             same(setting, sl_settings_find(video_key::effect_debug_view)) ||
+             same(setting, sl_settings_find(video_key::effect_no_dither)) ||
              same(setting, sl_settings_find(video_key::shadows)) ||
              same(setting, sl_settings_find(video_key::reflections)) ||
              same(setting, sl_settings_find(video_key::draw_distance)))
@@ -2492,6 +2565,20 @@ void WindowSystem::apply_video_picture() {
     const sl_setting improved_effects = sl_settings_find(video_key::improved_effects);
     if (improved_effects.id && sl_settings_get_bool(improved_effects) != 0)
         lighting_ |= SL_LIGHTING_ADDED | SL_LIGHTING_IMPROVED_EFFECTS;
+    const sl_setting eff_bias = sl_settings_find(video_key::effect_scatter_bias);
+    effect_scatter_bias_ =
+        eff_bias.id ? static_cast<float>(std::clamp(sl_settings_get_float(eff_bias), -1.0, 1.0)) : 0.0f;
+    const sl_setting eff_exp = sl_settings_find(video_key::effect_emission_exposure);
+    effect_emission_exposure_ =
+        eff_exp.id ? static_cast<float>(std::clamp(sl_settings_get_float(eff_exp), 0.0, 1.0)) : 0.15f;
+    const sl_setting eff_floor = sl_settings_find(video_key::effect_ambient_floor);
+    effect_ambient_floor_ =
+        eff_floor.id ? static_cast<float>(std::clamp(sl_settings_get_float(eff_floor), 0.0, 0.25)) : 0.0f;
+    const sl_setting eff_dbg = sl_settings_find(video_key::effect_debug_view);
+    effect_debug_view_ =
+        eff_dbg.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(eff_dbg), 0, 10)) : 0u;
+    const sl_setting eff_nd = sl_settings_find(video_key::effect_no_dither);
+    effect_no_dither_ = eff_nd.id && sl_settings_get_bool(eff_nd) != 0;
     shadows_ = shadows_levels[read_choice(sl_settings_find(video_key::shadows), shadows_names, shadows_count)];
     reflections_ =
         reflections_modes[read_choice(sl_settings_find(video_key::reflections), reflections_names, reflections_count)];
@@ -2661,6 +2748,11 @@ uint64_t WindowSystem::frame_begin(sl_window window) {
         followed_.occlusion = occlusion_;
         followed_.bounce = bounce_;
         followed_.vibrancy = vibrancy_;
+        followed_.effect_scatter_bias = effect_scatter_bias_;
+        followed_.effect_emission_exposure = effect_emission_exposure_;
+        followed_.effect_ambient_floor = effect_ambient_floor_;
+        followed_.effect_debug_view = effect_debug_view_;
+        followed_.effect_no_dither = effect_no_dither_;
         followed_.lighting = lighting_;
         followed_.shadows = shadows_;
         followed_.reflections = reflections_;

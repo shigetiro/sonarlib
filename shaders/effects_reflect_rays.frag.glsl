@@ -61,7 +61,7 @@ const uint record_words = 16u, vertex_words = 6u;
 // HitRecord.flags (hit_records.hpp).
 const uint hit_rasterized = 1u, hit_lit = 2u, hit_vertex_material = 4u, hit_vertex_ambient = 8u, hit_channel = 64u,
            hit_blended = 128u, hit_additive = 256u, hit_add_one = 512u, hit_alpha_tex = 1024u, hit_alpha_ras = 2048u,
-           hit_alpha_const = 4096u;
+           hit_alpha_const = 4096u, hit_effect_proxy = 8192u;
 // Ray masks (include/sonar/dev/render.h):
 // WORLD (0x1) | CHARACTER (0x2) | WATER (0x4) | UNKNOWN (0x8) | CUTOUT (0x10)
 const uint reflect_opaque_mask = 0x1Fu;
@@ -475,7 +475,7 @@ void main() {
         uint visits = 0u;
         while (rayQueryProceedEXT(qb)) {
             if (rayQueryGetIntersectionTypeEXT(qb, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-                if (++visits > 32u)
+                if (++visits > 48u)
                     break;
                 const uint cr =
                     (uint(rayQueryGetIntersectionInstanceCustomIndexEXT(qb, false)) & 0x3FFFFFu) * record_words;
@@ -486,26 +486,28 @@ void main() {
                 const vec2 cbary = rayQueryGetIntersectionBarycentricsEXT(qb, false);
                 const float cw[3] = float[3](1.0 - cbary.x - cbary.y, cbary.x, cbary.y);
                 const bool cheld = cattr != none;
+                const bool is_proxy = cheld && ((cflags & hit_effect_proxy) != 0u);
                 const bool need_tex = cheld && clayer != none;
+                const bool need_geom = need_tex || is_proxy;
                 const bool need_vcol = cheld && ((cflags & hit_vertex_material) != 0u);
                 vec3 cp[3];
                 vec2 cuv[3];
                 vec4 cvcol = need_vcol ? vec4(0.0) : vec4(1.0);
-                if (need_tex || need_vcol) {
-                    const mat4x3 cworld = need_tex ? rayQueryGetIntersectionObjectToWorldEXT(qb, false) : mat4x3(1.0);
-                    const vec3 crow_s = need_tex ? vec3(uintBitsToFloat(records[cr + 5u]),
-                                                        uintBitsToFloat(records[cr + 6u]),
-                                                        uintBitsToFloat(records[cr + 7u]))
-                                                 : vec3(0.0);
-                    const vec3 crow_t = need_tex ? vec3(uintBitsToFloat(records[cr + 8u]),
-                                                        uintBitsToFloat(records[cr + 9u]),
-                                                        uintBitsToFloat(records[cr + 10u]))
-                                                 : vec3(0.0);
+                if (need_geom || need_vcol) {
+                    const mat4x3 cworld = need_geom ? rayQueryGetIntersectionObjectToWorldEXT(qb, false) : mat4x3(1.0);
+                    const vec3 crow_s = need_geom ? vec3(uintBitsToFloat(records[cr + 5u]),
+                                                         uintBitsToFloat(records[cr + 6u]),
+                                                         uintBitsToFloat(records[cr + 7u]))
+                                                  : vec3(0.0);
+                    const vec3 crow_t = need_geom ? vec3(uintBitsToFloat(records[cr + 8u]),
+                                                         uintBitsToFloat(records[cr + 9u]),
+                                                         uintBitsToFloat(records[cr + 10u]))
+                                                  : vec3(0.0);
                     for (uint k = 0u; k < 3u; ++k) {
                         const uint ce = cfirst + ctri * 3u + k;
                         const uint cv = cind != none ? words[cind + ce] : ce;
                         const uint ca = cattr + cv * vertex_words;
-                        if (need_tex) {
+                        if (need_geom) {
                             cp[k] = world_position(cattr, cpos, cv, cworld);
                             const vec3 cst = vec3(uintBitsToFloat(words[ca + 3u]), uintBitsToFloat(words[ca + 4u]), 1.0);
                             cuv[k] = vec2(dot(crow_s, cst), dot(crow_t, cst));
@@ -514,12 +516,17 @@ void main() {
                             cvcol += cw[k] * unpackUnorm4x8(words[ca + 5u]);
                     }
                 }
+                vec2 cat = vec2(0.5);
+                vec3 cnorm = -direction;
+                float c_twice_area = 0.0;
+                if (need_geom) {
+                    cat = cw[0] * cuv[0] + cw[1] * cuv[1] + cw[2] * cuv[2];
+                    const vec3 cacross = cross(cp[1] - cp[0], cp[2] - cp[0]);
+                    c_twice_area = length(cacross);
+                    cnorm = c_twice_area > 0.0 ? cacross / c_twice_area : -direction;
+                }
                 vec4 ctex = vec4(1.0);
                 if (need_tex) {
-                    const vec2 cat = cw[0] * cuv[0] + cw[1] * cuv[1] + cw[2] * cuv[2];
-                    const vec3 cacross = cross(cp[1] - cp[0], cp[2] - cp[0]);
-                    const float c_twice_area = length(cacross);
-                    const vec3 cnorm = c_twice_area > 0.0 ? cacross / c_twice_area : -direction;
                     const float ct = rayQueryGetIntersectionTEXT(qb, false);
                     const vec2 cd1 = cuv[1] - cuv[0], cd2 = cuv[2] - cuv[0];
                     const float ctexels = abs(cd1.x * cd2.y - cd1.y * cd2.x) * cone.z * cone.z;
@@ -528,12 +535,35 @@ void main() {
                         0.5 * log2(max(ctexels, 1e-20) / max(c_twice_area, 1e-20)) + log2(max(cwidth, 1e-20));
                     const vec2 cwrap =
                         vec2(wrapped(cat.x, csamp & 3u, cone.z), wrapped(cat.y, (csamp >> 2) & 3u, cone.z));
-                    ctex = textureLod(copies, vec3(cwrap, float(clayer)), clamp(clevel, 0.0, cone.w - 1.0));
+                    const float clevel_max = is_proxy ? max(cone.w - 3.0, 0.0) : cone.w - 1.0;
+                    const float clevel_bias = is_proxy ? -0.5 : 0.0;
+                    ctex = textureLod(copies, vec3(cwrap, float(clayer)), clamp(clevel + clevel_bias, 0.0, clevel_max));
                     const uint cswiz = (csamp >> 4) & 3u;
                     if (cswiz == 1u)
                         ctex = ctex.rrrr;
                     else if (cswiz == 2u)
                         ctex = ctex.rrrg;
+                }
+                float proxy_w = 1.0;
+                if (is_proxy) {
+                    // 3-plane orthogonal crossed-quad isotropic weighting: dx^2 + dy^2 + dz^2 = 1.0 from every
+                    // reflection angle, eliminating edge-on slivers and multi-plane double counting.
+                    const float nd = abs(dot(cnorm, direction));
+                    const float plane_w = clamp(nd * nd, 0.0, 1.0);
+                    float shape_w;
+                    if (need_tex) {
+                        const float edge_d = max(abs(cat.x * 2.0 - 1.0), abs(cat.y * 2.0 - 1.0));
+                        shape_w = 1.0 - smoothstep(0.78, 1.0, edge_d);
+                    } else {
+                        const vec2 pd = cat * 2.0 - 1.0;
+                        const float pr2 = dot(pd, pd);
+                        shape_w = pr2 < 1.0 ? (1.0 - pr2) * (1.0 - pr2) : 0.0;
+                    }
+                    // Scale dynamic emissive proxies into linear HDR radiance (matching stacked emissive spells) so
+                    // glossy dielectric and wet metallic floors (F0 ~ 0.04..0.15) reflect fire and lightning vividly.
+                    proxy_w = plane_w * shape_w * 2.2;
+                    if (proxy_w <= 1e-4)
+                        continue;
                 }
                 const vec4 cmat = (cflags & hit_vertex_material) != 0u ? cvcol : unpackUnorm4x8(records[cr + 12u]);
                 const vec3 cras_rgb = (cflags & hit_rasterized) != 0u ? cmat.rgb : vec3(1.0);
@@ -543,7 +573,7 @@ void main() {
                                               ((cflags & hit_alpha_ras) != 0u ? cmat.a : 1.0) *
                                               ((cflags & hit_alpha_const) != 0u ? cconst.a : 1.0),
                                           0.0, 1.0);
-                const vec3 col_lin = decode(col_srgb);
+                const vec3 col_lin = decode(col_srgb) * proxy_w;
                 if ((cflags & hit_add_one) != 0u) {
                     emissive_add += col_lin;
                 } else if ((cflags & hit_additive) != 0u) {
@@ -556,12 +586,12 @@ void main() {
             }
         }
     }
-    // Preserve full 1:1 linear luminance for single emissive signs and searchlight beams while softly rolling off
-    // stacked multi-layer additive holograms above 0.90 so reflections keep vivid neon punch without fireflies.
+    // Preserve full linear HDR radiance for emissive signs, beams, and dynamic spells while softly rolling off
+    // extreme multi-layer stacks above 1.80 so glossy reflections stay vivid without fireflies.
     const float em_peak = max(emissive_add.r, max(emissive_add.g, emissive_add.b));
-    if (em_peak > 0.90) {
-        const float over = em_peak - 0.90;
-        emissive_add *= (0.90 + over / (1.0 + 0.45 * over)) / em_peak;
+    if (em_peak > 2.20) {
+        const float over = em_peak - 2.20;
+        emissive_add *= (2.20 + over / (1.0 + 0.50 * over)) / em_peak;
     }
     const vec3 trans_contrib = trans_a > 1e-4 ? (trans_rgb / trans_a) * (1.0 - trans_keep) : vec3(0.0);
     const vec3 combined = min(max(bg_lin * trans_keep + trans_contrib + emissive_add, vec3(0.0)), vec3(4.0));

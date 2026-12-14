@@ -899,6 +899,16 @@ sl_result sl_render_set_vibrancy(int on) {
     return r ? r->set_vibrancy(on != 0) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_render_set_effect_params(const sl_effect_params* params) {
+    Use r;
+    if (!r)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_effect_params scratch;
+    if (params && !(params = SL_SIZED_READ(sl_effect_params, params, &scratch)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    return r->set_effect_params(params);
+}
+
 sl_result sl_render_set_effects_tuning(const sl_effects_tuning* tuning) {
     Use r;
     if (!r)

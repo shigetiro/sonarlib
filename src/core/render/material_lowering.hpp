@@ -177,9 +177,12 @@ struct ShaderVariant {
     // With effect_fx != 0 and !effect_subtractive, scene shadow receiving for volumetric/emissive/streak effects:
     // 0 none; 1 wide volumetric CSM shadow maps (slots 8 & 9); 2 wide volumetric ray-traced cone query (ray scene).
     uint8_t effect_shadows;
-    // With effect_fx == 1 and !effect_subtractive, premultiplied-alpha volumetric absorption mode (GPU blend promoted
-    // from additive to ONE + INV_SRC_ALPHA): 0 normal; 1 originally SRC_ALPHA + ONE; 2 originally ONE + ONE.
+    // With effect_fx != 0 and !effect_subtractive, premultiplied-alpha mode: 0 normal; 1 originally SRC_ALPHA+ONE;
+    // 2 originally ONE+ONE.
     uint8_t effect_premul;
+    // Stage 3 linear HDR effects target (effects_hdr_target, rgba16_float premul RGB + transmittance A; no motion,
+    // depth_color, or cover outputs). When false with effect_fx != 0 and !effect_subtractive, runs G1 neutral sRGB.
+    bool effect_hdr;
     // Skybox enhancement variant (SL_DRAW_CLASS_SKY with improved_effects): magnification-gated 4-tap cubic B-Spline
     // upsampling, IGN anti-banding dithering, pole-pinch mitigation, procedural relief/bump isolation, and spherical
     // art-faithful horizon aerial perspective + subtle directional Mie glow. Mutually exclusive with shadows,
@@ -224,6 +227,10 @@ constexpr uint32_t mirror_vertex_rows = 5;
 // roughness it reflects at (reflective_roughness) in the high 16; after its fog's range table; 0 in any other draw's
 // block.
 constexpr uint32_t reflect_strength_word = 66, reflect_shine_word = 67;
+// On effect_fx != 0 draws (mutually exclusive with reflects), words 66 and 67 of CombinerUniforms carry:
+//   word 66 (float): assumed billboard half-thickness R in eye/world units (0.5 * quad_size, clamped)
+//   word 67 (uint32): packed load-time texture stats, crisp filter flag, optional host hint, and original blend bits.
+constexpr uint32_t effect_thickness_word = 66, effect_pack_word = 67;
 
 // Whether a record's material lights a channel: one of its channels' color or alpha parts sums lights.
 [[nodiscard]] bool lights_channels(const Specialization& special);

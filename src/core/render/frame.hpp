@@ -182,6 +182,8 @@ struct DrawClass {
     uint8_t soft_particle;
     // EffectFx archetype when SL_LIGHTING_IMPROVED_EFFECTS is active; 0 otherwise.
     uint8_t effect_fx;
+    // Assumed billboard half-thickness (0.5 * world quad size) for Stage 3 soft fade & thickness shadow integration.
+    float effect_radius;
     // The added lights' highlight on it (material_lowering.cpp, ChannelLighting::add_lights), while lights are
     // wanted, or, of a reflective one, reflections: its roughness, then its Fresnel reflectance at normal incidence in
     // red, green and blue, in 255ths (classes.cpp); all 0 for none, which the shaders take as a surface of no metal
@@ -235,6 +237,8 @@ struct FrameLight {
     // How far it has come in, or is left of it once gone, 0 to 1, by the last frame's lights (classes.cpp,
     // fade_lights); its color is times it once the classes have sorted the frame's lights.
     float fade = 1.0f;
+    // 1: temporally smoothed emissive effect cluster (already clustered and smoothed in classes.cpp).
+    uint8_t effect_cluster = 0;
 };
 
 // A light of the scene a kit gives (sl_frame_scene_light), as recorded: its transform as an index in xforms,
@@ -248,6 +252,23 @@ struct SceneLight {
     float color[3];
     uint32_t flags;
     uint64_t owner;
+};
+
+// Maximum number of dynamic emissive effect crossed-quad proxies added to the RT reflection TLAS per frame.
+constexpr uint32_t max_effect_reflectors = 64;
+
+// A dynamic emissive effect piece (flame, lightning bolt, spark cluster, blade trail) emitted as a reflection-only
+// 3-plane crossed-quad proxy in RayScene (SL_RAY_MASK_BLENDED only; strictly excluded from shadow and occlusion rays).
+struct FrameEffectReflector {
+    uint32_t draw;   // originating draw index in current frame
+    uint32_t view;   // world view index (SL_VIEW_OVER_SCENE remapped into its primary 3D scene view)
+    float center[3]; // world-space center
+    float half[3];   // world-space positive half-extents (enlarged on flat axes so rays never hit edge-on)
+    uint32_t color;  // RGBA8 (red in low byte, matching hit_rgba8) emissive color & alpha (untextured fallback)
+    uint32_t tint;   // RGBA8 (red in low byte) draw/vertex tint applied when sampling sprite texture copy
+    uint8_t src_one; // 1 for ONE+ONE additive, 0 for SRC_ALPHA+ONE
+    uint8_t has_tex; // 1 when draw binds a texture
+    float score;     // camera-proximity emission priority for top-K selection
 };
 
 // The reflective pieces a frame keeps: the nearest planes come from a few draws each, of up to 32 pieces.
@@ -413,6 +434,9 @@ struct sl_frame {
     // While the GPU sink draws reflections (sl_render_set_reflections), after the classes: the reflective draws'
     // planes, the first max_reflectors in draw order; empty otherwise.
     sonar::Vector<sonar::render::FrameReflector> reflectors;
+    // While improved effects and reflections are active: dynamic emissive effect pieces placed as reflection-only
+    // crossed-quad proxies in the ray TLAS (SL_RAY_MASK_BLENDED only, excluded from shadow/occlusion rays).
+    sonar::Vector<sonar::render::FrameEffectReflector> effect_reflectors;
     // While the GPU sink draws shadows (sl_render_set_shadows), after the classes: the casting characters of the views
     // of the world, an owner's draws together, the first max_shadow_casters by owner; empty otherwise.
     sonar::Vector<sonar::render::FrameCaster> shadow_casters;

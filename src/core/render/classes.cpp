@@ -1107,7 +1107,7 @@ Vec3 light_place(const Frame& f, const FrameLight& l) {
 // owner's alone, which come and go with what gives them, nor a kit's light of the scene; and one gone, left fading at
 // its last place (fade_lights), of no draw and below 1.
 bool fades(const Frame& f, const FrameLight& l) {
-    if (l.owner != 0 || l.kind == LightKind::console || l.view >= f.view_count)
+    if (l.owner != 0 || l.kind == LightKind::console || l.view >= f.view_count || l.effect_cluster != 0)
         return false;
     return l.draw < f.draw_count ? f.classes[l.draw].cls != SL_DRAW_CLASS_EFFECT : l.fade < 1.0f;
 }
@@ -1195,6 +1195,258 @@ void keep_lights(Frame& f, Vector<KeptLight>& kept) {
     std::sort(kept.begin(), kept.end(), [](const KeptLight& a, const KeptLight& b) { return a.at[0] < b.at[0]; });
 }
 
+// Stage 3C: Suppress duplicate engine effect lights where the host already supplies a world-illuminating scene light,
+// cluster overlapping emissive effect lights by spatial proximity and hue with summed emission (sublinear cap), and
+// temporally smooth each cluster's position, emission, and reach across frames (with snappy ignition and smooth decay).
+void smooth_effect_clusters(Frame& f, Vector<KeptLight>& kept, Vector<uint8_t>& matched, Vector<FrameLight>& raw_fx,
+                            Vector<FrameLight>& clusters, const Vector<uint8_t>& fresh, float world_meter,
+                            uint32_t& unshaped) {
+    // 1) Gather world-illuminating (non-owner-only) host scene lights to suppress duplicate engine effect lights.
+    struct HostLight {
+        float at[3];
+        float r2;
+        uint32_t view;
+    };
+    HostLight hosts[max_given_lights];
+    uint32_t host_count = 0;
+    for (uint32_t n = 0; n < f.scene_light_count && host_count < max_given_lights; ++n) {
+        const SceneLight& sl = f.scene_lights[n];
+        if ((sl.flags & SL_SCENE_LIGHT_OWNER_ONLY) != 0 || !(sl.radius > 0.0f) || sl.view >= f.view_count)
+            continue;
+        Vec3 at{sl.position[0], sl.position[1], sl.position[2]};
+        if (sl.xform != UINT32_MAX && sl.xform < f.xform_count)
+            at = transform_point(Mat34(f.xforms[sl.xform].world), at);
+        if (!std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z))
+            continue;
+        const float r = 0.65f * sl.radius;
+        hosts[host_count++] = HostLight{{at.x, at.y, at.z}, r * r, sl.view};
+    }
+
+    // 2) Partition f.given_lights into non-effect lights (kept in place) and SL_DRAW_CLASS_EFFECT moving lights.
+    raw_fx.clear();
+    size_t write = 0;
+    for (size_t i = 0; i < f.given_lights.size(); ++i) {
+        FrameLight& l = f.given_lights[i];
+        const bool is_fx = l.draw < f.draw_count && f.classes[l.draw].cls == SL_DRAW_CLASS_EFFECT && l.owner == 0 &&
+                           l.kind == LightKind::moving;
+        if (!is_fx) {
+            if (write != i)
+                f.given_lights[write] = l;
+            ++write;
+            continue;
+        }
+        const Vec3 at = light_place(f, l);
+        if (!std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z) || !(l.reach > 0.0f))
+            continue;
+        bool covered_by_host = false;
+        for (uint32_t h = 0; h < host_count; ++h) {
+            if (hosts[h].view != l.view)
+                continue;
+            const float dx = at.x - hosts[h].at[0], dy = at.y - hosts[h].at[1], dz = at.z - hosts[h].at[2];
+            if (dx * dx + dy * dy + dz * dz <= hosts[h].r2) {
+                covered_by_host = true;
+                break;
+            }
+        }
+        if (covered_by_host)
+            continue;
+        // Bake world position so clusters operate cleanly in world space.
+        l.xform = UINT32_MAX;
+        l.center[0] = at.x;
+        l.center[1] = at.y;
+        l.center[2] = at.z;
+        (void)raw_fx.push_back(l);
+    }
+    (void)f.given_lights.resize(write);
+
+    // 3) Spatial + hue clustering of raw emissive effect lights with summed emission.
+    std::sort(raw_fx.begin(), raw_fx.end(), [](const FrameLight& a, const FrameLight& b) {
+        const float pa = std::max({a.color[0], a.color[1], a.color[2]}) * std::clamp(a.coverage, 0.0f, 1.0f);
+        const float pb = std::max({b.color[0], b.color[1], b.color[2]}) * std::clamp(b.coverage, 0.0f, 1.0f);
+        return pa != pb ? pa > pb : a.draw < b.draw;
+    });
+    struct ClusterAcc {
+        float sum_pos[3];
+        float sum_power;
+        float sum_col[3];
+        float sum_cov;
+        float min_reach;
+        float max_reach;
+        float max_size;
+        uint32_t view;
+        uint32_t lead_draw;
+        uint32_t member_count;
+    };
+    ClusterAcc acc[max_given_lights];
+    uint32_t acc_count = 0;
+    for (const FrameLight& l : raw_fx) {
+        const float cov = std::clamp(l.coverage, 0.0f, 1.0f);
+        const float pwr = std::max(0.0f, std::max({l.color[0], l.color[1], l.color[2]})) * cov;
+        if (!(pwr > 0.0f))
+            continue;
+        const float l2 = l.color[0] * l.color[0] + l.color[1] * l.color[1] + l.color[2] * l.color[2];
+        uint32_t joined = acc_count;
+        for (uint32_t g = 0; g < acc_count; ++g) {
+            if (acc[g].view != l.view)
+                continue;
+            // Preserve explicit multi-tap lights from the same elongated draw (e.g. long beam / blade).
+            if (acc[g].lead_draw == l.draw && acc[g].member_count < 3u)
+                continue;
+            const float gx = acc[g].sum_pos[0] / acc[g].sum_power;
+            const float gy = acc[g].sum_pos[1] / acc[g].sum_power;
+            const float gz = acc[g].sum_pos[2] / acc[g].sum_power;
+            const float dx = l.center[0] - gx, dy = l.center[1] - gy, dz = l.center[2] - gz;
+            const float join = 0.45f * std::min(l.reach, acc[g].min_reach);
+            if (dx * dx + dy * dy + dz * dz > join * join)
+                continue;
+            const float g2 = acc[g].sum_col[0] * acc[g].sum_col[0] + acc[g].sum_col[1] * acc[g].sum_col[1] +
+                             acc[g].sum_col[2] * acc[g].sum_col[2];
+            if (g2 > 0.0f && l2 > 0.0f) {
+                const float dot =
+                    acc[g].sum_col[0] * l.color[0] + acc[g].sum_col[1] * l.color[1] + acc[g].sum_col[2] * l.color[2];
+                if (dot * dot < 0.50f * g2 * l2)
+                    continue;
+            }
+            joined = g;
+            break;
+        }
+        if (joined == acc_count) {
+            if (acc_count == max_given_lights)
+                continue;
+            acc[acc_count++] = ClusterAcc{
+                {0.0f, 0.0f, 0.0f}, 0.0f, {0.0f, 0.0f, 0.0f}, 0.0f, l.reach, l.reach, l.size, l.view, l.draw, 0u};
+        }
+        ClusterAcc& g = acc[joined];
+        for (int k = 0; k < 3; ++k) {
+            g.sum_pos[k] += l.center[k] * pwr;
+            g.sum_col[k] += l.color[k] * cov;
+        }
+        g.sum_power += pwr;
+        g.sum_cov += cov;
+        g.min_reach = std::min(g.min_reach, l.reach);
+        g.max_reach = std::max(g.max_reach, l.reach);
+        g.max_size = std::max(g.max_size, l.size);
+        ++g.member_count;
+    }
+
+    clusters.clear();
+    const float max_cluster_stop = world_meter > 0.0f ? 0.65f * world_meter : 1e6f;
+    for (uint32_t g = 0; g < acc_count; ++g) {
+        const ClusterAcc& a = acc[g];
+        const float cx = a.sum_pos[0] / a.sum_power;
+        const float cy = a.sum_pos[1] / a.sum_power;
+        const float cz = a.sum_pos[2] / a.sum_power;
+        const float over = std::max(1.0f, a.sum_cov);
+        // Smooth sublinear summed-emission scaling: 1 sprite -> 1.0x, 2 -> 1.38x, 4 -> 1.77x, 8+ -> 2.2x cap.
+        const float boost = std::min(1.0f + 0.55f * std::log2(over), 2.2f);
+        const float scale_c = boost / over;
+        FrameLight fl{a.lead_draw,
+                      UINT32_MAX,
+                      {cx, cy, cz},
+                      a.max_reach,
+                      {a.sum_col[0] * scale_c, a.sum_col[1] * scale_c, a.sum_col[2] * scale_c},
+                      1.0f,
+                      LightKind::moving,
+                      a.view};
+        fl.size = std::min(a.max_size, max_cluster_stop);
+        fl.fade = 1.0f;
+        fl.effect_cluster = 1;
+        (void)clusters.push_back(fl);
+    }
+
+    // 4) Temporal smoothing of emissive clusters (position, summed emission, reach) with smooth ignition & decay.
+    if (!matched.resize(kept.size())) {
+        kept.clear();
+        for (const FrameLight& fl : clusters)
+            if (!f.given_lights.push_back(fl))
+                ++unshaped;
+        return;
+    }
+    std::fill(matched.begin(), matched.end(), uint8_t{0});
+    for (FrameLight& fl : clusters) {
+        if (fl.view >= fresh.size() || fresh[fl.view])
+            continue;
+        size_t best = kept.size();
+        float best_d2 = 1e30f;
+        const float fl2 = fl.color[0] * fl.color[0] + fl.color[1] * fl.color[1] + fl.color[2] * fl.color[2];
+        for (size_t j = 0; j < kept.size(); ++j) {
+            if (matched[j] || kept[j].view != fl.view)
+                continue;
+            const float dx = fl.center[0] - kept[j].at[0];
+            const float dy = fl.center[1] - kept[j].at[1];
+            const float dz = fl.center[2] - kept[j].at[2];
+            const float lim = 0.65f * std::max(fl.reach, kept[j].reach);
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > lim * lim || d2 >= best_d2)
+                continue;
+            const float k2 = kept[j].color[0] * kept[j].color[0] + kept[j].color[1] * kept[j].color[1] +
+                             kept[j].color[2] * kept[j].color[2];
+            if (fl2 > 0.0f && k2 > 0.0f) {
+                const float dot =
+                    fl.color[0] * kept[j].color[0] + fl.color[1] * kept[j].color[1] + fl.color[2] * kept[j].color[2];
+                if (dot * dot < 0.35f * fl2 * k2)
+                    continue;
+            }
+            best = j;
+            best_d2 = d2;
+        }
+        if (best != kept.size()) {
+            matched[best] = 1;
+            const KeptLight& prev = kept[best];
+            constexpr float alpha_pos = 0.55f;
+            constexpr float alpha_col = 0.45f;
+            for (int k = 0; k < 3; ++k) {
+                fl.center[k] = prev.at[k] + (fl.center[k] - prev.at[k]) * alpha_pos;
+                fl.color[k] = prev.color[k] + (fl.color[k] - prev.color[k]) * alpha_col;
+            }
+            fl.reach = prev.reach + (fl.reach - prev.reach) * alpha_col;
+            fl.fade = std::min(prev.fade + 0.35f, 1.0f);
+        } else {
+            // Smooth ignition for newly spawned bursts (snappy 2-frame rise without single-frame flash pops).
+            fl.fade = 0.55f;
+            for (int k = 0; k < 3; ++k)
+                fl.color[k] *= fl.fade;
+        }
+    }
+
+    // 5) Smooth decay trail for recently extinguished effect clusters.
+    constexpr float decay_step = 0.62f;
+    constexpr float decay_floor = 0.015f;
+    for (size_t j = 0; j < kept.size(); ++j) {
+        if (matched[j] || kept[j].view >= fresh.size() || fresh[kept[j].view])
+            continue;
+        const KeptLight& prev = kept[j];
+        const float cr = prev.color[0] * decay_step;
+        const float cg = prev.color[1] * decay_step;
+        const float cb = prev.color[2] * decay_step;
+        if (std::max({cr, cg, cb}) < decay_floor)
+            continue;
+        FrameLight trail{UINT32_MAX,        UINT32_MAX,   {prev.at[0], prev.at[1], prev.at[2]},
+                         prev.reach,        {cr, cg, cb}, 1.0f,
+                         LightKind::moving, prev.view};
+        trail.size = prev.size;
+        trail.fade = prev.fade * decay_step;
+        trail.effect_cluster = 1;
+        (void)clusters.push_back(trail);
+    }
+
+    // 6) Save smoothed clusters for next frame and emit into f.given_lights.
+    kept.clear();
+    for (FrameLight& fl : clusters) {
+        (void)kept.push_back(KeptLight{{fl.center[0], fl.center[1], fl.center[2]},
+                                       {fl.color[0], fl.color[1], fl.color[2]},
+                                       fl.reach,
+                                       1.0f,
+                                       fl.size,
+                                       fl.fade,
+                                       fl.view,
+                                       LightKind::moving});
+        fl.fade = 1.0f; // already baked into fl.color
+        if (!f.given_lights.push_back(fl))
+            ++unshaped;
+    }
+}
+
 struct Classes::State {
     RuleSet rules;
     uint64_t frame = 0; // frames classed since classes were wanted, from 1
@@ -1207,19 +1459,23 @@ struct Classes::State {
     Vector<CasterBox> caster_boxes;     // the frame's, while shadows are wanted
     Vector<CompanionCandidate> companion_candidates; // compact non-static world draws near characters
     Vector<FlatOccluder> flats;                      // the frame's, while the scene of rays is kept
-    Vector<uint32_t> ground_shades;      // the frame's dark ground effects (owned_ground), while shadows are wanted
-    Vector<uint64_t> keys;               // a sweep's
-    Vector<uint32_t> unnamed;            // the frame's first textures without a name
-    Vector<uint8_t> view_moved;          // per view
-    Vector<uint8_t> view_cut;            // per view
-    Vector<float> view_camera;           // per view, 3 floats
-    Vector<uint32_t> shadow_copies;      // copy targets whose latest copy was of a shadow map (SL_VIEW_SHADOW_MAP)
-    Vector<float> glow_corners;          // find_glow_pieces' scratch
-    Vector<FoundPiece> glow_found;       // the same
-    Vector<GlowPiece> frame_pieces;      // a draw's glow pieces, found this frame
-    Vector<uint8_t> console_taken;       // per frame light: its positional light is given
-    Vector<KeptLight> kept_lights;       // the last frame's lights that fade (fade_lights), while lights are wanted
-    Vector<uint8_t> kept_matched;        // fade_lights' scratch
+    Vector<uint32_t> ground_shades;        // the frame's dark ground effects (owned_ground), while shadows are wanted
+    Vector<uint64_t> keys;                 // a sweep's
+    Vector<uint32_t> unnamed;              // the frame's first textures without a name
+    Vector<uint8_t> view_moved;            // per view
+    Vector<uint8_t> view_cut;              // per view
+    Vector<float> view_camera;             // per view, 3 floats
+    Vector<uint32_t> shadow_copies;        // copy targets whose latest copy was of a shadow map (SL_VIEW_SHADOW_MAP)
+    Vector<float> glow_corners;            // find_glow_pieces' scratch
+    Vector<FoundPiece> glow_found;         // the same
+    Vector<GlowPiece> frame_pieces;        // a draw's glow pieces, found this frame
+    Vector<uint8_t> console_taken;         // per frame light: its positional light is given
+    Vector<KeptLight> kept_lights;         // the last frame's lights that fade (fade_lights), while lights are wanted
+    Vector<uint8_t> kept_matched;          // fade_lights' scratch
+    Vector<KeptLight> kept_effect_lights;  // Stage 3C: temporally smoothed emissive effect clusters
+    Vector<uint8_t> kept_effect_matched;   // smooth_effect_clusters' scratch
+    Vector<FrameLight> effect_cluster_in;  // smooth_effect_clusters' scratch
+    Vector<FrameLight> effect_cluster_out; // smooth_effect_clusters' scratch
     Vector<uint8_t> view_fresh;          // per view: its first frame, the first after a cut or the first wanting lights
     Vector<MeshPlace> mesh_places_prev;  // previous frame's (mesh, t) for named transforms, sorted by mesh
     Vector<MeshPlace> mesh_places_curr;  // current frame's (mesh, t) for named transforms, sorted by mesh
@@ -1449,6 +1705,8 @@ void Classes::submit(Frame& f, Resources& r) {
         f.light_owner_count = 0;
         if (f.reflectors.capacity())
             f.reflectors.reset();
+        if (f.effect_reflectors.capacity())
+            f.effect_reflectors.reset();
         if (f.shadow_casters.capacity())
             f.shadow_casters.reset();
         return;
@@ -1495,15 +1753,25 @@ void Classes::classify(Frame& f, Resources& r) {
         if (s.kept_lights.capacity())
             s.kept_lights.reset();
     }
+    if (!improved_fx && s.kept_effect_lights.capacity())
+        s.kept_effect_lights.reset();
     // Lights wanted now and not on the last frame, turned on, come at once (view_fresh).
     const bool lights_new = s.lights_frame + 1 != frame;
     if (lights)
         s.lights_frame = frame;
     f.light_owner_count = 0;
-    if (reflections)
+    if (reflections) {
         f.reflectors.clear();
-    else if (f.reflectors.capacity())
-        f.reflectors.reset();
+        if (improved_fx)
+            f.effect_reflectors.clear();
+        else if (f.effect_reflectors.capacity())
+            f.effect_reflectors.reset();
+    } else {
+        if (f.reflectors.capacity())
+            f.reflectors.reset();
+        if (f.effect_reflectors.capacity())
+            f.effect_reflectors.reset();
+    }
     if (shadows)
         f.shadow_casters.clear();
     else if (f.shadow_casters.capacity())
@@ -2393,16 +2661,23 @@ void Classes::classify(Frame& f, Resources& r) {
         const bool weather_volume =
             vertical_rain_streak || (d.texture_count == 0 && world_meter_ > 0.0f && shape.ok &&
                                      shape.largest * (xf ? largest_scale(xf->world) : 1.0f) > 4.5f * world_meter_);
+        const uint32_t eff_hint = d.flags & SL_DRAW_EFFECT_HINT_MASK;
+        const bool hint_emissive = eff_hint == SL_DRAW_EFFECT_EMISSIVE;
+        const bool hint_scattering = eff_hint == SL_DRAW_EFFECT_SCATTERING;
+        if (hint_scattering && cls == SL_DRAW_CLASS_EFFECT && rule_index == UINT32_MAX) {
+            flags &= ~SL_DRAW_GIVES_LIGHT;
+            out.flags = flags;
+        }
         if (improved_fx && (cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_CHARACTER) && blended &&
-            no_depth_write && !sky_shell && !weather_volume && !darkening_blend && !(flags & SL_DRAW_GIVES_LIGHT) &&
-            !rule_no_light) {
+            no_depth_write && !sky_shell && !weather_volume && !darkening_blend && !hint_scattering &&
+            !(flags & SL_DRAW_GIVES_LIGHT) && !rule_no_light) {
             const uint32_t c_glow = shown(true, shape_ras);
             if (c_glow != 0) {
                 const uint32_t r8 = c_glow >> 16 & 255u, g8 = c_glow >> 8 & 255u, b8 = c_glow & 255u;
                 const uint32_t hi = std::max({r8, g8, b8});
                 const uint32_t lo = std::min({r8, g8, b8});
                 const uint32_t min_hi = (flags & SL_DRAW_LIT) != 0 ? 165u : 140u;
-                if (hi >= min_hi && (hi - lo) * 2u >= hi) {
+                if (hint_emissive || (hi >= min_hi && (hi - lo) * 2u >= hi)) {
                     flags |= SL_DRAW_GIVES_LIGHT;
                     out.flags = flags;
                 }
@@ -2434,6 +2709,10 @@ void Classes::classify(Frame& f, Resources& r) {
                 out.effect_fx = effect_fx_volumetric;
             if (!(material->flags & SL_MATERIAL_NO_DEPTH_TEST) && !(flat && level))
                 out.soft_particle = 1;
+            if (shape.ok && shape.largest > 0.0f) {
+                const float xf_scale = xf ? largest_scale(xf->world) : 1.0f;
+                out.effect_radius = 0.5f * shape.largest * xf_scale;
+            }
         }
         // Its light, at its box's center, its color the rule's or the one it shows.
         if (!lights || !(flags & SL_DRAW_GIVES_LIGHT) || cls == SL_DRAW_CLASS_HUD || darkening_blend)
@@ -2648,6 +2927,85 @@ void Classes::classify(Frame& f, Resources& r) {
                 light.size = tap_size;
                 if (!f.given_lights.push_back(light))
                     ++unshaped_lights;
+            }
+            // Stage 3C: Emit reflection-only crossed-quad proxy for dynamic emissive effect pieces (all frame-mesh
+            // particle/spell draws, plus flat retained billboards and glowing translucent weapons/blades).
+            if (improved_fx && reflections && !fixed && !opaque_fixture && !darkening_blend && !hint_scattering &&
+                (additive || hint_emissive || (flags & SL_DRAW_GIVES_LIGHT) != 0) &&
+                (cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_CHARACTER) && !weather_volume) {
+                const float hx0 = shape.half[0] * scale, hy0 = shape.half[1] * scale, hz0 = shape.half[2] * scale;
+                const float max_s = std::max({hx0, hy0, hz0});
+                const float min_s = std::min({hx0, hy0, hz0});
+                const bool flat_retained = !own && max_s > 0.0f && min_s < 0.08f * max_s;
+                if (own || flat_retained) {
+                    float wc[3] = {pieces[p].center[0], pieces[p].center[1], pieces[p].center[2]};
+                    if (xf) {
+                        const auto& wm = xf->world.m;
+                        float tmp[3];
+                        for (int k = 0; k < 3; ++k)
+                            tmp[k] = wm[k][0] * wc[0] + wm[k][1] * wc[1] + wm[k][2] * wc[2] + wm[k][3];
+                        std::memcpy(wc, tmp, sizeof wc);
+                    }
+                    bool ok_pos = std::isfinite(wc[0]) && std::isfinite(wc[1]) && std::isfinite(wc[2]);
+                    if (ok_pos && remap_over_to_scene) {
+                        const auto& vm = view.camera.view.m;
+                        float eye_p[3];
+                        for (int k = 0; k < 3; ++k)
+                            eye_p[k] = vm[k][0] * wc[0] + vm[k][1] * wc[1] + vm[k][2] * wc[2] + vm[k][3];
+                        ok_pos = eye_to_world(f.views[light_view].camera.view, eye_p, wc);
+                    }
+                    if (ok_pos) {
+                        const float max_cap = world_meter_ > 0.0f ? 2.2f * world_meter_ : 50.0f;
+                        const float min_floor = world_meter_ > 0.0f ? 0.12f * world_meter_ : 0.08f;
+                        float ph[3];
+                        if (pieces == &whole) {
+                            ph[0] = hx0;
+                            ph[1] = hy0;
+                            ph[2] = hz0;
+                        } else {
+                            const float r_piece = 0.5f * std::max(pieces[p].largest * scale, shape.quad);
+                            ph[0] = ph[1] = ph[2] = r_piece;
+                        }
+                        const float pmax = std::min(std::max({ph[0], ph[1], ph[2], min_floor}), max_cap);
+                        const float pmin = std::max(0.45f * pmax, min_floor);
+                        for (int k = 0; k < 3; ++k)
+                            ph[k] = std::clamp(ph[k], pmin, max_cap);
+                        const float refl_scale = std::sqrt(std::clamp(colored, 0.0f, 1.0f));
+                        const uint32_t r8 = static_cast<uint32_t>(std::clamp(
+                            std::lround(static_cast<float>((piece_color >> 16) & 255u) * refl_scale), 0l, 255l));
+                        const uint32_t g8 = static_cast<uint32_t>(std::clamp(
+                            std::lround(static_cast<float>((piece_color >> 8) & 255u) * refl_scale), 0l, 255l));
+                        const uint32_t b8 = static_cast<uint32_t>(
+                            std::clamp(std::lround(static_cast<float>(piece_color & 255u) * refl_scale), 0l, 255l));
+                        const uint32_t rgba_lo = r8 | (g8 << 8) | (b8 << 16) | (255u << 24);
+                        const uint32_t tint_src = tinted != 0 ? tinted : 0xFFFFFFu;
+                        const uint32_t tr8 = static_cast<uint32_t>(std::clamp(
+                            std::lround(static_cast<float>((tint_src >> 16) & 255u) * refl_scale), 0l, 255l));
+                        const uint32_t tg8 = static_cast<uint32_t>(
+                            std::clamp(std::lround(static_cast<float>((tint_src >> 8) & 255u) * refl_scale), 0l, 255l));
+                        const uint32_t tb8 = static_cast<uint32_t>(
+                            std::clamp(std::lround(static_cast<float>(tint_src & 255u) * refl_scale), 0l, 255l));
+                        const uint32_t tint_lo = tr8 | (tg8 << 8) | (tb8 << 16) | (255u << 24);
+                        const bool is_src_one = material->blend == SL_BLEND_CUSTOM &&
+                                                material->blend_equation.color_src == SL_BLEND_FACTOR_ONE;
+                        const bool has_t =
+                            d.texture_count > 0 && d.textures != nullptr && d.textures[0].texture.id != 0;
+                        const Vec3 ep =
+                            transform_point(Mat34(f.views[light_view].camera.view), Vec3{wc[0], wc[1], wc[2]});
+                        const float d2 = ep.x * ep.x + ep.y * ep.y + ep.z * ep.z;
+                        const float sc_r = pmax * peak / (1.0f + d2 / std::max(reach * reach, 1.0f));
+                        (void)f.effect_reflectors.push_back(
+                            FrameEffectReflector{i,
+                                                 light_view,
+                                                 {wc[0], wc[1], wc[2]},
+                                                 {ph[0], ph[1], ph[2]},
+                                                 rgba_lo,
+                                                 tint_lo,
+                                                 static_cast<uint8_t>(is_src_one ? 1u : 0u),
+                                                 static_cast<uint8_t>(has_t ? 1u : 0u),
+                                                 std::isfinite(sc_r) ? sc_r : 0.0f});
+                    }
+                }
             }
         }
     }
@@ -2865,6 +3223,9 @@ void Classes::classify(Frame& f, Resources& r) {
             const float s2 = bright / (1.0f + d2 / (l.reach * l.reach));
             return std::isnan(s2) ? 0.0f : s2;
         };
+        if (improved_fx)
+            smooth_effect_clusters(f, s.kept_effect_lights, s.kept_effect_matched, s.effect_cluster_in,
+                                   s.effect_cluster_out, s.view_fresh, world_meter_, unshaped_lights);
         fade_lights(f, s.kept_lights, s.kept_matched, s.view_fresh, unshaped_lights);
         for (FrameLight& l : f.given_lights)
             l.score = score(l) * l.fade;
@@ -2894,6 +3255,13 @@ void Classes::classify(Frame& f, Resources& r) {
         lights_added_.fetch_add(f.given_lights.size(), std::memory_order_relaxed);
         lights_dropped_.fetch_add(count - f.given_lights.size() + untagged_lights, std::memory_order_relaxed);
         lights_unshaped_.fetch_add(unshaped_lights, std::memory_order_relaxed);
+    }
+    if (f.effect_reflectors.size() > max_effect_reflectors) {
+        std::sort(f.effect_reflectors.begin(), f.effect_reflectors.end(),
+                  [](const FrameEffectReflector& a, const FrameEffectReflector& b) {
+                      return a.score != b.score ? a.score > b.score : a.draw < b.draw;
+                  });
+        (void)f.effect_reflectors.resize(max_effect_reflectors);
     }
 
     std::swap(s.mesh_places_prev, s.mesh_places_curr);

@@ -134,9 +134,34 @@ struct VibrancyUniforms {
     float bloom_texel[2];
     float bloom_strength;
     uint32_t flags;
-    float pad[2];
+    float eff_bloom_mix;
+    float pad1;
 };
 static_assert(sizeof(VibrancyUniforms) == 48);
+
+// effects_hdr_bright.frag's Pass.
+struct HdrBrightUniforms {
+    float origin[2];
+    float ratio[2];
+    float low[2];
+    float high[2];
+    float texel[2];
+    float pad[2];
+};
+static_assert(sizeof(HdrBrightUniforms) == 48);
+
+// effects_hdr_resolve.frag's Resolve.
+struct HdrResolveUniforms {
+    float origin[2];
+    float bloom_ratio[2];
+    float bloom_high[2];
+    float bloom_texel[2];
+    float bloom_strength;
+    float eff_bloom_mix;
+    uint32_t flags;
+    uint32_t debug_view;
+};
+static_assert(sizeof(HdrResolveUniforms) == 48);
 
 // effects_composite.frag's Composite.
 struct CompositeUniforms {
@@ -279,6 +304,8 @@ EffectChain::~EffectChain() {
                                      temporal_both_,
                                      upsample_both_,
                                      vibrancy_,
+                                     hdr_bright_,
+                                     hdr_resolve_,
                                      composites_[0].pipeline,
                                      composites_[1].pipeline,
                                      composites_[2].pipeline,
@@ -288,10 +315,12 @@ EffectChain::~EffectChain() {
                                      reflect_filter_,
                                      surround_pipeline_,
                                      probe_pack_pipeline_,
-                                     irradiance_pipeline_})
+                                     irradiance_pipeline_,
+                                     effect_volume_pipeline_})
         device_.release(p);
     device_.release(march_shader_);
     device_.release(rays_shader_);
+    device_.release(effect_volume_shader_);
     device_.release(reflect_filter_shader_);
     device_.release(surround_shader_);
     device_.release(probe_pack_shader_);
@@ -342,17 +371,18 @@ void EffectChain::fail(const char* message, bool& logged) {
 }
 
 gpu::GraphicsPipeline* EffectChain::pipeline(Stage stage, gpu::Format format, bool add, gpu::Format format1) {
-    static constexpr const char* names[] = {"effects bright",          "effects tent",
-                                            "effects kept w",          "effects occlusion depth",
-                                            "effects normal half",     "effects occlusion",
-                                            "effects occlusion blur",  "effects occlusion temporal",
-                                            "effects upsample",        "effects bounce",
-                                            "effects bounce blur",     "effects bounce temporal",
-                                            "effects bounce upsample", "effects blur both",
-                                            "effects temporal both",   "effects upsample both",
-                                            "effects vibrancy",        "effects vibrancy composite",
-                                            "effects composite",       "effects occlusion composite",
-                                            "effects bounce composite"};
+    static constexpr const char* names[] = {"effects bright",           "effects tent",
+                                            "effects kept w",           "effects occlusion depth",
+                                            "effects normal half",      "effects occlusion",
+                                            "effects occlusion blur",   "effects occlusion temporal",
+                                            "effects upsample",         "effects bounce",
+                                            "effects bounce blur",      "effects bounce temporal",
+                                            "effects bounce upsample",  "effects blur both",
+                                            "effects temporal both",    "effects upsample both",
+                                            "effects vibrancy",         "effects vibrancy composite",
+                                            "effects composite",        "effects occlusion composite",
+                                            "effects bounce composite", "effects hdr bright",
+                                            "effects hdr resolve"};
     static_assert(std::size(names) == stage_count);
     gpu::GraphicsPipelineDesc d{};
     d.vertex = vertex_shader_;
@@ -384,6 +414,15 @@ void EffectChain::release_bloom() {
     }
     bloom_width_ = bloom_height_ = 0;
     bloom_failed_ = false;
+}
+
+void EffectChain::release_effects_bloom() {
+    for (gpu::Texture*& t : effects_bloom_) {
+        device_.release(t);
+        t = nullptr;
+    }
+    effects_bloom_width_ = effects_bloom_height_ = 0;
+    effects_bloom_failed_ = false;
 }
 
 void EffectChain::release_w_half() {
@@ -439,10 +478,15 @@ void EffectChain::release_vibrancy() {
 
 void EffectChain::release_textures() {
     release_bloom();
+    release_effects_bloom();
     release_occlusion();
     release_bounce();
     release_vibrancy();
     release_w_half();
+    device_.release(effect_volume_);
+    effect_volume_ = nullptr;
+    effect_volume_valid_ = false;
+    effect_volume_failed_ = false;
 }
 
 void EffectChain::release_history() {
@@ -464,6 +508,13 @@ void EffectChain::release_history() {
     irradiance_at_ = 0;
     irradiance_dirty_ = true;
     irradiance_valid_ = false;
+    for (gpu::Texture*& t : effect_irradiance_) {
+        device_.release(t);
+        t = nullptr;
+    }
+    effect_irradiance_at_ = 0;
+    effect_irradiance_dirty_ = true;
+    effect_irradiance_valid_ = false;
 }
 
 bool EffectChain::surround(gpu::CommandBuffer* cmd, const SurroundUniforms& uniforms) {
@@ -547,13 +598,29 @@ bool EffectChain::pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::T
         surround_at_ = into;
         surround_valid_ = true;
         irradiance_dirty_ = true;
-        if (cut)
+        effect_irradiance_dirty_ = true;
+        if (cut) {
             irradiance_valid_ = false;
+            effect_irradiance_valid_ = false;
+        }
     }
     return true;
 }
 
-bool EffectChain::convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* around, bool cut) {
+bool EffectChain::update_irradiance(gpu::CommandBuffer* cmd, bool cut, bool for_bounce, bool for_effects) {
+    gpu::Texture* const around = surroundings();
+    if (!around)
+        return false;
+    bool ok = true;
+    if (for_bounce && (irradiance_dirty_ || !irradiance_valid_))
+        ok = convolve_irradiance(cmd, around, cut, false) && ok;
+    if (for_effects && (effect_irradiance_dirty_ || !effect_irradiance_valid_))
+        ok = convolve_irradiance(cmd, around, cut, true) && ok;
+    return ok;
+}
+
+bool EffectChain::convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* around, bool cut,
+                                      bool physical_unboosted) {
     if (!ready_ || !around || irradiance_failed_)
         return false;
     static constexpr uint32_t irradiance_side = 16;
@@ -571,25 +638,32 @@ bool EffectChain::convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* aro
         irradiance_failed_ = irradiance_pipeline_ == nullptr;
     }
     const uint32_t width = 3 * irradiance_side, height = 2 * irradiance_side;
-    const uint32_t into = irradiance_valid_ ? 1u - irradiance_at_ : irradiance_at_;
-    if (irradiance_pipeline_ && !irradiance_[into])
-        irradiance_[into] = create_target(device_, bloom_format, width, height, "effects probe irradiance");
-    if (!irradiance_pipeline_ || !irradiance_[into])
+    gpu::Texture*(&slots)[2] = physical_unboosted ? effect_irradiance_ : irradiance_;
+    uint32_t& at_idx = physical_unboosted ? effect_irradiance_at_ : irradiance_at_;
+    bool& valid = physical_unboosted ? effect_irradiance_valid_ : irradiance_valid_;
+    bool& dirty = physical_unboosted ? effect_irradiance_dirty_ : irradiance_dirty_;
+    const uint32_t into = valid ? 1u - at_idx : at_idx;
+    if (irradiance_pipeline_ && !slots[into])
+        slots[into] =
+            create_target(device_, bloom_format, width, height,
+                          physical_unboosted ? "effects probe irradiance physical" : "effects probe irradiance");
+    if (!irradiance_pipeline_ || !slots[into])
         return false;
-    const bool smooth = irradiance_valid_ && !cut && irradiance_[irradiance_at_] != nullptr;
+    const bool smooth = valid && !cut && slots[at_idx] != nullptr;
     const float blend = smooth ? 0.26f : 1.0f;
-    gpu::Texture* const prev = smooth ? irradiance_[irradiance_at_] : around;
+    gpu::Texture* const prev = smooth ? slots[at_idx] : around;
     const uint32_t around_mips = device_.texture_desc(around).mip_levels;
     const float sample_mip = around_mips > 4u ? 4.0f : static_cast<float>(around_mips > 0u ? around_mips - 1u : 0u);
+    const float encoded_mip = physical_unboosted ? -(sample_mip + 1.0f) : sample_mip;
     const float u[4] = {static_cast<float>(irradiance_side), 1.0f / static_cast<float>(irradiance_side), blend,
-                        sample_mip};
+                        encoded_mip};
     const gpu::TextureSamplerBinding in[2] = {{around, linear_}, {prev, point_}};
     const gpu::Rect rect{0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
-    if (!record(cmd, {irradiance_[into], rect, false, irradiance_pipeline_, in, 2, u, sizeof u}))
+    if (!record(cmd, {slots[into], rect, false, irradiance_pipeline_, in, 2, u, sizeof u}))
         return false;
-    irradiance_at_ = into;
-    irradiance_dirty_ = false;
-    irradiance_valid_ = true;
+    at_idx = into;
+    dirty = false;
+    valid = true;
     return true;
 }
 
@@ -602,6 +676,7 @@ bool EffectChain::vibrancy_textures(uint32_t width, uint32_t height) {
     // Use 16-bit float for vibrancy_full_ so the affine (offset, scale) and +/-0.5/255 IGN dither preserve full
     // precision without 8-bit quantization banding or saturated MSAA edge halos.
     const bool made = (vibrancy_ || (vibrancy_ = pipeline(stage_vibrancy, bloom_format, false))) &&
+                      (hdr_resolve_ || (hdr_resolve_ = pipeline(stage_hdr_resolve, bloom_format, false))) &&
                       (vibrancy_full_ = create_target(device_, bloom_format, width, height, "effects vibrancy full"));
     if (made)
         return true;
@@ -784,6 +859,72 @@ bool EffectChain::march_rays(gpu::CommandBuffer* cmd, const sl_shader_blob_set* 
     return true;
 }
 
+bool EffectChain::trace_effect_volume(gpu::CommandBuffer* cmd, const sl_shader_blob_set* ray_shader,
+                                      const EffectVolumeRays& rays, const EffectVolumeUniforms& uniforms) {
+    effect_volume_valid_ = false;
+    if (!ready_ || !rays.soft_depth || !rays.soft_depth_sampler || !rays.scene || !rays.lights || effect_volume_failed_)
+        return false;
+    constexpr uint32_t vol_w = 160u * 4u; // 640 (4 tiles of 160)
+    constexpr uint32_t vol_h = 90u * 8u;  // 720 (8 tiles of 90) -> 160x90x32 froxels
+    if (!effect_volume_) {
+        gpu::TextureDesc td{};
+        td.type = gpu::TextureType::tex2d;
+        td.format = half_format;
+        td.usage = gpu::texture_color_target | gpu::texture_sampler;
+        td.width = vol_w;
+        td.height = vol_h;
+        td.mip_levels = 1;
+        td.samples = 1;
+        td.debug_name = "effect_volume_rays";
+        effect_volume_ = device_.create_texture(td);
+        if (!effect_volume_) {
+            effect_volume_failed_ = true;
+            return false;
+        }
+    }
+    if (!effect_volume_pipeline_) {
+        if (!effect_volume_shader_ && ray_shader)
+            effect_volume_shader_ = gpu::create_shader(device_, *ray_shader);
+        if (!none_)
+            none_ = device_.create_buffer({gpu::buffer_graphics_storage, 16, "effects none"});
+        gpu::GraphicsPipelineDesc d{};
+        d.vertex = vertex_shader_;
+        d.fragment = effect_volume_shader_;
+        d.rasterizer.cull = gpu::CullMode::none;
+        d.color_targets[0].format = half_format;
+        d.color_target_count = 1;
+        d.debug_name = "effects volume rays";
+        effect_volume_pipeline_ = effect_volume_shader_ && none_ ? device_.create_pipeline(d) : nullptr;
+        effect_volume_failed_ = effect_volume_pipeline_ == nullptr;
+        if (effect_volume_failed_)
+            return false;
+    }
+    gpu::DebugGroup group(device_, cmd, "effects_volume_rays");
+    gpu::RenderPassDesc desc{};
+    desc.color[0].texture = effect_volume_;
+    desc.color[0].load = gpu::LoadOp::dont_care;
+    desc.color[0].store = gpu::StoreOp::store;
+    desc.color_count = 1;
+    gpu::RenderPass* pass = device_.begin_render_pass(cmd, desc);
+    if (!pass)
+        return false;
+    device_.bind_pipeline(pass, effect_volume_pipeline_);
+    device_.set_viewport(pass, {0.0f, 0.0f, static_cast<float>(vol_w), static_cast<float>(vol_h), 0.0f, 1.0f});
+    device_.set_scissor(pass, {0, 0, static_cast<int32_t>(vol_w), static_cast<int32_t>(vol_h)});
+    const gpu::TextureSamplerBinding tex[1] = {{rays.soft_depth, rays.soft_depth_sampler}};
+    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, tex, 1);
+    gpu::Buffer* const bufs[3] = {rays.lights, rays.cutout_records ? rays.cutout_records : none_,
+                                  rays.cutout_words ? rays.cutout_words : none_};
+    device_.bind_storage_buffers(pass, gpu::ShaderStage::fragment, 0, bufs, 3);
+    gpu::AccelerationStructure* const scene = rays.scene;
+    device_.bind_acceleration_structures(pass, 0, &scene, 1);
+    device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &uniforms, sizeof uniforms);
+    device_.draw(pass, 3, 1, 0, 0);
+    device_.end_render_pass(pass);
+    effect_volume_valid_ = true;
+    return true;
+}
+
 bool EffectChain::filter_reflections(gpu::CommandBuffer* cmd, gpu::Texture* result, gpu::Texture* scratch,
                                      gpu::Texture* depth, gpu::Format depth_format, gpu::Texture* eye,
                                      gpu::Texture* face, uint32_t width, uint32_t height) {
@@ -884,6 +1025,32 @@ bool EffectChain::bloom_textures(uint32_t width, uint32_t height) {
     }
     bloom_failed_ = true; // at this size
     fail("the GPU sink's effects cannot make bloom's textures or pipelines: bloom is not drawn", logged_);
+    return false;
+}
+
+bool EffectChain::effects_bloom_textures(uint32_t width, uint32_t height) {
+    if (effects_bloom_width_ == width && effects_bloom_height_ == height)
+        return !effects_bloom_failed_;
+    release_effects_bloom();
+    effects_bloom_width_ = width;
+    effects_bloom_height_ = height;
+    bool made = (hdr_bright_ || (hdr_bright_ = pipeline(stage_hdr_bright, bloom_format, false))) &&
+                (tent_ || (tent_ = pipeline(stage_tent, bloom_format, false))) &&
+                (tent_add_ || (tent_add_ = pipeline(stage_tent, bloom_format, true)));
+    uint32_t w = level_side(width), h = level_side(height);
+    for (uint32_t k = 0; made && k < levels; ++k) {
+        effects_bloom_[k] = create_target(device_, bloom_format, w, h, "effects hdr bloom");
+        made = effects_bloom_[k] != nullptr;
+        w = next_side(w);
+        h = next_side(h);
+    }
+    if (made)
+        return true;
+    for (gpu::Texture*& t : effects_bloom_) {
+        device_.release(t);
+        t = nullptr;
+    }
+    effects_bloom_failed_ = true;
     return false;
 }
 
@@ -1026,23 +1193,30 @@ bool EffectChain::record(gpu::CommandBuffer* cmd, const Pass& p) {
 
 bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Target& target, const Scene& scene) {
     drawn_ = {};
-    const bool scene_bloom_on = effects.bloom != SL_BLOOM_OFF;
-    const bool effect_bloom_on = effects.effect_bloom && target.cover != nullptr;
-    const bool bloom_on = scene_bloom_on || effect_bloom_on;
+    const bool has_hdr = target.effects_hdr != nullptr;
+    const uint32_t debug_view = effects.effect_params.debug_view;
+    const bool debug_isolated = has_hdr && debug_view >= 2u;
+    const bool scene_bloom_on = effects.bloom != SL_BLOOM_OFF && !debug_isolated;
+    const bool hdr_effect_bloom_on =
+        has_hdr && (effects.bloom != SL_BLOOM_OFF || effects.effect_bloom) && debug_view <= 2u;
+    const bool legacy_effect_bloom_on = !has_hdr && effects.effect_bloom && target.cover != nullptr;
+    const bool bloom_on = scene_bloom_on || legacy_effect_bloom_on;
     if (!bloom_on)
         release_bloom();
+    if (!hdr_effect_bloom_on)
+        release_effects_bloom();
     if (!effects.occlusion)
         release_occlusion();
     if (!effects.bounce)
         release_bounce();
-    if (!effects.vibrancy)
+    if (!effects.vibrancy && !has_hdr)
         release_vibrancy();
     if (!effects.occlusion && !effects.bounce)
         release_w_half();
-    if (!effects.history && !effects.bounce)
+    if (!effects.history && !effects.bounce && !target.keep_probe)
         release_history();
     const gpu::Rect& region = scene.region;
-    if (!ready_ || !effects.on() || !target.color || region.width <= 0 || region.height <= 0)
+    if (!ready_ || (!effects.on() && !has_hdr) || !target.color || region.width <= 0 || region.height <= 0)
         return false;
     const DepthToW to = depth_to_w(scene.projection, scene.viewport.min_depth, scene.viewport.max_depth);
     if ((effects.occlusion || effects.bounce) && !target.depth)
@@ -1050,11 +1224,13 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
              "occlusion and bounce lighting are not drawn",
              depth_logged_);
     const bool bloom = bloom_on && bloom_textures(target.width, target.height);
-    const bool occlusion = effects.occlusion && target.depth && to.valid && scene.viewport.height != 0.0f &&
-                           occlusion_textures(target.width, target.height);
-    const bool bounce = effects.bounce && target.depth && to.valid && scene.viewport.height != 0.0f &&
-                        bounce_textures(target.width, target.height);
-    const bool vibrancy = effects.vibrancy && vibrancy_textures(target.width, target.height);
+    const bool eff_bloom = hdr_effect_bloom_on && effects_bloom_textures(target.width, target.height);
+    const bool occlusion = !debug_isolated && effects.occlusion && target.depth && to.valid &&
+                           scene.viewport.height != 0.0f && occlusion_textures(target.width, target.height);
+    const bool bounce = !debug_isolated && effects.bounce && target.depth && to.valid &&
+                        scene.viewport.height != 0.0f && bounce_textures(target.width, target.height);
+    const bool vibrancy = !debug_isolated && effects.vibrancy && vibrancy_textures(target.width, target.height);
+    const bool hdr_resolve = has_hdr && !vibrancy && vibrancy_textures(target.width, target.height);
     if (!occlusion)
         kept_.valid = false;
     if (!bounce)
@@ -1065,7 +1241,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
              depth_logged_);
     const bool history = effects.history && target.depth && to.valid && scene.viewport.width != 0.0f &&
                          scene.viewport.height != 0.0f && history_textures(target.width, target.height);
-    if (!bloom && !occlusion && !bounce && !vibrancy && !history)
+    if (!bloom && !eff_bloom && !occlusion && !bounce && !vibrancy && !hdr_resolve && !history)
         return false;
 
     // The first level's part: half the region, at most most_level on its longer side.
@@ -1132,7 +1308,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
                                 : effects.bloom == SL_BLOOM_STRONG ? 1.25f
                                 : effects.bloom == SL_BLOOM_FAINT  ? 0.50f
                                                                    : 0.80f;
-        u.effect_bloom = effect_bloom_on ? eff_scale : 0.0f;
+        u.effect_bloom = legacy_effect_bloom_on ? eff_scale : 0.0f;
         gpu::Texture* const cover_tex = target.cover ? target.cover : target.color;
         const gpu::TextureSamplerBinding bright_in[] = {{target.color, linear_}, {cover_tex, linear_}};
         if (!record(cmd, {bloom_[0], top_left(lw, lh), false, bright_, bright_in, 2, &u, sizeof u}))
@@ -1177,6 +1353,66 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
                                : effects.bloom == SL_BLOOM_FAINT  ? t.bloom_faint
                                                                   : t.bloom_subtle;
         drawn_.strength = strength;
+    }
+
+    // Proposal A energy-conserving effect bloom: firefly-safe Jimenez+Karis downsample directly from linear HDR
+    // effects_hdr_ (no threshold-and-add) followed by 6-level progressive tent pyramid.
+    bool eff_bloom_drawn = false;
+    float eff_bloom_mix = 0.0f;
+    if (eff_bloom) {
+        gpu::DebugGroup group(device_, cmd, "effects_hdr_bloom");
+        const gpu::TextureDesc& hdesc = device_.texture_desc(target.effects_hdr);
+        HdrBrightUniforms hu{};
+        hu.origin[0] = fx;
+        hu.origin[1] = fy;
+        hu.ratio[0] = static_cast<float>(rw) / static_cast<float>(lw);
+        hu.ratio[1] = static_cast<float>(rh) / static_cast<float>(lh);
+        hu.low[0] = fx + 0.5f;
+        hu.low[1] = fy + 0.5f;
+        hu.high[0] = fx + static_cast<float>(rw) - 0.5f;
+        hu.high[1] = fy + static_cast<float>(rh) - 0.5f;
+        hu.texel[0] = 1.0f / static_cast<float>(std::max(hdesc.width, 1u));
+        hu.texel[1] = 1.0f / static_cast<float>(std::max(hdesc.height, 1u));
+        const gpu::TextureSamplerBinding h_in[] = {{target.effects_hdr, linear_}};
+        if (record(cmd, {effects_bloom_[0], top_left(lw, lh), false, hdr_bright_, h_in, 1, &hu, sizeof hu})) {
+            uint32_t w[levels], h[levels], tw[levels], th[levels];
+            w[0] = lw;
+            h[0] = lh;
+            tw[0] = level_side(target.width);
+            th[0] = level_side(target.height);
+            for (uint32_t k = 1; k < levels; ++k) {
+                w[k] = next_side(w[k - 1]);
+                h[k] = next_side(h[k - 1]);
+                tw[k] = next_side(tw[k - 1]);
+                th[k] = next_side(th[k - 1]);
+            }
+            const auto eff_tent = [&](uint32_t from, uint32_t into, bool add) {
+                PassUniforms p{};
+                p.ratio[0] = static_cast<float>(w[from]) / static_cast<float>(w[into]);
+                p.ratio[1] = static_cast<float>(h[from]) / static_cast<float>(h[into]);
+                p.low[0] = p.low[1] = 0.5f;
+                p.high[0] = static_cast<float>(w[from]) - 0.5f;
+                p.high[1] = static_cast<float>(h[from]) - 0.5f;
+                p.texel[0] = 1.0f / static_cast<float>(tw[from]);
+                p.texel[1] = 1.0f / static_cast<float>(th[from]);
+                p.threshold = add ? 1.35f : 0.0f;
+                p.knee = add ? 0.72f : 0.0f;
+                const gpu::TextureSamplerBinding in[] = {{effects_bloom_[from], linear_}};
+                return record(cmd, {effects_bloom_[into], top_left(w[into], h[into]), add, add ? tent_add_ : tent_, in,
+                                    1, &p, sizeof p});
+            };
+            bool ok = true;
+            for (uint32_t k = 1; ok && k < levels; ++k)
+                ok = eff_tent(k - 1, k, false);
+            for (uint32_t k = levels - 1; ok && k > 0; --k)
+                ok = eff_tent(k, k - 1, true);
+            if (ok) {
+                eff_bloom_drawn = true;
+                eff_bloom_mix = effects.bloom == SL_BLOOM_STRONG   ? 0.06f
+                                : effects.bloom == SL_BLOOM_SUBTLE ? 0.04f
+                                                                   : 0.025f;
+            }
+        }
     }
 
     if (occlusion || bounce) {
@@ -1351,7 +1587,7 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
             std::memcpy(bu.half_high, u_base.half_high, sizeof bu.half_high);
             gpu::Texture* const around = surroundings();
             if (around && (irradiance_dirty_ || !irradiance_valid_))
-                convolve_irradiance(cmd, around, !scene.continues);
+                convolve_irradiance(cmd, around, !scene.continues, false);
             gpu::Texture* const irr_tex = around && irradiance_valid_ ? irradiance_[irradiance_at_] : nullptr;
             bu.probe_side = irr_tex ? 16.0f : 0.0f;
             bu.max_mip = bounce_mips > 0 ? bounce_mips - 1u : 0u;
@@ -1530,84 +1766,153 @@ bool EffectChain::draw(gpu::CommandBuffer* cmd, const Effects& effects, const Ta
         vu.bloom_ratio[1] = static_cast<float>(lh) / static_cast<float>(rh);
         vu.bloom_high[0] = static_cast<float>(lw) - 0.5f;
         vu.bloom_high[1] = static_cast<float>(lh) - 0.5f;
-        if (drawn_.bloom && bloom_[0]) {
-            const gpu::TextureDesc& bdesc = device_.texture_desc(bloom_[0]);
+        gpu::Texture* const any_bloom = drawn_.bloom ? bloom_[0] : (eff_bloom_drawn ? effects_bloom_[0] : nullptr);
+        if (any_bloom) {
+            const gpu::TextureDesc& bdesc = device_.texture_desc(any_bloom);
             vu.bloom_texel[0] = 1.0f / static_cast<float>(std::max(bdesc.width, 1u));
             vu.bloom_texel[1] = 1.0f / static_cast<float>(std::max(bdesc.height, 1u));
         }
         vu.bloom_strength = drawn_.strength;
-        vu.flags = (drawn_.occlusion ? 1u : 0u) | (drawn_.bounce ? 2u : 0u) | (drawn_.bloom ? 4u : 0u);
+        vu.flags = (drawn_.occlusion ? 1u : 0u) | (drawn_.bounce ? 2u : 0u) | (drawn_.bloom ? 4u : 0u) |
+                   (has_hdr ? 8u : 0u) | (eff_bloom_drawn ? 16u : 0u) | (effects.effect_params.no_dither ? 32u : 0u);
+        vu.eff_bloom_mix = eff_bloom_mix;
         const gpu::TextureSamplerBinding vib_in[] = {
             {target.color, point_},
             {drawn_.occlusion ? occlusion_full_ : target.color, point_},
             {drawn_.bounce ? bounce_full_ : target.color, point_},
             {drawn_.bloom ? bloom_[0] : target.color, linear_},
+            {has_hdr ? target.effects_hdr : target.color, point_},
+            {eff_bloom_drawn ? effects_bloom_[0] : target.color, linear_},
         };
-        if (record(cmd, {vibrancy_full_, region, false, vibrancy_, vib_in, 4, &vu, sizeof vu}))
+        if (record(cmd, {vibrancy_full_, region, false, vibrancy_, vib_in, 6, &vu, sizeof vu}))
+            drawn_.vibrancy = true;
+    } else if (hdr_resolve) {
+        gpu::DebugGroup group(device_, cmd, "effects_hdr_resolve");
+        HdrResolveUniforms ru{};
+        ru.origin[0] = fx;
+        ru.origin[1] = fy;
+        ru.bloom_ratio[0] = static_cast<float>(lw) / static_cast<float>(rw);
+        ru.bloom_ratio[1] = static_cast<float>(lh) / static_cast<float>(rh);
+        ru.bloom_high[0] = static_cast<float>(lw) - 0.5f;
+        ru.bloom_high[1] = static_cast<float>(lh) - 0.5f;
+        gpu::Texture* const any_bloom = drawn_.bloom ? bloom_[0] : (eff_bloom_drawn ? effects_bloom_[0] : nullptr);
+        if (any_bloom) {
+            const gpu::TextureDesc& bdesc = device_.texture_desc(any_bloom);
+            ru.bloom_texel[0] = 1.0f / static_cast<float>(std::max(bdesc.width, 1u));
+            ru.bloom_texel[1] = 1.0f / static_cast<float>(std::max(bdesc.height, 1u));
+        }
+        ru.bloom_strength = drawn_.strength;
+        ru.eff_bloom_mix = eff_bloom_mix;
+        ru.flags = (drawn_.occlusion ? 1u : 0u) | (drawn_.bounce ? 2u : 0u) | (drawn_.bloom ? 4u : 0u) |
+                   (eff_bloom_drawn ? 8u : 0u) | (effects.effect_params.no_dither ? 16u : 0u);
+        ru.debug_view = debug_view;
+        const gpu::TextureSamplerBinding res_in[] = {
+            {target.color, point_},
+            {drawn_.occlusion ? occlusion_full_ : target.color, point_},
+            {drawn_.bounce ? bounce_full_ : target.color, point_},
+            {drawn_.bloom ? bloom_[0] : target.color, linear_},
+            {target.effects_hdr, point_},
+            {eff_bloom_drawn ? effects_bloom_[0] : target.color, linear_},
+        };
+        if (record(cmd, {vibrancy_full_, region, false, hdr_resolve_, res_in, 6, &ru, sizeof ru}))
             drawn_.vibrancy = true;
     }
+    return true;
+}
+
+gpu::GraphicsPipeline* EffectChain::ensure_composite(uint32_t which, const Attachments& a) {
+    Composite& made = composites_[which];
+    if (!made.pipeline || !(made.made_for == a)) {
+        if (made.made_for == a && made.failed)
+            return nullptr;
+        device_.release(made.pipeline);
+        const bool is_occlusion = which == 1;
+        const bool is_bounce = which == 2;
+        const bool is_vibrancy = which == 3;
+        gpu::GraphicsPipelineDesc d{};
+        d.vertex = vertex_shader_;
+        d.fragment =
+            fragment_shaders_[is_occlusion ? stage_occlusion_composite
+                                           : (is_bounce ? stage_bounce_composite
+                                                        : (is_vibrancy ? stage_vibrancy_composite : stage_composite))];
+        d.rasterizer.cull = gpu::CullMode::none;
+        gpu::ColorTarget& c = d.color_targets[0];
+        c.format = a.color;
+        c.blend = true;
+        c.src_color =
+            is_occlusion ? gpu::BlendFactor::zero
+                         : ((is_bounce || is_vibrancy) ? gpu::BlendFactor::one : gpu::BlendFactor::one_minus_dst_color);
+        c.dst_color = is_occlusion  ? gpu::BlendFactor::src_color
+                      : is_vibrancy ? gpu::BlendFactor::src_alpha
+                                    : gpu::BlendFactor::one;
+        c.color_op = gpu::BlendOp::add;
+        c.src_alpha = gpu::BlendFactor::zero;
+        c.dst_alpha = gpu::BlendFactor::one;
+        c.alpha_op = gpu::BlendOp::add;
+        d.color_target_count = 1;
+        for (const gpu::Format f : {a.motion, a.depth_color, a.cover})
+            if (f != gpu::Format::invalid) {
+                d.color_targets[d.color_target_count].format = f;
+                d.color_targets[d.color_target_count++].write_mask = gpu::write_none;
+            }
+        d.depth_format = a.depth;
+        d.samples = a.samples;
+        d.debug_name = is_occlusion  ? "effects occlusion composite"
+                       : is_bounce   ? "effects bounce composite"
+                       : is_vibrancy ? "effects vibrancy composite"
+                                     : "effects composite";
+        made.pipeline = device_.create_pipeline(d);
+        made.made_for = a;
+        made.failed = made.pipeline == nullptr;
+        if (!made.pipeline) {
+            fail("the GPU sink's effects cannot make their composite's pipeline: they are not drawn",
+                 composite_logged_);
+            return nullptr;
+        }
+    }
+    return made.pipeline;
+}
+
+bool EffectChain::prepare_effects_hdr_flush(gpu::CommandBuffer* cmd, gpu::Texture* color, gpu::Texture* effects_hdr,
+                                            const gpu::Rect& region, uint32_t width, uint32_t height, bool no_dither,
+                                            uint32_t debug_view, bool overlay_debug) {
+    if (!ready_ || !color || !effects_hdr || region.width <= 0 || region.height <= 0)
+        return false;
+    if (!vibrancy_textures(width, height))
+        return false;
+    HdrResolveUniforms ru{};
+    ru.origin[0] = static_cast<float>(region.x);
+    ru.origin[1] = static_cast<float>(region.y);
+    ru.flags = (no_dither ? 16u : 0u) | (overlay_debug ? 32u : 0u);
+    ru.debug_view = debug_view;
+    const gpu::TextureSamplerBinding res_in[] = {
+        {color, point_}, {color, point_}, {color, point_}, {color, linear_}, {effects_hdr, point_}, {color, linear_},
+    };
+    return record(cmd, {vibrancy_full_, region, false, hdr_resolve_, res_in, 6, &ru, sizeof ru});
+}
+
+bool EffectChain::composite_effects_hdr_flush(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const Attachments& a,
+                                              const gpu::Rect& r) {
+    (void)cmd;
+    if (!vibrancy_full_)
+        return false;
+    gpu::GraphicsPipeline* const p = ensure_composite(3, a);
+    if (!p)
+        return false;
+    const gpu::TextureSamplerBinding vibrancy_in[] = {{vibrancy_full_, point_}};
+    device_.bind_pipeline(pass, p);
+    device_.set_viewport(pass, {static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.width),
+                                static_cast<float>(r.height), 0.0f, 1.0f});
+    device_.set_scissor(pass, r);
+    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, vibrancy_in, 1);
+    device_.draw(pass, 3, 1, 0, 0);
     return true;
 }
 
 bool EffectChain::composite(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const Attachments& a) {
     if (!drawn_.bloom && !drawn_.occlusion && !drawn_.bounce && !drawn_.vibrancy)
         return false; // nothing to composite, the kept scene alone or nothing
-    const auto ensure = [&](uint32_t which) -> gpu::GraphicsPipeline* {
-        Composite& made = composites_[which];
-        if (!made.pipeline || !(made.made_for == a)) {
-            if (made.made_for == a && made.failed)
-                return nullptr;
-            device_.release(made.pipeline);
-            const bool is_occlusion = which == 1;
-            const bool is_bounce = which == 2;
-            const bool is_vibrancy = which == 3;
-            gpu::GraphicsPipelineDesc d{};
-            d.vertex = vertex_shader_;
-            d.fragment =
-                fragment_shaders_[is_occlusion
-                                      ? stage_occlusion_composite
-                                      : (is_bounce ? stage_bounce_composite
-                                                   : (is_vibrancy ? stage_vibrancy_composite : stage_composite))];
-            d.rasterizer.cull = gpu::CullMode::none;
-            // Occlusion multiplies per-channel (dst * ao_rgb); bounce adds the linear-space delta (dst + delta_rgb);
-            // bloom uses soft screen add (dst + glow * (1 - dst)); vibrancy applies the MSAA-preserving affine finish
-            // (offset + dst * scale); alpha kept.
-            gpu::ColorTarget& c = d.color_targets[0];
-            c.format = a.color;
-            c.blend = true;
-            c.src_color = is_occlusion ? gpu::BlendFactor::zero
-                                       : ((is_bounce || is_vibrancy) ? gpu::BlendFactor::one
-                                                                     : gpu::BlendFactor::one_minus_dst_color);
-            c.dst_color = is_occlusion  ? gpu::BlendFactor::src_color
-                          : is_vibrancy ? gpu::BlendFactor::src_alpha
-                                        : gpu::BlendFactor::one;
-            c.color_op = gpu::BlendOp::add;
-            c.src_alpha = gpu::BlendFactor::zero;
-            c.dst_alpha = gpu::BlendFactor::one;
-            c.alpha_op = gpu::BlendOp::add;
-            d.color_target_count = 1;
-            for (const gpu::Format f : {a.motion, a.depth_color, a.cover})
-                if (f != gpu::Format::invalid) {
-                    d.color_targets[d.color_target_count].format = f;
-                    d.color_targets[d.color_target_count++].write_mask = gpu::write_none;
-                }
-            d.depth_format = a.depth;
-            d.samples = a.samples;
-            d.debug_name = is_occlusion  ? "effects occlusion composite"
-                           : is_bounce   ? "effects bounce composite"
-                           : is_vibrancy ? "effects vibrancy composite"
-                                         : "effects composite";
-            made.pipeline = device_.create_pipeline(d);
-            made.made_for = a;
-            made.failed = made.pipeline == nullptr;
-            if (!made.pipeline) {
-                fail("the GPU sink's effects cannot make their composite's pipeline: they are not drawn",
-                     composite_logged_);
-                return nullptr;
-            }
-        }
-        return made.pipeline;
-    };
+    const auto ensure = [&](uint32_t which) -> gpu::GraphicsPipeline* { return ensure_composite(which, a); };
     const gpu::Rect& r = drawn_.region;
     bool drew = false;
     // When vibrancy is drawn, effects_vibrancy already folded AO, bounce, bloom, and vibrancy into a single fused

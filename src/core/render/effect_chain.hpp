@@ -63,17 +63,19 @@ namespace sonar::render {
 class EffectChain {
   public:
     // The fragment shaders, by Stage; with fullscreen.vert.
-    static constexpr const char* fragment_names[] = {"effects_bright.frag",          "effects_tent.frag",
-                                                     "effects_kept_w.frag",          "effects_occlusion_depth.frag",
-                                                     "effects_normal_half.frag",     "effects_occlusion.frag",
-                                                     "effects_occlusion_blur.frag",  "effects_occlusion_temporal.frag",
-                                                     "effects_upsample.frag",        "effects_bounce.frag",
-                                                     "effects_bounce_blur.frag",     "effects_bounce_temporal.frag",
-                                                     "effects_bounce_upsample.frag", "effects_blur_both.frag",
-                                                     "effects_temporal_both.frag",   "effects_upsample_both.frag",
-                                                     "effects_vibrancy.frag",        "effects_vibrancy_composite.frag",
-                                                     "effects_composite.frag",       "effects_occlusion_composite.frag",
-                                                     "effects_bounce_composite.frag"};
+    static constexpr const char* fragment_names[] = {
+        "effects_bright.frag",           "effects_tent.frag",
+        "effects_kept_w.frag",           "effects_occlusion_depth.frag",
+        "effects_normal_half.frag",      "effects_occlusion.frag",
+        "effects_occlusion_blur.frag",   "effects_occlusion_temporal.frag",
+        "effects_upsample.frag",         "effects_bounce.frag",
+        "effects_bounce_blur.frag",      "effects_bounce_temporal.frag",
+        "effects_bounce_upsample.frag",  "effects_blur_both.frag",
+        "effects_temporal_both.frag",    "effects_upsample_both.frag",
+        "effects_vibrancy.frag",         "effects_vibrancy_composite.frag",
+        "effects_composite.frag",        "effects_occlusion_composite.frag",
+        "effects_bounce_composite.frag", "effects_hdr_bright.frag",
+        "effects_hdr_resolve.frag"};
 
     explicit EffectChain(gpu::Device& device) : device_(device) {}
     EffectChain(const EffectChain&) = delete;
@@ -90,6 +92,8 @@ class EffectChain {
         gpu::Texture* depth;    // sampled, or its resolved color; null: no occlusion, logged once
         gpu::Texture* cover;    // the see-through layers' marks, which keep the occlusion off them; null: none
         uint32_t width, height; // its size at its ceiling, which the textures are made for
+        gpu::Texture* effects_hdr = nullptr; // optional resolved rgba16_float premul HDR effects accumulation buffer
+        bool keep_probe = false;             // keep probe surroundings/irradiance alive when improved_effects is active
     };
     // The scene view, as the sink drew it.
     struct Scene {
@@ -138,6 +142,11 @@ class EffectChain {
     void release_textures();
     // Releases the kept scene's, and the surroundings': screen-space reflections are off.
     void release_history();
+    // Drops the unboosted effect irradiance cache when improved_effects turns off so re-enabling snaps cleanly.
+    void invalidate_effect_irradiance() {
+        effect_irradiance_valid_ = false;
+        effect_irradiance_dirty_ = true;
+    }
     // Records the surroundings' update (effects_surround.frag) in cmd, outside any pass, from the scene history() keeps
     // and the surroundings before it, which then stand in their place. False, logged once, when it cannot be drawn:
     // nothing kept, or their textures, shader, pipeline or pass cannot be made, the surroundings then as they were.
@@ -151,6 +160,47 @@ class EffectChain {
     gpu::Texture* surroundings() const { return surround_valid_ ? surround_[surround_at_] : nullptr; }
     // The pre-convolved 3x2 linear hemispherical irradiance atlas (effects_probe_irradiance.frag); null when unready.
     gpu::Texture* irradiance() const { return irradiance_valid_ ? irradiance_[irradiance_at_] : nullptr; }
+    // Unboosted physical cosine-weighted 3x2 linear irradiance atlas for Stage 3 effects; null when unready.
+    gpu::Texture* effect_irradiance() const {
+        return effect_irradiance_valid_ ? effect_irradiance_[effect_irradiance_at_] : nullptr;
+    }
+    // Decoupled 160x90x32 (4x8 tiled 640x720 rg16_float) RT visibility volume (V_key, V_pt) for Stage 3 effects.
+    gpu::Texture* effect_volume() const { return effect_volume_valid_ ? effect_volume_ : nullptr; }
+    struct EffectVolumeUniforms {
+        float eye_map[4];
+        float depth_a[4];
+        float depth_b[4];
+        float depth_c[4];
+        float volume_cfg[4];
+        float world_x[4];
+        float world_y[4];
+        float world_z[4];
+        float ray_lift[4];
+        float ray_toward[4];
+        float ray_across[4];
+        float ray_up[4];
+        float disc[4][4];
+    };
+    struct EffectVolumeRays {
+        gpu::Texture* soft_depth = nullptr;
+        gpu::Sampler* soft_depth_sampler = nullptr;
+        gpu::Buffer* lights = nullptr;
+        gpu::Buffer* cutout_records = nullptr;
+        gpu::Buffer* cutout_words = nullptr;
+        gpu::AccelerationStructure* scene = nullptr;
+    };
+    bool trace_effect_volume(gpu::CommandBuffer* cmd, const sl_shader_blob_set* ray_shader,
+                             const EffectVolumeRays& rays, const EffectVolumeUniforms& uniforms);
+    void invalidate_effect_volume() { effect_volume_valid_ = false; }
+    // Updates the pre-convolved irradiance atlases from the latest surroundings cube before the main pass draws.
+    bool update_irradiance(gpu::CommandBuffer* cmd, bool cut, bool for_bounce, bool for_effects);
+    // Mid-frame or post-effects HDR flush (before a subtractive draw, view copy, or post-effects HUD): prepares affine
+    // resolve into vibrancy_full_ outside a render pass, then composites into the resumed main pass.
+    bool prepare_effects_hdr_flush(gpu::CommandBuffer* cmd, gpu::Texture* color, gpu::Texture* effects_hdr,
+                                   const gpu::Rect& region, uint32_t width, uint32_t height, bool no_dither,
+                                   uint32_t debug_view = 0u, bool overlay_debug = false);
+    bool composite_effects_hdr_flush(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const Attachments& attachments,
+                                     const gpu::Rect& region);
     // Records the march (effects_reflect.frag) in cmd, outside any pass, into the top-left width x height of `into`,
     // rgba16_float, cleared to 0 first: for each texel the surface pass covered in depth, its surfaces' eye position
     // and face at that texel of eye and face, through the scene history() keeps, and the surroundings() where the
@@ -205,6 +255,8 @@ class EffectChain {
         stage_composite,
         stage_occlusion_composite,
         stage_bounce_composite,
+        stage_hdr_bright,
+        stage_hdr_resolve,
         stage_count
     };
     static constexpr uint32_t levels = 6;
@@ -233,17 +285,20 @@ class EffectChain {
                                     gpu::Format format1 = gpu::Format::invalid);
     // The textures for a target of width x height, made or made again; false, logged, when they cannot be.
     bool bloom_textures(uint32_t width, uint32_t height);
+    bool effects_bloom_textures(uint32_t width, uint32_t height);
     bool w_half_textures(uint32_t width, uint32_t height);
     bool occlusion_textures(uint32_t width, uint32_t height);
     bool bounce_textures(uint32_t width, uint32_t height);
     bool vibrancy_textures(uint32_t width, uint32_t height);
     bool history_textures(uint32_t width, uint32_t height);
     void release_bloom();
+    void release_effects_bloom();
     void release_w_half();
     void release_occlusion();
     void release_bounce();
     void release_vibrancy();
-    bool convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* around, bool cut);
+    bool convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* around, bool cut, bool physical_unboosted);
+    gpu::GraphicsPipeline* ensure_composite(uint32_t which, const Attachments& a);
     bool record(gpu::CommandBuffer* cmd, const Pass& pass);
     void fail(const char* message, bool& logged);
 
@@ -274,6 +329,8 @@ class EffectChain {
     gpu::GraphicsPipeline* temporal_both_ = nullptr;
     gpu::GraphicsPipeline* upsample_both_ = nullptr;
     gpu::GraphicsPipeline* vibrancy_ = nullptr;
+    gpu::GraphicsPipeline* hdr_bright_ = nullptr;
+    gpu::GraphicsPipeline* hdr_resolve_ = nullptr;
     // The composites, for made_for's attachments: bloom alone's (0), occlusion's multiply (1), bounce's add (2),
     // vibrancy's affine blend (3).
     struct Composite {
@@ -285,6 +342,9 @@ class EffectChain {
     // The textures, for a target of width_ x height_.
     gpu::Texture* bloom_[levels] = {};
     uint32_t bloom_width_ = 0, bloom_height_ = 0;
+    gpu::Texture* effects_bloom_[levels] = {};
+    uint32_t effects_bloom_width_ = 0, effects_bloom_height_ = 0;
+    bool effects_bloom_failed_ = false;
     gpu::Texture* w_half_ = nullptr;
     gpu::Texture* normal_half_ = nullptr;
     uint32_t w_half_mips_ = 1;
@@ -352,11 +412,21 @@ class EffectChain {
     bool probe_pack_failed_ = false;
     gpu::Texture* irradiance_[2] = {};
     uint32_t irradiance_at_ = 0;
+    gpu::Texture* effect_irradiance_[2] = {};
+    uint32_t effect_irradiance_at_ = 0;
     gpu::Shader* irradiance_shader_ = nullptr;
     gpu::GraphicsPipeline* irradiance_pipeline_ = nullptr;
     bool irradiance_failed_ = false;
     bool irradiance_dirty_ = true;
     bool irradiance_valid_ = false;
+    bool effect_irradiance_dirty_ = true;
+    bool effect_irradiance_valid_ = false;
+    // Decoupled 160x90x32 (640x720 4x8 tiled rg16_float) RT effect visibility volume (effects_volume_rays.frag).
+    gpu::Texture* effect_volume_ = nullptr;
+    gpu::Shader* effect_volume_shader_ = nullptr;
+    gpu::GraphicsPipeline* effect_volume_pipeline_ = nullptr;
+    bool effect_volume_failed_ = false;
+    bool effect_volume_valid_ = false;
     bool logged_ = false, depth_logged_ = false, composite_logged_ = false;
 };
 

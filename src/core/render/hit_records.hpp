@@ -34,13 +34,14 @@ inline constexpr uint32_t hit_add_one = 512u;       // unweighted additive emiss
 inline constexpr uint32_t hit_alpha_tex = 1024u;    // blended draw's alpha takes texture alpha
 inline constexpr uint32_t hit_alpha_ras = 2048u;    // blended draw's alpha takes rasterized alpha
 inline constexpr uint32_t hit_alpha_const = 4096u;  // blended draw's alpha takes record.constant.a
+inline constexpr uint32_t hit_effect_proxy = 8192u; // 3-plane crossed-quad proxy weighted by dot(n,dir)^2
 // The recipe's alone: the constant is the draw's color (a material without a combiner), and the rasterized color is
 // color channel 1's.
 inline constexpr uint32_t hit_draw_color = 16u;
 inline constexpr uint32_t hit_channel1 = 32u;
 inline constexpr uint32_t hit_record_flags = hit_rasterized | hit_lit | hit_vertex_material | hit_vertex_ambient |
                                              hit_channel | hit_blended | hit_additive | hit_add_one | hit_alpha_tex |
-                                             hit_alpha_ras | hit_alpha_const;
+                                             hit_alpha_ras | hit_alpha_const | hit_effect_proxy;
 
 // What a material's hits are, from its combiner, at its make:
 // - texture: the draw's texture slot the first stage samples whose color unit takes its texture's color or alpha, kept

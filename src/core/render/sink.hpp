@@ -295,6 +295,15 @@ inline constexpr sl_effects_tuning default_effects_tuning = {.bloom_threshold = 
                                                              .shadow_prelit = 0.0f,
                                                              .reflection_strength = 1.0f};
 
+struct EffectParams {
+    float scatter_bias = 0.0f;
+    float emission_exposure = 0.15f;
+    float ambient_floor = 0.0f;
+    uint32_t debug_view = 0;
+    bool no_dither = false;
+    bool operator==(const EffectParams&) const = default;
+};
+
 // The effects (render.h, sl_render_set_bloom): bloom's level, ambient occlusion, and the port's tuning with each 0
 // replaced by its default. The tuning's shadow_prelit is the shadows', and reflection_strength the reflections', each
 // on by its own setting.
@@ -308,13 +317,17 @@ struct Effects {
     bool history = false;
     bool effect_bloom = false;
     sl_effects_tuning tuning = default_effects_tuning;
-    bool on() const { return bloom != SL_BLOOM_OFF || occlusion || bounce || vibrancy || history || effect_bloom; }
+    EffectParams effect_params{};
+    bool on() const {
+        return bloom != SL_BLOOM_OFF || occlusion || bounce || vibrancy || history || effect_bloom ||
+               effect_params.debug_view >= 2u;
+    }
     bool operator==(const Effects& other) const {
         const sl_effects_tuning &a = tuning, &b = other.tuning;
         return bloom == other.bloom && occlusion == other.occlusion && bounce == other.bounce &&
                vibrancy == other.vibrancy && history == other.history && effect_bloom == other.effect_bloom &&
-               a.bloom_threshold == b.bloom_threshold && a.bloom_knee == b.bloom_knee &&
-               a.bloom_subtle == b.bloom_subtle && a.bloom_strong == b.bloom_strong &&
+               effect_params == other.effect_params && a.bloom_threshold == b.bloom_threshold &&
+               a.bloom_knee == b.bloom_knee && a.bloom_subtle == b.bloom_subtle && a.bloom_strong == b.bloom_strong &&
                a.occlusion_radius == b.occlusion_radius && a.occlusion_strength == b.occlusion_strength &&
                a.occlusion_fade == b.occlusion_fade && a.bloom_faint == b.bloom_faint &&
                a.shadow_prelit == b.shadow_prelit && a.reflection_strength == b.reflection_strength;

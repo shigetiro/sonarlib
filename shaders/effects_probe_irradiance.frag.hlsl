@@ -6,7 +6,9 @@
 #include "surround.hlsli"
 
 cbuffer ProbeIrradiance : register(b0, space3) {
-    float4 params; // irradiance_face_side, inv_irradiance_face_side, temporal_blend (1 = snap), 0
+    // irradiance_face_side, inv_irradiance_face_side, temporal_blend (1 = snap),
+    // sample_mip (>= 0: bounce chroma-boosted irradiance; < 0: unboosted physical irradiance at mip = -w - 1)
+    float4 params;
 };
 
 Texture2D<float4> surroundings : register(t0, space2);
@@ -32,7 +34,8 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     // pyramid: each tap covers a full 32x32 mip-0 block with 100% area coverage, completely eliminating the
     // 51-texel-stride point-aliasing flicker when walking toward lamps and signs.
     static const float pts[8] = {0.0625, 0.1875, 0.3125, 0.4375, 0.5625, 0.6875, 0.8125, 0.9375};
-    const float sample_mip = params.w;
+    const bool physical_unboosted = params.w < 0.0;
+    const float sample_mip = physical_unboosted ? (-params.w - 1.0) : params.w;
     float3 sum = float3(0.0, 0.0, 0.0);
     float total = 0.0;
     for (uint face = 0u; face < 6u; ++face) {
@@ -52,11 +55,15 @@ float4 main(FullscreenVertex v) : SV_Target0 {
                 if (s.a > 0.0) {
                     const float w_tap = nd * inv_r2 * inv_r;
                     const float3 raw = decode_srgb(s.rgb);
-                    const float p = max(raw.r, max(raw.g, raw.b));
-                    const float l = min(raw.r, min(raw.g, raw.b));
-                    const float ch = p > 1.0e-4 ? (p - l) / p : 0.0;
-                    const float em = smoothstep(0.35, 0.82, p) * ch * ch;
-                    sum += raw * (1.0 + 2.2 * em) * w_tap;
+                    if (physical_unboosted) {
+                        sum += raw * w_tap;
+                    } else {
+                        const float p = max(raw.r, max(raw.g, raw.b));
+                        const float l = min(raw.r, min(raw.g, raw.b));
+                        const float ch = p > 1.0e-4 ? (p - l) / p : 0.0;
+                        const float em = smoothstep(0.35, 0.82, p) * ch * ch;
+                        sum += raw * (1.0 + 2.2 * em) * w_tap;
+                    }
                     total += w_tap;
                 }
             }

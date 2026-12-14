@@ -3372,6 +3372,31 @@ TEST_CASE("window: the lighting settings") {
     present_frame(window);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL);
+    // Live round-trip toggle OFF -> ON -> OFF -> ON plus Stage 3 effect tunables propagate immediately on next frame.
+    REQUIRE_EQ(sl_settings_set_bool(improved, 1), SL_OK);
+    const sl_setting bias_s = sl_settings_find("sonar.video.effect_scatter_bias");
+    const sl_setting exp_s = sl_settings_find("sonar.video.effect_emission_exposure");
+    const sl_setting floor_s = sl_settings_find("sonar.video.effect_ambient_floor");
+    const sl_setting dbg_s = sl_settings_find("sonar.video.effect_debug_view");
+    const sl_setting nodith_s = sl_settings_find("sonar.video.effect_no_dither");
+    REQUIRE(bias_s.id != 0 && exp_s.id != 0 && floor_s.id != 0 && dbg_s.id != 0 && nodith_s.id != 0);
+    REQUIRE_EQ(sl_settings_set_float(bias_s, 0.35), SL_OK);
+    REQUIRE_EQ(sl_settings_set_float(exp_s, 0.50), SL_OK);
+    REQUIRE_EQ(sl_settings_set_float(floor_s, 0.08), SL_OK);
+    REQUIRE_EQ(sl_settings_set_int(dbg_s, 4), SL_OK);
+    REQUIRE_EQ(sl_settings_set_bool(nodith_s, 1), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL | SL_LIGHTING_ADDED | SL_LIGHTING_IMPROVED_EFFECTS);
+    CHECK(std::fabs(followed.effect_scatter_bias - 0.35f) < 1e-4f);
+    CHECK(std::fabs(followed.effect_emission_exposure - 0.50f) < 1e-4f);
+    CHECK(std::fabs(followed.effect_ambient_floor - 0.08f) < 1e-4f);
+    CHECK_EQ(followed.effect_debug_view, 4u);
+    CHECK(followed.effect_no_dither);
+    REQUIRE_EQ(sl_settings_set_bool(improved, 0), SL_OK);
+    present_frame(window);
+    REQUIRE(windows->followed(&followed));
+    CHECK_EQ(followed.lighting, SL_LIGHTING_PER_PIXEL);
     // Presets tier lighting: original/standard leave it off, performance turns on per-pixel lighting, and
     // enhanced/ultra/rays enable per-pixel lighting, made normals, and unified improved effects.
     const sl_setting preset = sl_settings_find("sonar.video.preset");

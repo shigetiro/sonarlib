@@ -267,6 +267,25 @@ SL_DEV_API sl_result sl_render_set_bounce_lighting(int on);
    stopped. Main thread. */
 SL_DEV_API sl_result sl_render_set_vibrancy(int on);
 
+/* Stage 3 per-pixel effect shading parameters (SL_LIGHTING_IMPROVED_EFFECTS). Zeroed fields outside scatter_bias use
+   their documented defaults when passed via sl_render_set_effect_params (NULL restores all defaults). */
+typedef struct sl_effect_params {
+    uint32_t struct_size SL_SIZE_INIT(sl_effect_params); /* in C: SL_SIZE(sl_effect_params) */
+    /* Global bias shifting the emission/scattering weight w_e: -1 pushes toward emission, +1 toward scattering; 0. */
+    float scatter_bias;
+    /* How far emission follows scene exposure: 0 absolute (dimmer in sunlight, stronger in dark rooms), 1 display-
+       locked; 0.15 by default. Set to a negative value (or pass NULL) for default 0.15; [0, 1] sets explicitly. */
+    float emission_exposure;
+    /* Optional scattering ambient readability floor relative to current exposure: 0 off, up to 0.25. */
+    float ambient_floor;
+    /* Diagnostic output mode for verification (0 normal, 1 G1 neutral sRGB, 2 effects layer alone, 3 E alone,
+       4 a_s*A*L_scene alone, 5 false-color w_e, 6 a_s, 7 V_key, 8 V_pt, 9 I_ambient probe, 10 floor engagement). */
+    uint32_t debug_view;
+    /* Nonzero disables final quantization dithering for pre-dither gradient checks (G9). */
+    uint32_t no_dither;
+} sl_effect_params;
+SL_DEV_API sl_result sl_render_set_effect_params(const sl_effect_params* params);
+
 /* sl_render_set_lighting's flags. */
 #define SL_LIGHTING_PER_PIXEL 0x1u    /* the game's lights summed at each pixel */
 #define SL_LIGHTING_ADDED 0x2u        /* lights added where draws give light */

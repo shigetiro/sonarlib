@@ -3108,6 +3108,29 @@ static_assert(sizeof(uint32_t) + std::size(tuning_fields) * sizeof(float) == siz
 
 } // namespace
 
+sl_result Renderer::set_effect_params(const sl_effect_params* params) {
+    EffectParams resolved{};
+    if (params) {
+        if (!std::isfinite(params->scatter_bias) || params->scatter_bias < -1.0f || params->scatter_bias > 1.0f)
+            return SL_ERROR_INVALID_ARGUMENT;
+        if (!std::isfinite(params->emission_exposure) || params->emission_exposure > 1.0f)
+            return SL_ERROR_INVALID_ARGUMENT;
+        if (!std::isfinite(params->ambient_floor) || params->ambient_floor < 0.0f || params->ambient_floor > 0.25f)
+            return SL_ERROR_INVALID_ARGUMENT;
+        if (params->debug_view > 10u)
+            return SL_ERROR_INVALID_ARGUMENT;
+        resolved.scatter_bias = params->scatter_bias;
+        resolved.emission_exposure = params->emission_exposure < 0.0f ? 0.15f : params->emission_exposure;
+        resolved.ambient_floor = params->ambient_floor;
+        resolved.debug_view = params->debug_view;
+        resolved.no_dither = params->no_dither != 0;
+    }
+    if (!sink_->draws_effects())
+        return SL_ERROR_UNSUPPORTED;
+    effects_asked_.effect_params = resolved;
+    return SL_OK;
+}
+
 sl_result Renderer::set_effects_tuning(const sl_effects_tuning* tuning) {
     sl_effects_tuning resolved{};
     for (const TuningField& f : tuning_fields) {
@@ -3133,6 +3156,10 @@ void Renderer::take_display_effects() {
         effects_asked_.occlusion = occlusion;
         effects_asked_.bounce = bounce;
         effects_asked_.vibrancy = vibrancy;
+        EffectParams ep{};
+        if (windows->bound_effect_params(&ep.scatter_bias, &ep.emission_exposure, &ep.ambient_floor, &ep.debug_view,
+                                         &ep.no_dither))
+            effects_asked_.effect_params = ep;
     }
 }
 
@@ -3144,8 +3171,12 @@ void Renderer::follow_display() {
 
 void Renderer::apply_effects() {
     Effects effects = effects_asked_;
-    if (const WindowSystem* windows = window_system(); windows)
+    if (const WindowSystem* windows = window_system(); windows) {
         (void)windows->followed_effects(&effects.bloom, &effects.occlusion, &effects.bounce, &effects.vibrancy);
+        (void)windows->followed_effect_params(
+            &effects.effect_params.scatter_bias, &effects.effect_params.emission_exposure,
+            &effects.effect_params.ambient_floor, &effects.effect_params.debug_view, &effects.effect_params.no_dither);
+    }
     if (effects_held_off_.load(std::memory_order_relaxed)) {
         effects.bloom = SL_BLOOM_OFF;
         effects.occlusion = false;

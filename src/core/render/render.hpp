@@ -365,6 +365,7 @@ class Renderer {
     sl_result set_ambient_occlusion(bool on);
     sl_result set_bounce_lighting(bool on);
     sl_result set_vibrancy(bool on);
+    sl_result set_effect_params(const sl_effect_params* params);
     sl_result set_effects_tuning(const sl_effects_tuning* tuning);
     void hold_effects_off(bool hold) { effects_held_off_.store(hold, std::memory_order_relaxed); }
     void take_display_effects(); // render_take_display_effects

@@ -63,7 +63,7 @@ class RmlSystem;
 enum class StopKind : uint8_t { setting, field, button, toggle };
 
 struct Stop {
-    char id[48];
+    char id[64];
     StopKind kind;
     uint32_t setting; // a setting's row: its handle's id
     char act[24];     // a button's or toggle's action
@@ -110,6 +110,17 @@ class Markup {
 
     bool failed() const { return failed_; }
 
+    // A saved point in this frame's tree, to roll back an extension section that faulted.
+    struct Checkpoint {
+        uint32_t next_count = 0;
+        size_t stop_count = 0;
+        uint32_t depth = 0;
+        uint32_t current = UINT32_MAX;
+        bool failed = false;
+    };
+    Checkpoint checkpoint() const;
+    void rollback(const Checkpoint& mark);
+
   private:
     enum class Kind : uint8_t { open, leaf, close };
 
@@ -117,7 +128,7 @@ class Markup {
         Kind kind = Kind::leaf;
         bool focus = false;
         char tag[12] = {};
-        char id[56] = {};
+        char id[64] = {};
         String cls;
         String inner;
         Rml::Element* element = nullptr;
@@ -319,20 +330,14 @@ class ClassesPage {
     char flags_[96];
 };
 
-// The save manager: lists memory cards (when a card provider is registered), individual card files and single-character
-// transfer (when a character provider is registered), plus the store's raw .slsave entries.
+// The save manager: lists, exports, imports and removes entries in the port's sl_save_store. Console- or
+// game-specific storage managers (such as a memory card manager) attach their own sections via sl_ui_add_page_section.
 class SavesPage {
   public:
-    static constexpr uint32_t max_cards = 32;
-    static constexpr uint32_t max_card_files = 64;
-    static constexpr uint32_t max_characters = 16;
-
     void set_store(sl_save_store store);
-    void set_card_provider(const sl_ui_card_provider* provider);
-    void set_character_provider(const sl_ui_character_provider* provider);
-    bool has_card_provider() const { return has_cards_; }
     // opened: the page did not show the frame before, so its list is refreshed.
-    void write(Markup& markup, bool opened);
+    // has_sections: true when extension sections are attached to the Saves page.
+    void write(Markup& markup, bool opened, bool has_sections);
     bool act(const char* act, const char* value);
     // A text field's text.
     void field(const char* name, const char* text);
@@ -363,36 +368,13 @@ class SavesPage {
 
     static int list_one(void* user, const char* name);
     void refresh();
-    void refresh_cards();
-    void refresh_card_files();
-    void refresh_characters();
     void select(int row);
     void ask(Action action);
     void perform();
-    void set_notice(const char* text, bool warn = false);
     sl_result export_save(const char* name, const char* path);
     sl_result import_save(const char* name, const char* path);
 
     sl_save_store store_{0};
-    sl_ui_card_provider cards_cb_{};
-    bool has_cards_ = false;
-    sl_ui_character_provider chars_cb_{};
-    bool has_chars_ = false;
-
-    sl_ui_card_entry cards_[max_cards]{};
-    uint32_t card_count_ = 0;
-    int selected_card_ = -1;
-    sl_ui_card_file card_files_[max_card_files]{};
-    uint32_t card_file_count_ = 0;
-    char new_card_name_[64] = {};
-    char card_import_name_[64] = {};
-    char card_import_path_[SL_FS_PATH_SIZE] = {};
-    char card_export_path_[SL_FS_PATH_SIZE] = {};
-
-    char char_source_[SL_FS_PATH_SIZE] = {};
-    sl_ui_character_entry characters_[max_characters]{};
-    uint32_t character_count_ = 0;
-
     Row rows_[max_saves];
     Vector<uint8_t> pictures_[max_saves]; // each row's image_rgba8, copied when the list is read
     uint32_t list_ = 0;                   // the list's number, in its pictures' sources

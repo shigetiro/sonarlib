@@ -4035,87 +4035,120 @@ TEST_CASE("the Players page supports controller type overrides, presets, and liv
     sl_input_shutdown();
 }
 
-TEST_CASE("Saves page integrates memory card and single-character providers") {
-    struct MockProviders {
-        int slot_a_switches = 0;
-        int char_imports = 0;
-        static uint32_t list_cards(void*, sl_ui_card_entry* out, uint32_t cap) {
-            if (out && cap >= 1) {
-                sl_ui_card_entry e{};
-                std::snprintf(e.name, sizeof e.name, "PSO_Main");
-                e.free_blocks = 200;
-                e.total_blocks = 251;
-                e.file_count = 1;
-                e.inserted_slot = 0;
-                out[0] = e;
+TEST_CASE("page sections attach isolated markup, stops, inline buttons, fields and fault isolation to built-in pages") {
+    struct SectionState {
+        int opened_frames = 0;
+        int stop_clicks = 0;
+        int inline_clicks = 0;
+        std::string last_value;
+        std::string field_text = "alpha";
+        bool cause_fault = false;
+
+        static void write(void* user, sl_ui_writer* w, int opened) {
+            auto& s = *static_cast<SectionState*>(user);
+            if (opened)
+                ++s.opened_frames;
+            if (s.cause_fault) {
+                sl_ui_write_open(w, "div", "dangling", nullptr);
+                return;
             }
-            return 1;
+            sl_ui_write_section(w, "External storage");
+            sl_ui_write_field(w, "src", "Source", s.field_text.c_str());
+            sl_ui_write_stop(w, "div", "scan", "btn primary", "scan-val");
+            sl_ui_write_text(w, "Scan");
+            sl_ui_write_leaf(w, "div", "row0", "row");
+            sl_ui_write_text(w, "Slot 1 ");
+            sl_ui_write_inline_button(w, "imp0", "Import", "0:2", "accent");
+            sl_ui_write_section_close(w);
         }
-        static int get_slot(void*, uint32_t slot, char* name, size_t cap) {
-            if (slot == 0) {
-                std::snprintf(name, cap, "PSO_Main");
-                return 1;
+        static void act(void* user, const char* id, const char* value) {
+            auto& s = *static_cast<SectionState*>(user);
+            if (std::strcmp(id, "scan") == 0) {
+                ++s.stop_clicks;
+                s.last_value = value ? value : "";
+            } else if (std::strcmp(id, "imp0") == 0) {
+                ++s.inline_clicks;
+                s.last_value = value ? value : "";
+                (void)sl_ui_notify("Imported slot", 0);
             }
-            return 0;
         }
-        static sl_result set_slot(void* u, uint32_t slot, const char*) {
-            if (slot == 0)
-                ++static_cast<MockProviders*>(u)->slot_a_switches;
-            return SL_OK;
+        static void field(void* user, const char* id, const char* text) {
+            auto& s = *static_cast<SectionState*>(user);
+            if (std::strcmp(id, "src") == 0 && text)
+                s.field_text = text;
         }
-        static uint32_t list_files(void*, const char*, sl_ui_card_file* out, uint32_t cap) {
-            if (out && cap >= 1) {
-                sl_ui_card_file f{};
-                f.file_no = 0;
-                std::snprintf(f.file_name, sizeof f.file_name, "PSO_SYSTEM");
-                std::snprintf(f.title, sizeof f.title, "PSO Episode I&II");
-                f.blocks = 3;
-                out[0] = f;
-            }
-            return 1;
-        }
-        static uint32_t list_chars(void*, const char*, sl_ui_character_entry* out, uint32_t cap) {
-            if (out && cap >= 1) {
-                sl_ui_character_entry c{};
-                c.slot = 0;
-                std::snprintf(c.name, sizeof c.name, "HUmar");
-                std::snprintf(c.summary, sizeof c.summary, "Lv 42 - Viridia");
-                out[0] = c;
-            }
-            return 1;
-        }
-        static sl_result import_char(void* u, const char*, uint32_t, const char*, uint32_t) {
-            ++static_cast<MockProviders*>(u)->char_imports;
-            return SL_OK;
-        }
-    } mock;
+    } first, second;
 
     Library library;
-    sl_ui_card_provider cp{};
-    cp.user = &mock;
-    cp.list_cards = &MockProviders::list_cards;
-    cp.get_slot = &MockProviders::get_slot;
-    cp.set_slot = &MockProviders::set_slot;
-    cp.list_files = &MockProviders::list_files;
-    REQUIRE_EQ(sl_ui_set_card_provider(&cp), SL_OK);
+    const sl_ui_page saves = sl_ui_find_page("Saves");
+    REQUIRE(saves.id != 0);
 
-    sl_ui_character_provider chp{};
-    chp.user = &mock;
-    chp.list_characters = &MockProviders::list_chars;
-    chp.import_character = &MockProviders::import_char;
-    REQUIRE_EQ(sl_ui_set_character_provider(&chp), SL_OK);
+    sl_ui_section_desc bad{};
+    CHECK_EQ(sl_ui_add_page_section(saves, &bad, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    bad.write = &SectionState::write;
+    bad.flags = 0x100u;
+    CHECK_EQ(sl_ui_add_page_section(saves, &bad, nullptr), SL_ERROR_INVALID_ARGUMENT);
+    bad.flags = 0;
+    CHECK_EQ(sl_ui_add_page_section(sl_ui_page{99999}, &bad, nullptr), SL_ERROR_INVALID_ARGUMENT);
 
-    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Saves")), SL_OK);
+    // Register higher order first, then lower order: order=10 must render above order=20, both sharing id "row0".
+    sl_ui_section sec_b{}, sec_a{};
+    sl_ui_section_desc desc_b{};
+    desc_b.flags = SL_UI_SECTION_BEFORE;
+    desc_b.order = 20;
+    desc_b.write = &SectionState::write;
+    desc_b.act = &SectionState::act;
+    desc_b.field = &SectionState::field;
+    desc_b.user = &second;
+    REQUIRE_EQ(sl_ui_add_page_section(saves, &desc_b, &sec_b), SL_OK);
+
+    sl_ui_section_desc desc_a = desc_b;
+    desc_a.order = 10;
+    desc_a.user = &first;
+    REQUIRE_EQ(sl_ui_add_page_section(saves, &desc_a, &sec_a), SL_OK);
+
+    REQUIRE_EQ(sl_ui_select_page(saves), SL_OK);
     REQUIRE_EQ(sl_ui_show(), SL_OK);
-    library.frame(2);
-    CHECK(Library::text("mc-slot-a").find("PSO_Main") != std::string::npos);
-    CHECK(Library::text("mc-files").find("PSO Episode I&II") != std::string::npos);
-    CHECK(Library::text("ch-r0").find("HUmar") != std::string::npos);
-    library.click("ch-imp-0-0");
-    CHECK_EQ(mock.char_imports, 1);
+    library.frame(3);
+    CHECK_EQ(first.opened_frames, 1);
+    CHECK_EQ(second.opened_frames, 1);
 
-    REQUIRE_EQ(sl_ui_set_card_provider(nullptr), SL_OK);
-    REQUIRE_EQ(sl_ui_set_character_provider(nullptr), SL_OK);
+    const std::string a_row = "sec" + std::to_string(sec_a.id) + "-row0";
+    const std::string b_row = "sec" + std::to_string(sec_b.id) + "-row0";
+    const std::string a_scan = "sec" + std::to_string(sec_a.id) + "-scan";
+    const std::string a_imp = "sec" + std::to_string(sec_a.id) + "-imp0";
+    const std::string b_imp = "sec" + std::to_string(sec_b.id) + "-imp0";
+
+    sonar::ui::ElementView va{}, vb{};
+    REQUIRE(sonar::ui_find_element(a_row.c_str(), va));
+    REQUIRE(sonar::ui_find_element(b_row.c_str(), vb));
+    CHECK(va.y < vb.y); // order=10 above order=20
+    CHECK(Library::text(a_row.c_str()).find("Slot 1") != std::string::npos);
+
+    library.click(a_scan.c_str());
+    CHECK_EQ(first.stop_clicks, 1);
+    CHECK_EQ(first.last_value, "scan-val");
+    CHECK_EQ(second.stop_clicks, 0);
+
+    library.click(a_imp.c_str());
+    CHECK_EQ(first.inline_clicks, 1);
+    CHECK_EQ(first.last_value, "0:2");
+    CHECK_EQ(second.inline_clicks, 0);
+
+    library.click(b_imp.c_str());
+    CHECK_EQ(second.inline_clicks, 1);
+    CHECK_EQ(first.inline_clicks, 1);
+
+    // A fault in section A rolls back only section A and leaves section B intact.
+    first.cause_fault = true;
+    library.frame(1);
+    const std::string a_fault = "sec" + std::to_string(sec_a.id) + "-fault-text";
+    CHECK_EQ(Library::text(a_fault.c_str()), "This section could not be drawn");
+    CHECK(Library::text(b_row.c_str()).find("Slot 1") != std::string::npos);
+
+    REQUIRE_EQ(sl_ui_remove_page_section(sec_a), SL_OK);
+    REQUIRE_EQ(sl_ui_remove_page_section(sec_a), SL_ERROR_INVALID_ARGUMENT);
+    REQUIRE_EQ(sl_ui_remove_page_section(sec_b), SL_OK);
 }
 
 TEST_CASE("ui.h is valid C") { CHECK_EQ(sl_test_ui_c(), 0); }

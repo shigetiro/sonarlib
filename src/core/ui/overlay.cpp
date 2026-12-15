@@ -273,6 +273,8 @@ Overlay::~Overlay() {
         mem_free_array(font.data, font.size);
     for (uint32_t i = 0; i < page_count_; ++i)
         mem_delete(pages_[i]);
+    for (uint32_t i = 0; i < section_count_; ++i)
+        mem_delete(sections_[i]);
 }
 
 sl_result Overlay::init(const sl_ui_desc& desc) {
@@ -993,6 +995,8 @@ void Overlay::act(const char* what, const char* value) {
         set_visible(false);
     } else if (std::strcmp(what, "port") == 0) {
         port_act(value);
+    } else if (std::strcmp(what, "sec") == 0) {
+        section_act(value);
     } else {
         (void)page_act(what, value);
     }
@@ -1010,6 +1014,27 @@ void Overlay::port_act(const char* id) {
     const bool was = building_;
     building_ = true; // pages are not added or removed inside it
     page->act(page->user, port_id, value);
+    building_ = was;
+}
+
+// An attached page section's button, stop or toggle: "<section_id>:<control_id>".
+void Overlay::section_act(const char* raw) {
+    const char* colon = raw ? std::strchr(raw, ':') : nullptr;
+    if (!colon || colon == raw)
+        return;
+    const uint32_t sec_id = static_cast<uint32_t>(std::strtoul(raw, nullptr, 10));
+    PageSection* sec = find_section(sec_id);
+    if (!sec || sec->page_id != current_id_ || !sec->act)
+        return;
+    const PortControl* control = find_control(sec->markup, colon + 1);
+    if (!control)
+        return;
+    char ctrl_id[sizeof control->id], val[sizeof control->value];
+    std::memcpy(ctrl_id, control->id, sizeof ctrl_id);
+    std::memcpy(val, control->value, sizeof val);
+    const bool was = building_;
+    building_ = true;
+    sec->act(sec->user, ctrl_id, val);
     building_ = was;
 }
 
@@ -1315,6 +1340,20 @@ void Overlay::end_edit(bool commit) {
                 building_ = was;
             }
             // As last written until the next write, which shows what the port keeps, the same text included.
+            kept = true;
+        } else if (name && std::strncmp(name, "sec:", 4) == 0) {
+            const char* rest = name + 4;
+            const char* colon = std::strchr(rest, ':');
+            if (colon && colon != rest) {
+                const uint32_t sec_id = static_cast<uint32_t>(std::strtoul(rest, nullptr, 10));
+                PageSection* sec = find_section(sec_id);
+                if (sec && sec->page_id == edit_page_ && sec->field) {
+                    const bool was = building_;
+                    building_ = true;
+                    sec->field(sec->user, colon + 1, text.c_str());
+                    building_ = was;
+                }
+            }
             kept = true;
         } else if (name) {
             if (std::strncmp(name, "pl-", 3) == 0)
@@ -1918,6 +1957,11 @@ void Overlay::for_each_setting(Page& page, Fn&& fn) {
     case Kind::stats:
     case Kind::classes: break;
     }
+    for (uint32_t i = 0; i < section_count_; ++i)
+        if (sections_[i]->page_id == page.id)
+            for (const sl_setting& setting : sections_[i]->markup.settings)
+                if (shown(setting))
+                    fn(setting);
 }
 
 bool Overlay::page_shown(Page& page) {
@@ -1932,6 +1976,8 @@ bool Overlay::page_shown(Page& page) {
     if (page.kind == Kind::mods)
         return sonar::fs::global_file_system().running();
     if (page.kind != Kind::layout)
+        return true;
+    if (has_page_sections(page.id))
         return true;
     bool any = false;
     for_each_setting(page, [&](sl_setting) { any = true; });
@@ -1997,6 +2043,9 @@ Overlay::Page* Overlay::current_page() {
 
 bool Overlay::write_body(Page& page, bool opened) {
     body_.begin();
+    const bool has_sections = has_page_sections(page.id);
+    if (has_sections)
+        write_page_sections(page, true, opened);
     char id[sizeof Stop::id];
     switch (page.kind) {
     case Kind::layout: {
@@ -2047,7 +2096,7 @@ bool Overlay::write_body(Page& page, bool opened) {
     case Kind::markup: write_markup(page); break;
     case Kind::saves:
         saves_shown_ = true;
-        saves_page_.write(body_, opened);
+        saves_page_.write(body_, opened, has_sections);
         break;
     case Kind::texture_packs: texture_packs_page_.write(body_, opened, snapshot_, rules_); break;
     case Kind::mods: mods_page_.write(body_, opened); break;
@@ -2061,6 +2110,8 @@ bool Overlay::write_body(Page& page, bool opened) {
         classes_page_.write(body_, *classes_);
         break;
     }
+    if (has_sections)
+        write_page_sections(page, false, opened);
     const bool port_modal = compact_ && page.kind == Kind::markup && page.markup.settings.empty();
     if (!port_modal) {
         Stop footer = action_stop(StopKind::button, "undo", nullptr);
@@ -2143,6 +2194,7 @@ void Overlay::write_items(Page& page) {
 }
 
 void Overlay::write_markup(Page& page) {
+    const Markup::Checkpoint mark = body_.checkpoint();
     if (write_markup_page(writer_, body_, snapshot_, rules_, page.markup, page.write, page.user)) {
         page.markup.fault_logged = false;
         return;
@@ -2152,13 +2204,56 @@ void Overlay::write_markup(Page& page) {
         SL_LOG(SL_LOG_WARN, "ui", "The page \"%s\" could not be drawn: %s", page.title, writer_.fault);
     }
     // Its one line instead, with nothing of the port's to act on.
-    body_.begin();
+    body_.rollback(mark);
     page.markup.controls.clear();
     page.markup.settings.clear();
     open_section(body_, "pm-fault", nullptr);
     body_.leaf("div", "pm-fault-text", "text first");
     body_.text("This page could not be drawn");
     close_section(body_);
+}
+
+void Overlay::write_page_sections(const Page& page, bool before, bool opened) {
+    PageSection* list[SL_UI_MAX_PAGE_SECTIONS];
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < section_count_; ++i) {
+        PageSection* sec = sections_[i];
+        const bool is_before = (sec->flags & SL_UI_SECTION_BEFORE) != 0;
+        if (sec->page_id == page.id && is_before == before)
+            list[count++] = sec;
+    }
+    for (uint32_t i = 1; i < count; ++i) {
+        PageSection* cur = list[i];
+        uint32_t j = i;
+        while (j > 0 &&
+               (list[j - 1]->order > cur->order || (list[j - 1]->order == cur->order && list[j - 1]->seq > cur->seq))) {
+            list[j] = list[j - 1];
+            --j;
+        }
+        list[j] = cur;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        PageSection& sec = *list[i];
+        const Markup::Checkpoint mark = body_.checkpoint();
+        if (write_page_section(writer_, body_, snapshot_, rules_, sec.markup, sec.id, sec.write, sec.user, opened)) {
+            sec.markup.fault_logged = false;
+            continue;
+        }
+        if (!sec.markup.fault_logged) {
+            sec.markup.fault_logged = true;
+            SL_LOG(SL_LOG_WARN, "ui", "Section %u on \"%s\" could not be drawn: %s", sec.id, page.title, writer_.fault);
+        }
+        body_.rollback(mark);
+        sec.markup.controls.clear();
+        sec.markup.settings.clear();
+        char fid[32], tid[32];
+        std::snprintf(fid, sizeof fid, "sec%u-fault", sec.id);
+        std::snprintf(tid, sizeof tid, "sec%u-fault-text", sec.id);
+        open_section(body_, fid, nullptr);
+        body_.leaf("div", tid, "text first");
+        body_.text("This section could not be drawn");
+        close_section(body_);
+    }
 }
 
 bool Overlay::write_rail() {
@@ -2226,8 +2321,14 @@ bool Overlay::write_sheet(Page& page) {
     lede_.apply(scratch_.view());
 
     // The details: the focused setting's, on the pages that have settings.
+    bool section_settings = false;
+    for (uint32_t i = 0; i < section_count_; ++i)
+        if (sections_[i]->page_id == page.id && !sections_[i]->markup.settings.empty()) {
+            section_settings = true;
+            break;
+        }
     const bool settings = page.kind == Kind::layout || page.kind == Kind::other || page.kind == Kind::items ||
-                          (page.kind == Kind::markup && !page.markup.settings.empty());
+                          (page.kind == Kind::markup && !page.markup.settings.empty()) || section_settings;
     if (settings != details_shown_) {
         details_shown_ = settings;
         details_element_->SetClass("hidden", !settings);
@@ -2450,6 +2551,20 @@ Overlay::Page* Overlay::find(uint32_t id) const {
     return nullptr;
 }
 
+Overlay::PageSection* Overlay::find_section(uint32_t id) const {
+    for (uint32_t i = 0; i < section_count_; ++i)
+        if (id && sections_[i]->id == id)
+            return sections_[i];
+    return nullptr;
+}
+
+bool Overlay::has_page_sections(uint32_t page_id) const {
+    for (uint32_t i = 0; i < section_count_; ++i)
+        if (sections_[i]->page_id == page_id)
+            return true;
+    return false;
+}
+
 sl_result Overlay::add_page(const sl_ui_page_desc& desc, sl_ui_page* out) {
     if (desc.item_count > SL_UI_MAX_PAGE_ITEMS || (desc.item_count && !desc.items))
         return SL_ERROR_INVALID_ARGUMENT;
@@ -2503,6 +2618,44 @@ sl_result Overlay::add_markup_page(const sl_ui_markup_page_desc& desc, sl_ui_pag
     return SL_OK;
 }
 
+sl_result Overlay::add_page_section(sl_ui_page page_handle, const sl_ui_section_desc& desc, sl_ui_section* out) {
+    if (!desc.write || (desc.flags & ~SL_UI_SECTION_BEFORE) || !find(page_handle.id))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (building_ || section_count_ == SL_UI_MAX_PAGE_SECTIONS)
+        return SL_ERROR_BUSY;
+    PageSection* sec = mem_new<PageSection>();
+    if (!sec)
+        return SL_ERROR_OUT_OF_MEMORY;
+    sec->id = next_section_id_++;
+    sec->page_id = page_handle.id;
+    sec->flags = desc.flags;
+    sec->order = desc.order;
+    sec->seq = next_section_seq_++;
+    sec->write = desc.write;
+    sec->act = desc.act;
+    sec->field = desc.field;
+    sec->user = desc.user;
+    sections_[section_count_++] = sec;
+    if (out)
+        *out = sl_ui_section{sec->id};
+    return SL_OK;
+}
+
+sl_result Overlay::remove_page_section(sl_ui_section handle) {
+    if (building_)
+        return SL_ERROR_BUSY;
+    for (uint32_t i = 0; i < section_count_; ++i) {
+        if (!handle.id || sections_[i]->id != handle.id)
+            continue;
+        mem_delete(sections_[i]);
+        for (uint32_t j = i + 1; j < section_count_; ++j)
+            sections_[j - 1] = sections_[j];
+        sections_[--section_count_] = nullptr;
+        return SL_OK;
+    }
+    return SL_ERROR_INVALID_ARGUMENT;
+}
+
 sl_result Overlay::remove_page(sl_ui_page handle) {
     if (building_)
         return SL_ERROR_BUSY;
@@ -2512,6 +2665,16 @@ sl_result Overlay::remove_page(sl_ui_page handle) {
             continue;
         if (page->kind != Kind::items && page->kind != Kind::markup)
             return SL_ERROR_INVALID_ARGUMENT;
+        for (uint32_t s = 0; s < section_count_;) {
+            if (sections_[s]->page_id == handle.id) {
+                mem_delete(sections_[s]);
+                for (uint32_t k = s + 1; k < section_count_; ++k)
+                    sections_[k - 1] = sections_[k];
+                sections_[--section_count_] = nullptr;
+            } else {
+                ++s;
+            }
+        }
         mem_delete(page);
         for (uint32_t j = i + 1; j < page_count_; ++j)
             pages_[j - 1] = pages_[j];

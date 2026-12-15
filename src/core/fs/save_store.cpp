@@ -191,8 +191,8 @@ class DreamcastVmuStorage final : public SaveStorage {
             if (size > 0) {
                 // Compress immediately while staging .tmp so we keep VMU footprint minimal and avoid holding a second
                 // uncompressed copy alongside SaveStore::write()'s encoded buffer. Escalate through compact buffer
-                // sizes so sparse or partially-empty GameCube saves (e.g. 90 KiB PSO saves) shrink to a handful of
-                // 512-byte VMU blocks, falling back to direct streaming only if incompressible or tight on RAM.
+                // sizes so sparse or partially-empty console saves shrink to a handful of 512-byte blocks, falling
+                // back to direct streaming only if incompressible or tight on RAM.
                 const size_t max_comp = std::min(package::lz4_compress_bound(size), size > 512 ? size - 512 : size);
                 const size_t tries[4] = {std::min(max_comp, size_t{16384}), std::min(max_comp, size_t{32768}),
                                          std::min(max_comp, size_t{65536}), max_comp};

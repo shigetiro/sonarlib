@@ -6,6 +6,18 @@
 int sl_test_ui_c(void);
 
 static int writes;
+static int sec_writes;
+
+static void write_section(void* user, sl_ui_writer* writer, int opened) {
+    (void)user;
+    (void)opened;
+    ++sec_writes;
+    sl_ui_write_section(writer, "Extra");
+    sl_ui_write_stop(writer, "div", "pick", "btn primary", "go");
+    sl_ui_write_text(writer, "Go ");
+    sl_ui_write_inline_button(writer, "sub", "Sub", "v", NULL);
+    sl_ui_write_section_close(writer);
+}
 
 static void write_page(void* user, sl_ui_writer* writer) {
     (void)user;
@@ -66,7 +78,12 @@ int sl_test_ui_c(void) {
               sl_ui_set_page_hidden(sl_ui_find_page("Classes"), 1) == SL_OK;
     sl_ui_open_desc open = {SL_SIZE(sl_ui_open_desc), .page = tools, .flags = SL_UI_OPEN_COMPACT, .pages = &tools,
                             .page_count = 1};
-    own = own && sl_ui_open(&open) == SL_OK && sl_ui_frame(&frame) == SL_OK && writes == 1 &&
+    const sl_ui_section_desc sec_desc = {SL_SIZE(sl_ui_section_desc), .flags = SL_UI_SECTION_BEFORE, .order = 10,
+                                         .write = write_section};
+    sl_ui_section sec = {0};
+    own = own && sl_ui_add_page_section(tools, &sec_desc, &sec) == SL_OK && sec.id != 0 &&
+          sl_ui_notify("Ready", 0) == SL_OK && sl_ui_open(&open) == SL_OK && sl_ui_frame(&frame) == SL_OK &&
+          writes == 1 && sec_writes == 1 && sl_ui_remove_page_section(sec) == SL_OK &&
           sl_ui_select_page(page) == SL_ERROR_INVALID_ARGUMENT && sl_ui_hide() == SL_OK && sl_ui_open(NULL) == SL_OK &&
           sl_ui_remove_page(tools) == SL_OK;
 

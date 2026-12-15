@@ -8631,8 +8631,8 @@ void GpuSink::draw_reflection(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
         // Lift only the oblique clip plane slightly above the chosen mirror plane so geometry coplanar with the mirror
         // itself is clipped without z-fighting while upper floors, bridges, roofs, and overhangs above it still render
         // and block reflections behind them.
-        // Cap the oblique clip bias tightly so expansive lakes (e.g. VR Temple) never clip the waterline of distant
-        // hills and expose a bright horizontal horizon gap while still preventing coplanar mirror z-fighting.
+        // Cap the oblique clip bias tightly so expansive lakes never clip the waterline of distant hills and expose a
+        // bright horizontal horizon gap while still preventing coplanar mirror z-fighting.
         const double clip_bias = std::clamp(1e-5 * std::max(mirror_.plane.largest, 1.0), 1e-4, 0.015);
         if (!mirror_matrix(mirror_.plane, world_clip(view, map), matrix, clip_bias))
             continue;

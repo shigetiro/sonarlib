@@ -718,6 +718,7 @@ sl_time_sleep_until_ns
 sl_ui_add_font
 sl_ui_add_markup_page
 sl_ui_add_page
+sl_ui_add_page_section
 sl_ui_find_page
 sl_ui_frame
 sl_ui_get_clipboard
@@ -726,11 +727,11 @@ sl_ui_hide
 sl_ui_init
 sl_ui_is_initialized
 sl_ui_is_visible
+sl_ui_notify
 sl_ui_open
 sl_ui_remove_page
+sl_ui_remove_page_section
 sl_ui_select_page
-sl_ui_set_card_provider
-sl_ui_set_character_provider
 sl_ui_set_clipboard
 sl_ui_set_hud
 sl_ui_set_page_hidden
@@ -745,12 +746,14 @@ sl_ui_wants_input
 sl_ui_write_button
 sl_ui_write_close
 sl_ui_write_field
+sl_ui_write_inline_button
 sl_ui_write_leaf
 sl_ui_write_markup
 sl_ui_write_open
 sl_ui_write_section
 sl_ui_write_section_close
 sl_ui_write_setting
+sl_ui_write_stop
 sl_ui_write_text
 sl_ui_write_toggle
 sl_vi_black

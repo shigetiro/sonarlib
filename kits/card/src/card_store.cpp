@@ -10,6 +10,7 @@
 #include <sonar/os.h>
 #endif
 
+#include <atomic>
 #include <cstdio>
 #include <utility>
 
@@ -23,6 +24,7 @@ static_assert(SL_MEMCARD_CARD_NAME_MAX_LEN == SL_SAVE_NAME_MAX_LEN - 5, "a card'
 
 std::mutex g_codec_mutex;
 sl_memcard_storage_codec g_codec{};
+std::atomic<uint64_t> g_store_generation{1};
 
 sl_memcard_storage_codec get_codec() {
     std::lock_guard<std::mutex> lock(g_codec_mutex);
@@ -170,7 +172,10 @@ bool write_header(sl_save_store store, const char* card, const Header& header) {
     desc.sections = &section;
     desc.section_count = 1;
     OsTokenReleaseGuard guard;
-    return sl_save_write(store, &desc) == SL_OK;
+    const bool ok = sl_save_write(store, &desc) == SL_OK;
+    if (ok)
+        bump_store_generation();
+    return ok;
 }
 
 HeaderRead read_header(sl_save_store store, const char* card, Header* out) {
@@ -208,6 +213,10 @@ void set_storage_codec(const sl_memcard_storage_codec* codec) {
     else
         g_codec = sl_memcard_storage_codec{};
 }
+
+uint64_t store_generation() { return g_store_generation.load(std::memory_order_relaxed); }
+
+void bump_store_generation() { g_store_generation.fetch_add(1, std::memory_order_relaxed); }
 
 bool write_file(sl_save_store store, const char* card, uint32_t file_no, const sl_card_dir_entry& entry,
                 const void* gci, size_t size, bool keep_backups) {
@@ -254,7 +263,10 @@ bool write_file(sl_save_store store, const char* card, uint32_t file_no, const s
     desc.section_count = 1;
     desc.flags = keep_backups ? SL_SAVE_WRITE_KEEP_BACKUPS : 0;
     OsTokenReleaseGuard guard;
-    return sl_save_write(store, &desc) == SL_OK;
+    const bool ok = sl_save_write(store, &desc) == SL_OK;
+    if (ok)
+        bump_store_generation();
+    return ok;
 }
 
 bool remove_file_save(sl_save_store store, const char* card, uint32_t file_no) {
@@ -265,6 +277,8 @@ bool remove_file_save(sl_save_store store, const char* card, uint32_t file_no) {
         OsTokenReleaseGuard guard;
         r = sl_save_remove(store, name);
     }
+    if (r == SL_OK)
+        bump_store_generation();
     return r == SL_OK || r == SL_ERROR_NOT_FOUND;
 }
 

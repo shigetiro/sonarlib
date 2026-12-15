@@ -88,11 +88,9 @@ class Overlay {
     sl_result add_font(const sl_ui_font_desc& desc);
     sl_result open(const sl_ui_open_desc* desc);
     sl_result add_markup_page(const sl_ui_markup_page_desc& desc, sl_ui_page* out);
+    sl_result add_page_section(sl_ui_page page, const sl_ui_section_desc& desc, sl_ui_section* out);
+    sl_result remove_page_section(sl_ui_section section);
     void set_save_store(sl_save_store store) { saves_page_.set_store(store); }
-    void set_card_provider(const sl_ui_card_provider* provider) { saves_page_.set_card_provider(provider); }
-    void set_character_provider(const sl_ui_character_provider* provider) {
-        saves_page_.set_character_provider(provider);
-    }
 
     void set_renderer(Renderer* renderer) { render_.set_renderer(renderer); }
     Renderer* renderer() const { return render_.renderer(); }
@@ -141,6 +139,19 @@ class Overlay {
         MarkupPageState markup;
     };
 
+    struct PageSection {
+        uint32_t id = 0;
+        uint32_t page_id = 0;
+        uint32_t flags = 0;
+        int32_t order = 0;
+        uint64_t seq = 0;
+        void (*write)(void* user, sl_ui_writer* writer, int opened) = nullptr;
+        void (*act)(void* user, const char* id, const char* value) = nullptr;
+        void (*field)(void* user, const char* id, const char* text) = nullptr;
+        void* user = nullptr;
+        MarkupPageState markup;
+    };
+
     // An element of the sheet whose markup is set when it changes.
     struct Text {
         Rml::Element* element = nullptr;
@@ -151,6 +162,8 @@ class Overlay {
 
     sl_result add(Kind kind, const char* title, Page** out);
     Page* find(uint32_t id) const;
+    PageSection* find_section(uint32_t id) const;
+    bool has_page_sections(uint32_t page_id) const;
 
     // The pages.
     void refresh_settings();
@@ -165,9 +178,11 @@ class Overlay {
     bool write_body(Page& page, bool opened);
     void write_items(Page& page);
     void write_markup(Page& page);
+    void write_page_sections(const Page& page, bool before, bool opened);
     bool shown(sl_setting setting) const;
     bool locked_stop(int stop) const; // a setting's row whose control changes nothing (setting_fixed)
     void port_act(const char* id);
+    void section_act(const char* value);
     void apply_theme();
     bool write_sheet(Page& page);
     void reset_page(Page& page);
@@ -251,6 +266,10 @@ class Overlay {
     Page* pages_[SL_UI_MAX_PAGES] = {};
     uint32_t page_count_ = 0;
     uint32_t next_page_id_ = 1;
+    PageSection* sections_[SL_UI_MAX_PAGE_SECTIONS] = {};
+    uint32_t section_count_ = 0;
+    uint32_t next_section_id_ = 1;
+    uint64_t next_section_seq_ = 1;
     uint32_t select_request_ = 0;
     uint32_t current_id_ = 0;
     uint32_t current_at_ = 0;           // the page shown's place in shown_, as of the last frame

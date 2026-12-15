@@ -1500,7 +1500,7 @@ class Gl1Driver final : public FixedDriver {
         }
         const void* upload_data = data;
 #if defined(SL_PLATFORM_DREAMCAST)
-        // Full-texture dynamic updates (e.g. PSO menu font pages) pre-twiddle in one pass and call glTexImage2D with
+        // Full-texture dynamic updates (e.g. dynamic font pages) pre-twiddle in one pass and call glTexImage2D with
         // the native PowerVR2 twiddled format: GLdc reuses tex->data in-place when (w, h, internalFormat) match,
         // uploading directly via sq_cpy with zero VRAM reallocation, zero memalign(), and zero TWIDDLE_TABLE.
         if (x == 0 && y == 0) {

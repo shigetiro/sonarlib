@@ -876,7 +876,7 @@ TEST_CASE("a file's banner, C8 or RGB5A3, becomes its save's picture; a file wit
 }
 
 #ifdef SONAR_WITH_UI
-TEST_CASE("memcard UI registration connects the overlay card provider to slot switching and file copy") {
+TEST_CASE("memcard UI registration attaches the card manager section to the overlay Saves page") {
     sl_init_desc init{};
     init.log_level = SL_LOG_WARN;
     init.flags = SL_INIT_NO_LOG_FILE;
@@ -893,6 +893,8 @@ TEST_CASE("memcard UI registration connects the overlay card provider to slot sw
         sl_ui_desc udesc{};
         REQUIRE_EQ(sl_ui_init(&udesc), SL_OK);
         REQUIRE_EQ(sl_memcard_ui_register(s.store), SL_OK);
+        // Re-registering replaces the existing section cleanly.
+        REQUIRE_EQ(sl_memcard_ui_register(s.store), SL_OK);
         REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Saves")), SL_OK);
         REQUIRE_EQ(sl_ui_show(), SL_OK);
 
@@ -900,6 +902,7 @@ TEST_CASE("memcard UI registration connects the overlay card provider to slot sw
         fdesc.width = 1280;
         fdesc.height = 720;
         fdesc.delta_seconds = 1.0f / 60.0f;
+        REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
         REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
 
         sl_memcard_ui_unregister();

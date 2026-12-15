@@ -293,25 +293,12 @@ sl_result sl_ui_set_save_store(sl_save_store store) {
     return SL_OK;
 }
 
-sl_result sl_ui_set_card_provider(const sl_ui_card_provider* provider) {
+sl_result sl_ui_notify(const char* text, int warn) {
     Use u;
     if (!u)
         return SL_ERROR_NOT_INITIALIZED;
-    sl_ui_card_provider scratch;
-    if (provider && !(provider = SL_SIZED_READ(sl_ui_card_provider, provider, &scratch)))
-        return SL_ERROR_INVALID_ARGUMENT;
-    u->set_card_provider(provider);
-    return SL_OK;
-}
-
-sl_result sl_ui_set_character_provider(const sl_ui_character_provider* provider) {
-    Use u;
-    if (!u)
-        return SL_ERROR_NOT_INITIALIZED;
-    sl_ui_character_provider scratch;
-    if (provider && !(provider = SL_SIZED_READ(sl_ui_character_provider, provider, &scratch)))
-        return SL_ERROR_INVALID_ARGUMENT;
-    u->set_character_provider(provider);
+    if (text && text[0])
+        u->notice(text, warn != 0);
     return SL_OK;
 }
 
@@ -378,6 +365,20 @@ sl_result sl_ui_add_markup_page(const sl_ui_markup_page_desc* desc, sl_ui_page* 
     sl_ui_markup_page_desc scratch;
     desc = desc ? SL_SIZED_READ(sl_ui_markup_page_desc, desc, &scratch) : nullptr;
     return desc ? u->add_markup_page(*desc, out) : SL_ERROR_INVALID_ARGUMENT;
+}
+
+sl_result sl_ui_add_page_section(sl_ui_page page, const sl_ui_section_desc* desc, sl_ui_section* out) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_ui_section_desc scratch;
+    desc = desc ? SL_SIZED_READ(sl_ui_section_desc, desc, &scratch) : nullptr;
+    return desc ? u->add_page_section(page, *desc, out) : SL_ERROR_INVALID_ARGUMENT;
+}
+
+sl_result sl_ui_remove_page_section(sl_ui_section section) {
+    Use u;
+    return u ? u->remove_page_section(section) : SL_ERROR_NOT_INITIALIZED;
 }
 
 } // extern "C"

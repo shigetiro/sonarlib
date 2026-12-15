@@ -135,10 +135,10 @@ SL_API sl_memcard_result sl_memcard_store_remove_file(sl_save_store store, const
     save of that name; SL_MEMCARD_IO_ERROR when the store fails. Any thread but interrupt context. */
 SL_API sl_memcard_result sl_memcard_store_remove(sl_save_store store, const char* card);
 
-/** Connects this card store and the virtual memory card slots to sonarlib's overlay Saves page
-   (sl_ui_set_card_provider) so players can switch Slot A / Slot B cards, create cards, import/export .raw/.gcp/.gci
-   files, and copy single save files between cards right inside the GUI. Returns SL_ERROR_UNSUPPORTED when sonarlib was
-   built without UI. Main thread. */
+/** Attaches the GameCube memory card manager section to sonarlib's overlay Saves page (sl_ui_add_page_section) so
+   players can switch Slot A / Slot B cards, create cards, import/export .raw/.gcp/.gci files, and copy single save
+   files between cards right inside the GUI. Returns SL_ERROR_UNSUPPORTED when sonarlib was built without UI. Main
+   thread. */
 SL_API sl_result sl_memcard_ui_register(sl_save_store store);
 /** Disconnects the memory card kit from the overlay's Saves page. Main thread. */
 SL_API void sl_memcard_ui_unregister(void);

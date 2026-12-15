@@ -335,10 +335,33 @@ TEST_CASE("panel layout: arguments refused") {
     // No windows is a run.
     d.panel_count = 0;
     CHECK_EQ(sl_panel_layout_run(layout.layout, &d, nullptr), SL_OK);
+    // Negative or non-finite group_gap / avoid_margin are refused.
+    d = desc(854, 100, windows);
+    d.group_gap = -1.0f;
+    CHECK_EQ(sl_panel_layout_run(layout.layout, &d, places.data()), SL_ERROR_INVALID_ARGUMENT);
+    d = desc(854, 100, windows);
+    d.avoid_margin = -0.5f;
+    CHECK_EQ(sl_panel_layout_run(layout.layout, &d, places.data()), SL_ERROR_INVALID_ARGUMENT);
     sl_panel_place out{};
     CHECK_EQ(sl_panel_layout_place_rect(nullptr, 0, 0, 1, 1, &out), 0);
     CHECK_EQ(sl_panel_layout_place_rect(layout.layout, 0, 0, 1, 1, nullptr), 0);
     CHECK_EQ(sl_panel_layout_menu_scale(nullptr), 100u);
     sl_panel_layout_begin(nullptr);
     sl_panel_layout_destroy(nullptr);
+}
+
+TEST_CASE("panel layout: custom group_gap and avoid_margin override defaults") {
+    const Layout layout;
+    // Two menu panels separated by 8 logical pixels: merged at default gap (10), separate at group_gap = 4.
+    const std::vector<sl_panel> pair = {window(100, 100, 80, 60, SL_PANEL_MENU),
+                                        window(188, 100, 80, 60, SL_PANEL_MENU)};
+    std::vector<sl_panel_place> def_places(pair.size()), tight_places(pair.size());
+    sl_panel_layout_desc d = desc(854, 100, pair);
+    REQUIRE_EQ(sl_panel_layout_run(layout.layout, &d, def_places.data()), SL_OK);
+    CHECK_EQ(def_places[0].width, 168.0f);
+    CHECK_EQ(def_places[1].width, 168.0f);
+    d.group_gap = 4.0f;
+    REQUIRE_EQ(sl_panel_layout_run(layout.layout, &d, tight_places.data()), SL_OK);
+    CHECK_EQ(tight_places[0].width, 80.0f);
+    CHECK_EQ(tight_places[1].width, 80.0f);
 }

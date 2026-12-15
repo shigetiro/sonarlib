@@ -459,6 +459,8 @@ sl_memcard_result sl_memcard_store_remove(sl_save_store store, const char* card)
         if (!sonar::card::remove_file_save(store, card, file_no))
             return SL_MEMCARD_IO_ERROR;
     const sl_result removed = sl_save_remove(store, card);
+    if (removed == SL_OK)
+        sonar::card::bump_store_generation();
     return removed == SL_OK || removed == SL_ERROR_NOT_FOUND ? SL_MEMCARD_READY : SL_MEMCARD_IO_ERROR;
 }
 

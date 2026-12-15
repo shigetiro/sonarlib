@@ -3881,8 +3881,8 @@ class FixedSink final : public RenderSink, public PresentTarget {
         bool already_drawn = false;
         uint32_t emitted_draw_calls = 0;
 
-        // Bounded staging limits (~32 KiB vertices + 8 KiB indices) so sparse multi-thousand-vertex shared Ninja/Ginja
-        // buffers never allocate huge scratch spans or OOM-drop characters/stage geometry on 16 MB consoles.
+        // Bounded staging limits (~32 KiB vertices + 8 KiB indices) so sparse multi-thousand-vertex shared buffers
+        // never allocate huge scratch spans or OOM-drop characters/stage geometry on 16 MB consoles.
         static constexpr uint32_t kMaxStageVerts = 1020u;
         static constexpr uint32_t kMaxStageIndices = 4096u;
         const bool fast_cpu_lit = cpu_lit && cpu_light.is_fast_dir_ortho();
@@ -4858,30 +4858,24 @@ class FixedSink final : public RenderSink, public PresentTarget {
             const float bx = (-s * rx + c * ux) * hh, by = (-s * ry + c * uy) * hh, bz = (-s * rz + c * uz) * hh;
             const uint32_t col = modulate_rgba8(pack_rgba_f(pt.color.x, pt.color.y, pt.color.z, pt.color.w), draw_tint);
             const size_t vb = size_t{i} * 4u;
-            section_vert_scratch_[vb + 0] = gpu::FixedVertex{.x = center[0] - ax - bx,
-                                                             .y = center[1] - ay - by,
-                                                             .z = center[2] - az - bz,
-                                                             .u = 0.0f,
-                                                             .v = 1.0f,
-                                                             .color = col};
-            section_vert_scratch_[vb + 1] = gpu::FixedVertex{.x = center[0] + ax - bx,
-                                                             .y = center[1] + ay - by,
-                                                             .z = center[2] + az - bz,
-                                                             .u = 1.0f,
-                                                             .v = 1.0f,
-                                                             .color = col};
-            section_vert_scratch_[vb + 2] = gpu::FixedVertex{.x = center[0] + ax + bx,
-                                                             .y = center[1] + ay + by,
-                                                             .z = center[2] + az + bz,
-                                                             .u = 1.0f,
-                                                             .v = 0.0f,
-                                                             .color = col};
-            section_vert_scratch_[vb + 3] = gpu::FixedVertex{.x = center[0] - ax + bx,
-                                                             .y = center[1] - ay + by,
-                                                             .z = center[2] - az + bz,
-                                                             .u = 0.0f,
-                                                             .v = 0.0f,
-                                                             .color = col};
+            const auto make_v = [&](float x, float y, float z, float u, float v) {
+                gpu::FixedVertex fv{};
+                fv.x = x;
+                fv.y = y;
+                fv.z = z;
+                fv.u = u;
+                fv.v = v;
+                fv.color = col;
+                return fv;
+            };
+            section_vert_scratch_[vb + 0] =
+                make_v(center[0] - ax - bx, center[1] - ay - by, center[2] - az - bz, 0.0f, 1.0f);
+            section_vert_scratch_[vb + 1] =
+                make_v(center[0] + ax - bx, center[1] + ay - by, center[2] + az - bz, 1.0f, 1.0f);
+            section_vert_scratch_[vb + 2] =
+                make_v(center[0] + ax + bx, center[1] + ay + by, center[2] + az + bz, 1.0f, 0.0f);
+            section_vert_scratch_[vb + 3] =
+                make_v(center[0] - ax + bx, center[1] - ay + by, center[2] - az + bz, 0.0f, 0.0f);
             const size_t ib = size_t{i} * 6u;
             const uint32_t v0 = static_cast<uint32_t>(vb);
             particle_idx_scratch_[ib + 0] = v0 + 0;

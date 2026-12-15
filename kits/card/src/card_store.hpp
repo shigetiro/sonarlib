@@ -25,6 +25,8 @@ constexpr uint32_t gci_raw_section_version = 1;
 constexpr uint32_t gci_codec_section_version = 2;
 
 void set_storage_codec(const sl_memcard_storage_codec* codec);
+uint64_t store_generation();
+void bump_store_generation();
 
 // A card's header save: what formatting gave it.
 struct Header {

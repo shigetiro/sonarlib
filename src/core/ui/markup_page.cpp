@@ -68,11 +68,36 @@ bool take_id(sl_ui_writer& w, const char* id) {
 }
 
 // The element id the port's id is written as; "" for none.
-void element_id(char (&out)[SL_UI_WRITER_ID_MAX_LEN + 6], const char* id) {
-    if (id)
+void element_id(char (&out)[64], uint32_t section_id, const char* id) {
+    if (!id)
+        out[0] = '\0';
+    else if (section_id == 0)
         std::snprintf(out, sizeof out, "port-%s", id);
     else
-        out[0] = '\0';
+        std::snprintf(out, sizeof out, "sec%u-%s", section_id, id);
+}
+
+void field_element_id(char (&out)[sizeof Stop::value], uint32_t section_id, const char* id) {
+    if (section_id == 0)
+        std::snprintf(out, sizeof out, "pf-%s", id);
+    else
+        std::snprintf(out, sizeof out, "sf%u-%s", section_id, id);
+}
+
+const char* act_name(uint32_t section_id) { return section_id == 0 ? "port" : "sec"; }
+
+void act_value(char (&out)[sizeof Stop::value], uint32_t section_id, const char* id) {
+    if (section_id == 0)
+        std::snprintf(out, sizeof out, "%s", id);
+    else
+        std::snprintf(out, sizeof out, "%u:%s", section_id, id);
+}
+
+void data_field_value(char (&out)[64], uint32_t section_id, const char* id) {
+    if (section_id == 0)
+        std::snprintf(out, sizeof out, "port:%s", id);
+    else
+        std::snprintf(out, sizeof out, "sec:%u:%s", section_id, id);
 }
 
 bool push(sl_ui_writer& w, uint8_t kind, uint32_t markup_levels) {
@@ -85,10 +110,13 @@ bool push(sl_ui_writer& w, uint8_t kind, uint32_t markup_levels) {
     return true;
 }
 
-// A row of the port's own: its stop, with the label written. False when it could not be.
-bool control_row(sl_ui_writer& w, const char* id, const char* label, StopKind kind, const char* value) {
+bool record_control(sl_ui_writer& w, const char* id, StopKind kind, const char* value) {
     if (!id) {
         fail(w, "a control without an id");
+        return false;
+    }
+    if (value && std::strlen(value) > SL_UI_WRITER_VALUE_MAX_LEN) {
+        fail(w, "the value of \"%.40s\" is longer than %d bytes", id, SL_UI_WRITER_VALUE_MAX_LEN);
         return false;
     }
     if (!take_id(w, id))
@@ -101,15 +129,24 @@ bool control_row(sl_ui_writer& w, const char* id, const char* label, StopKind ki
     std::snprintf(control->id, sizeof control->id, "%s", id);
     control->kind = kind;
     std::snprintf(control->value, sizeof control->value, "%s", value ? value : "");
-    char row[SL_UI_WRITER_ID_MAX_LEN + 6];
-    element_id(row, id);
+    return true;
+}
+
+// A row of the port's own: its stop, with the label written. False when it could not be.
+bool control_row(sl_ui_writer& w, const char* id, const char* label, StopKind kind, const char* value) {
+    if (!record_control(w, id, kind, value))
+        return false;
+    char row[64];
+    element_id(row, w.section_id, id);
     Stop stop{};
     if (kind == StopKind::field) {
         char field[sizeof Stop::value];
-        std::snprintf(field, sizeof field, "pf-%s", id);
+        field_element_id(field, w.section_id, id);
         stop = action_stop(kind, "", field);
     } else {
-        stop = action_stop(kind, "port", id);
+        char av[sizeof Stop::value];
+        act_value(av, w.section_id, id);
+        stop = action_stop(kind, act_name(w.section_id), av);
     }
     w.markup->stop("div", row, w.first ? "row first" : "row", stop);
     w.first = false;
@@ -119,14 +156,13 @@ bool control_row(sl_ui_writer& w, const char* id, const char* label, StopKind ki
     return true;
 }
 
-} // namespace
-
-bool write_markup_page(sl_ui_writer& w, Markup& markup, Snapshot& snapshot, const SettingRules& rules,
-                       MarkupPageState& state, void (*write)(void* user, sl_ui_writer* writer), void* user) {
+void prepare_writer(sl_ui_writer& w, Markup& markup, Snapshot& snapshot, const SettingRules& rules,
+                    MarkupPageState& state, uint32_t section_id) {
     w.markup = &markup;
     w.snapshot = &snapshot;
     w.rules = &rules;
     w.state = &state;
+    w.section_id = section_id;
     w.first = true;
     w.depth = 0;
     w.markup_depth = 0;
@@ -135,14 +171,35 @@ bool write_markup_page(sl_ui_writer& w, Markup& markup, Snapshot& snapshot, cons
     w.fault[0] = '\0';
     state.controls.clear();
     state.settings.clear();
-    w.active = true;
-    write(user, &w);
-    w.active = false;
+}
+
+bool finish_writer(sl_ui_writer& w, const Markup& markup) {
     if (!w.fault[0] && w.depth != 0)
         fail(w, "%u element%s left open", w.depth, w.depth == 1 ? "" : "s");
     if (!w.fault[0] && markup.failed())
         fail(w, "more than the page's buffers hold");
     return !w.fault[0];
+}
+
+} // namespace
+
+bool write_markup_page(sl_ui_writer& w, Markup& markup, Snapshot& snapshot, const SettingRules& rules,
+                       MarkupPageState& state, void (*write)(void* user, sl_ui_writer* writer), void* user) {
+    prepare_writer(w, markup, snapshot, rules, state, 0);
+    w.active = true;
+    write(user, &w);
+    w.active = false;
+    return finish_writer(w, markup);
+}
+
+bool write_page_section(sl_ui_writer& w, Markup& markup, Snapshot& snapshot, const SettingRules& rules,
+                        MarkupPageState& state, uint32_t section_id,
+                        void (*write)(void* user, sl_ui_writer* writer, int opened), void* user, bool opened) {
+    prepare_writer(w, markup, snapshot, rules, state, section_id);
+    w.active = true;
+    write(user, &w, opened ? 1 : 0);
+    w.active = false;
+    return finish_writer(w, markup);
 }
 
 const PortControl* find_control(const MarkupPageState& state, const char* id) {
@@ -171,9 +228,10 @@ void sl_ui_write_open(sl_ui_writer* writer, const char* tag, const char* id, con
     }
     if ((id && !take_id(*w, id)) || !push(*w, 0, 1))
         return;
-    char element[SL_UI_WRITER_ID_MAX_LEN + 6];
-    element_id(element, id);
+    char element[64];
+    element_id(element, w->section_id, id);
     w->markup->open(tag, element, cls);
+    w->first = true;
 }
 
 void sl_ui_write_close(sl_ui_writer* writer) {
@@ -201,8 +259,8 @@ void sl_ui_write_leaf(sl_ui_writer* writer, const char* tag, const char* id, con
     }
     if (id && !take_id(*w, id))
         return;
-    char element[SL_UI_WRITER_ID_MAX_LEN + 6];
-    element_id(element, id);
+    char element[64];
+    element_id(element, w->section_id, id);
     w->markup->leaf(tag, element, cls);
     w->in_leaf = true;
 }
@@ -275,10 +333,17 @@ void sl_ui_write_setting(sl_ui_writer* writer, const char* key) {
     for (const sl_setting& s : w->state->settings)
         repeat += s.id == setting.id;
     char row[sizeof Stop::id];
-    if (repeat)
-        std::snprintf(row, sizeof row, "s%u-%u", setting.id, repeat);
-    else
-        std::snprintf(row, sizeof row, "s%u", setting.id);
+    if (w->section_id == 0) {
+        if (repeat)
+            std::snprintf(row, sizeof row, "s%u-%u", setting.id, repeat);
+        else
+            std::snprintf(row, sizeof row, "s%u", setting.id);
+    } else {
+        if (repeat)
+            std::snprintf(row, sizeof row, "sec%u-s%u-%u", w->section_id, setting.id, repeat);
+        else
+            std::snprintf(row, sizeof row, "sec%u-s%u", w->section_id, setting.id);
+    }
     if (!write_setting(*w->markup, setting, row, w->first, *w->snapshot, *w->rules))
         return;
     w->first = false;
@@ -329,9 +394,58 @@ void sl_ui_write_field(sl_ui_writer* writer, const char* id, const char* label, 
     }
     if (!control_row(*w, id, label, StopKind::field, nullptr))
         return;
-    w->markup->format("<input type=\"text\" class=\"field\" id=\"pf-%s\" data-field=\"port:%s\" value=\"", id, id);
+    char field[sizeof Stop::value];
+    char df[64];
+    field_element_id(field, w->section_id, id);
+    data_field_value(df, w->section_id, id);
+    w->markup->format("<input type=\"text\" class=\"field\" id=\"%s\" data-field=\"%s\" value=\"", field, df);
     w->markup->text(text ? text : "");
     w->markup->raw("\"/></div>");
+}
+
+void sl_ui_write_stop(sl_ui_writer* writer, const char* tag, const char* id, const char* cls, const char* value) {
+    sl_ui_writer* w = usable(writer);
+    if (w)
+        w->in_leaf = false;
+    if (!w)
+        return;
+    if (!tag_allowed(tag)) {
+        fail(*w, "the tag \"%.24s\" is not one the sheet shows", tag ? tag : "(null)");
+        return;
+    }
+    if (!record_control(*w, id, StopKind::button, value))
+        return;
+    char elem[64];
+    char av[sizeof Stop::value];
+    element_id(elem, w->section_id, id);
+    act_value(av, w->section_id, id);
+    w->markup->stop(tag, elem, cls, action_stop(StopKind::button, act_name(w->section_id), av));
+    w->in_leaf = true;
+}
+
+void sl_ui_write_inline_button(sl_ui_writer* writer, const char* id, const char* label, const char* value,
+                               const char* cls) {
+    sl_ui_writer* w = usable(writer);
+    if (!w)
+        return;
+    if (!w->in_leaf) {
+        fail(*w, "inline button outside a leaf");
+        return;
+    }
+    if (!record_control(*w, id, StopKind::button, value))
+        return;
+    char elem[64];
+    char av[sizeof Stop::value];
+    element_id(elem, w->section_id, id);
+    act_value(av, w->section_id, id);
+    w->markup->raw("<span class=\"btn small");
+    if (cls && cls[0]) {
+        w->markup->raw(" ");
+        w->markup->text(cls);
+    }
+    w->markup->format("\" id=\"%s\" data-act=\"%s\" data-v=\"%s\">", elem, act_name(w->section_id), av);
+    w->markup->text(label ? label : "");
+    w->markup->raw("</span>");
 }
 
 } // extern "C"

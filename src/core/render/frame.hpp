@@ -30,9 +30,9 @@ uint32_t raw(const E& value) {
 }
 
 // Frames a renderer holds (render.hpp, Frames).
-// Low-RAM legacy consoles (Dreamcast: 16 MB stock main RAM) use a 2-slot direct-present ring (1 recording + 1
-// presenting) with zero frame-interpolation buffers, saving >1.1 MiB of main RAM and per-frame matrix decomposition
-// CPU so heavy 3D areas (Principal's Office, Pioneer 2, Forest) run with zero OOMs.
+// Low-RAM legacy consoles (16 MB main RAM) use a 2-slot direct-present ring (1 recording + 1 presenting) with zero
+// frame-interpolation buffers, saving >1.1 MiB of main RAM and per-frame matrix decomposition CPU so heavy 3D scenes
+// run with zero OOMs.
 #if defined(SONAR_TARGET_DREAMCAST) || defined(__DREAMCAST__)
 constexpr uint32_t frame_slots = 2;
 #else
@@ -151,7 +151,7 @@ struct InstanceKey {
 // Improved-effects shader archetype for blended non-depth-writing effects (SL_LIGHTING_IMPROVED_EFFECTS).
 enum EffectFx : uint8_t {
     effect_fx_none = 0,
-    effect_fx_emissive = 1,   // textured additive/glowing effects: fire, spells, explosions, runes, photon blades
+    effect_fx_emissive = 1,   // textured additive/glowing effects: fire, spells, explosions, runes, energy blades
     effect_fx_volumetric = 2, // textured translucent/subtractive effects: smoke, dust, mist, frost, dark magic
     effect_fx_streak = 3,     // untextured streaks/trails/lines: rain, sword trails, lightning, energy lines
 };

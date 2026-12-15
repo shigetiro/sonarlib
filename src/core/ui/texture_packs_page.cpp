@@ -59,7 +59,7 @@ void TexturePacksPage::write(Markup& m, bool opened, Snapshot& snapshot, const S
     m.raw("Pack stack (top overrides bottom)");
     if (pack_count_ == 0) {
         m.leaf("div", "tp-empty", "lines");
-        m.raw("<div class=\"line\">No texture packs found. Place Dolphin packs in user:textures or add a folder "
+        m.raw("<div class=\"line\">No texture packs found. Place texture packs in user:textures or add a folder "
               "below.</div>");
     } else {
         m.open("div", "tp-box", "box");

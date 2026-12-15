@@ -205,6 +205,8 @@ class Classes {
     void set_root(const char* root);
     // sl_render_desc.world_meter, at sl_render_init.
     void set_world_meter(float meter) { world_meter_ = meter; }
+    // sl_render_desc.companion_shadow_reach, at sl_render_init (0 disables companion promotion).
+    void set_companion_shadow_reach(float reach) { companion_shadow_reach_ = reach; }
     // The reach the library gives a light of the scene of a kind, fixed or one that moves, in the world's units by
     // world_meter; 0 without it. Any thread after sl_render_init.
     float light_reach(bool fixed) const;
@@ -234,6 +236,7 @@ class Classes {
     char root_[64] = "user:classes";
     char game_id_[16] = {};
     float world_meter_ = 0.0f;
+    float companion_shadow_reach_ = 0.0f;
 
     // sl_render_stats', which any thread reads.
     std::atomic<uint64_t> frames_{0};

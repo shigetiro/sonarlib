@@ -255,4 +255,19 @@ void Markup::forget() {
         node.element = nullptr;
 }
 
+Markup::Checkpoint Markup::checkpoint() const {
+    return Checkpoint{next_count_, stops_.size(), depth_, current_, failed_};
+}
+
+void Markup::rollback(const Checkpoint& mark) {
+    next_count_ = mark.next_count;
+    depth_ = mark.depth;
+    current_ = mark.current;
+    failed_ = mark.failed;
+    while (stops_.size() > mark.stop_count)
+        stops_.pop_back();
+    while (stop_nodes_.size() > mark.stop_count)
+        stop_nodes_.pop_back();
+}
+
 } // namespace sonar::ui

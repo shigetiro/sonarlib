@@ -870,7 +870,8 @@ sl_result Renderer::init(const sl_render_desc& asked) {
         (desc.aspect_width == 0) != (desc.aspect_height == 0) || !valid_post(*desc.post) ||
         !valid_samples(desc.samples) || desc.max_pipelines > gpu_max_pipelines ||
         desc.max_samplers > gpu_max_samplers || desc.max_specializations > gpu_max_specializations ||
-        desc.frames_in_flight > 3 || !(desc.world_meter >= 0.0f) || !std::isfinite(desc.world_meter))
+        desc.frames_in_flight > 3 || !(desc.world_meter >= 0.0f) || !std::isfinite(desc.world_meter) ||
+        !(desc.companion_shadow_reach >= 0.0f) || !std::isfinite(desc.companion_shadow_reach))
         return SL_ERROR_INVALID_ARGUMENT;
     // A view's, transform's or light's number in its frame must fit a handle's index bits.
     caps_.views = std::min(or_default(desc.max_views, 16), handle_index_mask);
@@ -891,6 +892,7 @@ sl_result Renderer::init(const sl_render_desc& asked) {
     caps_.morph_weights = or_default(desc.max_morph_weights, 4096);
     snap_distance_ = desc.snap_distance;
     classes_.set_world_meter(desc.world_meter);
+    classes_.set_companion_shadow_reach(desc.companion_shadow_reach);
     const uint32_t max_meshes = std::min(or_default(desc.max_meshes, default_resources), handle_max_slots);
     const uint32_t max_materials = std::min(or_default(desc.max_materials, default_resources), handle_max_slots);
     resources_.meshes = HandlePool<Mesh, resource_pool_block>(max_meshes);

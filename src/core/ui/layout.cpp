@@ -73,11 +73,11 @@ const PageLook look_players{"&#xE0DF;",
                             "Controllers, keyboard, player slots, button remapping and presets."};         // gamepad-2
 const PageLook look_texture_packs{"&#xE0F6;", "Load, toggle and stack custom texture packs dynamically."}; // image
 const PageLook look_mods{"&#xE529;", "Manage data and texture mods and control load order."};              // layers
-const PageLook look_other{"&#xE29A;", "Every other setting sonarlib has."}; // sliders-horizontal
-const PageLook look_port{"&#xE529;", "'s own settings."};                   // layers
-const PageLook look_saves{"&#xE14D;", "Memory cards, save files, character transfer and save store."}; // save
-const PageLook look_stats{"&#xE038;", "Frames, the renderer, snaps and heaps."};                       // activity
-const PageLook look_classes{"&#xE4B3;", "What each of the frame's draws was classed as."};             // shapes
+const PageLook look_other{"&#xE29A;", "Every other setting sonarlib has."};                // sliders-horizontal
+const PageLook look_port{"&#xE529;", "'s own settings."};                                  // layers
+const PageLook look_saves{"&#xE14D;", "Manage saves, export and import."};                 // save
+const PageLook look_stats{"&#xE038;", "Frames, the renderer, snaps and heaps."};           // activity
+const PageLook look_classes{"&#xE4B3;", "What each of the frame's draws was classed as."}; // shapes
 
 const LayoutPage* layout_pages() { return pages; }
 uint32_t layout_page_count() { return static_cast<uint32_t>(sizeof pages / sizeof pages[0]); }

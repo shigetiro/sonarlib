@@ -2045,7 +2045,7 @@ void Classes::classify(Frame& f, Resources& r) {
         }
         const bool scrolled = scrolled_coords != 0;
 
-        // Flipbook texture cycling on stationary geometry (e.g. animated water frames on Episode 1 rivers and pools).
+        // Flipbook texture cycling on stationary geometry (for example, animated water surfaces).
         bool cycled = false;
         const uint32_t bound_tex0 = d.textures && d.texture_count ? d.textures[0].texture.id : 0u;
         if (!own && bound_tex0 != 0 && !moved) {
@@ -2344,10 +2344,10 @@ void Classes::classify(Frame& f, Resources& r) {
             flags |= SL_DRAW_REFLECTIVE;
         if (tracked ? !ever : !xf && !own)
             flags |= SL_DRAW_STATIC;
-        // What glows: an additive draw whose material lights no channel. Of effects and characters (photon weapons,
-        // mags, energy cores), every one; of the world, one that moves, scrolls its UVs on a real combiner material
-        // (laser fences, teleporters, animated energy strips), or is fogged (map lamp halos and panels). A static
-        // non-scrolling unfogged one is left out: a distant godray/shaft that lights nothing near it.
+        // What glows: an additive draw whose material lights no channel. Of effects and characters (glowing weapons,
+        // accessories, energy cores), every one; of the world, one that moves, scrolls its UVs on a real combiner
+        // material (energy fences, teleporters, animated strips), or is fogged (map lamp halos and panels). A static
+        // non-scrolling unfogged one is left out: a distant shaft that lights nothing near it.
         if (additive && !(flags & SL_DRAW_LIT) &&
             (cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_CHARACTER ||
              (cls == SL_DRAW_CLASS_WORLD &&
@@ -2563,8 +2563,9 @@ void Classes::classify(Frame& f, Resources& r) {
                                                          i,
                                                          {at[0] - half, at[1] - half, at[2] - half},
                                                          {at[0] + half, at[1] + half, at[2] + half}});
-        } else if (shadows && cls == SL_DRAW_CLASS_WORLD && !sky_shell && !blended && !no_depth_write && !flat &&
-                   rule_index == UINT32_MAX && !(flags & SL_DRAW_STATIC) && shape.ok && lights_view(view)) {
+        } else if (shadows && companion_shadow_reach_ > 0.0f && cls == SL_DRAW_CLASS_WORLD && !sky_shell && !blended &&
+                   !no_depth_write && !flat && rule_index == UINT32_MAX && !(flags & SL_DRAW_STATIC) && shape.ok &&
+                   lights_view(view)) {
             float at[3] = {shape.center[0], shape.center[1], shape.center[2]};
             if (xf) {
                 const auto& m = xf->world.m;
@@ -2595,7 +2596,7 @@ void Classes::classify(Frame& f, Resources& r) {
             (void)s.ground_shades.push_back(i);
 
         // Unlit depth-non-writing alpha-blended glows whose color is bright and vividly saturated (energy bolts,
-        // photon bullets, teleporter rings, laser fence beams, fireballs, Rico message cones, glowing neon signs and
+        // projectiles, teleporter rings, laser beams, fireballs, floating beacons, glowing neon signs and
         // holo-boards) also emit dynamic light; pale smoke, mist, dust, water spray, and giant sky layers stay unlit.
         const bool rule_no_light =
             rule_index != UINT32_MAX && (s.rules.rules[rule_index].remove & SL_DRAW_GIVES_LIGHT) != 0;
@@ -2625,9 +2626,8 @@ void Classes::classify(Frame& f, Resources& r) {
                 }
             }
         }
-        // Compact vivid additive glows drawn with scene fog disabled (begin_effect_render: static teleporter pads and
-        // emitters, warp rings, laser beams) or with GX lighting left enabled (Rico message cones, lit additive
-        // panels).
+        // Compact vivid additive glows drawn with scene fog disabled (static teleporter pads and emitters, warp rings,
+        // laser beams) or with hardware lighting left enabled (floating beacons, lit additive panels).
         if ((cls == SL_DRAW_CLASS_EFFECT || cls == SL_DRAW_CLASS_WORLD || cls == SL_DRAW_CLASS_CHARACTER) && additive &&
             !sky_shell && material && material->has_combiner && d.texture_count > 0 && world_meter_ > 0.0f &&
             shape.ok && !(flags & SL_DRAW_GIVES_LIGHT) && !rule_no_light &&
@@ -2675,7 +2675,7 @@ void Classes::classify(Frame& f, Resources& r) {
                                         material->blend_equation.color_dst == SL_BLEND_FACTOR_SRC_COLOR ||
                                         material->blend_equation.color_dst == SL_BLEND_FACTOR_INV_SRC_ALPHA)));
         // Improved effects: compact untextured vivid colored energy trails/lines/fans (sword swing arcs, lightning
-        // bolts, photon beams) and lit blended glowing weapons/blades (photon sabers, energy cores) also emit dynamic
+        // bolts, energy beams) and lit blended glowing weapons/blades (energy sabers, cores) also emit dynamic
         // light; room-spanning weather volumes (> 4.5m), vertical falling rain needles, and darkening/subtractive
         // blends stay unlit.
         const bool vertical_rain_streak = d.texture_count == 0 && shape.ok && shape.half[1] > 0.0f &&
@@ -2707,7 +2707,7 @@ void Classes::classify(Frame& f, Resources& r) {
         }
         // Improved effects shader archetype classification (SL_LIGHTING_IMPROVED_EFFECTS): purely derived from
         // generic draw class, blend mode, texture binding, and emission so spells, fire, explosions, smoke, dark
-        // magic, rain, weapon trails, energy shields, and photon blades each receive art-faithful shading.
+        // magic, rain, weapon trails, energy shields, and glowing blades each receive art-faithful shading.
         if (improved_fx && copied == 0 && blended && no_depth_write && material &&
             !(material->flags & SL_MATERIAL_NO_COLOR_WRITE) && lights_view(view) &&
             (cls == SL_DRAW_CLASS_EFFECT ||
@@ -2740,7 +2740,7 @@ void Classes::classify(Frame& f, Resources& r) {
         if (!lights || !(flags & SL_DRAW_GIVES_LIGHT) || cls == SL_DRAW_CLASS_HUD || darkening_blend)
             continue;
         // When only improved_effects is enabled without SL_LIGHTING_ADDED, emit lights solely from emissive effects
-        // and glowing character effect elements (e.g. photon blades), excluding all world/map fixtures.
+        // and glowing character effect elements (e.g. energy blades), excluding all world/map fixtures.
         if (!added_lights &&
             (opaque_fixture || cls == SL_DRAW_CLASS_WORLD || (cls != SL_DRAW_CLASS_EFFECT && out.effect_fx == 0)))
             continue;
@@ -2886,7 +2886,7 @@ void Classes::classify(Frame& f, Resources& r) {
             const float coverage =
                 !fixed ? std::clamp(root_cov, min_moving_cov, 1.0f) : std::clamp(root_cov, 0.28f, 1.0f);
             // For elongated single-piece glows (such as laser fence beams, neon light bars, and with improved_effects
-            // photon blades and weapon trails), place three lights along the long axis so both ends and the middle
+            // glowing blades and weapon trails), place three lights along the long axis so both ends and the middle
             // illuminate nearby walls, pillars, and ground evenly.
             int long_axis = -1;
             const float elong_min =
@@ -3101,10 +3101,10 @@ void Classes::classify(Frame& f, Resources& r) {
                             box.owner});
         }
     }
-    // Promote compact non-static opaque world draws hovering right next to a casting character (such as a floating
-    // companion/mag or held accessory with no skeleton joints) to SL_DRAW_CLASS_CHARACTER so both shadow maps and ray
-    // shadows cast its shadow consistently even under forest canopies or during motion pauses.
-    if (shadows && !f.shadow_casters.empty() && !s.companion_candidates.empty()) {
+    // Optional opt-in promotion (sl_render_desc.companion_shadow_reach > 0): promote compact non-static opaque world
+    // draws hovering near a casting character (such as unskinned floating companions or held accessories) to
+    // SL_DRAW_CLASS_CHARACTER so shadow maps and ray shadows cast their shadow consistently.
+    if (shadows && companion_shadow_reach_ > 0.0f && !f.shadow_casters.empty() && !s.companion_candidates.empty()) {
         const size_t base_casters = f.shadow_casters.size();
         for (const CompanionCandidate& cc : s.companion_candidates) {
             bool attached = false;
@@ -3112,7 +3112,8 @@ void Classes::classify(Frame& f, Resources& r) {
                 const FrameCaster& caster = f.shadow_casters[c];
                 if (world_meter_ <= 0.0f && cc.half > 0.6f * caster.radius)
                     continue;
-                const float reach = caster.radius + (world_meter_ > 0.0f ? 1.5f * world_meter_ : 1.5f * caster.radius);
+                const float reach =
+                    caster.radius + companion_shadow_reach_ * (world_meter_ > 0.0f ? world_meter_ : caster.radius);
                 const float dx = cc.at[0] - caster.center[0];
                 const float dy = cc.at[1] - caster.center[1];
                 const float dz = cc.at[2] - caster.center[2];

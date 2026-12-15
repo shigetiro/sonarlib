@@ -313,6 +313,12 @@ typedef struct sl_panel_layout_desc {
     /** The windows, in the order the game opened them, the order it draws them in. */
     const sl_panel* panels;
     uint32_t panel_count; /**< panels' count */
+    /** Logical-pixel proximity within which two sibling panels merge into one layout block; 0 (and descriptors before
+        this field) defaults to 10.0. Negative or non-finite values are invalid. */
+    float group_gap;
+    /** Minimum logical-pixel separation kept between non-overlapping menu blocks and held HUD panels; 0 (and
+        descriptors before this field) defaults to 4.0. Negative or non-finite values are invalid. */
+    float avoid_margin;
 } sl_panel_layout_desc;
 
 /** A game's windows laid out on a display: the rule a port's or kit's windows are drawn by on any display and at any

@@ -51,6 +51,8 @@ SL_EXTERN_C_BEGIN
 #define SL_UI_MAX_PAGES 32
 /** Most items a declarative page lists. */
 #define SL_UI_MAX_PAGE_ITEMS 256
+/** Most extension sections attached across all pages at once. */
+#define SL_UI_MAX_PAGE_SECTIONS 32
 /** Longest page title, including the terminating NUL. */
 #define SL_UI_TITLE_SIZE 64
 /** The toggle key unless the port names another: F1 (input.h). */
@@ -61,6 +63,12 @@ SL_EXTERN_C_BEGIN
 typedef struct sl_ui_page {
     uint32_t id; /**< the page's number; 0 for none */
 } sl_ui_page;
+
+/** An extension section attached to an overlay page by sl_ui_add_page_section, removed by sl_ui_remove_page_section
+    or sl_ui_shutdown. A zero id names none. */
+typedef struct sl_ui_section {
+    uint32_t id; /**< the section's number; 0 for none */
+} sl_ui_section;
 
 /** @name sl_ui_desc.flags */
 /** @{ */
@@ -204,78 +212,10 @@ SL_API sl_result sl_ui_select_page(sl_ui_page page);
     Main thread. */
 SL_API sl_result sl_ui_set_save_store(sl_save_store store);
 
-/* ---- Memory card and character transfer providers ---- */
-
-/** Summary of one virtual memory card shown in the Saves page (sl_ui_card_provider). */
-typedef struct sl_ui_card_entry {
-    char name[64];         /**< card name in the store, NUL-terminated */
-    uint32_t total_blocks; /**< card capacity in blocks */
-    uint32_t free_blocks;  /**< free blocks remaining */
-    uint32_t file_count;   /**< number of save files on the card */
-    int32_t inserted_slot; /**< -1 when not inserted, 0 for Slot A, 1 for Slot B */
-} sl_ui_card_entry;
-
-/** Summary of one file on a virtual memory card (sl_ui_card_provider). */
-typedef struct sl_ui_card_file {
-    uint32_t file_no;   /**< directory slot index on the card */
-    char game_code[8];  /**< 4-char game code + 2-char maker code, NUL-terminated */
-    char file_name[40]; /**< raw file name on the card, NUL-terminated */
-    char title[96];     /**< human-readable comment/title, NUL-terminated */
-    uint32_t blocks;    /**< size in blocks */
-} sl_ui_card_file;
-
-/** Callbacks connecting a console memory card kit (such as kits/card) to the overlay's Saves page. */
-typedef struct sl_ui_card_provider {
-    uint32_t struct_size SL_SIZE_INIT(sl_ui_card_provider); /**< in C: SL_SIZE(sl_ui_card_provider) */
-    void* user;                                             /**< passed as first argument to every callback */
-    /** Lists available cards into `out` (up to `capacity`), returning total count. */
-    uint32_t (*list_cards)(void* user, sl_ui_card_entry* out, uint32_t capacity);
-    /** Writes the name of the card inserted in `slot` (0 = A, 1 = B) into `name`; returns nonzero when inserted. */
-    int (*get_slot)(void* user, uint32_t slot, char* name, size_t capacity);
-    /** Inserts `card_name` into `slot`, or ejects when `card_name` is NULL or empty. */
-    sl_result (*set_slot)(void* user, uint32_t slot, const char* card_name);
-    /** Creates a new formatted card named `card_name` (`size_mbits` 0 for default 16 Mbit / 251 blocks). */
-    sl_result (*create_card)(void* user, const char* card_name, uint32_t size_mbits);
-    /** Imports a card image (.raw/.gcp) as `card_name` or adds a single save (.gci) into `card_name` from `path`. */
-    sl_result (*import_file)(void* user, const char* card_name, const char* path);
-    /** Exports `card_name` as a card image (.raw) to `path`. */
-    sl_result (*export_card)(void* user, const char* card_name, const char* path);
-    /** Lists files on `card_name` into `out` (up to `capacity`), returning total count. */
-    uint32_t (*list_files)(void* user, const char* card_name, sl_ui_card_file* out, uint32_t capacity);
-    /** Copies directory slot `file_no` from `src_card` onto `dst_card` (replacing same-name file if present). */
-    sl_result (*copy_file)(void* user, const char* src_card, uint32_t file_no, const char* dst_card);
-    /** Exports directory slot `file_no` of `card_name` as a standalone save (.gci) to `path`. */
-    sl_result (*export_file)(void* user, const char* card_name, uint32_t file_no, const char* path);
-    /** Removes directory slot `file_no` from `card_name`. */
-    sl_result (*remove_file)(void* user, const char* card_name, uint32_t file_no);
-} sl_ui_card_provider;
-
-/** Registers a memory card provider for the overlay's Saves page; NULL clears it. SL_ERROR_NOT_INITIALIZED while
-    stopped; SL_ERROR_INVALID_ARGUMENT for an invalid struct_size. Main thread. */
-SL_API sl_result sl_ui_set_card_provider(const sl_ui_card_provider* provider);
-
-/** Summary of one character slot inside a save file or memory card (sl_ui_character_provider). */
-typedef struct sl_ui_character_entry {
-    uint32_t slot;     /**< character slot index (0-based) */
-    char name[64];     /**< character name, NUL-terminated */
-    char summary[128]; /**< class, level, section ID, or status summary, NUL-terminated */
-} sl_ui_character_entry;
-
-/** Optional game-provided callbacks for browsing and importing individual characters from another memory card or
-    external save file into the active card (for example, bringing a friend's character into local co-op). */
-typedef struct sl_ui_character_provider {
-    uint32_t struct_size SL_SIZE_INIT(sl_ui_character_provider); /**< in C: SL_SIZE(sl_ui_character_provider) */
-    void* user;                                                  /**< passed as first argument to callbacks */
-    /** Lists characters found in `source` (a card name or external .raw/.gcp/.gci file path). */
-    uint32_t (*list_characters)(void* user, const char* source, sl_ui_character_entry* out, uint32_t capacity);
-    /** Imports character `src_slot` from `src_source` into slot `dst_slot` of `dst_card`. */
-    sl_result (*import_character)(void* user, const char* src_source, uint32_t src_slot, const char* dst_card,
-                                  uint32_t dst_slot);
-} sl_ui_character_provider;
-
-/** Registers a single-character transfer provider for the overlay's Saves page; NULL clears it.
-    SL_ERROR_NOT_INITIALIZED while stopped; SL_ERROR_INVALID_ARGUMENT for an invalid struct_size. Main thread. */
-SL_API sl_result sl_ui_set_character_provider(const sl_ui_character_provider* provider);
+/** Shows a short toast notice at the bottom of the screen when Notices (`sonar.ui.toasts`) are enabled, whether the
+    overlay sheet is open or closed. Does nothing for a NULL or empty string. SL_ERROR_NOT_INITIALIZED while stopped.
+    Main thread. */
+SL_API sl_result sl_ui_notify(const char* text, int warn);
 
 /* ---- A port's control of the overlay ----
 
@@ -424,6 +364,38 @@ typedef struct sl_ui_markup_page_desc {
     thread. */
 SL_API sl_result sl_ui_add_markup_page(const sl_ui_markup_page_desc* desc, sl_ui_page* out);
 
+/** @name sl_ui_section_desc.flags */
+/** @{ */
+#define SL_UI_SECTION_BEFORE 0x1u /**< place before the page's own sections (default: after) */
+/** @} */
+
+/** A markup section attached to an existing page, for sl_ui_add_page_section. */
+typedef struct sl_ui_section_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_ui_section_desc); /**< in C: SL_SIZE(sl_ui_section_desc) */
+    uint32_t flags;                                        /**< SL_UI_SECTION_* */
+    int32_t order; /**< ascending sort key among sibling sections on the same side; ties keep registration order */
+    /** Required. Writes the section's markup each frame the target page shows; `opened` is nonzero on the first frame
+        the page shows after being closed or switched to. */
+    void (*write)(void* user, sl_ui_writer* writer, int opened);
+    void (*act)(void* user, const char* id, const char* value);  /**< a button, stop or toggle the section wrote */
+    void (*field)(void* user, const char* id, const char* text); /**< a field's text, committed */
+    /** Passed to write, act and field as their first argument. */
+    void* user;
+} sl_ui_section_desc;
+
+/** Attaches a markup section to an existing overlay page (built-in or port-added), putting its handle in *out when
+    out is not NULL. Sections attached with SL_UI_SECTION_BEFORE draw before the page's own body and sections without
+    it draw after, sorted by ascending `order` and then registration order. Each section has its own id namespace, so
+    multiple kits and ports can extend the same page (such as "Saves") without colliding. The callbacks are called
+    from sl_ui_frame and sl_ui_handle_event; inside them calls that add or remove pages or sections return
+    SL_ERROR_BUSY. SL_ERROR_INVALID_ARGUMENT for an invalid page, NULL desc or write, or unknown flags; SL_ERROR_BUSY
+    when SL_UI_MAX_PAGE_SECTIONS exist or inside a callback; SL_ERROR_OUT_OF_MEMORY when memory runs out. Main
+    thread. */
+SL_API sl_result sl_ui_add_page_section(sl_ui_page page, const sl_ui_section_desc* desc, sl_ui_section* out);
+/** Removes an attached page section; does not affect the page itself. SL_ERROR_INVALID_ARGUMENT for an invalid
+    handle; SL_ERROR_BUSY inside a markup page or section callback. Main thread. */
+SL_API sl_result sl_ui_remove_page_section(sl_ui_section section);
+
 /** Longest id a markup page gives an element or control, in bytes. */
 #define SL_UI_WRITER_ID_MAX_LEN 40
 /** Longest value a markup page gives a button (sl_ui_write_button), in bytes. */
@@ -469,6 +441,18 @@ SL_API void sl_ui_write_toggle(sl_ui_writer* writer, const char* id, const char*
     pressed, it calls the page's field with `id` and the text. A control without an id is a fault. Main thread,
     inside the page's write callback. */
 SL_API void sl_ui_write_field(sl_ui_writer* writer, const char* id, const char* label, const char* text);
+/** Writes a focusable, clickable leaf stop of tag `tag` (same allowed tags as sl_ui_write_open), id `id` (required),
+    classes `cls` (NULL for none), and action payload `value` (NULL: "", at most SL_UI_WRITER_VALUE_MAX_LEN bytes).
+    Like sl_ui_write_leaf, content written immediately after via sl_ui_write_text, sl_ui_write_markup, or
+    sl_ui_write_inline_button goes inside this stop; pressing Return or clicking calls `act(user, id, value)`. Main
+    thread, inside a write callback. */
+SL_API void sl_ui_write_stop(sl_ui_writer* writer, const char* tag, const char* id, const char* cls, const char* value);
+/** Writes a small inline action button (`<span class="btn small ...">`) inside the current leaf or stop, with unique
+    control `id` (required), visible text `label` (NULL: ""), action payload `value` (NULL: "", at most
+    SL_UI_WRITER_VALUE_MAX_LEN bytes), and optional extra CSS classes `cls` (NULL: none). Clicking calls
+    `act(user, id, value)`. Outside a leaf or without an id it is a fault. Main thread, inside a write callback. */
+SL_API void sl_ui_write_inline_button(sl_ui_writer* writer, const char* id, const char* label, const char* value,
+                                      const char* cls);
 
 SL_EXTERN_C_END
 

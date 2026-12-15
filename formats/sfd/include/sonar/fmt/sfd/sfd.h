@@ -16,7 +16,7 @@ SL_EXTERN_C_BEGIN
 /** An open Sofdec movie stream or seamless playlist reading from the virtual file system. */
 typedef struct sl_sfd_player sl_sfd_player;
 
-/** Opens a Sofdec movie at virtual path `vfs_path` (for example `game:files/psogc_j.sfd`), or creates an empty
+/** Opens a Sofdec movie at virtual path `vfs_path` (for example `game:files/opening.sfd`), or creates an empty
     playlist when `vfs_path` is NULL. Returns NULL on failure or when video decoding is unavailable. Any thread. */
 SL_DEV_API sl_sfd_player* sl_sfd_open(const char* vfs_path);
 

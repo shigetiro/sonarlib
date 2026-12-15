@@ -5161,8 +5161,8 @@ Value FragmentLowering::reflected(Value color) {
     Value cool_w = zero;
     if (!rough) {
         is_water = g_.sel(g_.gt(g_.shr(shine, g_.cu(16)), g_.cu(0)), one, zero);
-        // Automatically distinguish molten/incandescent liquids (Cave lava rivers & falls, warm amber canals) from
-        // cool clear waters (VR Temple lakes, Forest streams, Seabed puddles, Pioneer 2 pools) by chromatic warmth.
+        // Automatically distinguish molten/incandescent liquids (lava rivers, warm amber canals) from cool clear
+        // waters (lakes, streams, puddles, pools) by chromatic warmth.
         const Value r_lin = base_lin_rgb[0], g_lin = base_lin_rgb[1], b_lin = base_lin_rgb[2];
         const Value gb_max = g_.max(g_lin, b_lin);
         const Value warm_ratio = g_.div(g_.sub(r_lin, gb_max), g_.max(r_lin, g_.cf(0.05f)));

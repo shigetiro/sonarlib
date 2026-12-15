@@ -3,6 +3,8 @@
 
 #include "render/lights.hpp"
 
+#include <sonar/base/math.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -10,15 +12,7 @@
 namespace sonar::render {
 namespace {
 
-struct V3 {
-    double x, y, z;
-};
-V3 operator+(const V3& a, const V3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
-V3 operator-(const V3& a, const V3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-V3 operator*(const V3& a, double s) { return {a.x * s, a.y * s, a.z * s}; }
-double dot(const V3& a, const V3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-V3 cross(const V3& a, const V3& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
-double length(const V3& a) { return std::sqrt(dot(a, a)); }
+using V3 = Vec3d;
 
 // An affine matrix in doubles: p' = M * (p, 1).
 struct Affine {

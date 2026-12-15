@@ -14,7 +14,7 @@ A seam file replaces a game file that calls GX directly and describes the same d
 nothing of GX runs.
 
 A kit compiles its middleware's display lists, shapes and model trees into models, textures and materials once, and
-each tick records instances of them. Lists the game builds while it runs are data, decoded with `formats/gx`, never
+each tick records instances of them. Lists the game builds while it runs are data, decoded with `formats/gc/gx`, never
 replayed as console commands. Each GX material becomes a classic material with shaders of its own.
 
 ## Fidelity tiers
@@ -294,7 +294,7 @@ draw's transform and normal matrix. Coordinate generators run per vertex too, em
 
 ### GX data in kits
 
-A kit meets GX state as data: the display lists and register writes its middleware builds. The `formats/gx` module
+A kit meets GX state as data: the display lists and register writes its middleware builds. The `formats/gc/gx` module
 decodes them and keeps no state of its own: `sl_gx_dl_decode` reads a display list, `sl_gx_material_decode` and
 `sl_gx_material_params_decode` turn register state into a combiner and its per-draw values, `sl_gx_project`
 projects a point as `GXProject` does for a seam that keeps the game's view in place of GX's state,

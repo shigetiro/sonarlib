@@ -65,6 +65,7 @@ endfunction()
 #     SOURCES <files...>
 #     [INCLUDE_DIRS <dirs...>]        # public header roots; defaults to ${CMAKE_CURRENT_SOURCE_DIR}/include if present
 #     [LINKS <targets...>]            # additional public dependencies beside sonar::core (e.g. sonar::fmt_gx)
+#     [PRIVATE_LINKS <targets...>]    # additional private dependencies (e.g. sonar::fmt_gx)
 #     [NAMESPACE <ns>]                # target alias namespace; defaults to "sonar" in-tree / SONAR_EXTRA_KITS
 #     [TARGET_NAME <tgt>]             # CMake target name; defaults to "${ns}_kit_${name}"
 #     [DEFINES_FOREIGN_ABI]           # defines non-sl_ C linkage symbols (kept static beside libsonar in shared builds)
@@ -78,7 +79,7 @@ function(sonar_add_kit name)
     cmake_parse_arguments(PARSE_ARGV 1 arg
         "DEFINES_FOREIGN_ABI;NO_GX_CHECK"
         "NAMESPACE;TARGET_NAME"
-        "SOURCES;INCLUDE_DIRS;LINKS")
+        "SOURCES;INCLUDE_DIRS;LINKS;PRIVATE_LINKS")
 
     if(NOT arg_SOURCES)
         message(FATAL_ERROR "sonar_add_kit(${name}): SOURCES is required")
@@ -118,6 +119,9 @@ function(sonar_add_kit name)
         endif()
     endforeach()
     target_link_libraries(${arg_TARGET_NAME} PUBLIC ${_links})
+    if(arg_PRIVATE_LINKS)
+        target_link_libraries(${arg_TARGET_NAME} PRIVATE ${arg_PRIVATE_LINKS})
+    endif()
     _sonar_kit_apply_defaults(${arg_TARGET_NAME})
 
     if(_in_sonar_build)

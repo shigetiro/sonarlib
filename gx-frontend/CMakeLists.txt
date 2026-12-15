@@ -11,5 +11,5 @@ sl_target_defaults(sonar_gx_frontend)
 if(SONAR_BUILD_TESTS)
     sl_add_test(gx_frontend TIER unit SOURCES tests/gx_frontend_test.cpp tests/gx_frontend_capture_test.cpp
         tests/gx_frontend_c.c LIBRARIES sonar::gx_frontend)
-    target_include_directories(gx_frontend PRIVATE "${PROJECT_SOURCE_DIR}/formats/gx/tests") # dff_log.hpp
+    target_include_directories(gx_frontend PRIVATE "${PROJECT_SOURCE_DIR}/formats/gc/gx/tests") # dff_log.hpp
 endif()

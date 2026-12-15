@@ -195,7 +195,7 @@ if(TARGET sonar_import)
                 LIBRARIES sonar::import sonar_core_internal)
     foreach(test tools_import core_fs_package)
         if(TARGET ${test})
-            target_include_directories(${test} PRIVATE "${PROJECT_SOURCE_DIR}/formats/disc/tests" unit/core)
+            target_include_directories(${test} PRIVATE "${PROJECT_SOURCE_DIR}/formats/gc/disc/tests" unit/core)
             target_compile_definitions(${test} PRIVATE SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/${test}")
         endif()
     endforeach()
@@ -366,7 +366,7 @@ if(SONAR_WITH_SDL3)
     # Its texture pack case writes a pack in a user directory below the build directory, with the core tests' files;
     # its emu64 case reaches the kit's own texture.h.
     if(TARGET gpu_gx_textures)
-        target_include_directories(gpu_gx_textures PRIVATE unit/core "${PROJECT_SOURCE_DIR}/kits/emu64/src")
+        target_include_directories(gpu_gx_textures PRIVATE unit/core "${PROJECT_SOURCE_DIR}/kits/gc/emu64/src")
         target_compile_definitions(gpu_gx_textures PRIVATE
             SONAR_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_gx_textures")
     endif()

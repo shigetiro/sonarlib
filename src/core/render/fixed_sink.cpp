@@ -726,11 +726,11 @@ inline MeshTermEntry pack_mesh_term(const sl_mesh_term& t) {
     return out;
 }
 inline void unpack_term_normal(const MeshTermEntry& t, float out[3]) { unpack_mesh_normal(t.normal, out); }
-inline int8_t pack_morph_normal(float v) {
+[[maybe_unused]] inline int8_t pack_morph_normal(float v) {
     const float s = std::clamp(v, -2.0f, 2.0f) * 63.0f;
     return static_cast<int8_t>(s >= 0.0f ? s + 0.5f : s - 0.5f);
 }
-inline float unpack_morph_normal(int8_t v) { return static_cast<float>(v) * (1.0f / 63.0f); }
+[[maybe_unused]] inline float unpack_morph_normal(int8_t v) { return static_cast<float>(v) * (1.0f / 63.0f); }
 constexpr float kMorphNrmScale = 1.0f / 63.0f;
 #else
 using MeshNormalScalar = float;
@@ -750,7 +750,7 @@ inline void unpack_term_normal(const MeshTermEntry& t, float out[3]) {
     out[2] = t.normal[2];
 }
 [[maybe_unused]] inline float pack_morph_normal(float v) { return v; }
-inline float unpack_morph_normal(float v) { return v; }
+[[maybe_unused]] inline float unpack_morph_normal(float v) { return v; }
 constexpr float kMorphNrmScale = 1.0f;
 #endif
 

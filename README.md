@@ -51,8 +51,8 @@ Every recorded frame goes to a sink:
 | Layer | Modules |
 |---|---|
 | **Core** | Render, window, input, exact/high-quality audio mixer, networking, virtual filesystem & packages, saves, settings, RmlUi overlay, OS/clock/threads, memory arenas & auxiliary RAM |
-| **Kits** | `dolphin_os`, `dolphin_sdk`, `vi`, `pad`, `card`, `jsys`, `jaudio`, `musyx`, `ninja`, `emu64`, `avetcp` |
-| **Formats** | `gx`, `disc`, `card`, `prs`, `afs`, `sfd` |
+| **Kits** | `kits/gc/`: `dolphin_os`, `dolphin_sdk`, `vi`, `pad`, `card`, `jsys`, `j3d`, `jaudio`, `musyx`, `newsyx`, `emu64`, `avetcp`; cross-platform: `kits/ninja` |
+| **Formats** | `formats/gc/`: `gx`, `disc`, `card`, `rarc`; cross-platform: `afs`, `prs`, `sfd`, `yaz0` |
 | **Tools** | `sl_port.py` (host64/layout/convert rewrites, census, pun & symbol checks), `sl-capture` (Dolphin reference capture & trace diffing), `sl-seam-audit`, `sl-symbols`, `sl-dump-compare` |
 
 

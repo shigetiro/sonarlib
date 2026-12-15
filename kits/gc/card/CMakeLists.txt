@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The console card library's virtual memory card on the save store (card.h), and the store's cards read and changed
-# outside a running game (store.h). Depends on core, formats/card, and formats/gx for a file's banner, decoded as its
-# save's picture.
-add_library(sonar_kit_card STATIC src/card_store.cpp src/card_ui.cpp src/memcard.cpp src/store.cpp)
-add_library(sonar::kit_card ALIAS sonar_kit_card)
-target_include_directories(sonar_kit_card PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-                                                 "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
-target_link_libraries(sonar_kit_card PUBLIC sonar::core sonar::fmt_card PRIVATE sonar::fmt_gx)
-sl_target_defaults(sonar_kit_card)
+# outside a running game (store.h). Depends on core, formats/gc/card, and formats/gc/gx for a file's banner, decoded as
+# its save's picture.
+sonar_add_kit(card
+    SOURCES src/card_store.cpp src/card_ui.cpp src/memcard.cpp src/store.cpp
+    LINKS sonar::fmt_card
+    PRIVATE_LINKS sonar::fmt_gx
+)
 
 if(SONAR_BUILD_TESTS)
     sl_add_test(kit_card TIER unit SOURCES tests/memcard_test.cpp tests/memcard_c.c tests/store_test.cpp tests/store_c.c

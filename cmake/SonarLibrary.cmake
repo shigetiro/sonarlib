@@ -17,12 +17,9 @@
 
 # The directories of the public headers. Below each, sonar/ holds them; its base/ (base's internal headers) and dev/
 # (for tests and tools, outside the version promise) are not public and not installed.
-set(SONAR_PUBLIC_HEADER_DIRS include src/base/include formats/afs/include formats/card/include formats/disc/include
-    formats/gx/include formats/prs/include formats/rarc/include formats/yaz0/include kits/avetcp/include kits/card/include kits/dolphin_os/include kits/dolphin_sdk/include kits/emu64/include
-    kits/jaudio/include kits/jsys/include kits/musyx/include kits/newsyx/include kits/ninja/include kits/pad/include
-    kits/vi/include)
-set(SONAR_LIBRARY_MODULES base core fmt_afs fmt_card fmt_disc fmt_gx fmt_prs fmt_rarc fmt_yaz0 kit_card kit_dolphin_os kit_emu64 kit_jaudio
-    kit_jsys kit_ninja kit_pad kit_vi)
+set(SONAR_PUBLIC_HEADER_DIRS include src/base/include formats/afs/include formats/prs/include formats/sfd/include
+    formats/yaz0/include formats/gc/card/include formats/gc/disc/include formats/gc/gx/include formats/gc/rarc/include)
+set(SONAR_LIBRARY_MODULES base core fmt_afs fmt_card fmt_disc fmt_gx fmt_prs fmt_rarc fmt_sfd fmt_yaz0)
 # Kits registered via sonar_add_kit() (both in-tree and SONAR_EXTRA_KITS) join sonar::sonar automatically.
 get_property(_sl_reg_lib_kits GLOBAL PROPERTY SONAR_REGISTERED_LIBRARY_KITS)
 foreach(_sl_rk IN LISTS _sl_reg_lib_kits)
@@ -116,15 +113,10 @@ target_link_libraries(sonar_shared_legacy INTERFACE sonar_shared sonar_legacy_ru
 sl_legacy_usage(sonar_shared_legacy)
 set_target_properties(sonar_shared_legacy PROPERTIES EXPORT_NAME legacy)
 
-# The AVE-TCP, Dolphin SDK, MusyX and NewSyX kits against libsonar. They read their sized descs with base's sized-struct
-# helper, which libsonar does not export, so each takes its own copy.
-set(_sl_foreign_kits avetcp dolphin_sdk musyx newsyx)
-get_property(_sl_reg_foreign_kits GLOBAL PROPERTY SONAR_REGISTERED_FOREIGN_KITS)
-foreach(_sl_rfk IN LISTS _sl_reg_foreign_kits)
-    if(NOT _sl_rfk IN_LIST _sl_foreign_kits)
-        list(APPEND _sl_foreign_kits "${_sl_rfk}")
-    endif()
-endforeach()
+# The AVE-TCP, Dolphin SDK, MusyX and NewSyX kits (and any external DEFINES_FOREIGN_ABI kit) against libsonar. They
+# read their sized descs with base's sized-struct helper, which libsonar does not export, so each takes its own copy.
+get_property(_sl_foreign_kits GLOBAL PROPERTY SONAR_REGISTERED_FOREIGN_KITS)
+list(REMOVE_DUPLICATES _sl_foreign_kits)
 foreach(kit IN LISTS _sl_foreign_kits)
     get_target_property(_sl_kit_sources sonar_kit_${kit} SOURCES)
     get_target_property(_sl_kit_dir sonar_kit_${kit} SOURCE_DIR)

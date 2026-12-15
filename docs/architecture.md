@@ -10,8 +10,8 @@ Each layer calls only the layers below it:
 | Layer | Directory | What it is |
 |---|---|---|
 | Port | the port's own repository | The game's decompiled code compiled natively, its seam files, its loop and its importer |
-| Kits | `kits/` | The hardware-facing side of the SDK's libraries and of middleware, on core (`sonar::kit_*`) |
-| Formats | `formats/` | Readers of the console's data: GX, discs, cards, PRS and AFS (`sonar::fmt_*`) |
+| Kits | `kits/`, `kits/gc/` | The hardware-facing side of the SDK's libraries and of middleware, on core (`sonar::kit_*`); cross-platform kits sit in `kits/` and console-specific kits in `kits/<system>/` |
+| Formats | `formats/`, `formats/gc/` | Readers of console data (`sonar::fmt_*`); cross-platform formats sit in `formats/` (`afs`, `prs`, `sfd`, `yaz0`) and console-specific formats in `formats/<system>/` (`gx`, `disc`, `card`, `rarc`) |
 | Core | `include/sonar/`, `src/core/` | The native API that games and kits call (`sonar::core`) |
 | Backends | `src/platform/`, `src/gpu/`, `src/material_ir/` | SDL3, the GPU layer on SDL_GPU, and the material IR with its SPIR-V writer; private to core |
 | Base | `src/base/` | Allocation, containers, hashing, math, logging and jobs (`sonar::base`); the console's types and compiler rules for game code (`sonar::legacy`) |
@@ -33,10 +33,11 @@ link must keep to them.
 3. `sonar_material_ir` links only base, and its headers name no GPU, SDL or GX type.
 4. Core links base publicly, and the backends, the shaders, basis_universal and RmlUi privately. It never includes
    `formats/` or `kits/`, and no public header names an SDL, RmlUi or backend type.
-5. A format module depends on base. `fmt_gx` also links core, for the texture cache's textures and the copies.
-6. A kit depends on core and the format modules it declares. Kits do not depend on each other, except
-   `dolphin_sdk`, which rests on `dolphin_os`, `vi`, `pad` and `card`. Kit and format sources use core only through
-   its public headers.
+5. A format module depends on base. `fmt_gx` and `fmt_sfd` also link core (`fmt_gx` for the texture cache's textures and
+   copies, `fmt_sfd` for VFS streams).
+6. A kit is defined with `sonar_add_kit()` (`cmake/SonarKit.cmake`) and depends on core and the format modules it
+   declares. Kits do not depend on each other, except `dolphin_sdk`, which rests on `dolphin_os`, `vi`, `pad` and
+   `card`. Kit and format sources use core only through its public headers.
 7. Only sonarlib's tests link `gx_frontend`. No kit names a GX function; the `kits_no_gx` test reads every kit's
    library on ELF hosts.
 8. The host tools and the unit tests may use core's internals through `sonar_core_internal`. Ports never see them.

@@ -14,9 +14,10 @@
 #endif
 
 #include <sonar/fmt/card/card.h>
+#include <sonar/fmt/disc/disc.h>
+#include <sonar/fmt/sfd/sfd.h>
 #include <sonar/kit/avetcp/avetcp.h>
 #include <sonar/kit/card/card.h>
-#include <sonar/fmt/disc/disc.h>
 #include <sonar/kit/dolphin_os/dolphin_os.h>
 #include <sonar/kit/dolphin_sdk/layouts.h>
 #include <sonar/kit/dolphin_sdk/dolphin_sdk.h>
@@ -123,6 +124,9 @@ int main(void) {
     sl_jsys_j2d_destroy(j2d);
     failed = failed || sl_vi_retrace_count() != 0; /* the runtime is not running */
     failed = failed || sl_pad_read(NULL) != 0;
+    sl_sfd_player* sfd = sl_sfd_open(NULL);
+    failed = failed || sfd == NULL;
+    sl_sfd_close(sfd);
 #if PACKAGE_WITH_TOOLS
     static const unsigned char console[PKG_PAIR_CONSOLE_SIZE] = {0, 0, 0, 1, 0, 2, 0xEE, 0xEE};
     unsigned char back[PKG_PAIR_CONSOLE_SIZE];

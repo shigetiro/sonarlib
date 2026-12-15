@@ -18,6 +18,12 @@ if(@SONAR_PACKAGE_FREETYPE@)
     endif()
 endif()
 
+# The FFmpeg that formats/sfd optionally linked in a static build.
+if(@SONAR_PACKAGE_FFMPEG@)
+    find_dependency(PkgConfig)
+    pkg_check_modules(SONAR_FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libswscale libavutil)
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/sonarlibTargets.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/SonarKit.cmake")
 

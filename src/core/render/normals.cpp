@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/normals.hpp"
 
+#include <sonar/base/math.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -9,19 +11,8 @@ namespace sonar::render {
 
 namespace {
 
-struct Vec3 {
-    double x = 0.0, y = 0.0, z = 0.0;
-};
-
-Vec3 sub(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-Vec3 cross(const Vec3& a, const Vec3& b) {
-    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
-}
-double dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-double length(const Vec3& a) { return std::sqrt(dot(a, a)); }
-
 // The vertex's position, as the GPU sink draws it; false where it is not finite.
-bool read_position(const uint8_t* p, uint32_t format, Vec3& out) {
+bool read_position(const uint8_t* p, uint32_t format, Vec3d& out) {
     float q[3] = {0.0f, 0.0f, 0.0f};
     if (format == SL_VERTEX_FLOAT3 || format == SL_VERTEX_FLOAT4) {
         std::memcpy(q, p, 12);
@@ -59,7 +50,7 @@ bool make_normals(const Mesh& mesh, const void* vertices, const void* indices, V
         format != SL_VERTEX_SNORM16X2 && format != SL_VERTEX_SNORM16X4)
         return false;
     const uint32_t n = mesh.vertex_count;
-    Vector<Vec3> positions, own;
+    Vector<Vec3d> positions, own;
     Vector<uint8_t> finite;
     Vector<uint32_t> order;
     if (!positions.resize(n) || !own.resize(n) || !finite.resize(n, 0) || !order.resize(n) ||
@@ -90,19 +81,19 @@ bool make_normals(const Mesh& mesh, const void* vertices, const void* indices, V
         const uint32_t t[3] = {index(e), index(e + 1), index(e + 2)};
         if (t[0] >= n || t[1] >= n || t[2] >= n || !finite[t[0]] || !finite[t[1]] || !finite[t[2]])
             continue;
-        const Vec3 face = cross(sub(positions[t[1]], positions[t[0]]), sub(positions[t[2]], positions[t[0]]));
+        const Vec3d face = cross(positions[t[1]] - positions[t[0]], positions[t[2]] - positions[t[0]]);
         const double area = length(face);
         if (!(area > 0.0) || !std::isfinite(area))
             continue;
-        const Vec3 unit{face.x / area, face.y / area, face.z / area};
+        const Vec3d unit{face.x / area, face.y / area, face.z / area};
         for (uint32_t c = 0; c < 3; ++c) {
-            const Vec3& at = positions[t[c]];
-            const Vec3 a = sub(positions[t[(c + 1) % 3]], at), b = sub(positions[t[(c + 2) % 3]], at);
+            const Vec3d& at = positions[t[c]];
+            const Vec3d a = positions[t[(c + 1) % 3]] - at, b = positions[t[(c + 2) % 3]] - at;
             const double la = length(a), lb = length(b);
             if (!(la > 0.0) || !(lb > 0.0))
                 continue;
             const double angle = std::acos(std::clamp(dot(a, b) / (la * lb), -1.0, 1.0));
-            Vec3& o = own[t[c]];
+            Vec3d& o = own[t[c]];
             o = {o.x + angle * unit.x, o.y + angle * unit.y, o.z + angle * unit.z};
         }
     }
@@ -113,7 +104,7 @@ bool make_normals(const Mesh& mesh, const void* vertices, const void* indices, V
     const auto before = [&positions, &finite](uint32_t a, uint32_t b) {
         if (finite[a] != finite[b])
             return finite[a] > finite[b];
-        const Vec3 &p = positions[a], &q = positions[b];
+        const Vec3d &p = positions[a], &q = positions[b];
         if (p.x != q.x)
             return p.x < q.x;
         if (p.y != q.y)
@@ -123,7 +114,7 @@ bool make_normals(const Mesh& mesh, const void* vertices, const void* indices, V
         return a < b;
     };
     const auto same = [&positions](uint32_t a, uint32_t b) {
-        const Vec3 &p = positions[a], &q = positions[b];
+        const Vec3d &p = positions[a], &q = positions[b];
         return p.x == q.x && p.y == q.y && p.z == q.z;
     };
     std::sort(order.begin(), order.end(), before);
@@ -135,12 +126,12 @@ bool make_normals(const Mesh& mesh, const void* vertices, const void* indices, V
         const bool compare = end - first > 1 && end - first <= made_normals_most_shared;
         for (uint32_t i = first; i < end; ++i) {
             const uint32_t v = order[i];
-            const Vec3& mine = own[v];
+            const Vec3d& mine = own[v];
             const double lm = length(mine);
-            Vec3 sum = mine;
+            Vec3d sum = mine;
             if (compare && lm > 0.0)
                 for (uint32_t j = first; j < end; ++j) {
-                    const Vec3& other = own[order[j]];
+                    const Vec3d& other = own[order[j]];
                     const double lo = length(other);
                     if (j == i || !(lo > 0.0) || dot(mine, other) < within * lm * lo)
                         continue;

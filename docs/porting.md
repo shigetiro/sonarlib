@@ -166,7 +166,7 @@ unit or an override, that describes the same drawing to the render module: a GX 
 once, and the draws use it by handle.
 
 Display lists the game builds while it runs (GD, `GXCallDisplayList`) are data. A kit decodes them with the stateless
-decoder in `formats/gx` and records them as the render module's operations; they are never replayed as console
+decoder in `formats/gc/gx` and records them as the render module's operations; they are never replayed as console
 commands. sonarlib defines no GX function, so the port supplies the ones its list-building files call. The SDK's
 other calls need no edit: they run through [the Dolphin SDK kit](#the-dolphin-sdk-kit).
 

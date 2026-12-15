@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The Dolphin SDK's functions under their own names, for any GameCube port. The one kit that rests on other kits: the
 # SDK's own, dolphin_os, vi, pad and card.
-add_library(sonar_kit_dolphin_sdk STATIC
-            src/sdk.c src/os.c src/os_alloc.c src/ppc.c src/dvd.c src/card.c src/vi.c src/pad.c src/si.c src/exi.c
-            src/gba.c src/ar.cpp src/ai.c src/dsp.c src/mtx.c src/render_mode.c)
-add_library(sonar::kit_dolphin_sdk ALIAS sonar_kit_dolphin_sdk)
-target_include_directories(sonar_kit_dolphin_sdk PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-                                                        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
-target_link_libraries(sonar_kit_dolphin_sdk PUBLIC sonar::core sonar::kit_dolphin_os sonar::kit_vi sonar::kit_pad
-                                                   sonar::kit_card)
-sl_target_defaults(sonar_kit_dolphin_sdk)
+sonar_add_kit(dolphin_sdk
+    SOURCES src/sdk.c src/os.c src/os_alloc.c src/ppc.c src/dvd.c src/card.c src/vi.c src/pad.c src/si.c src/exi.c
+            src/gba.c src/ar.cpp src/ai.c src/dsp.c src/mtx.c src/render_mode.c
+    LINKS sonar::kit_dolphin_os sonar::kit_vi sonar::kit_pad sonar::kit_card
+    DEFINES_FOREIGN_ABI
+)
 if(SONAR_TARGET_CONSOLE AND NOT MSVC)
     set_source_files_properties(src/mtx.c src/ar.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 endif()

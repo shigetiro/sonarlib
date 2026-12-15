@@ -6107,7 +6107,7 @@ Value FragmentLowering::enhance_sky(Value color) {
     const Value kx = g_.extract(eff_f, 3), ky = g_.extract(eff_g, 3), kz = g_.extract(eff_h, 3);
     const Value sun_above = g_.land(has_dir_key, g_.gt(ky, g_.cf(0.06f)));
     const Value cos_sun = g_.add(g_.add(g_.mul(wdx, kx), g_.mul(wdy, ky)), g_.mul(wdz, kz));
-    const auto hg_sky = [this, one](Value ca, float gv_f) {
+    const auto hg_sky = [this](Value ca, float gv_f) {
         const float g2 = gv_f * gv_f;
         const Value den = g_.max(g_.sub(g_.cf(1.0f + g2), g_.mul(g_.cf(2.0f * gv_f), ca)), g_.cf(0.025f));
         return g_.div(g_.cf((1.0f - g2) / 12.5663706f), g_.mul(den, g_.sqrt(den)));

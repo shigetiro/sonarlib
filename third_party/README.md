@@ -6,7 +6,7 @@ Code in this folder, and in the dependencies the build downloads, keeps its own 
 - SMAA (`smaa/`): MIT.
 - basis_universal's transcoder (`basisu/`): Apache 2.0.
 - Figtree and JetBrains Mono (`fonts/`): SIL Open Font License 1.1.
-- Lucide's icons (`fonts/lucide/`): ISC.
+- Lucide's icons (`fonts/lucide/`): ISC (subset regenerated with `tools/fonts/lucide_subset.py`).
 - SDL3: zlib. Built from source, it is patched with sonarlib's fixes and pipeline cache, and with `SONAR_SDL3_RAYS`
   its ray queries (`sdl3/patches/`), altered source marked as such in each file it adds or changes.
 - RmlUi: MIT.

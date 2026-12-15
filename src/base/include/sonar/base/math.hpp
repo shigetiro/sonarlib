@@ -40,6 +40,12 @@ struct Vec4 : sl_vec4 {
     constexpr Vec3 xyz() const { return {x, y, z}; }
 };
 
+struct Vec3d {
+    double x = 0.0;
+    double y = 0.0;
+    double z = 0.0;
+};
+
 constexpr Vec2 operator+(const Vec2& a, const Vec2& b) { return {a.x + b.x, a.y + b.y}; }
 constexpr Vec2 operator-(const Vec2& a, const Vec2& b) { return {a.x - b.x, a.y - b.y}; }
 constexpr Vec2 operator-(const Vec2& a) { return {-a.x, -a.y}; }
@@ -67,6 +73,14 @@ constexpr Vec4 operator*(float s, const Vec4& a) { return a * s; }
 constexpr Vec4 operator/(const Vec4& a, float s) { return {a.x / s, a.y / s, a.z / s, a.w / s}; }
 constexpr bool operator==(const Vec4& a, const Vec4& b) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; }
 
+constexpr Vec3d operator+(const Vec3d& a, const Vec3d& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+constexpr Vec3d operator-(const Vec3d& a, const Vec3d& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+constexpr Vec3d operator-(const Vec3d& a) { return {-a.x, -a.y, -a.z}; }
+constexpr Vec3d operator*(const Vec3d& a, double s) { return {a.x * s, a.y * s, a.z * s}; }
+constexpr Vec3d operator*(double s, const Vec3d& a) { return a * s; }
+constexpr Vec3d operator/(const Vec3d& a, double s) { return {a.x / s, a.y / s, a.z / s}; }
+constexpr bool operator==(const Vec3d& a, const Vec3d& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+
 template <class V>
 concept MathVector = std::is_same_v<V, Vec2> || std::is_same_v<V, Vec3> || std::is_same_v<V, Vec4>;
 
@@ -90,8 +104,12 @@ constexpr V& operator/=(V& a, float s) {
 constexpr float dot(const Vec2& a, const Vec2& b) { return a.x * b.x + a.y * b.y; }
 constexpr float dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 constexpr float dot(const Vec4& a, const Vec4& b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+constexpr double dot(const Vec3d& a, const Vec3d& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 
 constexpr Vec3 cross(const Vec3& a, const Vec3& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+constexpr Vec3d cross(const Vec3d& a, const Vec3d& b) {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
 
@@ -103,6 +121,7 @@ template <MathVector V>
 inline float length(const V& v) {
     return std::sqrt(dot(v, v));
 }
+inline double length(const Vec3d& v) { return std::sqrt(dot(v, v)); }
 
 // The unit vector along v, or the zero vector when v is zero (or NaN). A vector so short that its squared length
 // underflows is first scaled up exactly by a power of two, so it normalizes as accurately as any other.

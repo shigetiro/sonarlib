@@ -197,7 +197,7 @@ callback; the retrace view only in a retrace callback or on a game thread holdin
 
 A port doesn't rewrite the game's pad code. The Dolphin SDK kit defines `PADInit`, `PADRead`, `PADControlMotor` and the
 rest under their own names, so game code and wrappers such as JSystem's `JUTGamePad` stay as decompiled. The calls go
-to the pad kit, `kits/pad`, which reads input and fills `PADStatus`. Nothing models the serial interface: `SIProbe`
+to the pad kit, `kits/gc/pad`, which reads input and fills `PADStatus`. Nothing models the serial interface: `SIProbe`
 reports a standard controller where the pad kit reads one, and every SI transfer fails as to an empty channel.
 
 `PADRead` reads the retrace view, for games that read pads from a retrace callback. A game that reads them once a frame

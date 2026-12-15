@@ -584,9 +584,10 @@ void* OSSetSwitchThreadCallback(void* callback) {
     return prev;
 }
 void OSFillFPUContext(sl_dolphin_sdk_context* context) { (void)context; }
+static uint32_t stack_addr_u32(const volatile void* p) { return (uint32_t)(uintptr_t)p; }
 uint32_t OSGetStackPointer(void) {
     volatile uint32_t local = 0;
-    return (uint32_t)(uintptr_t)&local;
+    return stack_addr_u32(&local);
 }
 uint32_t OSGetConsoleType(void) { return 0x00000001u; }
 uint32_t OSGetResetCode(void) { return sl_dolphin_os_reset_code(); }

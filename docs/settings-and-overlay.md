@@ -280,6 +280,15 @@ only, so a game whose save names or pages use another script adds one with `sl_u
 file system, to a path the player types, `user:` and the save's name with `.slsave` unless changed. The port keeps the
 store open until it clears it with the zero handle or stops the overlay.
 
+#### Page sections
+
+Kits and ports can attach interactive sections to any built-in page — such as `sl_ui_find_page("Saves")` — with
+`sl_ui_add_page_section` (`sl_ui_remove_page_section` to detach). Each section receives a `write` callback using the
+same `sl_ui_write_*` primitives as markup pages, an `act` callback for its own isolated control IDs, and
+`SL_UI_SECTION_BEFORE` / `order` placement. For example, the GameCube memory card kit (`sonar::kit_card`) registers its
+memory card manager as a Saves section (`sl_memcard_ui_register`), and ports can attach game-specific save or transfer
+tools beside it without adding game-specific APIs to core UI.
+
 ### The overlay's own settings
 
 `sl_ui_init` registers three settings, which the Display page shows. Each takes effect at the next frame.

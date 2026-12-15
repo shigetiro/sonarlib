@@ -1,7 +1,8 @@
 # Writing a kit (in-tree and third-party)
 
 A **kit** stands in for one console middleware library where it meets the hardware (for example `j3d`, `jsys`, `ninja`,
-`emu64`, `jaudio`, or a custom game engine renderer/audio middleware). sonarlib ships built-in kits in `kits/`, and
+`emu64`, `jaudio`, or a custom game engine renderer/audio middleware). sonarlib ships built-in kits in `kits/`
+(cross-platform kits such as `kits/ninja` and console-specific kits under `kits/<system>/`, e.g. `kits/gc/`), and
 supports **third-party kits** written outside the sonarlib repository with the same CMake helper, GX-free audit, and
 runtime lifecycle registry.
 
@@ -95,5 +96,5 @@ sl_result my_kit_init(my_kit_state* state) {
 
 ## Reference implementation
 
-See `kits/j3d` in sonarlib for a complete kit built with `sonar_add_kit()` that compiles JSystem J3D shapes and
+See `kits/gc/j3d` in sonarlib for a complete kit built with `sonar_add_kit()` that compiles JSystem J3D shapes and
 materials into `sonar::core` meshes, classic materials, and textures, and registers with `<sonar/kit.h>`.

@@ -78,11 +78,15 @@ library kits below.
 | Memory card images and GCI files | `sonar::fmt_card` | `sonar/fmt/card/card.h` |
 | Sega's PRS compression | `sonar::fmt_prs` | `sonar/fmt/prs/prs.h` |
 | CRI's AFS archives | `sonar::fmt_afs` | `sonar/fmt/afs/afs.h` |
+| CRI's Sofdec (SFD) movies | `sonar::fmt_sfd` | `sonar/fmt/sfd/sfd.h` |
 | Nintendo's Yaz0 compression | `sonar::fmt_yaz0` | `sonar/fmt/yaz0/yaz0.h` |
 | Nintendo JSystem's RARC archives and BTI (`ResTIMG`) texture headers | `sonar::fmt_rarc` | `sonar/fmt/rarc/rarc.h`, `bti.h` |
 
-Third-party kits built outside sonarlib follow the same rules via `sonar_add_kit()` (`cmake/SonarKit.cmake`),
-`-DSONAR_EXTRA_KITS`, and `<sonar/kit.h>`; see [Writing a kit](writing-a-kit.md).
+Built-in kits live under `kits/` (cross-platform kits such as `kits/ninja`) or `kits/<system>/` (GameCube/Wii kits
+under `kits/gc/`), and built-in formats under `formats/` (cross-platform/cross-gen `afs`, `prs`, `sfd`, `yaz0`) or
+`formats/<system>/` (GameCube/Wii formats under `formats/gc/`). Every built-in kit and every third-party kit built
+outside sonarlib uses `sonar_add_kit()` (`cmake/SonarKit.cmake`), `-DSONAR_EXTRA_KITS`, and `<sonar/kit.h>`; see
+[Writing a kit](writing-a-kit.md).
 
 `sonar::sonar` holds every module but the AVE-TCP, Dolphin SDK, MusyX and NewSyX kits. Those define names that are not
 sonarlib's API, so each is a static library in every build, linked beside it, and its functions take no `SL_API`:
@@ -444,7 +448,7 @@ The kit is tested on the host's loopback with the game's call patterns, not agai
 
 ## Formats
 
-The format modules read the console's data. They rest on base, and the GX format on core too, never on a kit, so a
+The format modules read console data. They rest on base, and `fmt_gx` and `fmt_sfd` on core too, never on a kit, so a
 port's importer and tools use them as kits and seam files do.
 
 The GX format, `sonar::fmt_gx`, decodes textures in every GX encoding and display lists into vertices and register
@@ -471,5 +475,8 @@ member by counting sectors from the first, so it reads an archive right only whe
 `sl_afs_read` says whether they are, and `sl_afs_write` always packs them. `sl_afs_read` also says where the name
 table lies (`sl_afs_names`), so an importer that writes an archive again with the first member's offset and the name
 table it read gets the disc's bytes back.
+
+The Sofdec format, `sonar/fmt/sfd/sfd.h`, decodes CRI Sofdec (`.sfd`) MPEG-1 movie streams and playlists directly from
+core's virtual file system into RGBA8888 or RGB565 frames.
 
 [File formats](file-formats.md) describes the files sonarlib itself writes.

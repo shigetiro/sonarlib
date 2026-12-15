@@ -51,7 +51,8 @@ bool same_view(const sl_view_desc& a, const sl_view_desc& b) {
     return std::memcmp(&a.camera, &b.camera, sizeof a.camera) == 0 &&
            std::memcmp(&a.viewport, &b.viewport, sizeof a.viewport) == 0 &&
            std::memcmp(&a.scissor, &b.scissor, sizeof a.scissor) == 0 && a.flags == b.flags && a.anchor == b.anchor &&
-           a.ui_scale == b.ui_scale && a.ui_offset_x == b.ui_offset_x && a.ui_offset_y == b.ui_offset_y;
+           a.ui_scale == b.ui_scale && a.ui_offset_x == b.ui_offset_x && a.ui_offset_y == b.ui_offset_y &&
+           std::memcmp(&a.tile, &b.tile, sizeof a.tile) == 0;
 }
 
 bool same_binding(const sl_texture_binding& a, const sl_texture_binding& b) {
@@ -295,11 +296,12 @@ sl_view_desc view_of(const sl_ninja_screen_state& s, const Placed& placed, const
     d.scissor.y -= s.scissor_offset_y & ~1;
     d.flags = placed.flags;
     d.anchor = placed.view;
-    // The seam's own UI scale and offset, for a placed view of the game's 2D alone.
+    // The seam's own UI scale, offset and tile, for a placed view of the game's 2D alone.
     if ((placed.flags & SL_VIEW_2D) && (placed.view & 0xFu) != SL_ANCHOR_STRETCH) {
         d.ui_scale = s.ui_scale;
         d.ui_offset_x = s.ui_offset_x;
         d.ui_offset_y = s.ui_offset_y;
+        d.tile = s.tile;
     }
     return d;
 }
@@ -1137,11 +1139,14 @@ sl_result sl_ninja_screen_draw(sl_ninja_screen* screen, sl_frame* frame, const s
                                   ? (state->scene_view != nullptr &&
                                      words_equal(state->scene_view, &screen->run.fast_scene_view, sizeof(sl_mat34)))
                                   : (state->scene_view == nullptr || screen->run.place != Place::over_scene);
-        const bool fast_fields_ok = state->texture.id == screen->run.fast_state.texture.id &&
-                                    state->blend_mode == screen->run.fast_state.blend_mode &&
-                                    state->tev_mode == screen->run.fast_state.tev_mode &&
-                                    words_equal(reinterpret_cast<const uint8_t*>(&screen->run.fast_state) + tail_off,
-                                                reinterpret_cast<const uint8_t*>(state) + tail_off, tail_bytes);
+        const bool fast_fields_ok =
+            state->texture.id == screen->run.fast_state.texture.id &&
+            state->blend_mode == screen->run.fast_state.blend_mode &&
+            state->tev_mode == screen->run.fast_state.tev_mode && state->tile.x == screen->run.fast_state.tile.x &&
+            state->tile.y == screen->run.fast_state.tile.y && state->tile.width == screen->run.fast_state.tile.width &&
+            state->tile.height == screen->run.fast_state.tile.height &&
+            words_equal(reinterpret_cast<const uint8_t*>(&screen->run.fast_state) + tail_off,
+                        reinterpret_cast<const uint8_t*>(state) + tail_off, tail_bytes);
         if (at + n <= max_run && scene_ok && fast_fields_ok) {
             const bool same_pos = words_equal(&screen->run.fast_state.position, &state->position, sizeof(sl_mat34));
             if (same_pos || !screen->run.fast_scene_space) {

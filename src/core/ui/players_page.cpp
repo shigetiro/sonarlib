@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Players & Controllers page: seating mode, rumble, player slot assignment (single-player shared + co-op),
-// auto-detected controller family with manual override, live interactive button/key remapping, and built-in +
-// user-saved presets.
+// 1-click inline per-device presets with active detection, rumble identify, auto-detected controller family with
+// manual override, and collapsible live interactive button/key remapping.
 #include "ui/pages.hpp"
 
 #include <sonar/runtime.h>
@@ -79,6 +79,39 @@ bool source_matches_kind(sl_input_device_kind kind, uint8_t src_kind) {
     return false;
 }
 
+// Order-independent fingerprint of bindings filtered to `kind` (or all bindings when `filter` is false).
+uint64_t hash_bindings(const sl_input_binding* bindings, uint32_t count, sl_input_device_kind kind, bool filter) {
+    uint64_t x = 0;
+    uint64_t s = 0;
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const sl_input_binding& b = bindings[i];
+        if (filter && !source_matches_kind(kind, b.sources[0].kind))
+            continue;
+        uint64_t h = 14695981039346656037ull;
+        auto mix = [&](uint64_t v) {
+            h ^= v;
+            h *= 1099511628211ull;
+        };
+        mix(b.control);
+        mix(b.flags);
+        for (const sl_input_source& src : b.sources) {
+            mix(src.kind);
+            if (src.kind != SL_INPUT_SOURCE_NONE) {
+                mix(static_cast<uint8_t>(src.direction == 0 ? 1 : src.direction));
+                mix(src.code);
+            }
+        }
+        x ^= h;
+        s += h;
+        ++kept;
+    }
+    if (kept == 0)
+        return 0;
+    uint64_t out = (x ^ (s * 0x9e3779b97f4a7c15ull) ^ kept);
+    return out != 0 ? out : 1;
+}
+
 void format_binding_for_control(const sl_input_device_info& info, const sl_input_binding* bindings, uint32_t count,
                                 uint16_t control, char* out, size_t cap) {
     out[0] = '\0';
@@ -111,6 +144,10 @@ void format_binding_for_control(const sl_input_device_info& info, const sl_input
         std::snprintf(out, cap, "Unbound");
 }
 
+bool preset_fits_device(const sl_input_preset_info& preset, sl_input_device_kind kind) {
+    return preset.device_kind == 0 || preset.device_kind == kind;
+}
+
 } // namespace
 
 void PlayersPage::set_notice(const char* text, bool warn) {
@@ -127,6 +164,19 @@ bool PlayersPage::take_notice(char (&out)[notice_size], bool& warn) {
     return true;
 }
 
+void PlayersPage::refresh_preset_hashes() {
+    sl_input_binding binds[SL_INPUT_MAX_BINDINGS];
+    for (uint32_t i = 0; i < preset_count_; ++i) {
+        uint32_t count = 0;
+        if (sl_input_preset_load(presets_[i].name, SL_INPUT_PROFILE_GAMECUBE, binds, SL_INPUT_MAX_BINDINGS, &count) ==
+            SL_OK)
+            preset_hashes_[i] = hash_bindings(binds, count, presets_[i].device_kind, presets_[i].device_kind != 0);
+        else
+            preset_hashes_[i] = 0;
+    }
+    preset_hashes_dirty_ = false;
+}
+
 void PlayersPage::read() {
     device_count_ = 0;
     total_ = sl_input_device_list(devices_, max_players_devices);
@@ -139,9 +189,20 @@ void PlayersPage::read() {
         devices_[device_count_] = devices_[i];
         infos_[device_count_++] = info;
     }
-    preset_count_ = sl_input_preset_list(SL_INPUT_PROFILE_GAMECUBE, presets_, max_presets);
-    if (preset_count_ > max_presets)
-        preset_count_ = max_presets;
+    sl_input_preset_info next[max_presets]{};
+    uint32_t next_count = sl_input_preset_list(SL_INPUT_PROFILE_GAMECUBE, next, max_presets);
+    if (next_count > max_presets)
+        next_count = max_presets;
+    bool changed = preset_hashes_dirty_ || next_count != preset_count_;
+    for (uint32_t i = 0; !changed && i < next_count; ++i)
+        if (std::strcmp(next[i].name, presets_[i].name) != 0 || next[i].builtin != presets_[i].builtin)
+            changed = true;
+    if (changed) {
+        preset_count_ = next_count;
+        for (uint32_t i = 0; i < preset_count_; ++i)
+            presets_[i] = next[i];
+        refresh_preset_hashes();
+    }
 }
 
 int PlayersPage::find_selected_device() const {
@@ -175,6 +236,21 @@ void PlayersPage::load_effective_bindings(int dev_idx, sl_input_binding* out, ui
     }
     count = sl_input_default_bindings_for_type(SL_INPUT_PROFILE_GAMECUBE, infos_[dev_idx].controller_type,
                                                infos_[dev_idx].kind, out, SL_INPUT_MAX_BINDINGS);
+}
+
+const char* PlayersPage::active_preset_name(int dev_idx) const {
+    if (dev_idx < 0 || static_cast<uint32_t>(dev_idx) >= device_count_)
+        return "Custom";
+    sl_input_binding effective[SL_INPUT_MAX_BINDINGS];
+    uint32_t count = 0;
+    load_effective_bindings(dev_idx, effective, count);
+    const uint64_t h = hash_bindings(effective, count, infos_[dev_idx].kind, true);
+    if (h == 0)
+        return "Custom";
+    for (uint32_t i = 0; i < preset_count_; ++i)
+        if (preset_fits_device(presets_[i], infos_[dev_idx].kind) && preset_hashes_[i] == h)
+            return presets_[i].name;
+    return "Custom";
 }
 
 void PlayersPage::field(const char* name, const char* text) {
@@ -273,14 +349,34 @@ void PlayersPage::write(Markup& m, Snapshot& snapshot, const SettingRules& rules
         m.close();
     }
 
-    // Players overview & swap buttons.
+    // Detect whether a keyboard and gamepad currently share a port (for 1-click Split Kb + Pad co-op).
+    bool can_split_kb_pad = false;
+    if (ports > 1) {
+        for (uint32_t p = 0; p < ports && !can_split_kb_pad; ++p) {
+            bool has_kb = false;
+            bool has_pad = false;
+            for (uint32_t i = 0; i < device_count_; ++i) {
+                if (infos_[i].port != p)
+                    continue;
+                if (infos_[i].kind == SL_INPUT_DEVICE_KEYBOARD)
+                    has_kb = true;
+                else if (infos_[i].kind == SL_INPUT_DEVICE_GAMEPAD)
+                    has_pad = true;
+            }
+            if (has_kb && has_pad && free_port() != SL_INPUT_PORT_NONE)
+                can_split_kb_pad = true;
+        }
+    }
+
+    // Players overview & quick co-op / swap buttons.
     m.open("div", "pl-players", "section");
     m.leaf("h2", nullptr, nullptr);
     m.raw("Players");
     m.leaf("div", "pl-how", "lines");
     const sl_input_seating seating = sl_input_get_seating();
     m.raw(seating == SL_INPUT_SEATING_SHARED
-              ? "<div class=\"line\">Keyboard and Controller 1 share Player 1; extra controllers auto-join co-op.</div>"
+              ? "<div class=\"line\">Keyboard and Controller 1 share Player 1; extra controllers auto-join. Press "
+                "Start or Enter on an unassigned device to join.</div>"
           : seating == SL_INPUT_SEATING_PRESS
               ? "<div class=\"line\">Any button makes player 1; then a controller joins with Start, keyboard "
                 "with Enter.</div>"
@@ -311,6 +407,10 @@ void PlayersPage::write(Markup& m, Snapshot& snapshot, const SettingRules& rules
     m.close();
     if (ports > 1) {
         m.open("div", "pl-swaps", "btns");
+        if (can_split_kb_pad) {
+            m.stop("div", "pl-split-kb", "btn small primary", action_stop(StopKind::button, "split-kb", ""));
+            m.raw("Split Kb + Pad (P1 / P2)");
+        }
         for (uint32_t p = 0; p + 1 < ports; ++p) {
             std::snprintf(id, sizeof id, "pl-swap%u", p);
             std::snprintf(value, sizeof value, "%u", p);
@@ -321,14 +421,14 @@ void PlayersPage::write(Markup& m, Snapshot& snapshot, const SettingRules& rules
     }
     m.close();
 
-    // Devices with auto-detected type, 1-click player slot pills, and Configure selection.
+    // Devices with active preset badge, 1-click player slot pills, rumble Identify, and inline 1-click preset pills.
     const int sel_idx = find_selected_device();
     if (sel_idx >= 0)
         selected_id_ = devices_[sel_idx].id;
 
     m.open("div", "pl-devices", "section");
     m.leaf("h2", nullptr, nullptr);
-    m.raw("Devices &amp; assignment");
+    m.raw("Controllers &amp; presets");
     if (device_count_ == 0) {
         m.leaf("div", "pl-no-devices", "lines");
         m.raw("<div class=\"line\">No devices connected.</div>");
@@ -336,16 +436,31 @@ void PlayersPage::write(Markup& m, Snapshot& snapshot, const SettingRules& rules
         m.open("div", "pl-devices-box", "box");
         m.open("table", "pl-devs", "t");
         m.leaf("tr", "pl-devs-head", nullptr);
-        m.raw("<th>Device</th><th>Type</th><th>Player Slot</th><th></th>");
+        m.raw("<th>Device</th><th>Player</th><th></th>");
         for (uint32_t i = 0; i < device_count_; ++i) {
             const sl_input_device_info& info = infos_[i];
+            const char* name = shown_name(info);
+            // Disambiguate identical connected devices (#1, #2, ...) for clarity.
+            uint32_t same_total = 0;
+            uint32_t same_rank = 0;
+            for (uint32_t j = 0; j < device_count_; ++j) {
+                if (std::strcmp(shown_name(infos_[j]), name) == 0) {
+                    ++same_total;
+                    if (j <= i)
+                        ++same_rank;
+                }
+            }
+            const char* active_preset = active_preset_name(static_cast<int>(i));
+
             std::snprintf(id, sizeof id, "pl-d%u", i);
             std::snprintf(value, sizeof value, "%u", i);
             m.stop("tr", id, static_cast<int>(i) == sel_idx ? "pick sel" : "pick",
                    action_stop(StopKind::button, "seat", value));
             m.raw("<td>");
-            m.text(shown_name(info));
-            m.raw("</td><td>");
+            m.text(name);
+            if (same_total > 1)
+                m.format(" #%u", same_rank);
+            m.raw(" ");
             if (info.kind == SL_INPUT_DEVICE_GAMEPAD) {
                 m.raw("<span class=\"tag accent\">");
                 m.text(sl_input_controller_type_name(info.controller_type));
@@ -353,8 +468,9 @@ void PlayersPage::write(Markup& m, Snapshot& snapshot, const SettingRules& rules
             } else {
                 m.format("<span class=\"dim\">%s</span>", kind_name(info.kind));
             }
-            m.raw("</td><td><span class=\"btns\">");
-            // Direct 1-click player slot pills: Off, P1..P4.
+            m.raw(" <span class=\"tag\">");
+            m.text(active_preset);
+            m.raw("</span></td><td><span class=\"btns\">");
             const uint32_t shown_ports = ports < 4 ? ports : 4;
             for (uint32_t p = 0; p < shown_ports; ++p) {
                 const bool active = info.port == p;
@@ -364,10 +480,35 @@ void PlayersPage::write(Markup& m, Snapshot& snapshot, const SettingRules& rules
             const bool unseated = info.port == SL_INPUT_PORT_NONE;
             m.format("<span class=\"btn small%s\" data-act=\"assign\" data-v=\"%u:off\">Off</span>",
                      unseated ? " active" : "", i);
-            m.raw("</span></td><td>");
-            m.format("<span class=\"btn small%s\" data-act=\"select-dev\" data-v=\"%u\">Map</span>",
-                     static_cast<int>(i) == sel_idx ? " primary" : "", i);
-            m.raw("</td>");
+            m.raw("</span></td><td><span class=\"btns\">");
+            if (info.kind == SL_INPUT_DEVICE_GAMEPAD) {
+                m.format("<span class=\"btn small\" id=\"pl-id%u\" data-act=\"identify\" data-v=\"%u\">Buzz</span>", i,
+                         i);
+            }
+            m.format("<span class=\"btn small%s\" data-act=\"customize-dev\" data-v=\"%u\">Buttons</span>",
+                     (show_customize_ && static_cast<int>(i) == sel_idx) ? " primary" : "", i);
+            m.raw("</span></td>");
+
+            // Inline 1-click preset pills (and controller-focusable toggle stop to cycle presets with A/Left/Right).
+            if (info.kind == SL_INPUT_DEVICE_GAMEPAD || info.kind == SL_INPUT_DEVICE_KEYBOARD) {
+                std::snprintf(id, sizeof id, "pl-dp%u", i);
+                std::snprintf(value, sizeof value, "%u", i);
+                m.stop("tr", id, "pick", action_stop(StopKind::toggle, "cycle-preset", value));
+                m.raw("<td class=\"dim\">Preset</td><td colspan=\"2\"><span class=\"btns\">");
+                for (uint32_t p = 0; p < preset_count_; ++p) {
+                    const sl_input_preset_info& pr = presets_[p];
+                    if (!preset_fits_device(pr, info.kind))
+                        continue;
+                    const bool is_active = std::strcmp(active_preset, pr.name) == 0;
+                    m.format("<span class=\"btn small%s\" data-act=\"dev-preset\" data-v=\"%u:",
+                             is_active ? " active" : "", i);
+                    m.text(pr.name);
+                    m.raw("\">");
+                    m.text(pr.name);
+                    m.raw("</span>");
+                }
+                m.raw("</span></td>");
+            }
         }
         m.close();
         m.close();
@@ -383,11 +524,24 @@ void PlayersPage::write(Markup& m, Snapshot& snapshot, const SettingRules& rules
 
     const sl_input_device_info& sel = infos_[sel_idx];
 
-    // Controller type selector (for gamepads) + Presets bar.
+    // Collapsible advanced customization (controller type override, custom preset save/delete, per-button remapping).
     m.open("div", "pl-config", "section");
     m.leaf("h2", nullptr, nullptr);
-    m.raw("Mapping &amp; presets &mdash; ");
+    m.raw("Customize buttons &mdash; ");
     m.text(shown_name(sel));
+
+    m.open("div", "pl-custom-bar", "btns");
+    m.stop("div", "pl-toggle-binds", show_customize_ ? "btn small active" : "btn small",
+           action_stop(StopKind::button, "toggle-binds", ""));
+    m.raw(show_customize_ ? "Hide button remapping" : "Customize buttons...");
+    m.stop("div", "pl-reset-binds", "btn small", action_stop(StopKind::button, "reset-binds", ""));
+    m.raw("Reset Defaults");
+    m.close();
+
+    if (!show_customize_ && !capture_active_) {
+        m.close();
+        return;
+    }
 
     if (sel.kind == SL_INPUT_DEVICE_GAMEPAD) {
         m.open("div", "pl-type-row", "rows");
@@ -414,34 +568,36 @@ void PlayersPage::write(Markup& m, Snapshot& snapshot, const SettingRules& rules
         m.close();
     }
 
-    // Presets list & save bar.
+    // Custom presets save/delete bar.
     m.open("div", "pl-presets-box", "rows");
-    m.leaf("div", "pl-preset-load", "row first");
-    m.raw("<div class=\"lbl\"><span class=\"name\">Load preset</span></div><div class=\"ctl\"><div class=\"btns\">");
-    for (uint32_t i = 0; i < preset_count_; ++i) {
-        const sl_input_preset_info& p = presets_[i];
-        // Show presets relevant to this device kind (or user presets with device_kind == 0).
-        if (p.device_kind != 0 && p.device_kind != sel.kind)
-            continue;
-        m.raw("<span class=\"btn small\" data-act=\"load-preset\" data-v=\"");
-        m.text(p.name);
-        m.raw("\">");
-        m.text(p.name);
-        m.raw("</span>");
-        if (!p.builtin) {
-            m.raw("<span class=\"btn small danger\" data-act=\"del-preset\" data-v=\"");
+    bool has_user_presets = false;
+    for (uint32_t i = 0; i < preset_count_; ++i)
+        if (!presets_[i].builtin)
+            has_user_presets = true;
+    if (has_user_presets) {
+        m.leaf("div", "pl-preset-load", "row first");
+        m.raw("<div class=\"lbl\"><span class=\"name\">Saved presets</span></div><div class=\"ctl\"><div "
+              "class=\"btns\">");
+        for (uint32_t i = 0; i < preset_count_; ++i) {
+            const sl_input_preset_info& p = presets_[i];
+            if (p.builtin)
+                continue;
+            m.raw("<span class=\"btn small\" data-act=\"load-preset\" data-v=\"");
+            m.text(p.name);
+            m.raw("\">");
+            m.text(p.name);
+            m.raw("</span><span class=\"btn small danger\" data-act=\"del-preset\" data-v=\"");
             m.text(p.name);
             m.raw("\">&#x00D7;</span>");
         }
+        m.raw("</div></div>");
     }
-    m.raw("</div></div>");
 
     m.stop("div", "pl-preset-save-row", "field-row", action_stop(StopKind::field, "", "pl-preset-in"));
     m.raw("<span class=\"k\">Save preset</span><input type=\"text\" class=\"field\" id=\"pl-preset-in\" "
           "data-field=\"pl-preset-name\" value=\"");
     m.text(preset_name_);
-    m.raw("\"/><span class=\"btn small primary\" data-act=\"save-preset\" data-v=\"\">Save</span>"
-          "<span class=\"btn small\" data-act=\"reset-binds\" data-v=\"\">Reset Defaults</span>");
+    m.raw("\"/><span class=\"btn small primary\" data-act=\"save-preset\" data-v=\"\">Save</span>");
     m.close();
 
     // Interactive Button / Key Remapping Table.
@@ -487,7 +643,42 @@ bool PlayersPage::act(const char* act, const char* value) {
     const uint64_t now = sl_runtime_time_ns();
     if (std::strcmp(act, "swap") == 0) {
         const uint32_t index = static_cast<uint32_t>(std::strtoul(value ? value : "", nullptr, 10));
-        (void)sl_input_port_swap(index, index + 1, now);
+        if (sl_input_port_swap(index, index + 1, now) == SL_OK) {
+            char msg[notice_size];
+            std::snprintf(msg, sizeof msg, "Swapped Player %u and Player %u", index + 1, index + 2);
+            set_notice(msg);
+        }
+        return true;
+    }
+    if (std::strcmp(act, "split-kb") == 0) {
+        const uint32_t ports = sl_input_port_count();
+        const uint32_t target = free_port();
+        if (target == SL_INPUT_PORT_NONE) {
+            set_notice("No free player slot available", true);
+            return true;
+        }
+        for (uint32_t p = 0; p < ports; ++p) {
+            bool has_kb = false;
+            int pad_idx = -1;
+            for (uint32_t i = 0; i < device_count_; ++i) {
+                if (infos_[i].port != p)
+                    continue;
+                if (infos_[i].kind == SL_INPUT_DEVICE_KEYBOARD)
+                    has_kb = true;
+                else if (infos_[i].kind == SL_INPUT_DEVICE_GAMEPAD && pad_idx < 0)
+                    pad_idx = static_cast<int>(i);
+            }
+            if (has_kb && pad_idx >= 0) {
+                if (sl_input_device_set_port(devices_[pad_idx], target, now) == SL_OK) {
+                    (void)sl_input_device_pulse_rumble(devices_[pad_idx], 0.55f, 160);
+                    char msg[notice_size];
+                    std::snprintf(msg, sizeof msg, "Co-op split: Keyboard is Player %u, %s is Player %u", p + 1,
+                                  shown_name(infos_[pad_idx]), target + 1);
+                    set_notice(msg);
+                }
+                return true;
+            }
+        }
         return true;
     }
     if (std::strcmp(act, "seat") == 0) {
@@ -498,14 +689,23 @@ bool PlayersPage::act(const char* act, const char* value) {
         info.struct_size = sizeof info;
         if (sl_input_device_get_info(devices_[index], &info) != SL_OK)
             return true;
+        char msg[notice_size];
         if (info.port != SL_INPUT_PORT_NONE) {
-            (void)sl_input_device_set_port(devices_[index], SL_INPUT_PORT_NONE, now);
+            if (sl_input_device_set_port(devices_[index], SL_INPUT_PORT_NONE, now) == SL_OK) {
+                std::snprintf(msg, sizeof msg, "%s left Player %u", shown_name(info), info.port + 1);
+                set_notice(msg);
+            }
             return true;
         }
         const uint32_t port = free_port();
         if (port == SL_INPUT_PORT_NONE)
             return true;
-        (void)sl_input_device_set_port(devices_[index], port, now);
+        if (sl_input_device_set_port(devices_[index], port, now) == SL_OK) {
+            if (info.kind == SL_INPUT_DEVICE_GAMEPAD)
+                (void)sl_input_device_pulse_rumble(devices_[index], 0.55f, 160);
+            std::snprintf(msg, sizeof msg, "%s joined as Player %u", shown_name(info), port + 1);
+            set_notice(msg);
+        }
         if (info.kind != SL_INPUT_DEVICE_GAMEPAD)
             for (uint32_t i = 0; i < device_count_; ++i)
                 if (i != index && infos_[i].kind != SL_INPUT_DEVICE_GAMEPAD &&
@@ -526,12 +726,107 @@ bool PlayersPage::act(const char* act, const char* value) {
                                   : static_cast<uint32_t>(std::strtoul(target, nullptr, 10));
         if (sl_input_device_set_port(devices_[index], port, now) == SL_OK) {
             char msg[notice_size];
-            if (port == SL_INPUT_PORT_NONE)
+            if (port == SL_INPUT_PORT_NONE) {
                 std::snprintf(msg, sizeof msg, "%s unassigned", shown_name(infos_[index]));
-            else
+            } else {
+                if (infos_[index].kind == SL_INPUT_DEVICE_GAMEPAD)
+                    (void)sl_input_device_pulse_rumble(devices_[index], 0.55f, 160);
                 std::snprintf(msg, sizeof msg, "%s assigned to Player %u", shown_name(infos_[index]), port + 1);
+            }
             set_notice(msg);
         }
+        return true;
+    }
+    if (std::strcmp(act, "identify") == 0) {
+        const uint32_t index = static_cast<uint32_t>(std::strtoul(value ? value : "", nullptr, 10));
+        if (index >= device_count_)
+            return true;
+        const sl_input_device_info& info = infos_[index];
+        char msg[notice_size];
+        if (info.caps & SL_INPUT_DEVICE_CAN_RUMBLE) {
+            (void)sl_input_device_pulse_rumble(devices_[index], 0.75f, 240);
+            if (info.port != SL_INPUT_PORT_NONE)
+                std::snprintf(msg, sizeof msg, "Buzzing %s (Player %u)", shown_name(info), info.port + 1);
+            else
+                std::snprintf(msg, sizeof msg, "Buzzing %s (Unassigned)", shown_name(info));
+            set_notice(msg);
+        } else {
+            std::snprintf(msg, sizeof msg, "%s does not support rumble", shown_name(info));
+            set_notice(msg, true);
+        }
+        return true;
+    }
+    if (std::strcmp(act, "dev-preset") == 0 && value) {
+        const char* colon = std::strchr(value, ':');
+        if (!colon || !colon[1])
+            return true;
+        const uint32_t index = static_cast<uint32_t>(std::strtoul(value, nullptr, 10));
+        if (index >= device_count_)
+            return true;
+        const char* preset_name = colon + 1;
+        selected_id_ = devices_[index].id;
+        capture_active_ = false;
+        const sl_result r = sl_input_device_apply_preset(devices_[index], preset_name, now);
+        char msg[notice_size];
+        if (r == SL_OK) {
+            if (infos_[index].kind == SL_INPUT_DEVICE_GAMEPAD)
+                (void)sl_input_device_pulse_rumble(devices_[index], 0.40f, 100);
+            std::snprintf(msg, sizeof msg, "%s: %s", shown_name(infos_[index]), preset_name);
+        } else {
+            std::snprintf(msg, sizeof msg, "Preset failed: %s", sl_result_string(r));
+        }
+        set_notice(msg, r != SL_OK);
+        return true;
+    }
+    if (std::strcmp(act, "cycle-preset") == 0) {
+        const uint32_t index = static_cast<uint32_t>(std::strtoul(value ? value : "", nullptr, 10));
+        if (index >= device_count_)
+            return true;
+        const sl_input_device_info& info = infos_[index];
+        uint32_t fit[max_presets];
+        uint32_t fit_count = 0;
+        for (uint32_t p = 0; p < preset_count_; ++p)
+            if (preset_fits_device(presets_[p], info.kind))
+                fit[fit_count++] = p;
+        if (fit_count == 0)
+            return true;
+        const char* active = active_preset_name(static_cast<int>(index));
+        uint32_t pick = 0;
+        for (uint32_t k = 0; k < fit_count; ++k) {
+            if (std::strcmp(presets_[fit[k]].name, active) == 0) {
+                pick = (k + 1) % fit_count;
+                break;
+            }
+        }
+        selected_id_ = devices_[index].id;
+        capture_active_ = false;
+        const char* next_name = presets_[fit[pick]].name;
+        const sl_result r = sl_input_device_apply_preset(devices_[index], next_name, now);
+        char msg[notice_size];
+        if (r == SL_OK) {
+            if (info.kind == SL_INPUT_DEVICE_GAMEPAD)
+                (void)sl_input_device_pulse_rumble(devices_[index], 0.40f, 100);
+            std::snprintf(msg, sizeof msg, "%s: %s", shown_name(info), next_name);
+        } else {
+            std::snprintf(msg, sizeof msg, "Preset failed: %s", sl_result_string(r));
+        }
+        set_notice(msg, r != SL_OK);
+        return true;
+    }
+    if (std::strcmp(act, "customize-dev") == 0) {
+        const uint32_t index = static_cast<uint32_t>(std::strtoul(value ? value : "", nullptr, 10));
+        if (index < device_count_) {
+            const bool same = selected_id_ == devices_[index].id;
+            selected_id_ = devices_[index].id;
+            show_customize_ = same ? !show_customize_ : true;
+            capture_active_ = false;
+        }
+        return true;
+    }
+    if (std::strcmp(act, "toggle-binds") == 0) {
+        show_customize_ = !show_customize_;
+        if (!show_customize_)
+            capture_active_ = false;
         return true;
     }
     if (std::strcmp(act, "select-dev") == 0) {
@@ -560,6 +855,7 @@ bool PlayersPage::act(const char* act, const char* value) {
         if (capture_active_ && capture_control_ == ctrl) {
             capture_active_ = false;
         } else {
+            show_customize_ = true;
             capture_active_ = true;
             capture_control_ = ctrl;
         }
@@ -594,6 +890,8 @@ bool PlayersPage::act(const char* act, const char* value) {
             if (source_matches_kind(infos_[sel].kind, binds[i].sources[0].kind))
                 filtered[n++] = binds[i];
         const sl_result r = sl_input_preset_save(preset_name_, SL_INPUT_PROFILE_GAMECUBE, filtered, n);
+        if (r == SL_OK)
+            preset_hashes_dirty_ = true;
         char msg[notice_size];
         if (r == SL_OK)
             std::snprintf(msg, sizeof msg, "Saved preset: %s", preset_name_);
@@ -604,6 +902,8 @@ bool PlayersPage::act(const char* act, const char* value) {
     }
     if (std::strcmp(act, "del-preset") == 0 && value && value[0]) {
         const sl_result r = sl_input_preset_delete(value);
+        if (r == SL_OK)
+            preset_hashes_dirty_ = true;
         char msg[notice_size];
         if (r == SL_OK)
             std::snprintf(msg, sizeof msg, "Deleted preset: %s", value);

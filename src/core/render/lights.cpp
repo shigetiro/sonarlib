@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/lights.hpp"
+#include "render/place.hpp"
 
 #include "render/texture_convert.hpp"
 
@@ -681,6 +682,63 @@ void merge_lights(Vector<PlacedLight>& lights) {
         lights[g] = out;
     }
     (void)lights.resize(kept); // shrinks, which cannot fail
+}
+
+void dedup_split_view_lights(Vector<PlacedLight>& lights, const sl_view_desc* views, uint32_t view_count) {
+    if (lights.size() < 2 || !views || view_count < 2)
+        return;
+    // Fast check: only run when the frame actually has at least two disjoint world views (split-screen).
+    bool has_split = false;
+    uint32_t first_world = UINT32_MAX;
+    for (uint32_t v = 0; v < view_count; ++v) {
+        if (!lights_view(views[v]) || (views[v].flags & SL_VIEW_OVER_SCENE))
+            continue;
+        if (first_world == UINT32_MAX) {
+            first_world = v;
+        } else if (!view_bounds_overlap(views[first_world], views[v])) {
+            has_split = true;
+            break;
+        }
+    }
+    if (!has_split)
+        return;
+    size_t kept = 0;
+    for (size_t i = 0; i < lights.size(); ++i) {
+        const PlacedLight& l = lights[i];
+        bool merged = false;
+        if (l.view < view_count && lights_view(views[l.view])) {
+            for (size_t j = 0; j < kept; ++j) {
+                PlacedLight& k = lights[j];
+                if (k.view == l.view || k.view >= view_count || !lights_view(views[k.view]))
+                    continue;
+                if (k.kind != l.kind || k.owner != l.owner || view_bounds_overlap(views[k.view], views[l.view]))
+                    continue;
+                const float dx = l.position[0] - k.position[0];
+                const float dy = l.position[1] - k.position[1];
+                const float dz = l.position[2] - k.position[2];
+                const float tol = 0.35f * std::min(l.reach, k.reach);
+                if (dx * dx + dy * dy + dz * dz > tol * tol)
+                    continue;
+                const float k2 = k.color[0] * k.color[0] + k.color[1] * k.color[1] + k.color[2] * k.color[2];
+                const float l2 = l.color[0] * l.color[0] + l.color[1] * l.color[1] + l.color[2] * l.color[2];
+                if (k2 > 0.0f && l2 > 0.0f) {
+                    const float dot = k.color[0] * l.color[0] + k.color[1] * l.color[1] + k.color[2] * l.color[2];
+                    if (dot * dot < 0.64f * k2 * l2)
+                        continue;
+                }
+                k.reach = std::max(k.reach, l.reach);
+                k.size = std::max(k.size, l.size);
+                k.coverage = std::max(k.coverage, l.coverage);
+                for (int c = 0; c < 3; ++c)
+                    k.color[c] = std::max(k.color[c], l.color[c]);
+                merged = true;
+                break;
+            }
+        }
+        if (!merged)
+            lights[kept++] = l;
+    }
+    (void)lights.resize(kept);
 }
 
 // Asked several times for each of a frame's draws: its near distance alone, as depth_range's far cannot fail it.

@@ -2754,6 +2754,58 @@ TEST_CASE("the effect point and the scene view") {
     }
 }
 
+TEST_CASE("effect_points finds disjoint split-screen tiles batched or interleaved") {
+    using effect::flat;
+    using effect::over;
+    using effect::scene;
+    using effect::view;
+    using sonar::render::EffectPoints;
+    const auto tile_view = [](auto k, float x, float y, float w, float h) {
+        sl_view_desc d = view(k);
+        d.viewport = {x, y, w, h, 0.0f, 1.0f};
+        return d;
+    };
+    const auto run = [](std::initializer_list<sl_view_desc> views) {
+        const std::vector<sl_view_desc> v(views);
+        return sonar::render::effect_points(
+            v.data(), static_cast<uint32_t>(v.size()), [&](uint32_t i) { return v[i].target == SL_TARGET_MAIN; },
+            [](uint32_t) { return false; });
+    };
+    { // 4P batched 3D tiles before 2D HUD
+        const EffectPoints pts =
+            run({tile_view(scene, 0, 0, 320, 240), tile_view(over, 0, 0, 320, 240), tile_view(scene, 320, 0, 320, 240),
+                 tile_view(scene, 0, 240, 320, 240), tile_view(scene, 320, 240, 320, 240), view(flat)});
+        REQUIRE_EQ(pts.count, 4u);
+        CHECK_EQ(pts.points[0].scene, 0u);
+        CHECK_EQ(pts.points[0].before, 2u);
+        CHECK_EQ(pts.points[0].over_from, 1u);
+        CHECK_EQ(pts.points[1].scene, 2u);
+        CHECK_EQ(pts.points[1].before, 3u);
+        CHECK_EQ(pts.points[2].scene, 3u);
+        CHECK_EQ(pts.points[2].before, 4u);
+        CHECK_EQ(pts.points[3].scene, 4u);
+        CHECK_EQ(pts.points[3].before, 5u);
+    }
+    { // 2P interleaved with scissor-offset overlapping viewports but disjoint scissors
+        sl_view_desc p0 = tile_view(scene, 0, -106, 640, 480);
+        p0.scissor = {0, 0, 640, 240};
+        sl_view_desc p1 = tile_view(scene, 0, 124, 640, 480);
+        p1.scissor = {0, 240, 640, 240};
+        const EffectPoints pts = run({p0, view(flat), p1, view(flat)});
+        REQUIRE_EQ(pts.count, 2u);
+        CHECK_EQ(pts.points[0].scene, 0u);
+        CHECK_EQ(pts.points[0].before, 1u);
+        CHECK_EQ(pts.points[1].scene, 2u);
+        CHECK_EQ(pts.points[1].before, 3u);
+    }
+    { // 1P with a post-2D overlapping perspective view keeps a single effect point
+        const EffectPoints pts = run({view(scene), view(flat), view(scene)});
+        REQUIRE_EQ(pts.count, 1u);
+        CHECK_EQ(pts.points[0].scene, 0u);
+        CHECK_EQ(pts.points[0].before, 1u);
+    }
+}
+
 TEST_CASE("a depth gives back the w it was drawn at") {
     // GX's perspective projection as emu64 makes it (record.cpp, projection): C_MTXPerspective's rows with GX's depth,
     // -w to 0, moved to 0 to w by adding row 3 to row 2.
@@ -7670,6 +7722,45 @@ TEST_CASE("an edges view's vertices on a wider display") {
         }
         CHECK_NEAR(at.column(2.0), scale == 100 ? 242.0 : 321.5, 1e-9);
     }
+}
+
+TEST_CASE("a tiled 2D view places anchors, UI scale, and edges inside its split-screen tile") {
+    namespace render = sonar::render;
+    const render::Display wide16{640, 480, 854, 125};
+    // 4P top-left and bottom-right quadrants at 16:9 with 125% UI scale
+    const sl_rect q0{0, 0, 320, 240};
+    const sl_rect q3{320, 240, 320, 240};
+    const render::Place tl = render::place(wide16, SL_ANCHOR_LEFT | SL_ANCHOR_TOP, true, {}, q0);
+    CHECK_EQ(tl.percent, 125u);
+    CHECK_NEAR(tl.column(0.0), 0.0, 1e-9);
+    CHECK_NEAR(tl.row(0.0), 0.0, 1e-9);
+    CHECK_NEAR(tl.column(80.0), 100.0, 1e-9);
+    CHECK_NEAR(tl.row(40.0), 50.0, 1e-9);
+    const render::Place br = render::place(wide16, SL_ANCHOR_RIGHT | SL_ANCHOR_BOTTOM, true, {}, q3);
+    CHECK_EQ(br.percent, 125u);
+    CHECK_NEAR(br.column(640.0), 854.0, 1e-9);
+    CHECK_NEAR(br.row(480.0), 480.0, 1e-9);
+    // 3P bottom-center tile (160..480) maps proportionally to [213.5..640.5] on 854 columns (exact odd held_x2)
+    const sl_rect p3{160, 240, 320, 240};
+    const render::Display wide16_100{640, 480, 854, 100};
+    const render::Place p3_left = render::place(wide16_100, SL_ANCHOR_LEFT | SL_ANCHOR_TOP, true, {}, p3);
+    const render::Place p3_right = render::place(wide16_100, SL_ANCHOR_RIGHT | SL_ANCHOR_BOTTOM, true, {}, p3);
+    const render::Place p3_center = render::place(wide16_100, SL_ANCHOR_CENTER, true, {}, p3);
+    CHECK_NEAR(p3_left.column(160.0), 213.5, 1e-9);
+    CHECK_NEAR(p3_right.column(480.0), 640.5, 1e-9);
+    CHECK_NEAR(p3_center.column(320.0), 427.0, 1e-9);
+    CHECK_NEAR(p3_center.row(360.0), 360.0, 1e-9);
+    // Tiled SL_VIEW_EDGES stretches a rule spanning q0 [0..320] strictly to q0's widened edges [0..427]
+    const render::Place q0_mid = render::place(wide16_100, SL_ANCHOR_CENTER, true, {}, q0);
+    const render::EdgesPlace ep = render::edges_place(wide16_100, q0_mid, 0.0, 320.0, q0);
+    const auto q0_drawn = [&ep](double x) {
+        const float clip = static_cast<float>(x / 160.0 - 1.0);
+        const float folded = ep.fold.a * clip + ep.fold.b;
+        return (static_cast<double>(render::edge_x(ep, folded, 1.0f)) + 1.0) * 0.5 * 427.0;
+    };
+    CHECK_NEAR(q0_drawn(0.0), 0.0, 1e-3);
+    CHECK_NEAR(q0_drawn(320.0), 427.0, 1e-3);
+    CHECK_NEAR(q0_drawn(160.0), 213.5, 1e-3);
 }
 
 TEST_CASE("anchors with rows, the 2D flag and the edges flag are checked and hashed") {

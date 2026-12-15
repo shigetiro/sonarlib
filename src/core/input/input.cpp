@@ -5,6 +5,8 @@
 #include "input/presets.hpp"
 #include "input/profile.hpp"
 
+#include <sonar/time.h>
+
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -395,8 +397,11 @@ sl_result Input::device_event(sl_input_device device, const sl_input_event* even
     default: return SL_ERROR_INVALID_ARGUMENT;
     }
     send_pending();
-    if (source != SL_INPUT_SOURCE_NONE && d->port == port_none && seating_ == SL_INPUT_SEATING_PRESS &&
-        (claims || (nobody_seated() && reads(*d, 0, source, event->code))))
+    // In press and shared seating, an unseated device pressing Start or Enter claims the next free port;
+    // in press seating while nobody plays yet, any press port 0's bindings read also seats player 1.
+    if (source != SL_INPUT_SOURCE_NONE && d->port == port_none &&
+        ((claims && seating_ != SL_INPUT_SEATING_PLUG) ||
+         (seating_ == SL_INPUT_SEATING_PRESS && nobody_seated() && reads(*d, 0, source, event->code))))
         claim(*d);
     if (d->port != port_none) {
         evaluate_device(*d);
@@ -405,24 +410,51 @@ sl_result Input::device_event(sl_input_device device, const sl_input_event* even
     return SL_OK;
 }
 
-void Input::update() {
+sl_result Input::device_pulse_rumble(sl_input_device device, float intensity, uint32_t duration_ms, uint64_t now_ns) {
+    Device* d = devices_.get(device);
+    if (!d || std::isnan(intensity) || duration_ms == 0)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (script_loaded() || !(d->caps & SL_INPUT_DEVICE_CAN_RUMBLE))
+        return SL_OK;
+    const float clamped = intensity < 0.0f ? 0.0f : (intensity > 1.0f ? 1.0f : intensity);
+    const uint32_t clamped_ms = duration_ms > 2000u ? 2000u : duration_ms;
+    const uint64_t now = now_ns != 0 ? now_ns : sl_time_now_ns();
+    d->pulse_intensity = clamped;
+    d->pulse_until_ns = now + uint64_t{clamped_ms} * 1000000ull;
+    update(now);
+    return SL_OK;
+}
+
+void Input::update(uint64_t now_ns) {
     send_pending();
     if (const uint8_t seating = seating_request_.exchange(no_request, std::memory_order_acq_rel);
         seating != no_request && !script_loaded())
         (void)set_seating(seating, sent_time_);
     if (!backend_.rumble)
         return;
+    uint64_t now = now_ns;
     devices_.for_each([&](uint32_t id, Device& d) {
         if (!(d.caps & SL_INPUT_DEVICE_CAN_RUMBLE))
             return;
         uint8_t command = SL_INPUT_RUMBLE_STOP;
-        float strength = 0.0f;
+        float strength = port_count_ > 0 ? ports_[0].rumble_strength.load(std::memory_order_relaxed) : 1.0f;
         if (d.port != port_none) {
             command = rumble_command_[d.port].load(std::memory_order_acquire);
             strength = ports_[d.port].rumble_strength.load(std::memory_order_relaxed);
         }
-        const float intensity = command == SL_INPUT_RUMBLE_START ? strength : 0.0f;
-        const bool hard = command == SL_INPUT_RUMBLE_HARD_STOP;
+        float intensity = command == SL_INPUT_RUMBLE_START ? strength : 0.0f;
+        bool hard = command == SL_INPUT_RUMBLE_HARD_STOP;
+        if (d.pulse_until_ns != 0) {
+            if (now == 0)
+                now = sl_time_now_ns();
+            if (now < d.pulse_until_ns) {
+                intensity = d.pulse_intensity * strength;
+                hard = false;
+            } else {
+                d.pulse_until_ns = 0;
+                d.pulse_intensity = 0.0f;
+            }
+        }
         if (intensity == d.rumble_intensity && hard == d.rumble_hard)
             return;
         d.rumble_intensity = intensity;
@@ -434,6 +466,10 @@ void Input::update() {
 void Input::stop_rumble() {
     for (std::atomic<uint8_t>& command : rumble_command_)
         command.store(SL_INPUT_RUMBLE_STOP, std::memory_order_relaxed);
+    devices_.for_each([](uint32_t, Device& d) {
+        d.pulse_until_ns = 0;
+        d.pulse_intensity = 0.0f;
+    });
     update();
 }
 

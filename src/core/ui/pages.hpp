@@ -413,8 +413,10 @@ class PlayersPage {
 
   private:
     void read();
+    void refresh_preset_hashes();
     int find_selected_device() const;
     void load_effective_bindings(int dev_idx, sl_input_binding* out, uint32_t& count) const;
+    const char* active_preset_name(int dev_idx) const;
     void set_notice(const char* text, bool warn = false);
 
     sl_input_device devices_[max_players_devices];
@@ -422,11 +424,14 @@ class PlayersPage {
     uint32_t device_count_ = 0; // listed
     uint32_t total_ = 0;        // input's, listed or not
     uint32_t selected_id_ = 0;  // selected sl_input_device.id for remapping/presets
+    bool show_customize_ = false;
     bool capture_active_ = false;
     uint16_t capture_control_ = 0;
     char preset_name_[SL_INPUT_PRESET_NAME_SIZE] = {};
     sl_input_preset_info presets_[max_presets]{};
+    uint64_t preset_hashes_[max_presets]{};
     uint32_t preset_count_ = 0;
+    bool preset_hashes_dirty_ = true;
     char notice_[notice_size] = {};
     bool notice_warn_ = false;
 };

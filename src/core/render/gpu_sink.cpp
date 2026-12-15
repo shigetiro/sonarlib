@@ -3294,14 +3294,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // draws then move by their own anchors (column_place()).
     Place place(const sl_view_desc& view) const {
         return render::place(display(ui_scale_), raw(view.anchor), (view.flags & SL_VIEW_2D) != 0,
-                             {view.ui_scale, view.ui_offset_x, view.ui_offset_y});
+                             {view.ui_scale, view.ui_offset_x, view.ui_offset_y},
+                             (view.flags & SL_VIEW_2D) ? view.tile : sl_rect{});
     }
     // Where a view's logical frame is at the game's size: what its copies read and where its dither starts. A
     // stretched view's is the centered one, and a view of the game's 2D has it where it stands at a UI scale of 100.
     Place frame_place(const sl_view_desc& view) const {
         const bool stretched = anchor_column(raw(view.anchor)) == SL_ANCHOR_STRETCH;
         return render::place(display(game_ui_scale), stretched ? uint32_t{SL_ANCHOR_CENTER} : raw(view.anchor),
-                             !stretched && (view.flags & SL_VIEW_2D) != 0);
+                             !stretched && (view.flags & SL_VIEW_2D) != 0, {},
+                             (!stretched && (view.flags & SL_VIEW_2D)) ? view.tile : sl_rect{});
     }
     // Whether a view's edges reach the display's (SL_VIEW_EDGES): a view of the game's 2D with the flag, not
     // stretched, on a display wider than the logical frame. Its viewport and scissor take the display's columns where
@@ -3775,7 +3777,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         // A present's effects, both off but with the chain on a presented frame, and where they are drawn among its
         // views.
         Effects effects{};
-        EffectPoint effects_at{};
+        EffectPoints effects_points{};
     };
     MainPass main_pass_;
     // The effects (set_effects) and what draws them; the chain is null when it could not be made. Holding
@@ -3785,9 +3787,11 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     std::atomic<uint32_t> effects_debug_view_{0};
     std::atomic<bool> effects_probe_{false};
     EffectChain* effects_chain_ = nullptr;
-    // Ends the main pass at the effect point, draws the effects, and begins it again with their composite drawn.
+    // Ends the main pass at an effect point, draws the effects, and begins it again with their composite drawn.
     // Null when it cannot begin again, logged.
-    gpu::RenderPass* draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, gpu::Texture* effects_hdr = nullptr);
+    gpu::RenderPass* draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const EffectPoint& at,
+                                  uint32_t point_index, bool& counted_bloom, bool& counted_ao,
+                                  gpu::Texture* effects_hdr = nullptr);
     std::atomic<uint64_t> bloom_presents_{0};          // sl_render_stats::bloom_presents
     std::atomic<uint64_t> occlusion_presents_{0};      // ::occlusion_presents
     std::atomic<uint64_t> effects_unplaced_{0};        // ::effects_unplaced
@@ -4211,7 +4215,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         uint32_t caster_first, caster_end;
         uint8_t matrix_ok;
         uint8_t cull_ok;
-        uint8_t pad[2];
+        uint8_t slot;
+        uint8_t pad;
         Mat44 clip;
         float matrix[max_cascades][4][4];
         CascadeCull cull[max_cascades];
@@ -4244,6 +4249,14 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t soft_depth_width_ = 0, soft_depth_height_ = 0;
     bool soft_depth_drawn_ = false;
     uint32_t soft_depth_view_ = UINT32_MAX;
+    uint32_t soft_depth_views_[max_effect_points]{};
+    uint32_t soft_depth_view_count_ = 0;
+    bool has_soft_depth_view(uint32_t v) const {
+        for (uint32_t i = 0; i < soft_depth_view_count_; ++i)
+            if (soft_depth_views_[i] == v)
+                return true;
+        return false;
+    }
     bool effect_volume_drawn_ = false;
     uint32_t effect_volume_view_ = UINT32_MAX;
     double effect_seconds_ = 0.0; // wrapped simulation time in seconds for procedural improved effects
@@ -4371,22 +4384,26 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         Vector<uint8_t> marks; // the frame's lights, by id - 1: 1 for the key and the key given again, 2 for another
                                // far light (far_light), which stands in for it on a draw none of whose lights it is
         uint64_t serial = 0;   // the frame the key was chosen for; 0: none
-        uint32_t chosen = UINT32_MAX;  // its key, as a light's id - 1; UINT32_MAX: none
-        bool sky = false;              // no key, but a far light too level to be one: the sky stands in
-        ShadowShade shade;             // the frame's shares, and the present's filter radius
-        ShadeBlend shade_blend;        // the prelit share blended smoothly as lit draws enter and leave view
-        FirstSplit first;              // the last present's first cascade's fit (first_split)
-        RadiusBlend radius;            // the radius its filter and offsets read, blended (blend_radius)
-        bool maps_ready = false;       // maps cleared at least once since creation
-        bool blocker_ready = false;    // blocker cleared at least once since creation
-        uint8_t maps_dirty = 0xFFu;    // layer bit i set if maps layer i may hold non-1.0 depth
-        uint8_t blocker_dirty = 0xFFu; // layer bit i set if blocker layer i may hold non-1.0 depth
-        uint32_t fitted = UINT32_MAX;  // the present's fitted view; UINT32_MAX: none
-        CascadeFit fit;
-        ShadowUniforms uniforms;                   // the fitted view's receivers'
-        RayShadowUniforms rays;                    // the same at shadow_rays, which no cascades are fitted for
-        ShadowUniforms empty;                      // every other view's, at every level
+        uint32_t chosen = UINT32_MAX; // its key, as a light's id - 1; UINT32_MAX: none
+        bool sky = false;             // no key, but a far light too level to be one: the sky stands in
+        static constexpr uint32_t max_shadow_views = max_effect_points;
+        ShadowShade shade;                          // the frame's shares, and the present's filter radius
+        ShadeBlend shade_blend[max_shadow_views]{}; // the prelit share blended smoothly per world view
+        FirstSplit first[max_shadow_views]{};       // each world view's last present's first cascade fit
+        RadiusBlend radius[max_shadow_views]{};     // each world view's filter radius blended
+        bool maps_ready = false;                    // maps cleared at least once since creation
+        bool blocker_ready = false;                 // blocker cleared at least once since creation
+        uint8_t maps_dirty = 0xFFu;                 // layer bit i set if maps layer i may hold non-1.0 depth
+        uint8_t blocker_dirty = 0xFFu;              // layer bit i set if blocker layer i may hold non-1.0 depth
+        uint32_t fitted = UINT32_MAX;               // the present's first fitted world view; UINT32_MAX: none
+        uint32_t fitted_count = 0;                  // fitted world views (0..max_shadow_views)
+        CascadeFit view_fits[max_shadow_views]{};   // each fitted world view's cascades
+        ShadowUniforms view_uniforms[max_shadow_views]{};
+        RayShadowUniforms view_rays[max_shadow_views]{};
+        Vector<uint8_t> view_slot;                 // per frame view v: 0..fitted_count-1, or 0xFF when unfitted
+        ShadowUniforms empty;                      // every unfitted view's, at every level
         float ambient_rgb[3] = {0.0f, 0.0f, 0.0f}; // mean linear console ambient of lit scene draws (probe fallback)
+        uint8_t slot_of(uint32_t v) const { return v < view_slot.size() ? view_slot[v] : uint8_t{0xFFu}; }
     } shadow_;
     // Reflections (M6 step 17k.1), their mode kept as shadow_level_ is, from sl_render_set_reflections and the window,
     // and held off with lighting by the goldens library. Main thread but for the mode, which the submit and the
@@ -7141,10 +7158,14 @@ void GpuSink::use_shadows(uint32_t level) {
     shadow_.serial = 0;
     shadow_.chosen = UINT32_MAX;
     shadow_.sky = false;
-    shadow_.first = {};
-    shadow_.radius = {};
-    shadow_.shade_blend = {};
+    for (uint32_t i = 0; i < max_effect_points; ++i) {
+        shadow_.first[i] = {};
+        shadow_.radius[i] = {};
+        shadow_.shade_blend[i] = {};
+    }
     shadow_.fitted = UINT32_MAX;
+    shadow_.fitted_count = 0;
+    shadow_.view_slot.clear();
     shadow_.marks.clear();
     empty_receiver_uniforms(shadow_.empty);
 }
@@ -7687,20 +7708,79 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
 void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current,
                            uint32_t views, const PreparedDraws& prepared, const Mapping& map, bool recorded,
                            bool presented) {
-    // The first view of the world's cascades, toward the key light from its camera, as this present blends them.
+    // Fit each disjoint view of the world (1 in single-player; up to 4 in split-screen), toward the key light from its
+    // camera, as this present blends them.
     shadow_.fitted = UINT32_MAX;
-    const uint32_t fv = first_world_view(frame.views, views);
+    shadow_.fitted_count = 0;
+    if (!shadow_.view_slot.resize(views))
+        return;
+    std::fill(shadow_.view_slot.begin(), shadow_.view_slot.end(), uint8_t{0xFFu});
+    uint32_t tile_views[max_effect_points]{};
+    uint32_t n_tiles = 0;
+    for (uint32_t v = 0; v < views; ++v) {
+        const sl_view_desc& view = frame.views[v];
+        if (view.target != SL_TARGET_MAIN || !drawable(view) || !lights_view(view))
+            continue;
+        if (view.flags & SL_VIEW_OVER_SCENE) {
+            for (uint32_t pv = v; pv-- > 0;) {
+                if (shadow_.view_slot[pv] != 0xFFu && !(frame.views[pv].flags & SL_VIEW_OVER_SCENE) &&
+                    view_bounds_overlap(frame.views[pv], view)) {
+                    shadow_.view_slot[v] = shadow_.view_slot[pv];
+                    break;
+                }
+            }
+            if (shadow_.view_slot[v] == 0xFFu) {
+                for (uint32_t pv = v; pv-- > 0;) {
+                    if (shadow_.view_slot[pv] != 0xFFu && !(frame.views[pv].flags & SL_VIEW_OVER_SCENE)) {
+                        shadow_.view_slot[v] = shadow_.view_slot[pv];
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        uint8_t found = 0xFFu;
+        for (uint32_t i = 0; i < n_tiles; ++i)
+            if (view_bounds_overlap(frame.views[tile_views[i]], view)) {
+                found = static_cast<uint8_t>(i);
+                break;
+            }
+        if (found == 0xFFu && n_tiles < max_effect_points) {
+            found = static_cast<uint8_t>(n_tiles);
+            tile_views[n_tiles++] = v;
+        }
+        shadow_.view_slot[v] = found;
+    }
     const sl_light_desc* key =
         shadow_.chosen < current.light_count && !shadow_.marks.empty() ? &current.lights[shadow_.chosen] : nullptr;
     const bool sky = !key && shadow_.sky;
     const bool keyed = sky || (key && key->xform.id && key->xform.id <= frame.xform_count);
-    KeyReach reach{};
-    Mat44 projection;
-    // At rays, a view with no key still traces the added lights' rays.
-    bool fitted = fv != UINT32_MAX && (keyed || shadow_level_ == shadow_rays) && key_reach(frame.views[fv], reach);
-    if (fitted) {
+    const bool atlas = shadow_level_ != shadow_rays && n_tiles > 1;
+    const uint32_t half_side = shadow_.size / 2u;
+    const uint32_t atlas_pad = atlas ? std::min(half_side / 16u, 28u) : 0u;
+    const uint32_t sub_side =
+        atlas ? (half_side > 2u * atlas_pad ? half_side - 2u * atlas_pad : std::max(half_side, 1u)) : shadow_.size;
+    gpu::Viewport slot_vp[max_effect_points]{};
+    gpu::Rect slot_sc[max_effect_points]{};
+    bool has_prelit_blockers = false;
+    if (shadow_level_ == shadow_rays && rays_) {
+        for (const RayDraw& rd : rays_->draws()) {
+            if ((rd.mask & SL_RAY_MASK_OCCLUDES) && !(rd.mask & SL_RAY_MASK_CASTS_SHADOWS)) {
+                has_prelit_blockers = true;
+                break;
+            }
+        }
+    }
+    bool slot_fitted[max_effect_points]{};
+    uint32_t max_cascade_count = 0;
+    const double now = static_cast<double>(frame.serial) - 1.0 + static_cast<double>(frame.alpha);
+    for (uint32_t slot = 0; slot < n_tiles; ++slot) {
+        const uint32_t fv = tile_views[slot];
+        KeyReach reach{};
+        bool ok = (keyed || shadow_level_ == shadow_rays) && key_reach(frame.views[fv], reach);
+        if (!ok)
+            continue;
         const sl_view_desc& view = frame.views[fv];
-        // Toward the key from the camera, or the sky's straight up; with no key, none (ray_receiver_uniforms).
         double toward[3] = {0.0, keyed ? 1.0 : 0.0, 0.0}, length = 1.0;
         if (keyed && !sky) {
             const sl_mat34& world = frame.xforms[key->xform.id - 1];
@@ -7713,61 +7793,79 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
             for (double& t : toward)
                 t /= length;
         }
-        // The projection its draws have: a stretched view's centered ones widened.
-        projection = view.camera.projection;
+        Mat44 projection = view.camera.projection;
         if (view_area(view, map).at.stretched)
             apply_columns(projection, column_place(SL_ANCHOR_CENTER));
-        // The first cascade fitted to a casting character, its filter a share of its size and of the level's texels,
-        // both held as it moves.
         const FirstSplit first = first_split(view.camera.view, projection, current.shadow_casters.data(),
-                                             static_cast<uint32_t>(current.shadow_casters.size()), shadow_.first);
-        shadow_.first = first;
-        // The radius the filter and the offsets read, taken over a few ticks as another caster is fitted to; at once
-        // at a cut of the view.
-        const double now = static_cast<double>(frame.serial) - 1.0 + static_cast<double>(frame.alpha);
+                                             static_cast<uint32_t>(current.shadow_casters.size()), shadow_.first[slot]);
+        shadow_.first[slot] = first;
         const bool cut = presented && frame.view_history && !frame.view_history[fv];
-        const double radius = blend_radius(shadow_.radius, first.radius, now, cut);
-        shadow_.shade.penumbra = shadow_penumbra(radius, sky, shadow_.size);
+        const double radius = blend_radius(shadow_.radius[slot], first.radius, now, cut);
         ShadowShade shown_shade = shadow_.shade;
-        shown_shade.prelit = blend_shade(shadow_.shade_blend, shadow_.shade.prelit, now, cut);
-        fitted = length > 0.0 && std::isfinite(length);
+        shown_shade.penumbra = shadow_penumbra(radius, sky, sub_side);
+        shown_shade.prelit = blend_shade(shadow_.shade_blend[slot], shadow_.shade.prelit, now, cut);
+        if (slot == 0)
+            shadow_.shade.penumbra = shown_shade.penumbra;
+        ok = length > 0.0 && std::isfinite(length);
         if (shadow_level_ == shadow_rays) {
-            // Rays toward the key, spread as wide as it seems, lifted off each receiver by a share of the nearest
-            // character's size and reaching the view's far; none until the scene is readied (rays_traced).
-            fitted = fitted && rays_traced();
-            if (fitted) {
+            ok = ok && rays_traced();
+            if (ok) {
                 ray_receiver_uniforms(view.camera.view, projection, toward, sky ? ray_spread_sky : ray_spread_key,
-                                      radius * ray_lift_radius, reach.far, shown_shade, shadow_.rays);
-                bool has_prelit_blockers = false;
-                if (rays_) {
-                    for (const RayDraw& rd : rays_->draws()) {
-                        if ((rd.mask & SL_RAY_MASK_OCCLUDES) && !(rd.mask & SL_RAY_MASK_CASTS_SHADOWS)) {
-                            has_prelit_blockers = true;
-                            break;
-                        }
-                    }
-                }
-                shadow_.rays.info[3] = has_prelit_blockers ? 0.0f : 1.0f;
+                                      radius * ray_lift_radius, reach.far, shown_shade, shadow_.view_rays[slot]);
+                shadow_.view_rays[slot].info[3] = has_prelit_blockers ? 0.0f : 1.0f;
             }
         } else {
-            // Extend each cascade's depth toward the key light when the blocker map is active so overhead casters and
-            // solid roofs/ceilings above the view slice keep distinct depths instead of both clamping to 0 and
-            // discarding the roof from the blocker map.
             const bool fit_clamped = device_->caps().depth_clamp && !shadow_.blocker;
-            fitted = fitted && fit_cascades(view.camera.view, projection, toward, shadow_.cascades, shadow_.size,
-                                            fit_clamped, first.split, shadow_.fit);
-            if (fitted)
-                receiver_uniforms(shadow_.fit, frame.views[fv].camera.view, projection, shadow_.size, shown_shade,
-                                  shadow_.uniforms);
+            ok = ok && fit_cascades(view.camera.view, projection, toward, shadow_.cascades, sub_side, fit_clamped,
+                                    first.split, shadow_.view_fits[slot]);
+            if (ok) {
+                receiver_uniforms(shadow_.view_fits[slot], view.camera.view, projection, sub_side, shown_shade,
+                                  shadow_.view_uniforms[slot]);
+                const uint32_t sx = atlas ? (slot & 1u) * half_side + atlas_pad : 0u;
+                const uint32_t sy = atlas ? (slot >> 1u) * half_side + atlas_pad : 0u;
+                slot_vp[slot] = {static_cast<float>(sx),
+                                 static_cast<float>(sy),
+                                 static_cast<float>(sub_side),
+                                 static_cast<float>(sub_side),
+                                 0.0f,
+                                 1.0f};
+                slot_sc[slot] = {static_cast<int32_t>(sx), static_cast<int32_t>(sy), static_cast<int32_t>(sub_side),
+                                 static_cast<int32_t>(sub_side)};
+                if (atlas) {
+                    const float u_scale = static_cast<float>(sub_side) / static_cast<float>(shadow_.size);
+                    const float u_bias = static_cast<float>(sx) / static_cast<float>(shadow_.size);
+                    const float v_bias = static_cast<float>(sy) / static_cast<float>(shadow_.size);
+                    ShadowUniforms& u = shadow_.view_uniforms[slot];
+                    for (uint32_t c = 0; c < shadow_.view_fits[slot].count; ++c) {
+                        for (int k = 0; k < 4; ++k) {
+                            u.maps[c][0][k] *= u_scale;
+                            u.maps[c][1][k] *= u_scale;
+                        }
+                        u.maps[c][0][3] += u_bias;
+                        u.maps[c][1][3] += v_bias;
+                        u.radii[c] *= u_scale;
+                    }
+                }
+                max_cascade_count = std::max(max_cascade_count, shadow_.view_fits[slot].count);
+            }
+        }
+        if (ok) {
+            slot_fitted[slot] = true;
+            if (shadow_.fitted == UINT32_MAX)
+                shadow_.fitted = fv;
         }
     }
+    for (uint32_t v = 0; v < views; ++v)
+        if (shadow_.view_slot[v] >= n_tiles || !slot_fitted[shadow_.view_slot[v]])
+            shadow_.view_slot[v] = 0xFFu;
+    const bool fitted = shadow_.fitted != UINT32_MAX;
     if (!fitted || !keyed) {
         if (presented)
             shadow_keyless_.fetch_add(1, std::memory_order_relaxed);
         if (!fitted)
             return;
     }
-    shadow_.fitted = fv;
+    shadow_.fitted_count = n_tiles;
     if (presented && keyed)
         shadow_presents_.fetch_add(1, std::memory_order_relaxed);
     if (!recorded || shadow_level_ == shadow_rays)
@@ -7789,34 +7887,46 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
     // The cull (caster_cull.hpp): the cascades each entry's box can draw into, a bit a cascade, by its view's
     // matrices, for the casters and the blockers. A cascade's pass draws only the entries that can reach its map, so
     // what it leaves out would have left every texel as it was. Without the boxes, every entry in every cascade.
-    const uint32_t cull_side = shadow_.blocker ? std::max(shadow_.size / blocker_scale, 1u) : shadow_.size;
+    const uint32_t cull_side =
+        atlas ? sub_side : (shadow_.blocker ? std::max(shadow_.size / blocker_scale, 1u) : shadow_.size);
     const bool culled = r.bounded && r.bounds.size() == r.entries.size() && shadow_reach_.resize(r.entries.size());
-    uint32_t blocker_cascades = culled ? 0u : ~0u;
     uint32_t caster_cascades = culled ? 0u : ~0u;
-    uint32_t caster_full = culled ? 0u : ~0u;
-    double caster_ndc[max_cascades][4];
-    for (uint32_t c = 0; c < max_cascades; ++c) {
-        caster_ndc[c][0] = 2.0;
-        caster_ndc[c][1] = -2.0;
-        caster_ndc[c][2] = 2.0;
-        caster_ndc[c][3] = -2.0;
+    uint32_t slot_blocker_cascades[max_effect_points]{};
+    uint32_t slot_caster_cascades[max_effect_points]{};
+    uint32_t slot_caster_full[max_effect_points]{};
+    double slot_caster_ndc[max_effect_points][max_cascades][4];
+    for (uint32_t s = 0; s < max_effect_points; ++s) {
+        slot_blocker_cascades[s] = culled ? 0u : ~0u;
+        slot_caster_cascades[s] = culled ? 0u : ~0u;
+        slot_caster_full[s] = culled ? 0u : ~0u;
+        for (uint32_t c = 0; c < max_cascades; ++c) {
+            slot_caster_ndc[s][c][0] = 2.0;
+            slot_caster_ndc[s][c][1] = -2.0;
+            slot_caster_ndc[s][c][2] = 2.0;
+            slot_caster_ndc[s][c][3] = -2.0;
+        }
     }
     bool has_blockers = false;
     shadow_views_.clear();
     shadow_blocker_runs_.clear();
     shadow_caster_runs_.clear();
     for (uint32_t w = 0; w < views; ++w) {
+        const uint8_t slot = shadow_.view_slot[w];
+        if (slot >= n_tiles || !slot_fitted[slot])
+            continue;
         const sl_view_desc& view = frame.views[w];
         const ViewRecords& records = r.views[w];
         if (view.target != SL_TARGET_MAIN || !drawable(view) || !lights_view(view) || !records.written ||
             records.first == records.end)
             continue;
+        const CascadeFit& slot_fit = shadow_.view_fits[slot];
         ShadowView sv{};
         sv.w = w;
+        sv.slot = slot;
         sv.clip = world_clip(view, map);
         uint32_t whole = 0; // the cascades with no cull, which every entry reaches
-        for (uint32_t c = 0; c < shadow_.fit.count; ++c) {
-            const bool mok = caster_matrix(shadow_.fit.cascades[c], sv.clip, sv.matrix[c]);
+        for (uint32_t c = 0; c < slot_fit.count; ++c) {
+            const bool mok = caster_matrix(slot_fit.cascades[c], sv.clip, sv.matrix[c]);
             if (mok)
                 sv.matrix_ok |= static_cast<uint8_t>(1u << c);
             if (culled) {
@@ -7846,19 +7956,23 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                     for (uint32_t m = k; m < k + run; ++m)
                         for (uint32_t e = r.calls[m].first, end = e + r.calls[m].instances; e < end; ++e) {
                             uint32_t bits = whole;
-                            for (uint32_t c = 0; c < shadow_.fit.count; ++c) {
+                            for (uint32_t c = 0; c < slot_fit.count; ++c) {
                                 const bool in_whole = (bits >> c & 1u) != 0;
                                 if (in_whole || cascade_reaches(sv.cull[c], r.bounds[e])) {
                                     bits |= 1u << c;
-                                    if (casting && !(caster_full >> c & 1u)) {
+                                    if (casting && !(slot_caster_full[slot] >> c & 1u)) {
                                         double x_ndc[2], y_ndc[2];
                                         if (in_whole || !cascade_ndc_bounds(sv.cull[c], r.bounds[e], x_ndc, y_ndc)) {
-                                            caster_full |= 1u << c;
+                                            slot_caster_full[slot] |= 1u << c;
                                         } else {
-                                            caster_ndc[c][0] = std::min(caster_ndc[c][0], x_ndc[0]);
-                                            caster_ndc[c][1] = std::max(caster_ndc[c][1], x_ndc[1]);
-                                            caster_ndc[c][2] = std::min(caster_ndc[c][2], y_ndc[0]);
-                                            caster_ndc[c][3] = std::max(caster_ndc[c][3], y_ndc[1]);
+                                            slot_caster_ndc[slot][c][0] =
+                                                std::min(slot_caster_ndc[slot][c][0], x_ndc[0]);
+                                            slot_caster_ndc[slot][c][1] =
+                                                std::max(slot_caster_ndc[slot][c][1], x_ndc[1]);
+                                            slot_caster_ndc[slot][c][2] =
+                                                std::min(slot_caster_ndc[slot][c][2], y_ndc[0]);
+                                            slot_caster_ndc[slot][c][3] =
+                                                std::max(slot_caster_ndc[slot][c][3], y_ndc[1]);
                                         }
                                     }
                                 }
@@ -7867,16 +7981,19 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                             run_bits |= bits;
                         }
                     if (blocking)
-                        blocker_cascades |= run_bits;
-                    if (casting)
+                        slot_blocker_cascades[slot] |= run_bits;
+                    if (casting) {
                         caster_cascades |= run_bits;
+                        slot_caster_cascades[slot] |= run_bits;
+                    }
                 } else {
                     run_bits = 0xFFu;
                     if (blocking)
-                        blocker_cascades = ~0u;
+                        slot_blocker_cascades[slot] = ~0u;
                     if (casting) {
                         caster_cascades = ~0u;
-                        caster_full = ~0u;
+                        slot_caster_cascades[slot] = ~0u;
+                        slot_caster_full[slot] = ~0u;
                     }
                 }
                 if (blocking)
@@ -7891,57 +8008,79 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         if (sv.blocker_first != sv.blocker_end || sv.caster_first != sv.caster_end)
             (void)shadow_views_.push_back(sv);
     }
-    // Tight caster-bounded scissor and per-entry blocker cull (bits 4..7 of shadow_reach_) for Pass 0 and Pass 2.
-    // Pad generously (28/24 texels) so 3-tier PCSS penumbra searches (up to 1.65x filter radius) never sample cleared
-    // texels outside the blocker scissor and leak hard rectangular shadow seams onto floors.
+    // Tight per-slot caster-bounded scissor and per-entry blocker cull (bits 4..7 of shadow_reach_) for Pass 0 and
+    // Pass 2. Pad generously (28/24 texels, scaled to the slot's sub-viewport in split-screen atlas mode) so 3-tier
+    // PCSS penumbra searches (up to 1.65x filter radius) never sample cleared texels outside the blocker scissor and
+    // leak hard rectangular shadow seams onto floors.
     const uint32_t blocker_px = std::max(shadow_.size / blocker_scale, 1u);
     const float blocker_side_f = static_cast<float>(blocker_px);
-    const double blocker_ndc_pad = 28.0 * 2.0 / static_cast<double>(blocker_px);
-    gpu::Rect blocker_sc0[max_cascades];
-    gpu::Rect blocker_sc2[max_cascades];
-    double blocker_ndc[max_cascades][4];
+    const uint32_t slot_px = atlas ? sub_side : blocker_px;
+    const float slot_side_f = static_cast<float>(slot_px);
+    const int32_t pad0 = atlas ? static_cast<int32_t>(std::min<uint32_t>(atlas_pad, 28u)) : 28;
+    const int32_t pad2 = atlas ? static_cast<int32_t>(std::min<uint32_t>(atlas_pad, 24u)) : 24;
+    const double blocker_ndc_pad = static_cast<double>(pad0) * 2.0 / static_cast<double>(slot_px);
+    gpu::Rect slot_blocker_sc0[max_effect_points][max_cascades];
+    gpu::Rect slot_blocker_sc2[max_effect_points][max_cascades];
+    double slot_blocker_ndc[max_effect_points][max_cascades][4];
+    uint32_t slot_blocker_sc_active[max_effect_points]{};
     uint32_t blocker_sc_active = 0;
-    for (uint32_t c = 0; c < shadow_.fit.count; ++c) {
-        blocker_sc0[c] = {0, 0, static_cast<int32_t>(blocker_px), static_cast<int32_t>(blocker_px)};
-        blocker_sc2[c] = blocker_sc0[c];
-        blocker_ndc[c][0] = -1.0;
-        blocker_ndc[c][1] = 1.0;
-        blocker_ndc[c][2] = -1.0;
-        blocker_ndc[c][3] = 1.0;
-        if (!(blocker_cascades >> c & 1u) ||
-            (!(caster_cascades >> c & 1u) && !(lighting_ & SL_LIGHTING_IMPROVED_EFFECTS)))
-            continue;
-        if (!(caster_full >> c & 1u) && !(lighting_ & SL_LIGHTING_IMPROVED_EFFECTS)) {
-            const double u0 = (caster_ndc[c][0] + 1.0) * 0.5;
-            const double u1 = (caster_ndc[c][1] + 1.0) * 0.5;
-            const double v0 = (1.0 - caster_ndc[c][3]) * 0.5;
-            const double v1 = (1.0 - caster_ndc[c][2]) * 0.5;
-            const int32_t lim = static_cast<int32_t>(blocker_px);
-            const int32_t x0 = std::clamp(static_cast<int32_t>(std::floor(u0 * blocker_side_f)) - 28, 0, lim);
-            const int32_t x1 = std::clamp(static_cast<int32_t>(std::ceil(u1 * blocker_side_f)) + 28, 0, lim);
-            const int32_t y0 = std::clamp(static_cast<int32_t>(std::floor(v0 * blocker_side_f)) - 28, 0, lim);
-            const int32_t y1 = std::clamp(static_cast<int32_t>(std::ceil(v1 * blocker_side_f)) + 28, 0, lim);
-            if (x0 >= x1 || y0 >= y1)
+    for (uint32_t s = 0; s < n_tiles; ++s) {
+        const int32_t sx0 = atlas ? slot_sc[s].x : 0;
+        const int32_t sy0 = atlas ? slot_sc[s].y : 0;
+        const int32_t sx1 = sx0 + static_cast<int32_t>(slot_px);
+        const int32_t sy1 = sy0 + static_cast<int32_t>(slot_px);
+        const gpu::Rect full_rect = {sx0, sy0, static_cast<int32_t>(slot_px), static_cast<int32_t>(slot_px)};
+        for (uint32_t c = 0; c < max_cascade_count; ++c) {
+            slot_blocker_sc0[s][c] = full_rect;
+            slot_blocker_sc2[s][c] = full_rect;
+            slot_blocker_ndc[s][c][0] = -1.0;
+            slot_blocker_ndc[s][c][1] = 1.0;
+            slot_blocker_ndc[s][c][2] = -1.0;
+            slot_blocker_ndc[s][c][3] = 1.0;
+            if (!slot_fitted[s] || !(slot_blocker_cascades[s] >> c & 1u) ||
+                (!(slot_caster_cascades[s] >> c & 1u) && !(lighting_ & SL_LIGHTING_IMPROVED_EFFECTS)))
                 continue;
-            blocker_sc0[c] = {x0, y0, x1 - x0, y1 - y0};
-            const int32_t x0_2 = std::clamp(static_cast<int32_t>(std::floor(u0 * blocker_side_f)) - 24, 0, lim);
-            const int32_t x1_2 = std::clamp(static_cast<int32_t>(std::ceil(u1 * blocker_side_f)) + 24, 0, lim);
-            const int32_t y0_2 = std::clamp(static_cast<int32_t>(std::floor(v0 * blocker_side_f)) - 24, 0, lim);
-            const int32_t y1_2 = std::clamp(static_cast<int32_t>(std::ceil(v1 * blocker_side_f)) + 24, 0, lim);
-            blocker_sc2[c] =
-                (x0_2 < x1_2 && y0_2 < y1_2) ? gpu::Rect{x0_2, y0_2, x1_2 - x0_2, y1_2 - y0_2} : blocker_sc0[c];
-            blocker_ndc[c][0] = caster_ndc[c][0] - blocker_ndc_pad;
-            blocker_ndc[c][1] = caster_ndc[c][1] + blocker_ndc_pad;
-            blocker_ndc[c][2] = caster_ndc[c][2] - blocker_ndc_pad;
-            blocker_ndc[c][3] = caster_ndc[c][3] + blocker_ndc_pad;
+            if (!(slot_caster_full[s] >> c & 1u) && !(lighting_ & SL_LIGHTING_IMPROVED_EFFECTS)) {
+                const double u0 = (slot_caster_ndc[s][c][0] + 1.0) * 0.5;
+                const double u1 = (slot_caster_ndc[s][c][1] + 1.0) * 0.5;
+                const double v0 = (1.0 - slot_caster_ndc[s][c][3]) * 0.5;
+                const double v1 = (1.0 - slot_caster_ndc[s][c][2]) * 0.5;
+                const int32_t x0 =
+                    std::clamp(sx0 + static_cast<int32_t>(std::floor(u0 * slot_side_f)) - pad0, sx0, sx1);
+                const int32_t x1 = std::clamp(sx0 + static_cast<int32_t>(std::ceil(u1 * slot_side_f)) + pad0, sx0, sx1);
+                const int32_t y0 =
+                    std::clamp(sy0 + static_cast<int32_t>(std::floor(v0 * slot_side_f)) - pad0, sy0, sy1);
+                const int32_t y1 = std::clamp(sy0 + static_cast<int32_t>(std::ceil(v1 * slot_side_f)) + pad0, sy0, sy1);
+                if (x0 >= x1 || y0 >= y1)
+                    continue;
+                slot_blocker_sc0[s][c] = {x0, y0, x1 - x0, y1 - y0};
+                const int32_t x0_2 =
+                    std::clamp(sx0 + static_cast<int32_t>(std::floor(u0 * slot_side_f)) - pad2, sx0, sx1);
+                const int32_t x1_2 =
+                    std::clamp(sx0 + static_cast<int32_t>(std::ceil(u1 * slot_side_f)) + pad2, sx0, sx1);
+                const int32_t y0_2 =
+                    std::clamp(sy0 + static_cast<int32_t>(std::floor(v0 * slot_side_f)) - pad2, sy0, sy1);
+                const int32_t y1_2 =
+                    std::clamp(sy0 + static_cast<int32_t>(std::ceil(v1 * slot_side_f)) + pad2, sy0, sy1);
+                slot_blocker_sc2[s][c] = (x0_2 < x1_2 && y0_2 < y1_2) ? gpu::Rect{x0_2, y0_2, x1_2 - x0_2, y1_2 - y0_2}
+                                                                      : slot_blocker_sc0[s][c];
+                slot_blocker_ndc[s][c][0] = slot_caster_ndc[s][c][0] - blocker_ndc_pad;
+                slot_blocker_ndc[s][c][1] = slot_caster_ndc[s][c][1] + blocker_ndc_pad;
+                slot_blocker_ndc[s][c][2] = slot_caster_ndc[s][c][2] - blocker_ndc_pad;
+                slot_blocker_ndc[s][c][3] = slot_caster_ndc[s][c][3] + blocker_ndc_pad;
+            }
+            slot_blocker_sc_active[s] |= 1u << c;
+            blocker_sc_active |= 1u << c;
         }
-        blocker_sc_active |= 1u << c;
     }
     uint32_t blocker_pass_cascades = culled ? 0u : blocker_sc_active;
     if (culled && has_blockers && blocker_sc_active) {
-        const uint32_t need_clip = blocker_sc_active & ~caster_full;
         for (const ShadowView& sv : shadow_views_) {
-            const uint32_t clip_ready = need_clip & sv.cull_ok;
+            const uint32_t s = sv.slot;
+            const uint32_t sc_act = slot_blocker_sc_active[s];
+            if (!sc_act)
+                continue;
+            const uint32_t clip_ready = (sc_act & ~slot_caster_full[s]) & sv.cull_ok;
             for (uint32_t bi = sv.blocker_first; bi < sv.blocker_end; ++bi) {
                 ShadowRun& sr = shadow_blocker_runs_[bi];
                 const PreparedBatch& entry = prepared.batches[r.calls[sr.k].batch];
@@ -7949,7 +8088,7 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                     uint32_t run_bbits = 0;
                     for (uint32_t m = sr.k; m < sr.k + sr.run; ++m)
                         for (uint32_t e = r.calls[m].first, end = e + r.calls[m].instances; e < end; ++e) {
-                            const uint32_t base = shadow_reach_[e] & blocker_sc_active;
+                            const uint32_t base = shadow_reach_[e] & sc_act;
                             if (!base)
                                 continue;
                             uint32_t bbits = base & ~clip_ready;
@@ -7959,8 +8098,8 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                                 check &= check - 1u;
                                 double x_ndc[2], y_ndc[2];
                                 if (!cascade_ndc_bounds(sv.cull[c], r.bounds[e], x_ndc, y_ndc) ||
-                                    (x_ndc[1] >= blocker_ndc[c][0] && x_ndc[0] <= blocker_ndc[c][1] &&
-                                     y_ndc[1] >= blocker_ndc[c][2] && y_ndc[0] <= blocker_ndc[c][3]))
+                                    (x_ndc[1] >= slot_blocker_ndc[s][c][0] && x_ndc[0] <= slot_blocker_ndc[s][c][1] &&
+                                     y_ndc[1] >= slot_blocker_ndc[s][c][2] && y_ndc[0] <= slot_blocker_ndc[s][c][3]))
                                     bbits |= 1u << c;
                             }
                             shadow_reach_[e] |= static_cast<uint8_t>(bbits << 4);
@@ -7969,8 +8108,8 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                     sr.bits = static_cast<uint8_t>((sr.bits & 0x0Fu) | (run_bbits << 4));
                     blocker_pass_cascades |= run_bbits;
                 } else {
-                    sr.bits |= static_cast<uint8_t>(blocker_sc_active << 4);
-                    blocker_pass_cascades |= blocker_sc_active;
+                    sr.bits |= static_cast<uint8_t>(sc_act << 4);
+                    blocker_pass_cascades |= sc_act;
                 }
             }
         }
@@ -8084,8 +8223,8 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
     if (prelit_prepass) {
         gpu::DebugGroup p0_group(*device_, cmd, "shadow_pass0");
         prepass_drawn = true;
-        for (uint32_t c = 0; c < shadow_.fit.count; ++c) {
-            const uint32_t layer = c + shadow_.fit.count;
+        for (uint32_t c = 0; c < max_cascade_count; ++c) {
+            const uint32_t layer = c + max_cascade_count;
             const bool active = (blocker_pass_cascades >> c & 1u) != 0;
             if (!active && !(shadow_.blocker_dirty >> layer & 1u))
                 continue;
@@ -8112,7 +8251,7 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
             shadow_.blocker_dirty = static_cast<uint8_t>(shadow_.blocker_dirty | (1u << layer));
             const float blocker_side = blocker_side_f;
             device_->set_viewport(pass, {0.0f, 0.0f, blocker_side, blocker_side, 0.0f, 1.0f});
-            device_->set_scissor(pass, blocker_sc0[c]);
+            device_->set_scissor(pass, slot_blocker_sc0[0][c]);
             const BlockerRow row{static_cast<float>(c), {1.0f / blocker_side, 1.0f / blocker_side}, -1.0f};
             device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &row, sizeof row);
             ++uniform_pushes;
@@ -8124,8 +8263,10 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
             uint32_t bound_set = UINT32_MAX;
             bool storage = false;
             gpu::Buffer* bound_weights = nullptr;
+            uint8_t bound_slot = 0xFFu;
             for (const ShadowView& sv : shadow_views_) {
-                if (!(sv.matrix_ok >> c & 1u) || sv.blocker_first == sv.blocker_end)
+                if (!(sv.matrix_ok >> c & 1u) || !(slot_blocker_sc_active[sv.slot] >> c & 1u) ||
+                    sv.blocker_first == sv.blocker_end)
                     continue;
                 shadow_sort_.clear();
                 for (uint32_t bi = sv.blocker_first; bi < sv.blocker_end; ++bi) {
@@ -8141,6 +8282,11 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                 }
                 if (shadow_sort_.empty())
                     continue;
+                if (atlas && sv.slot != bound_slot) {
+                    device_->set_viewport(pass, slot_vp[sv.slot]);
+                    device_->set_scissor(pass, slot_blocker_sc0[sv.slot][c]);
+                    bound_slot = sv.slot;
+                }
                 std::sort(shadow_sort_.begin(), shadow_sort_.end(), shadow_sort_less);
                 device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, sv.matrix[c], sizeof sv.matrix[c]);
                 ++uniform_pushes;
@@ -8229,7 +8375,7 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
     }
     {
         gpu::DebugGroup p1_group(*device_, cmd, "shadow_pass1");
-        for (uint32_t c = 0; c < shadow_.fit.count; ++c) {
+        for (uint32_t c = 0; c < max_cascade_count; ++c) {
             const bool active = (caster_cascades >> c & 1u) != 0;
             if (!active && !(shadow_.maps_dirty >> c & 1u))
                 continue;
@@ -8246,6 +8392,8 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
             gpu::RenderPass* pass = device_->begin_render_pass(cmd, desc);
             if (!pass) {
                 shadow_.fitted = UINT32_MAX; // unshadowed rather than read what no pass drew
+                shadow_.fitted_count = 0;
+                std::fill(shadow_.view_slot.begin(), shadow_.view_slot.end(), uint8_t{0xFFu});
                 return;
             }
             if (!active) {
@@ -8254,18 +8402,24 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                 continue;
             }
             shadow_.maps_dirty = static_cast<uint8_t>(shadow_.maps_dirty | (1u << c));
-            device_->set_viewport(pass, {0.0f, 0.0f, side, side, 0.0f, 1.0f});
-            const Cascade& cas = shadow_.fit.cascades[c];
-            const double depth_range = std::max(cas.depth[1] - cas.depth[0], 1e-6);
-            // Tight margin (0.25 texel) against Pass 0's exact unbiased prelit occluder depth so recessed doors and
-            // indoor props behind a prelit wall/lintel never punch through or flicker across texels as they slide,
-            // while sunlit casters standing on a floor keep clean base contact.
             const bool cascade_prepassed = prepass_drawn && (blocker_pass_cascades >> c & 1u) != 0;
-            const float world_margin = cascade_prepassed ? static_cast<float>(0.25 * cas.texel / depth_range) : -1.0f;
-            const BlockerRow caster_row{
-                static_cast<float>(c + shadow_.fit.count), {1.0f / side, 1.0f / side}, world_margin};
-            device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &caster_row, sizeof caster_row);
-            ++uniform_pushes;
+            const auto push_caster_row = [&](uint8_t slot) {
+                const Cascade& cas = shadow_.view_fits[slot].cascades[c];
+                const double depth_range = std::max(cas.depth[1] - cas.depth[0], 1e-6);
+                // Tight margin (0.25 texel) against Pass 0's exact unbiased prelit occluder depth so recessed doors
+                // and indoor props behind a prelit wall/lintel never punch through or flicker across texels as they
+                // slide, while sunlit casters standing on a floor keep clean base contact.
+                const float world_margin =
+                    cascade_prepassed ? static_cast<float>(0.25 * cas.texel / depth_range) : -1.0f;
+                const BlockerRow caster_row{
+                    static_cast<float>(c + max_cascade_count), {1.0f / side, 1.0f / side}, world_margin};
+                device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &caster_row, sizeof caster_row);
+                ++uniform_pushes;
+            };
+            if (!atlas) {
+                device_->set_viewport(pass, {0.0f, 0.0f, side, side, 0.0f, 1.0f});
+                push_caster_row(0);
+            }
             gpu::GraphicsPipeline* bound = nullptr;
             gpu::BufferBinding bound_vertices[3] = {};
             uint32_t bound_vertex_count = 0;
@@ -8275,6 +8429,7 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
             bool bound_world_tex = false;
             bool storage = false;
             gpu::Buffer* bound_weights = nullptr;
+            uint8_t bound_slot = 0xFFu;
             for (const ShadowView& sv : shadow_views_) {
                 if (!(sv.matrix_ok >> c & 1u) || sv.caster_first == sv.caster_end)
                     continue;
@@ -8290,6 +8445,12 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                 }
                 if (shadow_sort_.empty())
                     continue;
+                if (atlas && sv.slot != bound_slot) {
+                    device_->set_viewport(pass, slot_vp[sv.slot]);
+                    device_->set_scissor(pass, slot_sc[sv.slot]);
+                    push_caster_row(sv.slot);
+                    bound_slot = sv.slot;
+                }
                 std::sort(shadow_sort_.begin(), shadow_sort_.end(), shadow_sort_less);
                 device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, sv.matrix[c], sizeof sv.matrix[c]);
                 ++uniform_pushes;
@@ -8393,10 +8554,10 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
     // side, each fragment kept only beyond the nearest caster, which the cascade's map holds. Receivers read their
     // cascade's layer where it was drawn.
     uint64_t blockers = 0;
-    bool blocker_cleared = has_blockers && shadow_.blocker != nullptr && shadow_.fit.count > 0;
+    bool blocker_cleared = has_blockers && shadow_.blocker != nullptr && max_cascade_count > 0;
     if (has_blockers && shadow_.blocker) {
         gpu::DebugGroup p2_group(*device_, cmd, "shadow_pass2");
-        for (uint32_t c = 0; c < shadow_.fit.count; ++c) {
+        for (uint32_t c = 0; c < max_cascade_count; ++c) {
             const bool active = (blocker_pass_cascades >> c & 1u) != 0;
             if (!active && !(shadow_.blocker_dirty >> c & 1u)) {
                 blockers += 1;
@@ -8423,7 +8584,7 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                 shadow_.blocker_dirty = static_cast<uint8_t>(shadow_.blocker_dirty | (1u << c));
                 const float blocker_side = blocker_side_f;
                 device_->set_viewport(pass, {0.0f, 0.0f, blocker_side, blocker_side, 0.0f, 1.0f});
-                device_->set_scissor(pass, blocker_sc2[c]);
+                device_->set_scissor(pass, slot_blocker_sc2[0][c]);
                 const BlockerRow row{static_cast<float>(c), {1.0f / blocker_side, 1.0f / blocker_side}, 0.0f};
                 device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &row, sizeof row);
                 ++uniform_pushes;
@@ -8436,8 +8597,10 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                 uint32_t bound_set = UINT32_MAX;
                 bool storage = false;
                 gpu::Buffer* bound_weights = nullptr;
+                uint8_t bound_slot = 0xFFu;
                 for (const ShadowView& sv : shadow_views_) {
-                    if (!(sv.matrix_ok >> c & 1u) || sv.blocker_first == sv.blocker_end)
+                    if (!(sv.matrix_ok >> c & 1u) || !(slot_blocker_sc_active[sv.slot] >> c & 1u) ||
+                        sv.blocker_first == sv.blocker_end)
                         continue;
                     shadow_sort_.clear();
                     for (uint32_t bi = sv.blocker_first; bi < sv.blocker_end; ++bi) {
@@ -8454,6 +8617,11 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
                     }
                     if (shadow_sort_.empty())
                         continue;
+                    if (atlas && sv.slot != bound_slot) {
+                        device_->set_viewport(pass, slot_vp[sv.slot]);
+                        device_->set_scissor(pass, slot_blocker_sc2[sv.slot][c]);
+                        bound_slot = sv.slot;
+                    }
                     std::sort(shadow_sort_.begin(), shadow_sort_.end(), shadow_sort_less);
                     device_->push_uniforms(cmd, gpu::ShaderStage::vertex, 0, sv.matrix[c], sizeof sv.matrix[c]);
                     ++uniform_pushes;
@@ -8539,8 +8707,12 @@ void GpuSink::draw_shadows(gpu::CommandBuffer* cmd, const sl_resolved_frame& fra
         shadow_.blocker_ready = true;
     // Receivers read the post-caster blocker map (layers 0..count-1) where occluders were drawn, and Pass 0's prelit
     // roof depth (layers count..2*count-1) where the pre-pass ran.
-    shadow_.uniforms.info[2] = prepass_drawn ? 1.0f : 0.0f;
-    shadow_.uniforms.info[3] = blockers != 0 ? 1.0f : 0.0f;
+    for (uint32_t slot = 0; slot < n_tiles; ++slot) {
+        if (!slot_fitted[slot])
+            continue;
+        shadow_.view_uniforms[slot].info[2] = prepass_drawn ? 1.0f : 0.0f;
+        shadow_.view_uniforms[slot].info[3] = blockers != 0 ? 1.0f : 0.0f;
+    }
     shadow_casters_.fetch_add(casters, std::memory_order_relaxed);
     shadow_casters_unmade_.fetch_add(unmade, std::memory_order_relaxed);
     draw_calls_.fetch_add(draw_calls, std::memory_order_relaxed);
@@ -9094,12 +9266,12 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
 }
 
 void GpuSink::reflect_block(const sl_view_desc& view, uint32_t v, const Mapping& map, ReflectBlock& out) const {
-    const bool shadow_view =
-        shadow_.fitted == v || ((view.flags & SL_VIEW_OVER_SCENE) != 0 && shadow_.fitted != UINT32_MAX);
+    const uint8_t slot = shadow_.slot_of(v);
+    const bool shadow_view = slot < shadow_.fitted_count;
     if (shadow_level_ == shadow_rays && shadow_view)
-        std::memcpy(&out.shadows, &shadow_.rays, sizeof out.shadows);
+        std::memcpy(&out.shadows, &shadow_.view_rays[slot], sizeof out.shadows);
     else
-        out.shadows = shadow_level_ && shadow_view ? shadow_.uniforms : shadow_.empty;
+        out.shadows = shadow_level_ && shadow_view ? shadow_.view_uniforms[slot] : shadow_.empty;
     // The projection its draws have: a stretched view's centered ones widened.
     Mat44 projection = view.camera.projection;
     if (view_area(view, map).at.stretched)
@@ -12305,10 +12477,10 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, const 
     // Checked at submit against the same logical size, then scaled: a half copy halves the scaled pixels, and the
     // filter's rows are the scaled rows next to each, as Dolphin copies at its internal resolution.
     const bool whole = copy.source.width == 0;
-    const auto offset = static_cast<uint32_t>(copied.offset());
     const int32_t s = static_cast<int32_t>(scale_);
-    const int32_t x = ((whole ? 0 : copy.source.x) + static_cast<int32_t>(offset)) * s,
-                  y = whole ? 0 : copy.source.y * s;
+    const int32_t x =
+        static_cast<int32_t>(std::lround(copied.column(whole ? 0.0 : static_cast<double>(copy.source.x)) * s));
+    const int32_t y = whole ? 0 : copy.source.y * s;
     const uint32_t w = (whole ? width_ : copy.source.width) * scale_,
                    h = (whole ? height_ : copy.source.height) * scale_;
     const bool half = (copy.flags & SL_COPY_FLAG_HALF) != 0;
@@ -12481,8 +12653,10 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
     added_.owners = dyn_lights ? current.light_owner_count : 0;
     if (dyn_lights && !place_lights(frame, current, previous, pairing, added_.placed))
         added_.placed.clear();
-    if (dyn_lights)
+    if (dyn_lights) {
         merge_lights(added_.placed);
+        dedup_split_view_lights(added_.placed, frame.views, frame.view_count);
+    }
     if (reflections_ && !place_reflectors(frame, current, previous, pairing, mirror_.placed))
         mirror_.placed.clear();
     // The game's time this present shows, for the mirror's fade, water waves, and procedural improved effects.
@@ -12681,8 +12855,10 @@ void GpuSink::draw_unpresented(const sl_resolved_frame& frame, const Frame& curr
     added_.owners = (any_lights_view && dyn_lights) ? current.light_owner_count : 0;
     if (any_lights_view && dyn_lights && !place_lights(frame, current, nullptr, nullptr, added_.placed))
         added_.placed.clear();
-    if (any_lights_view && dyn_lights)
+    if (any_lights_view && dyn_lights) {
         merge_lights(added_.placed);
+        dedup_split_view_lights(added_.placed, frame.views, views);
+    }
     if (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) {
         const double abs_seconds = current.sim_ns != UINT64_MAX ? static_cast<double>(current.sim_ns) * 1e-9
                                                                 : static_cast<double>(current.serial) / 60.0;
@@ -12902,9 +13078,9 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
     effects.effect_bloom = presented && effects_chain_ && (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0 &&
                            effects_debug_view_.load(std::memory_order_acquire) != 1u &&
                            (effects_hdr_ != nullptr || cover_ != nullptr);
-    EffectPoint effects_at{views, EffectPoint::no_scene, views, views};
+    EffectPoints effects_pts{};
     if (effects.on())
-        effects_at = effect_point(
+        effects_pts = effect_points(
             frame.views, views,
             [&](uint32_t v) { return frame.views[v].target == SL_TARGET_MAIN && drawable(frame.views[v]); },
             [&](uint32_t v) {
@@ -12913,7 +13089,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
                         return true;
                 return false;
             });
-    const bool keep = frame.copy_count != 0 || effects_at.scene != EffectPoint::no_scene || effects_hdr_ != nullptr;
+    const bool keep = frame.copy_count != 0 || effects_pts.count != 0 || effects_hdr_ != nullptr;
     // Views are in logical pixels; the target has scale_ pixels a side for each, and display_width_ columns of them,
     // where each view is placed by its anchor.
     const Mapping map = main_mapping();
@@ -13146,6 +13322,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         // Opaque scene depth snapshot (1x) for soft-particle depth fade, drawn only when a 3D view has soft effects.
         soft_depth_drawn_ = false;
         soft_depth_view_ = UINT32_MAX;
+        soft_depth_view_count_ = 0;
         effect_volume_drawn_ = false;
         effect_volume_view_ = UINT32_MAX;
         if (recorded && depth_samplable_ && has_dynamic_lights(lighting_)) {
@@ -13156,7 +13333,7 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
         }
         // The main pass, kept for record_main_pass: held for the bound window's present, which may draw it straight
         // into its image, or recorded here.
-        main_pass_ = {frame, &current, &prepared, views, recorded, keep, draw_scale_, map, effects, effects_at};
+        main_pass_ = {frame, &current, &prepared, views, recorded, keep, draw_scale_, map, effects, effects_pts};
         held = presented && hold;
         began = held || record_main_pass(cmd, nullptr, 0, 0);
         if (!began) {
@@ -13290,7 +13467,7 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
 
     const float drawn_w = static_cast<float>(drawn_width(m.draw_scale)),
                 drawn_h = static_cast<float>(drawn_height(m.draw_scale));
-    const bool placed = m.effects.on() && m.effects_at.scene != EffectPoint::no_scene;
+    const bool placed = m.effects.on() && m.effects_points.count != 0;
     if (m.effects.on() && !placed)
         effects_unplaced_.fetch_add(1, std::memory_order_relaxed);
     // With improved effects active, over-scene particle views (SL_VIEW_OVER_SCENE) render in the main scene before
@@ -13298,10 +13475,13 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
     // into cover and participate in multi-scale HDR bloom while staying protected from ambient occlusion.
     const bool over_in_scene = (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0;
     MainPassState ps{pass, false, false, {}, m.keep, false};
-    // The effects, then the views over the scene and the HUD's draws drawn at their point, over the finished scene,
+    uint32_t point_idx = 0;
+    bool counted_bloom = false, counted_ao = false;
+    // The effects, then the views over the scene and the HUD's draws drawn at each point, over its finished scene,
     // in their views' order.
-    const auto effects_and_over = [&] {
-        close_main_group();
+    const auto effects_and_over = [&](const EffectPoint& pt, uint32_t idx) {
+        if (idx + 1 == m.effects_points.count)
+            close_main_group();
         if (ps.in_effects_hdr && ps.pass) {
             device_->end_render_pass(ps.pass);
             ps.pass = nullptr;
@@ -13322,19 +13502,19 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
                 }
             }
         }
-        ps.pass = draw_effects(cmd, ps.pass, eff_tex);
+        ps.pass = draw_effects(cmd, ps.pass, pt, idx, counted_bloom, counted_ao, eff_tex);
         ps.effects_hdr_dirty = false;
         ps.effects_region = {};
         ps.in_effects_hdr = false;
-        ps.after_effects = true;
+        ps.after_effects = (idx + 1 == m.effects_points.count);
         gpu::DebugGroup over_group(*device_, cmd, "main_over_hud");
-        for (uint32_t v = m.effects_at.hud_from; ps.pass && m.recorded && v < m.effects_at.before; ++v) {
+        for (uint32_t v = pt.hud_from; ps.pass && m.recorded && v < pt.before; ++v) {
             const sl_view_desc& view = frame.views[v];
             if (view.target != SL_TARGET_MAIN || !drawable(view) || !r.views[v].written)
                 continue;
-            if (!over_in_scene && drawn_at_point(m.effects_at, view, v))
+            if (!over_in_scene && drawn_at_point(pt, view, v))
                 draw_view(cmd, ps.pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v]);
-            else if (hud_at_point(m.effects_at, view, v))
+            else if (hud_at_point(pt, view, v))
                 draw_view(cmd, ps.pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v], Calls::hud);
         }
         return ps.pass != nullptr;
@@ -13343,19 +13523,37 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
         const sl_view_desc& view = frame.views[v];
         if (view.target != SL_TARGET_MAIN || !drawable(view))
             continue;
-        if (placed && v == m.effects_at.before && !effects_and_over())
+        while (placed && point_idx < m.effects_points.count && m.effects_points.points[point_idx].before <= v) {
+            if (!effects_and_over(m.effects_points.points[point_idx], point_idx)) {
+                ps.pass = nullptr;
+                break;
+            }
+            ++point_idx;
+        }
+        if (!ps.pass)
             break;
-        if (placed && !over_in_scene && drawn_at_point(m.effects_at, view, v))
-            continue; // no copy follows it (effect_point)
+        const EffectPoint* const cur_pt =
+            placed && point_idx < m.effects_points.count ? &m.effects_points.points[point_idx] : nullptr;
+        if (cur_pt && !over_in_scene && drawn_at_point(*cur_pt, view, v))
+            continue; // no copy follows it (effect_points)
         if (m.recorded && r.views[v].written)
             draw_view(cmd, ps.pass, frame, *m.current, v, 0, *m.prepared, r, r.views[v],
-                      placed && hud_at_point(m.effects_at, view, v) ? Calls::scene : Calls::all, !image,
+                      cur_pt && hud_at_point(*cur_pt, view, v) ? Calls::scene : Calls::all, !image,
                       !image ? &ps : nullptr);
 
         // The view's copies, each between passes on the main target, then its clear in the next. A stretched view's
-        // read the logical size in the middle, and a view's of the game's 2D where it stands at a UI scale of 100.
+        // read the logical size in the middle (or its split-screen tile's centered slice when narrower than the frame),
+        // and a view's of the game's 2D where it stands at a UI scale of 100.
         // A frame with copies is not drawn into a window's image (draws_straight).
-        const Place copied = frame_place(view);
+        Place copied = frame_place(view);
+        if (anchor_column(raw(view.anchor)) == SL_ANCHOR_STRETCH && view.viewport.width > 0.0f &&
+            view.viewport.height > 0.0f && view.viewport.width < static_cast<float>(width_)) {
+            const sl_rect vp_tile{static_cast<int32_t>(std::lround(view.viewport.x)),
+                                  static_cast<int32_t>(std::lround(view.viewport.y)),
+                                  static_cast<uint32_t>(std::lround(view.viewport.width)),
+                                  static_cast<uint32_t>(std::lround(view.viewport.height))};
+            copied = render::place(display(game_ui_scale), SL_ANCHOR_CENTER, false, {}, vp_tile);
+        }
         for (uint32_t c = 0; ps.pass && c < frame.copy_count; ++c) {
             const sl_copy_desc& copy = frame.copies[c];
             if (copy.view.id != v + 1 || !m.current->copy_ok[c])
@@ -13387,8 +13585,13 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
         if (!ps.pass)
             break;
     }
-    if (ps.pass && placed && m.effects_at.before == m.views)
-        effects_and_over();
+    while (ps.pass && placed && point_idx < m.effects_points.count) {
+        if (!effects_and_over(m.effects_points.points[point_idx], point_idx)) {
+            ps.pass = nullptr;
+            break;
+        }
+        ++point_idx;
+    }
     const bool pass_ok = ps.pass != nullptr;
     if (ps.in_effects_hdr || ps.effects_hdr_dirty)
         (void)flush_effects_hdr(cmd, ps, false);
@@ -13403,17 +13606,21 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
     return true;
 }
 
-gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, gpu::Texture* effects_hdr) {
+gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const EffectPoint& at,
+                                       uint32_t point_index, bool& counted_bloom, bool& counted_ao,
+                                       gpu::Texture* effects_hdr) {
     const MainPass& m = main_pass_;
-    const uint32_t v = m.effects_at.scene;
+    const uint32_t v = at.scene;
     const sl_view_desc& view = m.frame.views[v];
     // The scene view's pixels and its projection as its draws had them: a stretched view's centered draws widened.
     const ViewArea area = view_area(view, m.map);
     Mat44 projection = view.camera.projection;
     if (area.at.stretched)
         apply_columns(projection, column_place(SL_ANCHOR_CENTER));
-    // The occlusion the last present kept is blended in where the view continues it.
-    const bool continues = m.frame.view_history && m.frame.view_history[v];
+    const bool multi = m.effects_points.count > 1;
+    // The occlusion the last present kept is blended in where a single scene view continues it; disjoint split tiles
+    // skip cross-tile temporal reuse so each tile's AO/bounce stays isolated without multiplying history VRAM.
+    const bool continues = !multi && m.frame.view_history && m.frame.view_history[v];
     const EffectChain::Scene scene{covered_pixels(area.viewport, area.scissor),
                                    area.viewport,
                                    projection,
@@ -13426,8 +13633,11 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
     if (pass)
         device_->end_render_pass(pass);
     const bool keep_probe = (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0;
+    Effects point_effects = m.effects;
+    if (multi && point_index != 0)
+        point_effects.history = false;
     const bool drew = effects_chain_->draw(
-        cmd, m.effects, {color_, depth, cover_, target_width_, target_height_, effects_hdr, keep_probe}, scene);
+        cmd, point_effects, {color_, depth, cover_, target_width_, target_height_, effects_hdr, keep_probe}, scene);
     // The scene kept for the next present's screen-space reflections, with the camera it was drawn from.
     if (effects_chain_->drew_history()) {
         const EffectChain::History& h = effects_chain_->history();
@@ -13443,11 +13653,11 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
             screen_kept_.far = reach.far;
         }
     }
-    // After effects finish, keep MSAA/depth attachments if another copy pass occurs in a later view or if effects_hdr_
-    // is active (later 3D views such as post-marker technique strips may switch into effects_hdr_ and flush back).
-    bool keep_after = effects_hdr_ != nullptr;
-    for (uint32_t c = 0; c < m.frame.copy_count; ++c)
-        if (m.current->copy_ok[c] && m.frame.copies[c].view.id > m.effects_at.before) {
+    // After effects finish, keep MSAA/depth attachments if another effect point or copy pass occurs later or if
+    // effects_hdr_ is active (later 3D views such as post-marker technique strips may switch into effects_hdr_).
+    bool keep_after = effects_hdr_ != nullptr || (point_index + 1 < m.effects_points.count);
+    for (uint32_t c = 0; !keep_after && c < m.frame.copy_count; ++c)
+        if (m.current->copy_ok[c] && m.frame.copies[c].view.id > at.before) {
             keep_after = true;
             break;
         }
@@ -13461,10 +13671,14 @@ gpu::RenderPass* GpuSink::draw_effects(gpu::CommandBuffer* cmd, gpu::RenderPass*
                                                depth_format_,
                                                samples_};
     if (drew && effects_chain_->composite(cmd, pass, attachments)) {
-        if (effects_chain_->drew_bloom())
+        if (effects_chain_->drew_bloom() && !counted_bloom) {
+            counted_bloom = true;
             bloom_presents_.fetch_add(1, std::memory_order_relaxed);
-        if (effects_chain_->drew_occlusion())
+        }
+        if (effects_chain_->drew_occlusion() && !counted_ao) {
+            counted_ao = true;
             occlusion_presents_.fetch_add(1, std::memory_order_relaxed);
+        }
     }
     return pass;
 }
@@ -13599,6 +13813,17 @@ GpuSink::ViewArea GpuSink::view_area(const sl_view_desc& view, const Mapping& ma
         const int64_t y1 = std::clamp<int64_t>(int64_t{view.scissor.y} + view.scissor.height, y0, height_);
         scissor = columns(at, map, x0, y0, x1, y1);
     }
+    const bool tiled = (view.flags & SL_VIEW_2D) != 0 && !at.stretched && tile_valid(view.tile);
+    if (tiled) {
+        const Place stretched{.stretched = true};
+        const gpu::Rect tb = columns(stretched, map, view.tile.x, view.tile.y, int64_t{view.tile.x} + view.tile.width,
+                                     int64_t{view.tile.y} + view.tile.height);
+        const int32_t sx0 = std::max(scissor.x, tb.x);
+        const int32_t sy0 = std::max(scissor.y, tb.y);
+        const int32_t sx1 = std::min(scissor.x + scissor.width, tb.x + tb.width);
+        const int32_t sy1 = std::min(scissor.y + scissor.height, tb.y + tb.height);
+        scissor = {sx0, sy0, std::max(sx1 - sx0, 0), std::max(sy1 - sy0, 0)};
+    }
     ViewArea area;
     area.viewport = vp;
     area.scissor = scissor;
@@ -13606,22 +13831,26 @@ GpuSink::ViewArea GpuSink::view_area(const sl_view_desc& view, const Mapping& ma
     area.range_width = vp.width;
     if (!edges_view(view))
         return area;
-    // An edges view: the display's columns for its viewport, its rows as they are, and its place folded into its
-    // draws' clip x. Its scissor reaches a side of the display where both it and the viewport reach that edge of the
-    // frame, so that a view the game cuts short stays cut.
+    // An edges view: the display's columns (or its tile's proportionally widened columns) for its viewport, its rows
+    // as they are, and its place folded into its draws' clip x. Its scissor reaches a side of the display (or tile)
+    // where both it and the viewport reach that edge of the frame (or tile), so a cut view stays cut.
     const bool whole = !(in.width > 0.0f && in.height > 0.0f);
     const double from = whole ? 0.0 : in.x, to = whole ? logical_w : double{in.x} + in.width;
     const Place stretched{.stretched = true};
-    const float display_x0 = static_cast<float>(map_column(stretched, map, 0.0));
-    const float display_x1 = static_cast<float>(map_column(stretched, map, logical_w));
+    const int64_t tx0 = tiled ? int64_t{view.tile.x} : 0;
+    const int64_t tx1 = tiled ? int64_t{view.tile.x} + view.tile.width : int64_t{width_};
+    const int64_t ty0 = tiled ? int64_t{view.tile.y} : 0;
+    const int64_t ty1 = tiled ? int64_t{view.tile.y} + view.tile.height : int64_t{height_};
+    const float display_x0 = static_cast<float>(map_column(stretched, map, static_cast<double>(tx0)));
+    const float display_x1 = static_cast<float>(map_column(stretched, map, static_cast<double>(tx1)));
     area.edged = true;
-    area.edges = edges_place(display(ui_scale_), at, from, to);
+    area.edges = edges_place(display(ui_scale_), at, from, to, tiled ? view.tile : sl_rect{});
     area.viewport.x = display_x0;
     area.viewport.width = display_x1 - display_x0;
-    const gpu::Rect shown = columns(stretched, map, 0, 0, width_, height_);
+    const gpu::Rect shown = columns(stretched, map, tx0, ty0, tx1, ty1);
     const int64_t right = int64_t{area.scissor.x} + area.scissor.width;
-    const int64_t left = from <= 0.0 && x0 == 0 ? int64_t{shown.x} : int64_t{area.scissor.x};
-    const int64_t end = to >= logical_w && x1 == width_ ? int64_t{shown.x} + shown.width : right;
+    const int64_t left = from <= static_cast<double>(tx0) && x0 <= tx0 ? int64_t{shown.x} : int64_t{area.scissor.x};
+    const int64_t end = to >= static_cast<double>(tx1) && x1 >= tx1 ? int64_t{shown.x} + shown.width : right;
     area.scissor.x = static_cast<int32_t>(left);
     area.scissor.width = static_cast<int32_t>(std::max<int64_t>(end - left, 0));
     return area;
@@ -14739,11 +14968,12 @@ void GpuSink::draw_soft_depth(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
         return;
     const Records& r = records_;
     const bool improved_fx = (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0;
-    uint32_t chosen = UINT32_MAX;
-    uint32_t opaque_view = UINT32_MAX;
-    bool any_soft = false;
+    // Collect disjoint primary opaque scene views (up to max_effect_points) and record whether each tile has any soft
+    // or HDR-effect draw (either inside the view itself or in an overlapping SL_VIEW_OVER_SCENE view).
+    uint32_t tile_opaque[max_effect_points]{};
+    bool tile_soft[max_effect_points]{};
+    uint32_t n_tiles = 0;
     bool any_soft_over = false;
-    bool fitted_has_opaque = false;
     for (uint32_t v = 0; v < views; ++v) {
         const sl_view_desc& view = frame.views[v];
         if (view.target != SL_TARGET_MAIN || !drawable(view) || !lights_view(view) || !r.views[v].written)
@@ -14762,22 +14992,43 @@ void GpuSink::draw_soft_depth(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
             }
             k += run;
         }
-        if (has_soft)
-            any_soft = true;
-        if (has_opaque && v == shadow_.fitted)
-            fitted_has_opaque = true;
-        if (has_opaque && opaque_view == UINT32_MAX && (view.flags & SL_VIEW_OVER_SCENE) == 0)
-            opaque_view = v;
-        if (has_soft && (view.flags & SL_VIEW_OVER_SCENE) != 0)
-            any_soft_over = true;
-        if (has_soft && has_opaque && chosen == UINT32_MAX)
-            chosen = v;
+        if (view.flags & SL_VIEW_OVER_SCENE) {
+            if (has_soft) {
+                any_soft_over = true;
+                for (uint32_t i = 0; i < n_tiles; ++i)
+                    if (view_bounds_overlap(frame.views[tile_opaque[i]], view))
+                        tile_soft[i] = true;
+            }
+            continue;
+        }
+        if (!has_opaque)
+            continue;
+        uint32_t slot = n_tiles;
+        for (uint32_t i = 0; i < n_tiles; ++i)
+            if (view_bounds_overlap(frame.views[tile_opaque[i]], view)) {
+                slot = i;
+                break;
+            }
+        if (slot == n_tiles) {
+            if (n_tiles == max_effect_points)
+                continue;
+            tile_opaque[n_tiles] = v;
+            tile_soft[n_tiles] = has_soft;
+            ++n_tiles;
+        } else {
+            if (has_soft)
+                tile_soft[slot] = true;
+            // Prefer the fitted shadow view when multiple overlapping opaque views exist in the same tile.
+            if (improved_fx && v == shadow_.fitted)
+                tile_opaque[slot] = v;
+        }
     }
-    if (improved_fx && fitted_has_opaque && any_soft && shadow_.fitted < views)
-        chosen = shadow_.fitted;
-    else if (chosen == UINT32_MAX && improved_fx && any_soft_over && opaque_view != UINT32_MAX)
-        chosen = opaque_view;
-    if (chosen == UINT32_MAX)
+    uint32_t chosen_views[max_effect_points]{};
+    uint32_t chosen_count = 0;
+    for (uint32_t i = 0; i < n_tiles; ++i)
+        if (tile_soft[i] || (improved_fx && any_soft_over && n_tiles == 1))
+            chosen_views[chosen_count++] = tile_opaque[i];
+    if (chosen_count == 0)
         return;
     if (!soft_depth_ || soft_depth_width_ != target_width_ || soft_depth_height_ != target_height_) {
         device_->release(soft_depth_);
@@ -14804,29 +15055,6 @@ void GpuSink::draw_soft_depth(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
     }
     if (!soft_depth_ || !soft_depth_sampler_)
         return;
-    const ViewRecords& vr = r.views[chosen];
-    zprepass_sort_.clear();
-    for (uint32_t k = vr.first; k < vr.end;) {
-        const RecordCall& call = r.calls[k];
-        const PreparedBatch& entry = prepared.batches[call.batch];
-        const uint32_t run = std::max(call.run, 1u);
-        if (call.pass == 0 && entry.opaque_depth && !entry.unseen && !entry.hud) {
-            if (gpu::GraphicsPipeline* pipe = main_zprepass_pipeline(*entry.mesh, entry.cull, true))
-                (void)zprepass_sort_.push_back({k, run, pipe, entry.mesh->vertices, entry.mesh->indices});
-        }
-        k += run;
-    }
-    if (zprepass_sort_.empty())
-        return;
-    std::sort(zprepass_sort_.begin(), zprepass_sort_.end(), [](const ZPrepassItem& a, const ZPrepassItem& b) {
-        if (a.pipe != b.pipe)
-            return a.pipe < b.pipe;
-        if (a.vb != b.vb)
-            return a.vb < b.vb;
-        if (a.ib != b.ib)
-            return a.ib < b.ib;
-        return a.k < b.k;
-    });
     gpu::RenderPassDesc desc{};
     desc.color_count = 0;
     desc.depth = {soft_depth_,
@@ -14842,8 +15070,6 @@ void GpuSink::draw_soft_depth(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
     if (!pass)
         return;
     gpu::DebugGroup group(*device_, cmd, "soft_depth");
-    device_->set_viewport(pass, vr.area.viewport);
-    device_->set_scissor(pass, vr.area.scissor);
     const SkinRefs& refs = skin_refs_[current.slot];
     const bool skins = r.skins_ready && refs.count != 0;
     const gpu::BufferBinding table{r.data, r.table};
@@ -14857,59 +15083,90 @@ void GpuSink::draw_soft_depth(gpu::CommandBuffer* cmd, const sl_resolved_frame& 
     gpu::IndexSize ib_size = gpu::IndexSize::u16;
     bool storage = false;
     gpu::Buffer* weights = nullptr;
-    for (const ZPrepassItem& item : zprepass_sort_) {
-        const RecordCall& call = r.calls[item.k];
-        const PreparedBatch& entry = prepared.batches[call.batch];
-        const MeshMirror& mesh = *entry.mesh;
-        if (item.pipe != bound) {
-            device_->bind_pipeline(pass, item.pipe);
-            bound = item.pipe;
+    uint32_t drawn_count = 0;
+    for (uint32_t vi = 0; vi < chosen_count; ++vi) {
+        const uint32_t cv = chosen_views[vi];
+        const ViewRecords& vr = r.views[cv];
+        zprepass_sort_.clear();
+        for (uint32_t k = vr.first; k < vr.end;) {
+            const RecordCall& call = r.calls[k];
+            const PreparedBatch& entry = prepared.batches[call.batch];
+            const uint32_t run = std::max(call.run, 1u);
+            if (call.pass == 0 && entry.opaque_depth && !entry.unseen && !entry.hud) {
+                if (gpu::GraphicsPipeline* pipe = main_zprepass_pipeline(*entry.mesh, entry.cull, true))
+                    (void)zprepass_sort_.push_back({k, run, pipe, entry.mesh->vertices, entry.mesh->indices});
+            }
+            k += run;
         }
-        if (!storage) {
-            gpu::Buffer* const buffers[3] = {r.data, r.skins, refs.data};
-            device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers, skins ? 3u : 1u);
-            storage = true;
+        if (zprepass_sort_.empty())
+            continue;
+        std::sort(zprepass_sort_.begin(), zprepass_sort_.end(), [](const ZPrepassItem& a, const ZPrepassItem& b) {
+            if (a.pipe != b.pipe)
+                return a.pipe < b.pipe;
+            if (a.vb != b.vb)
+                return a.vb < b.vb;
+            if (a.ib != b.ib)
+                return a.ib < b.ib;
+            return a.k < b.k;
+        });
+        device_->set_viewport(pass, vr.area.viewport);
+        device_->set_scissor(pass, vr.area.scissor);
+        for (const ZPrepassItem& item : zprepass_sort_) {
+            const RecordCall& call = r.calls[item.k];
+            const PreparedBatch& entry = prepared.batches[call.batch];
+            const MeshMirror& mesh = *entry.mesh;
+            if (item.pipe != bound) {
+                device_->bind_pipeline(pass, item.pipe);
+                bound = item.pipe;
+            }
+            if (!storage) {
+                gpu::Buffer* const buffers[3] = {r.data, r.skins, refs.data};
+                device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 0, buffers, skins ? 3u : 1u);
+                storage = true;
+            }
+            if (mesh.weights && mesh.weights != weights && skins) {
+                device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 3, &mesh.weights, 1);
+                weights = mesh.weights;
+            }
+            gpu::BufferBinding bindings[3] = {{mesh.vertices, mesh.vertex_offset}, table, table};
+            uint32_t vertex_count = 2;
+            if (mesh.layout.vertex_blend) {
+                bindings[1] = previous_vertices(mesh);
+                vertex_count = 3;
+            }
+            bool differs = vertex_count != vb_count;
+            for (uint32_t i = 0; !differs && i < vertex_count; ++i)
+                differs = !same(bindings[i], vb[i]);
+            if (differs) {
+                device_->bind_vertex_buffers(pass, 0, bindings, vertex_count);
+                std::memcpy(vb, bindings, sizeof bindings);
+                vb_count = vertex_count;
+            }
+            const gpu::BufferBinding indices{mesh.indices, mesh.index_offset};
+            if (mesh.indices && (!same(indices, ib) || mesh.index_size != ib_size)) {
+                device_->bind_index_buffer(pass, indices, mesh.index_size);
+                ib = indices;
+                ib_size = mesh.index_size;
+            }
+            if (item.run > 1) {
+                const uint32_t offset = r.command_offset + call.command;
+                if (mesh.indices)
+                    device_->draw_indexed_indirect(pass, r.data, offset, item.run);
+                else
+                    device_->draw_indirect(pass, r.data, offset, item.run);
+            } else if (mesh.indices) {
+                device_->draw_indexed(pass, entry.elements, call.instances, entry.first + mesh.first_index,
+                                      static_cast<int32_t>(mesh.base_vertex), call.first);
+            } else {
+                device_->draw(pass, entry.elements, call.instances, entry.first + mesh.base_vertex, call.first);
+            }
         }
-        if (mesh.weights && mesh.weights != weights && skins) {
-            device_->bind_storage_buffers(pass, gpu::ShaderStage::vertex, 3, &mesh.weights, 1);
-            weights = mesh.weights;
-        }
-        gpu::BufferBinding bindings[3] = {{mesh.vertices, mesh.vertex_offset}, table, table};
-        uint32_t vertex_count = 2;
-        if (mesh.layout.vertex_blend) {
-            bindings[1] = previous_vertices(mesh);
-            vertex_count = 3;
-        }
-        bool differs = vertex_count != vb_count;
-        for (uint32_t i = 0; !differs && i < vertex_count; ++i)
-            differs = !same(bindings[i], vb[i]);
-        if (differs) {
-            device_->bind_vertex_buffers(pass, 0, bindings, vertex_count);
-            std::memcpy(vb, bindings, sizeof bindings);
-            vb_count = vertex_count;
-        }
-        const gpu::BufferBinding indices{mesh.indices, mesh.index_offset};
-        if (mesh.indices && (!same(indices, ib) || mesh.index_size != ib_size)) {
-            device_->bind_index_buffer(pass, indices, mesh.index_size);
-            ib = indices;
-            ib_size = mesh.index_size;
-        }
-        if (item.run > 1) {
-            const uint32_t offset = r.command_offset + call.command;
-            if (mesh.indices)
-                device_->draw_indexed_indirect(pass, r.data, offset, item.run);
-            else
-                device_->draw_indirect(pass, r.data, offset, item.run);
-        } else if (mesh.indices) {
-            device_->draw_indexed(pass, entry.elements, call.instances, entry.first + mesh.first_index,
-                                  static_cast<int32_t>(mesh.base_vertex), call.first);
-        } else {
-            device_->draw(pass, entry.elements, call.instances, entry.first + mesh.base_vertex, call.first);
-        }
+        soft_depth_views_[drawn_count++] = cv;
     }
     device_->end_render_pass(pass);
-    soft_depth_drawn_ = true;
-    soft_depth_view_ = chosen;
+    soft_depth_view_count_ = drawn_count;
+    soft_depth_drawn_ = drawn_count > 0;
+    soft_depth_view_ = drawn_count > 0 ? soft_depth_views_[0] : UINT32_MAX;
 }
 
 void GpuSink::draw_effect_volume(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame, const Frame& current,
@@ -14964,7 +15221,8 @@ void GpuSink::draw_effect_volume(gpu::CommandBuffer* cmd, const sl_resolved_fram
     const float vol_w_far = std::max(128.0f * world_meter_, 32.0f);
     const float vol_z_scale = 31.0f / std::log2(vol_w_far / vol_w_near);
     const float vol_z_bias = -std::log2(vol_w_near) * vol_z_scale;
-    const bool shadow_view = shadow_.fitted == sv;
+    const uint8_t sv_slot = shadow_.slot_of(sv);
+    const bool shadow_view = sv_slot < shadow_.fitted_count;
 
     EffectChain::EffectVolumeUniforms u{};
     u.eye_map[0] = sx;
@@ -14984,18 +15242,19 @@ void GpuSink::draw_effect_volume(gpu::CommandBuffer* cmd, const sl_resolved_fram
     u.depth_c[2] = static_cast<float>(target_width_);
     u.depth_c[3] = static_cast<float>(target_height_);
     u.volume_cfg[0] = vol_w_near;
-    u.volume_cfg[1] = (shadow_view && shadow_.rays.info[0] != 0.0f) ? 1.0f : 0.0f;
-    u.volume_cfg[2] = (shadow_view && shadow_.rays.info[2] != 0.0f) ? 1.0f : 0.0f;
+    u.volume_cfg[1] = (shadow_view && shadow_.view_rays[sv_slot].info[0] != 0.0f) ? 1.0f : 0.0f;
+    u.volume_cfg[2] = (shadow_view && shadow_.view_rays[sv_slot].info[2] != 0.0f) ? 1.0f : 0.0f;
     u.volume_cfg[3] = std::bit_cast<float>(sv);
     if (shadow_view) {
-        std::memcpy(u.world_x, shadow_.rays.world[0], sizeof u.world_x);
-        std::memcpy(u.world_y, shadow_.rays.world[1], sizeof u.world_y);
-        std::memcpy(u.world_z, shadow_.rays.world[2], sizeof u.world_z);
-        std::memcpy(u.ray_lift, shadow_.rays.lift, sizeof u.ray_lift);
-        std::memcpy(u.ray_toward, shadow_.rays.toward, sizeof u.ray_toward);
-        std::memcpy(u.ray_across, shadow_.rays.across, sizeof u.ray_across);
-        std::memcpy(u.ray_up, shadow_.rays.up, sizeof u.ray_up);
-        std::memcpy(u.disc, shadow_.rays.disc, sizeof u.disc);
+        const RayShadowUniforms& sr = shadow_.view_rays[sv_slot];
+        std::memcpy(u.world_x, sr.world[0], sizeof u.world_x);
+        std::memcpy(u.world_y, sr.world[1], sizeof u.world_y);
+        std::memcpy(u.world_z, sr.world[2], sizeof u.world_z);
+        std::memcpy(u.ray_lift, sr.lift, sizeof u.ray_lift);
+        std::memcpy(u.ray_toward, sr.toward, sizeof u.ray_toward);
+        std::memcpy(u.ray_across, sr.across, sizeof u.ray_across);
+        std::memcpy(u.ray_up, sr.up, sizeof u.ray_up);
+        std::memcpy(u.disc, sr.disc, sizeof u.disc);
     }
 
     EffectChain::EffectVolumeRays rays_in{};
@@ -15192,11 +15451,11 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
             reflect_block(view, v, main_pass_.map, block);
             device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &block, sizeof block);
         } else if (shadowed) {
-            const bool shadow_view =
-                shadow_.fitted == v || ((view.flags & SL_VIEW_OVER_SCENE) != 0 && shadow_.fitted != UINT32_MAX);
+            const uint8_t slot = shadow_.slot_of(v);
+            const bool shadow_view = slot < shadow_.fitted_count;
             const void* block = !shadow_view                   ? static_cast<const void*>(&shadow_.empty)
-                                : shadow_level_ == shadow_rays ? static_cast<const void*>(&shadow_.rays)
-                                                               : &shadow_.uniforms;
+                                : shadow_level_ == shadow_rays ? static_cast<const void*>(&shadow_.view_rays[slot])
+                                                               : &shadow_.view_uniforms[slot];
             device_->push_uniforms(cmd, gpu::ShaderStage::fragment, 0, block, sizeof(ShadowUniforms));
         }
         // Ray receivers query the scene of rays, bound once a pass: the top level the build recorded or the last one.
@@ -15351,7 +15610,10 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
         // A receiver binds the maps after it, whatever its set.
         const bool maps = shadowed && entry.receives && shadow_level_ != shadow_rays; // a receiver of the maps
         const bool effect_vol = effect_volume_drawn_ && entry.effects_hdr && shadow_level_ == shadow_rays &&
-                                call.pass == 0 && (effect_volume_view_ == v || (view.flags & SL_VIEW_OVER_SCENE) != 0);
+                                call.pass == 0 &&
+                                (effect_volume_view_ == v ||
+                                 ((view.flags & SL_VIEW_OVER_SCENE) != 0 && effect_volume_view_ < frame.view_count &&
+                                  view_bounds_overlap(frame.views[effect_volume_view_], view)));
         const bool reflects = reflecting && entry.reflects != 0 && call.pass == 0;
         const bool soft = entry.soft_particle && call.pass == 0;
         const bool effect_probe = entry.effect_probe && call.pass == 0;
@@ -15392,8 +15654,8 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                 count = march_result_slot + 1;
             } else if (soft || effect_probe) {
                 const bool depth_ok = soft && soft_depth_drawn_ && soft_depth_ && soft_depth_sampler_ &&
-                                      (soft_depth_view_ == v || ((lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0 &&
-                                                                 (view.flags & SL_VIEW_OVER_SCENE) != 0));
+                                      (has_soft_depth_view(v) || ((lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0 &&
+                                                                  (view.flags & SL_VIEW_OVER_SCENE) != 0));
                 bindings[mirror_slot] = depth_ok ? gpu::TextureSamplerBinding{soft_depth_, soft_depth_sampler_}
                                                  : gpu::TextureSamplerBinding{white_, white_sampler_};
                 count = mirror_slot + 1;

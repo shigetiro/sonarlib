@@ -74,7 +74,8 @@ class Input {
     sl_input_device device_add(const sl_input_device_desc* desc, uint64_t time_ns);
     sl_result device_remove(sl_input_device device, uint64_t time_ns);
     sl_result device_event(sl_input_device device, const sl_input_event* event);
-    void update();
+    sl_result device_pulse_rumble(sl_input_device device, float intensity, uint32_t duration_ms, uint64_t now_ns = 0);
+    void update(uint64_t now_ns = 0);
     // Stops every motor the backend was told to run, for shutdown: the backend hears of each one as a stop.
     void stop_rumble();
 
@@ -206,6 +207,9 @@ class Input {
         // The motor as the backend was last told.
         float rumble_intensity = 0.0f;
         bool rumble_hard = false;
+        // One-shot identification rumble pulse (host clock ns, main thread only).
+        uint64_t pulse_until_ns = 0;
+        float pulse_intensity = 0.0f;
     };
 
     struct MainPort {

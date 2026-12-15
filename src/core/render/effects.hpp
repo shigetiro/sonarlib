@@ -4,6 +4,8 @@
 // draws them.
 #pragma once
 
+#include "render/place.hpp"
+
 #include <sonar/render.h>
 
 #include <algorithm>
@@ -79,6 +81,79 @@ inline bool drawn_at_point(const EffectPoint& at, const sl_view_desc& view, uint
 // where it is.
 inline bool hud_at_point(const EffectPoint& at, const sl_view_desc& view, uint32_t v) {
     return v >= at.hud_from && v < at.before && !(view.flags & (SL_VIEW_OVER_SCENE | SL_VIEW_2D | SL_VIEW_SHADOW_MAP));
+}
+
+// Up to max_effect_points disjoint scene effect points in a present (one for a single-viewport scene, matching
+// effect_point(); one per split-screen tile when a frame renders disjoint 3D viewports, either batched before 2D or
+// interleaved with per-tile 2D).
+constexpr uint32_t max_effect_points = 4;
+struct EffectPoints {
+    EffectPoint points[max_effect_points]{};
+    uint32_t count = 0;
+};
+
+template <class Drawn, class Held>
+EffectPoints effect_points(const sl_view_desc* views, uint32_t count, Drawn&& drawn, Held&& held) {
+    EffectPoints out{};
+    bool scene = false;
+    uint32_t scene_view = EffectPoint::no_scene;
+    uint32_t first = count;
+    uint32_t bar = 0;
+    uint32_t hud_bar = 0;
+    const auto overlaps_emitted = [&](uint32_t v) {
+        for (uint32_t i = 0; i < out.count; ++i)
+            if (view_bounds_overlap(views[out.points[i].scene], views[v]))
+                return true;
+        return false;
+    };
+    const auto flush = [&](uint32_t before) {
+        if (scene_view != EffectPoint::no_scene && out.count < max_effect_points) {
+            EffectPoint at{before, scene_view, std::min(std::max(first, bar), before),
+                           std::min(std::max(first - 1, hud_bar), before)};
+            out.points[out.count++] = at;
+        }
+        scene = false;
+        scene_view = EffectPoint::no_scene;
+        first = count;
+        bar = before;
+        hud_bar = before;
+    };
+    for (uint32_t v = 0; v < count; ++v) {
+        if (!drawn(v))
+            continue;
+        const uint32_t flags = views[v].flags;
+        if (flags & SL_VIEW_2D) {
+            if (scene)
+                flush(v);
+            continue;
+        }
+        if (!(flags & (SL_VIEW_OVER_SCENE | SL_VIEW_SHADOW_MAP))) {
+            const bool persp = views[v].camera.projection.m[3][2] != 0.0f;
+            // A perspective scene view whose bounds do not overlap the current open scene view starts a new split tile.
+            if (persp && scene_view != EffectPoint::no_scene && !view_bounds_overlap(views[scene_view], views[v]))
+                flush(v);
+            // Ignore extra perspective views after a prior point whose bounds overlap an already-finished tile.
+            if (!scene && persp && overlaps_emitted(v))
+                continue;
+            if (!scene) {
+                first = v + 1;
+                bar = v;
+                hud_bar = v;
+            }
+            scene = true;
+            if (persp)
+                scene_view = v;
+            else
+                bar = hud_bar = v + 1;
+        }
+        if (scene && (flags & (SL_VIEW_CLEAR_COLOR | SL_VIEW_CLEAR_DEPTH)))
+            bar = v + 1, hud_bar = std::max(hud_bar, v);
+        if (scene && held(v))
+            bar = hud_bar = v + 1;
+    }
+    if (scene)
+        flush(count);
+    return out;
 }
 
 // How a depth a projection drew into a viewport's depth range turns into its w, the distance along the view:

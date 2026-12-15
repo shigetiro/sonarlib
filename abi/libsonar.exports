@@ -272,6 +272,7 @@ sl_input_device_get_bindings
 sl_input_device_get_info
 sl_input_device_get_port
 sl_input_device_list
+sl_input_device_pulse_rumble
 sl_input_device_remove
 sl_input_device_reset_bindings
 sl_input_device_set_bindings

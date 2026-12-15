@@ -784,6 +784,12 @@ typedef enum sl_input_rumble_command {
     sl_input_update, scaled by the port's rumble strength. SL_ERROR_INVALID_ARGUMENT for a port out of range or an
     unknown command. Any thread. */
 SL_API sl_result sl_input_rumble(uint32_t port, sl_input_rumble_command command);
+/** Triggers a brief non-blocking rumble pulse on one device (for example, to identify which physical controller
+    belongs to a player), overriding game rumble on that device for `duration_ms` milliseconds (clamped to 1..2000)
+    and scaled by its port's rumble strength (or port 0's when unseated). Does nothing while a device script is loaded
+    or when the device lacks SL_INPUT_DEVICE_CAN_RUMBLE. SL_ERROR_NOT_INITIALIZED while input is stopped;
+    SL_ERROR_INVALID_ARGUMENT for a stale device, NaN intensity, or 0 duration. Main thread. */
+SL_API sl_result sl_input_device_pulse_rumble(sl_input_device device, float intensity, uint32_t duration_ms);
 
 /* ---- Game side: recording and replay ----------------------------------------------------------------------- */
 

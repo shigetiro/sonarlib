@@ -175,7 +175,7 @@ struct TempEject {
 sl_result set_slot_card(uint32_t slot, const char* card_name) {
     if (slot >= 2)
         return SL_ERROR_INVALID_ARGUMENT;
-    const char* key = slot == 0 ? "sonar.card.slot_a" : "sonar.card.slot_b";
+    const char* key = slot == 0 ? "kit.card.slot_a" : "kit.card.slot_b";
     if (const sl_setting s = sl_settings_find(key); s.id)
         return sl_settings_set_string(s, card_name ? card_name : "");
     sl_memcard_eject(slot);

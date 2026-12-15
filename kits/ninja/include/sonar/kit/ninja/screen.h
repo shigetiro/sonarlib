@@ -242,6 +242,10 @@ typedef struct sl_ninja_screen_state {
         the camera moves. The kit reads the matrix in the call. NULL, as for a caller that does not give it: the
         identity, the draw where the tick's camera put it; a matrix that cannot be inverted is refused. */
     const sl_mat34* scene_view;
+    /** The split-screen tile sub-rectangle in logical frame pixels (sl_view_desc::tile), read for placed 2D views
+        (SL_NINJA_SCREEN_AUTOMATIC and SL_NINJA_SCREEN_EDGES not anchored SL_ANCHOR_STRETCH). Zero width or height is
+        the whole frame. */
+    sl_rect tile;
 } sl_ninja_screen_state;
 
 /** The object's counts since create, from sl_ninja_screen_get_stats. */

@@ -3253,6 +3253,74 @@ void Classes::classify(Frame& f, Resources& r) {
                                    s.effect_cluster_out, s.effect_fresh, world_meter_, added_lights, unshaped_lights);
         if (added_lights)
             fade_lights(f, s.kept_lights, s.kept_matched, s.view_fresh, unshaped_lights);
+        // Deduplicate world-space lights observed across disjoint split-screen views before truncating to
+        // max_given_lights so duplicate views of one room do not starve another player's room or multiply brightness.
+        if (f.given_lights.size() > 1 && f.view_count > 1) {
+            bool has_split_views = false;
+            uint32_t first_world = UINT32_MAX;
+            for (uint32_t v = 0; v < f.view_count; ++v) {
+                if (!lights_view(f.views[v]) || (f.views[v].flags & SL_VIEW_OVER_SCENE))
+                    continue;
+                if (first_world == UINT32_MAX) {
+                    first_world = v;
+                } else if (!view_bounds_overlap(f.views[first_world], f.views[v])) {
+                    has_split_views = true;
+                    break;
+                }
+            }
+            if (has_split_views) {
+                Vector<Vec3> world_pos;
+                if (world_pos.resize(f.given_lights.size())) {
+                    size_t kept = 0;
+                    for (size_t i = 0; i < f.given_lights.size(); ++i) {
+                        const FrameLight& l = f.given_lights[i];
+                        Vec3 wp{l.center[0], l.center[1], l.center[2]};
+                        if (l.xform != UINT32_MAX && l.xform < f.xform_count)
+                            wp = transform_point(Mat34(f.xforms[l.xform].world), wp);
+                        bool merged = false;
+                        if (l.view < f.view_count && lights_view(f.views[l.view])) {
+                            for (size_t j = 0; j < kept; ++j) {
+                                FrameLight& k = f.given_lights[j];
+                                if (k.view == l.view || k.view >= f.view_count || !lights_view(f.views[k.view]))
+                                    continue;
+                                if (k.kind != l.kind || k.owner != l.owner ||
+                                    view_bounds_overlap(f.views[k.view], f.views[l.view]))
+                                    continue;
+                                const float dx = wp.x - world_pos[j].x;
+                                const float dy = wp.y - world_pos[j].y;
+                                const float dz = wp.z - world_pos[j].z;
+                                const float tol = 0.25f * std::min(l.reach, k.reach);
+                                if (dx * dx + dy * dy + dz * dz > tol * tol)
+                                    continue;
+                                const float k2 =
+                                    k.color[0] * k.color[0] + k.color[1] * k.color[1] + k.color[2] * k.color[2];
+                                const float l2 =
+                                    l.color[0] * l.color[0] + l.color[1] * l.color[1] + l.color[2] * l.color[2];
+                                if (k2 > 0.0f && l2 > 0.0f) {
+                                    const float dot =
+                                        k.color[0] * l.color[0] + k.color[1] * l.color[1] + k.color[2] * l.color[2];
+                                    if (dot * dot < 0.64f * k2 * l2)
+                                        continue;
+                                }
+                                k.reach = std::max(k.reach, l.reach);
+                                k.coverage = std::max(k.coverage, l.coverage);
+                                k.fade = std::max(k.fade, l.fade);
+                                k.size = std::max(k.size, l.size);
+                                for (int c = 0; c < 3; ++c)
+                                    k.color[c] = std::max(k.color[c], l.color[c]);
+                                merged = true;
+                                break;
+                            }
+                        }
+                        if (!merged) {
+                            world_pos[kept] = wp;
+                            f.given_lights[kept++] = l;
+                        }
+                    }
+                    (void)f.given_lights.resize(kept);
+                }
+            }
+        }
         for (FrameLight& l : f.given_lights)
             l.score = score(l) * l.fade;
         std::sort(f.given_lights.begin(), f.given_lights.end(), [&](const FrameLight& a, const FrameLight& b) {

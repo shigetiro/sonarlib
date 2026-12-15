@@ -1988,13 +1988,16 @@ void WindowSystem::route_input(Device& d, const sl_input_event& event, uint64_t 
     // A release always reaches input, whatever the route did with it.
     const bool release = event.type != SL_INPUT_EVENT_GAMEPAD_AXIS && !pressed;
     if (d.input.id && (!taken || release)) {
-        // A press may seat a device without a port (SL_INPUT_SEATING_PRESS): the player hears which they are.
+        // A press may seat a device without a port: notify the player and briefly buzz a gamepad to identify it.
         const bool unseated = press && sl_input_device_get_port(d.input) == SL_INPUT_PORT_NONE;
         sl_input_device_event(d.input, &event);
         (void)d.told.record(event);
         if (unseated)
-            if (const uint32_t port = sl_input_device_get_port(d.input); port != SL_INPUT_PORT_NONE)
+            if (const uint32_t port = sl_input_device_get_port(d.input); port != SL_INPUT_PORT_NONE) {
                 notice(false, "%s is player %u", device_name(d), port + 1);
+                if (d.kind == SL_INPUT_DEVICE_GAMEPAD)
+                    (void)sl_input_device_pulse_rumble(d.input, 0.55f, 140);
+            }
     }
     if (taken)
         follow_wants(pump_ns);
@@ -2229,7 +2232,7 @@ void WindowSystem::device_added(const platform::Event& e, uint64_t time_ns) {
     const uint32_t port = d->input.id ? sl_input_device_get_port(d->input) : SL_INPUT_PORT_NONE;
     if (port != SL_INPUT_PORT_NONE)
         notice(false, "%s connected: player %u", device_name(*d), port + 1);
-    else if (d->input.id && sl_input_get_seating() == SL_INPUT_SEATING_PRESS)
+    else if (d->input.id && sl_input_get_seating() != SL_INPUT_SEATING_PLUG)
         notice(false, "%s connected: press Start to join", device_name(*d));
     else
         notice(false, "%s connected", device_name(*d));

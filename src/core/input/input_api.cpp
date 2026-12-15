@@ -25,6 +25,7 @@
 #include <sonar/settings.h>
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <iterator>
@@ -113,25 +114,61 @@ std::atomic<bool> layouts_changed{false};
 
 bool layouts_on(const Input& input) { return !input.script_loaded() && sl_settings_find(seats_key).id != 0; }
 
-// Builds `sonar.input.type.<device>` for persisting controller type overrides per model.
-bool type_key(Input& input, sl_input_device device, char (&key)[SL_SETTINGS_KEY_SIZE]) {
-    sl_input_device_info info{};
-    info.struct_size = sizeof info;
-    if (!input.device_info(device, info))
-        return false;
+const char* device_base_id(const sl_input_device_info& info) {
     const char* id = info.product[0] ? info.product : info.name;
     if (!id[0])
-        id = info.kind == SL_INPUT_DEVICE_GAMEPAD ? "gamepad" : "device";
-    size_t n = 0;
-    for (const char* c = type_prefix; *c && n + 1 < sizeof key; ++c)
-        key[n++] = *c;
-    for (const char* c = id; *c && n + 1 < sizeof key; ++c) {
+        id = info.kind == SL_INPUT_DEVICE_GAMEPAD    ? "gamepad"
+             : info.kind == SL_INPUT_DEVICE_KEYBOARD ? "keyboard"
+                                                     : "mouse";
+    return id;
+}
+
+// Writes sanitized device id, reserving room for an optional "-<16hex>" persistent_id suffix when `persistent_id != 0`.
+void append_device_segment(char (&key)[SL_SETTINGS_KEY_SIZE], size_t& n, const char* id, uint64_t persistent_id) {
+    const size_t suffix_len = persistent_id != 0 ? 17 : 0; // "-" + 16 hex chars
+    const size_t id_limit = (sizeof key - 1 > n + suffix_len) ? (sizeof key - 1 - suffix_len) : n;
+    for (const char* c = id; *c && n < id_limit; ++c) {
         const char ch = *c;
         const bool ok =
             (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
         key[n++] = ok ? ch : '-';
     }
+    if (persistent_id != 0 && n + suffix_len < sizeof key)
+        n += static_cast<size_t>(
+            std::snprintf(key + n, sizeof key - n, "-%016llx", static_cast<unsigned long long>(persistent_id)));
     key[n] = '\0';
+}
+
+// True when another currently connected device of the same kind shares the same model id (with a distinct instance id),
+// so per-instance persistence keeps identical co-op controllers independent.
+bool has_duplicate_model(Input& input, sl_input_device device, const sl_input_device_info& info) {
+    if (info.persistent_id == 0)
+        return false;
+    const char* base = device_base_id(info);
+    sl_input_device devices[64];
+    const uint32_t count = input.device_list(devices, static_cast<uint32_t>(std::size(devices)));
+    for (uint32_t i = 0; i < count && i < std::size(devices); ++i) {
+        if (devices[i].id == device.id)
+            continue;
+        sl_input_device_info other{};
+        other.struct_size = sizeof other;
+        if (!input.device_info(devices[i], other))
+            continue;
+        if (other.kind == info.kind && other.persistent_id != info.persistent_id &&
+            std::strcmp(device_base_id(other), base) == 0)
+            return true;
+    }
+    return false;
+}
+
+// Builds `sonar.input.type.<device>` (or `<device>-<16hex>` when `instance` is true and persistent_id != 0).
+bool type_key(const sl_input_device_info& info, bool instance, char (&key)[SL_SETTINGS_KEY_SIZE]) {
+    if (instance && info.persistent_id == 0)
+        return false;
+    size_t n = 0;
+    for (const char* c = type_prefix; *c && n + 1 < sizeof key; ++c)
+        key[n++] = *c;
+    append_device_segment(key, n, device_base_id(info), instance ? info.persistent_id : 0);
     return true;
 }
 
@@ -158,8 +195,19 @@ void load_controller_type(Input& input, sl_input_device device) {
     info.struct_size = sizeof info;
     if (!input.device_info(device, info) || info.kind != SL_INPUT_DEVICE_GAMEPAD)
         return;
+    char inst_key[SL_SETTINGS_KEY_SIZE];
+    if (type_key(info, true, inst_key)) {
+        const sl_setting setting = type_setting(inst_key);
+        if (setting.id) {
+            const int64_t val = sl_settings_get_int(setting);
+            if (val > 0 && val <= SL_INPUT_CONTROLLER_GAMECUBE) {
+                (void)input.device_set_controller_type(device, static_cast<sl_input_controller_type>(val));
+                return;
+            }
+        }
+    }
     char key[SL_SETTINGS_KEY_SIZE];
-    if (!type_key(input, device, key))
+    if (!type_key(info, false, key))
         return;
     const sl_setting setting = type_setting(key);
     if (!setting.id)
@@ -170,8 +218,19 @@ void load_controller_type(Input& input, sl_input_device device) {
 }
 
 void save_controller_type(Input& input, sl_input_device device, sl_input_controller_type type) {
+    sl_input_device_info info{};
+    info.struct_size = sizeof info;
+    if (!input.device_info(device, info))
+        return;
+    char inst_key[SL_SETTINGS_KEY_SIZE];
+    bool use_instance = false;
+    if (type_key(info, true, inst_key)) {
+        const sl_setting existing = sl_settings_find(inst_key);
+        const bool has_inst = existing.id != 0 && sl_settings_get_int(existing) != 0;
+        use_instance = has_inst || has_duplicate_model(input, device, info);
+    }
     char key[SL_SETTINGS_KEY_SIZE];
-    if (!type_key(input, device, key))
+    if (!type_key(info, use_instance, key))
         return;
     const sl_setting setting = type_setting(key);
     if (!setting.id)
@@ -182,18 +241,12 @@ void save_controller_type(Input& input, sl_input_device device, sl_input_control
         (void)sl_settings_set_int(setting, static_cast<int64_t>(type));
 }
 
-// The device's layout key for a profile; false when the device is gone.
-bool layout_key(Input& input, sl_input_device device, const input::ProfileDesc& profile,
+// The device's layout key for a profile (model-level, or instance-level when `instance` is true and persistent_id !=
+// 0).
+bool layout_key(const sl_input_device_info& info, const input::ProfileDesc& profile, bool instance,
                 char (&key)[SL_SETTINGS_KEY_SIZE]) {
-    sl_input_device_info info{};
-    info.struct_size = sizeof info;
-    if (!input.device_info(device, info))
+    if (instance && info.persistent_id == 0)
         return false;
-    const char* id = info.product[0] ? info.product : info.name;
-    if (!id[0])
-        id = info.kind == SL_INPUT_DEVICE_GAMEPAD    ? "gamepad"
-             : info.kind == SL_INPUT_DEVICE_KEYBOARD ? "keyboard"
-                                                     : "mouse";
     size_t n = 0;
     // A segment's character, lowercase for the profile's name.
     auto put = [&](char c, bool lower) {
@@ -210,9 +263,7 @@ bool layout_key(Input& input, sl_input_device device, const input::ProfileDesc& 
         put(*c, true);
     if (n + 1 < sizeof key)
         key[n++] = '.';
-    for (const char* c = id; *c; ++c)
-        put(*c, false);
-    key[n] = '\0';
+    append_device_segment(key, n, device_base_id(info), instance ? info.persistent_id : 0);
     return true;
 }
 
@@ -232,17 +283,44 @@ sl_setting layout_setting(const char* key) {
     return setting;
 }
 
+bool setting_has_text(const char* key) {
+    const sl_setting setting = sl_settings_find(key);
+    if (!setting.id)
+        return false;
+    size_t len = 0;
+    char probe[2];
+    return sl_settings_get_string(setting, probe, sizeof probe, &len) == SL_OK && len > 0;
+}
+
 // Gives a device the layout its setting holds for each profile, unless it has it: none when the setting is empty.
+// Checks the device's per-instance key first (for identical co-op controllers), then falls back to the model key.
 void load_layout(Input& input, sl_input_device device, bool register_keys, uint64_t time_ns) {
     static char text[SL_INPUT_BINDINGS_TEXT_SIZE]; // main thread only
+    sl_input_device_info info{};
+    info.struct_size = sizeof info;
+    if (!input.device_info(device, info))
+        return;
     for (uint32_t id = SL_INPUT_PROFILE_GAMECUBE; const input::ProfileDesc* profile = input::find_profile(id); ++id) {
         char key[SL_SETTINGS_KEY_SIZE];
-        if (!layout_key(input, device, *profile, key))
-            return;
-        const sl_setting setting = register_keys ? layout_setting(key) : sl_settings_find(key);
+        char inst_key[SL_SETTINGS_KEY_SIZE];
+        const char* chosen_key = nullptr;
         size_t length = 0;
-        if (!setting.id || sl_settings_get_string(setting, text, sizeof text, &length) != SL_OK)
-            continue;
+        bool loaded_setting = false;
+        if (layout_key(info, *profile, true, inst_key)) {
+            const sl_setting setting = register_keys ? layout_setting(inst_key) : sl_settings_find(inst_key);
+            if (setting.id && sl_settings_get_string(setting, text, sizeof text, &length) == SL_OK && length > 0) {
+                chosen_key = inst_key;
+                loaded_setting = true;
+            }
+        }
+        if (!loaded_setting) {
+            if (!layout_key(info, *profile, false, key))
+                return;
+            const sl_setting setting = register_keys ? layout_setting(key) : sl_settings_find(key);
+            if (!setting.id || sl_settings_get_string(setting, text, sizeof text, &length) != SL_OK)
+                continue;
+            chosen_key = key;
+        }
         sl_input_binding bindings[SL_INPUT_MAX_BINDINGS];
         uint32_t count = 0;
         size_t error_at = 0;
@@ -256,7 +334,7 @@ void load_layout(Input& input, sl_input_device device, bool register_keys, uint6
         }
         if (const char* why =
                 input::parse_bindings(*profile, {text, length}, bindings, SL_INPUT_MAX_BINDINGS, count, error_at)) {
-            SL_WARN(log_module, "%s: %s at byte %zu; the device keeps its bindings", key, why, error_at);
+            SL_WARN(log_module, "%s: %s at byte %zu; the device keeps its bindings", chosen_key, why, error_at);
             continue;
         }
         if (own == profile->id && current_count == count &&
@@ -268,11 +346,21 @@ void load_layout(Input& input, sl_input_device device, bool register_keys, uint6
 }
 
 // Writes a device's own layout to its setting, or forgets it for SL_INPUT_PROFILE_NONE.
+// Uses a per-instance key when identical controllers of the same model are connected (or this instance already has
+// one), preserving legacy model-key persistence for single controllers.
 void save_layout(Input& input, sl_input_device device, sl_input_profile profile) {
     static char text[SL_INPUT_BINDINGS_TEXT_SIZE]; // main thread only
     const input::ProfileDesc* desc = input::find_profile(static_cast<uint32_t>(profile));
+    sl_input_device_info info{};
+    info.struct_size = sizeof info;
+    if (!desc || !input.device_info(device, info))
+        return;
+    char inst_key[SL_SETTINGS_KEY_SIZE];
+    bool use_instance = false;
+    if (layout_key(info, *desc, true, inst_key))
+        use_instance = setting_has_text(inst_key) || has_duplicate_model(input, device, info);
     char key[SL_SETTINGS_KEY_SIZE];
-    if (!desc || !layout_key(input, device, *desc, key))
+    if (!layout_key(info, *desc, use_instance, key))
         return;
     const sl_setting setting = layout_setting(key);
     if (!setting.id)
@@ -1090,6 +1178,11 @@ int sl_input_port_is_connected(uint32_t port, sl_input_view view) {
 sl_result sl_input_rumble(uint32_t port, sl_input_rumble_command command) {
     Use input;
     return input ? input->rumble(port, command) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_input_device_pulse_rumble(sl_input_device device, float intensity, uint32_t duration_ms) {
+    Use input;
+    return input ? input->device_pulse_rumble(device, intensity, duration_ms) : SL_ERROR_NOT_INITIALIZED;
 }
 
 sl_result sl_input_record_start(const sl_input_record_desc* desc) {

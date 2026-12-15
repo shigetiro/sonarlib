@@ -110,15 +110,15 @@ struct Place {
     // The columns the frame moves right at 100: whole, since the display adds an even number and a view's offset
     // is whole.
     constexpr int64_t offset() const { return (held_x2 - pivot_x2) / 2; }
-    // At 100 a column and a row are moved by whole numbers, with no arithmetic that could round.
+    // At 100 a column and a row are moved by exact half-pixel steps (whole numbers for the whole frame).
     constexpr double column(double x) const {
-        return percent == 100 ? x + static_cast<double>(offset())
+        return percent == 100 ? x + static_cast<double>(held_x2 - pivot_x2) * 0.5
                               : (static_cast<double>(held_x2) * 100.0 +
                                  (2.0 * x - static_cast<double>(pivot_x2)) * static_cast<double>(percent)) /
                                     200.0;
     }
     constexpr double row(double y) const {
-        return percent == 100 ? y + static_cast<double>((held_y2 - pivot_y2) / 2)
+        return percent == 100 ? y + static_cast<double>(held_y2 - pivot_y2) * 0.5
                               : (static_cast<double>(held_y2) * 100.0 +
                                  (2.0 * y - static_cast<double>(pivot_y2)) * static_cast<double>(percent)) /
                                     200.0;
@@ -138,32 +138,47 @@ struct ViewScale {
     int32_t x = 0, y = 0;
 };
 
-// The place of a view of a valid anchor: a left or right one against the display's edge, a centered one in its
-// middle. A view of the game's 2D (SL_VIEW_2D) is drawn at the UI scale about its anchor's column and row, above 100
-// only at a corner (anchor_ui_scale), or at its own (`own`), then moved by its offset. Any other is at its size, its
-// rows where they are.
-constexpr Place place(const Display& on, uint32_t anchor, bool two_d, ViewScale own = {}) {
+// Whether a view's tile is a non-empty sub-rectangle of the logical frame (sl_view_desc::tile).
+constexpr bool tile_valid(const sl_rect& tile) { return tile.width > 0 && tile.height > 0; }
+
+// The place of a view of a valid anchor: a left or right one against the display's edge (or its tile's proportionally
+// widened edge), a centered one in its middle. A view of the game's 2D (SL_VIEW_2D) is drawn at the UI scale about its
+// anchor's column and row, above 100 only at a corner (anchor_ui_scale), or at its own (`own`), then moved by its
+// offset. Any other is at its size, its rows where they are.
+constexpr Place place(const Display& on, uint32_t anchor, bool two_d, ViewScale own = {}, sl_rect tile = {}) {
     const uint32_t column = anchor_column(anchor);
     Place at;
     if (column == SL_ANCHOR_STRETCH) {
         at.stretched = true;
         return at;
     }
-    const int64_t width2 = 2 * int64_t{on.width}, display2 = 2 * int64_t{on.columns};
+    const bool tiled = tile_valid(tile) && on.width > 0;
+    const int64_t tx0 = tiled ? int64_t{tile.x} : 0;
+    const int64_t tw = tiled ? int64_t{tile.width} : int64_t{on.width};
+    const int64_t ty0 = tiled ? int64_t{tile.y} : 0;
+    const int64_t th = tiled ? int64_t{tile.height} : int64_t{on.height};
+    const int64_t left_x2 = tiled ? (2 * tx0 * int64_t{on.columns} + int64_t{on.width} / 2) / int64_t{on.width} : 0;
+    const int64_t right_x2 = tiled ? (2 * (tx0 + tw) * int64_t{on.columns} + int64_t{on.width} / 2) / int64_t{on.width}
+                                   : 2 * int64_t{on.columns};
+    const int64_t mid_x2 = tiled ? ((2 * tx0 + tw) * int64_t{on.columns} + int64_t{on.width} / 2) / int64_t{on.width}
+                                 : int64_t{on.columns};
     if (column == SL_ANCHOR_RIGHT) {
-        at.held_x2 = display2;
-        at.pivot_x2 = width2;
-    } else if (column != SL_ANCHOR_LEFT) {
-        at.held_x2 = on.columns;
-        at.pivot_x2 = on.width;
+        at.held_x2 = right_x2;
+        at.pivot_x2 = 2 * (tx0 + tw);
+    } else if (column == SL_ANCHOR_LEFT) {
+        at.held_x2 = left_x2;
+        at.pivot_x2 = 2 * tx0;
+    } else {
+        at.held_x2 = mid_x2;
+        at.pivot_x2 = 2 * tx0 + tw;
     }
     if (!two_d)
         return at;
     at.percent = own.percent && view_ui_scale_valid(own.percent) ? own.percent : anchor_ui_scale(on, anchor);
     // The display adds no rows, so a row is held where it is.
-    at.held_y2 = at.pivot_y2 = (anchor & SL_ANCHOR_TOP)      ? 0
-                               : (anchor & SL_ANCHOR_BOTTOM) ? 2 * int64_t{on.height}
-                                                             : int64_t{on.height};
+    at.held_y2 = at.pivot_y2 = (anchor & SL_ANCHOR_TOP)      ? 2 * ty0
+                               : (anchor & SL_ANCHOR_BOTTOM) ? 2 * (ty0 + th)
+                                                             : 2 * ty0 + th;
     at.held_x2 += 2 * int64_t{own.x};
     at.held_y2 += 2 * int64_t{own.y};
     return at;
@@ -219,15 +234,22 @@ struct EdgesPlace {
     DrawPlace fold;
     float left = -1.0f, right = 1.0f, pixel = 0.0f;
 };
-constexpr EdgesPlace edges_place(const Display& on, const Place& at, double x0, double x1) {
-    const double columns = on.columns;
+constexpr EdgesPlace edges_place(const Display& on, const Place& at, double x0, double x1, sl_rect tile = {}) {
+    const bool tiled = tile_valid(tile) && on.width > 0;
+    const double tx0 = tiled ? static_cast<double>(tile.x) : 0.0;
+    const double tx1 =
+        tiled ? static_cast<double>(tile.x) + static_cast<double>(tile.width) : static_cast<double>(on.width);
+    const double dx0 = tiled ? tx0 * static_cast<double>(on.columns) / static_cast<double>(on.width) : 0.0;
+    const double dx1 =
+        tiled ? tx1 * static_cast<double>(on.columns) / static_cast<double>(on.width) : static_cast<double>(on.columns);
+    const double span = dx1 - dx0;
     const double p0 = at.column(x0), p1 = at.column(x1);
     EdgesPlace e;
-    e.fold.a = static_cast<float>((p1 - p0) / columns);
-    e.fold.b = static_cast<float>((p0 + p1) / columns - 1.0);
-    e.left = static_cast<float>(2.0 * at.column(0.0) / columns - 1.0);
-    e.right = static_cast<float>(2.0 * at.column(static_cast<double>(on.width)) / columns - 1.0);
-    e.pixel = static_cast<float>(2.0 * at.percent / 100.0 / columns);
+    e.fold.a = static_cast<float>((p1 - p0) / span);
+    e.fold.b = static_cast<float>(((p0 + p1) - (dx0 + dx1)) / span);
+    e.left = static_cast<float>(2.0 * (at.column(tx0) - dx0) / span - 1.0);
+    e.right = static_cast<float>(2.0 * (at.column(tx1) - dx0) / span - 1.0);
+    e.pixel = static_cast<float>(2.0 * at.percent / 100.0 / span);
     return e;
 }
 // A folded clip x at w of an edges view's vertex as its vertex shader moves it (ShaderVariant::edges): within one
@@ -272,6 +294,32 @@ constexpr PixelRect placed_rect(const Display& on, const Place& at, const Mappin
     const int64_t l = std::clamp(left, map.bound_x0, map.bound_x1), r = std::clamp(right, l, map.bound_x1);
     const int64_t t = std::clamp(top, map.bound_y0, map.bound_y1), u = std::clamp(bottom, t, map.bound_y1);
     return {l, t, r - l, u - t};
+}
+
+// Whether two views' drawn logical areas (each viewport intersected with its scissor, when non-empty) overlap.
+// Whole-frame viewports (width or height <= 0) with no scissor overlap everything.
+inline bool view_bounds_overlap(const sl_view_desc& a, const sl_view_desc& b) {
+    const auto span = [](const sl_view_desc& v, double& x0, double& y0, double& x1, double& y1) {
+        const bool has_vp = v.viewport.width > 0.0f && v.viewport.height > 0.0f;
+        x0 = has_vp ? double{v.viewport.x} : -1e12;
+        y0 = has_vp ? double{v.viewport.y} : -1e12;
+        x1 = has_vp ? double{v.viewport.x} + double{v.viewport.width} : 1e12;
+        y1 = has_vp ? double{v.viewport.y} + double{v.viewport.height} : 1e12;
+        if (v.scissor.width > 0) {
+            const double sx0 = static_cast<double>(v.scissor.x), sy0 = static_cast<double>(v.scissor.y);
+            const double sx1 = sx0 + static_cast<double>(v.scissor.width),
+                         sy1 = sy0 + static_cast<double>(v.scissor.height);
+            x0 = std::max(x0, sx0);
+            y0 = std::max(y0, sy0);
+            x1 = std::min(x1, sx1);
+            y1 = std::min(y1, sy1);
+        }
+        return x0 < x1 && y0 < y1;
+    };
+    double ax0, ay0, ax1, ay1, bx0, by0, bx1, by1;
+    if (!span(a, ax0, ay0, ax1, ay1) || !span(b, bx0, by0, bx1, by1))
+        return false;
+    return ax0 < bx1 && bx0 < ax1 && ay0 < by1 && by0 < ay1;
 }
 
 } // namespace sonar::render

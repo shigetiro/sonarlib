@@ -96,6 +96,11 @@ bool place_lights(const sl_resolved_frame& frame, const Frame& current, const Fr
 // stands for. At most max_given_lights are merged; any past them are dropped.
 void merge_lights(Vector<PlacedLight>& lights);
 
+// Deduplicates world-space lights observed identically across disjoint-viewport world views (split-screen tiles) so
+// shared lamps and effects keep their single-view intensity instead of multiplying by the player count. No-op when
+// the frame has no disjoint world views.
+void dedup_split_view_lights(Vector<PlacedLight>& lights, const sl_view_desc* views, uint32_t view_count);
+
 // The near and far distances, as w, of a projection whose depth is 0 at near and w at far (sl_camera); false
 // unless it is a perspective one with a near distance above 0. A far that is not past near, as an infinite one,
 // is taken as 65536 times near.

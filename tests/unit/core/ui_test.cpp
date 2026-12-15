@@ -3998,25 +3998,73 @@ TEST_CASE("the overlay sheet drags by its top bar, remembers its position across
     CHECK_EQ(sl_ui_is_visible(), 0);
 }
 
-TEST_CASE("the Players page supports controller type overrides, presets, and live interactive rebind capture") {
+TEST_CASE("the Players page supports inline presets, identify buzz, split co-op, and collapsible rebind capture") {
     Library library;
+    struct PulseLog {
+        int count = 0;
+        float last = 0.0f;
+        static void fn(void* user, sl_input_device, uint64_t, float intensity, int) {
+            auto* log = static_cast<PulseLog*>(user);
+            if (intensity > 0.0f) {
+                ++log->count;
+                log->last = intensity;
+            }
+        }
+    } pulse;
+    sl_input_backend backend{};
+    backend.rumble = PulseLog::fn;
+    backend.user = &pulse;
     sl_input_desc idesc{};
     idesc.port_count = 4;
+    idesc.backend = &backend;
     REQUIRE_EQ(sl_input_init(&idesc), SL_OK);
+    REQUIRE_EQ(sl_input_set_seating(SL_INPUT_SEATING_SHARED, 0), SL_OK);
     sl_input_device_desc pad_desc{};
     pad_desc.kind = SL_INPUT_DEVICE_GAMEPAD;
+    pad_desc.caps = SL_INPUT_DEVICE_CAN_RUMBLE;
     pad_desc.backend_id = 1;
     pad_desc.persistent_id = 1;
     pad_desc.name = "Xbox Wireless Controller";
     const sl_input_device pad = sl_input_device_add(&pad_desc, 0);
     REQUIRE(pad.id != 0);
+    sl_input_device_desc kb_desc{};
+    kb_desc.kind = SL_INPUT_DEVICE_KEYBOARD;
+    kb_desc.backend_id = 2;
+    const sl_input_device kb = sl_input_device_add(&kb_desc, 0);
+    REQUIRE(kb.id != 0);
+    REQUIRE_EQ(sl_input_device_get_port(pad), 0u);
+    REQUIRE_EQ(sl_input_device_get_port(kb), 0u);
 
     REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Players")), SL_OK);
     REQUIRE_EQ(sl_ui_show(), SL_OK);
     library.frame(2);
     CHECK(Library::text("page-body").find("Xbox") != std::string::npos);
+    // Active preset is detected inline, and full button remapping is tucked away by default.
+    CHECK(Library::text("pl-d0").find("GameCube Positional") != std::string::npos);
+    CHECK(Library::has("pl-dp0"));
+    CHECK(Library::has("pl-split-kb"));
+    CHECK(!Library::has("pl-b0"));
 
-    // Click Bind on the first control (A) to start capture, then press GAMEPAD_NORTH to bind it.
+    // 1-click Split Kb + Pad puts Keyboard on P1 and Gamepad on P2 (and pulses rumble).
+    library.click("pl-split-kb");
+    CHECK_EQ(sl_input_device_get_port(kb), 0u);
+    CHECK_EQ(sl_input_device_get_port(pad), 1u);
+    CHECK(pulse.count >= 1);
+
+    // 1-click Identify buzzes the controller.
+    const int before_buzz = pulse.count;
+    library.click("pl-id0");
+    CHECK(pulse.count > before_buzz);
+
+    // 1-click inline preset cycling on the controller switches away from GameCube Positional.
+    library.click("pl-dp0", 0.05f);
+    library.frame();
+    CHECK(Library::text("pl-d0").find("GameCube Positional") == std::string::npos);
+
+    // Expand the collapsible button remapper, click Bind on A, then press GAMEPAD_NORTH to bind it.
+    library.click("pl-toggle-binds");
+    library.frame();
+    REQUIRE(Library::has("pl-b0"));
     library.click("pl-b0");
     CHECK(Library::has("pl-listening"));
     library.pad(SL_INPUT_GAMEPAD_NORTH);
@@ -4032,6 +4080,8 @@ TEST_CASE("the Players page supports controller type overrides, presets, and liv
             bindings[i].sources[0].code == SL_INPUT_GAMEPAD_NORTH)
             found_a_north = true;
     CHECK(found_a_north);
+    library.frame();
+    CHECK(Library::text("pl-d0").find("Custom") != std::string::npos);
     sl_input_shutdown();
 }
 

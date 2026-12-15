@@ -6,13 +6,16 @@
 
 #include "render/frame.hpp"
 #include "render/lights.hpp"
+#include "render/place.hpp"
 #include "render/sink.hpp"
 
 #include <sonar/base/vector.hpp>
 #include <sonar/dev/render.h>
 #include <sonar/render.h>
 
+#include <bit>
 #include <cstdint>
+#include <cstring>
 
 namespace sonar::render {
 
@@ -124,6 +127,32 @@ bool place_ray_draws(const sl_resolved_frame& frame, const Frame& current, const
                      Vector<uint32_t>& handles) {
     out.clear();
     handles.clear();
+    // Detect disjoint-viewport split-screen world views so identical world geometry drawn once per player tile is
+    // placed in the ray acceleration structure once rather than duplicated per player.
+    bool split_views = false;
+    uint32_t first_world = UINT32_MAX;
+    for (uint32_t v = 0; v < current.view_count; ++v) {
+        if (!lights_view(current.views[v]) || (current.views[v].flags & SL_VIEW_OVER_SCENE))
+            continue;
+        if (first_world == UINT32_MAX) {
+            first_world = v;
+        } else if (!view_bounds_overlap(current.views[first_world], current.views[v])) {
+            split_views = true;
+            break;
+        }
+    }
+    struct SeenRayDraw {
+        uint64_t key = 0;
+        uint32_t view = 0;
+        uint32_t idx = UINT32_MAX;
+    };
+    Vector<SeenRayDraw> seen;
+    uint32_t seen_mask = 0;
+    if (split_views && current.draw_count > 0) {
+        const size_t cap = std::bit_ceil(std::max<size_t>(size_t{current.draw_count} * 2, 64));
+        if (seen.resize(cap))
+            seen_mask = static_cast<uint32_t>(cap - 1);
+    }
     for (uint32_t d = 0; d < current.draw_count; ++d) {
         if (d >= current.draw_ok.size() || !current.draw_ok[d])
             continue;
@@ -165,35 +194,85 @@ bool place_ray_draws(const sl_resolved_frame& frame, const Frame& current, const
             if (c.occludes && cls != SL_DRAW_CLASS_CHARACTER)
                 mask = static_cast<uint8_t>(mask | SL_RAY_MASK_OCCLUDES);
         }
-        RayDraw* r = out.emplace_back();
-        if (!r)
-            return false;
-        r->handle_first = 0;
-        r->handle_count = 0;
+        RayDraw candidate{};
+        candidate.draw = d;
+        candidate.mesh = desc.mesh.id;
+        candidate.first = first;
+        candidate.count = count;
+        candidate.mask = mask;
+        candidate.cover = covered;
+        candidate.morph = RayMorph{};
         if (kind == RayKind::skinned) {
-            r->handle_first = static_cast<uint32_t>(handles.size());
-            r->handle_count = desc.xform_count;
-            for (uint32_t x = 0; x < desc.xform_count; ++x)
-                if (!handles.push_back(desc.xforms[x].id))
-                    return false;
             for (int i = 0; i < 3; ++i)
                 for (int j = 0; j < 4; ++j)
-                    r->transform[i][j] = i == j ? 1.0f : 0.0f;
+                    candidate.transform[i][j] = i == j ? 1.0f : 0.0f;
         } else {
             const uint32_t xform =
                 desc.xform_count && desc.xforms && desc.xforms[0].id >= 1 ? desc.xforms[0].id - 1 : UINT32_MAX;
             const Mat34 world = presented_world(frame, current, previous, pairing, xform);
             for (int i = 0; i < 3; ++i)
                 for (int j = 0; j < 4; ++j)
-                    r->transform[i][j] = world.m[i][j];
+                    candidate.transform[i][j] = world.m[i][j];
         }
-        r->draw = d;
-        r->mesh = desc.mesh.id;
-        r->first = first;
-        r->count = count;
-        r->mask = mask;
-        r->cover = covered;
-        r->morph = RayMorph{};
+        if (seen_mask) {
+            uint64_t h = 0xcbf29ce484222325ull;
+            const auto mix = [&h](uint64_t w) { h = (h ^ w) * 0x100000001b3ull; };
+            mix(candidate.mesh);
+            mix(uint64_t{candidate.first} << 32 | candidate.count);
+            mix(uint64_t{candidate.mask} << 8 | static_cast<uint32_t>(candidate.cover));
+            if (kind == RayKind::skinned) {
+                mix(desc.xform_count);
+                for (uint32_t x = 0; x < desc.xform_count; ++x)
+                    mix(desc.xforms[x].id);
+            } else {
+                uint32_t bits[12];
+                std::memcpy(bits, candidate.transform, sizeof bits);
+                for (uint32_t b : bits)
+                    mix(b);
+            }
+            if (h == 0)
+                h = 1;
+            uint32_t slot = static_cast<uint32_t>(h) & seen_mask;
+            bool dup = false;
+            while (seen[slot].idx != UINT32_MAX) {
+                if (seen[slot].key == h && seen[slot].view != v &&
+                    !view_bounds_overlap(current.views[seen[slot].view], current.views[v])) {
+                    const RayDraw& prev = out[seen[slot].idx];
+                    if (prev.mesh == candidate.mesh && prev.first == candidate.first && prev.count == candidate.count &&
+                        prev.mask == candidate.mask && prev.cover == candidate.cover) {
+                        if (kind == RayKind::skinned) {
+                            if (prev.handle_count == desc.xform_count) {
+                                bool same_h = true;
+                                for (uint32_t x = 0; x < desc.xform_count; ++x)
+                                    if (handles[prev.handle_first + x] != desc.xforms[x].id) {
+                                        same_h = false;
+                                        break;
+                                    }
+                                dup = same_h;
+                            }
+                        } else if (std::memcmp(prev.transform, candidate.transform, sizeof candidate.transform) == 0) {
+                            dup = true;
+                        }
+                        if (dup)
+                            break;
+                    }
+                }
+                slot = (slot + 1u) & seen_mask;
+            }
+            if (dup)
+                continue;
+            const uint32_t new_idx = static_cast<uint32_t>(out.size());
+            seen[slot] = {h, v, new_idx};
+        }
+        if (kind == RayKind::skinned) {
+            candidate.handle_first = static_cast<uint32_t>(handles.size());
+            candidate.handle_count = desc.xform_count;
+            for (uint32_t x = 0; x < desc.xform_count; ++x)
+                if (!handles.push_back(desc.xforms[x].id))
+                    return false;
+        }
+        if (!out.push_back(candidate))
+            return false;
     }
     return true;
 }

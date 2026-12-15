@@ -202,6 +202,13 @@ typedef struct sl_view_desc {
         the UI scale. Read as ui_scale is; 0 moves nothing. This is x, whole logical pixels right. */
     int32_t ui_offset_x;
     int32_t ui_offset_y; /**< the same move's y, whole logical pixels down */
+    /** The sub-rectangle of the logical frame this view of the game's 2D is placed within, in logical pixels from the
+        frame's top-left corner, for split-screen tiles: a zero width or height is the whole frame. On a wider display
+        the tile's left and right edges map proportionally across the display's columns, matching where a stretched
+        view over that tile lands; the view's anchor and UI scale hold the tile's corners, edges or middle, and its
+        scissor is clamped to the tile's widened display bounds so scaled draws stay inside the tile. Read as ui_scale
+        is. */
+    sl_rect tile;
 } sl_view_desc;
 
 /** Whether a view spans a logical size `width` pixels wide, as the sinks read a view's columns: 1 when its viewport is

@@ -2737,3 +2737,131 @@ TEST_CASE("controller type detection, manual override, native labels, and preset
 
     sl_shutdown();
 }
+
+TEST_CASE("device pulse rumble, shared seating Start rejoin, and independent identical controller persistence") {
+    // 1. Pulse rumble starts, scales by strength, and expires cleanly at deadline.
+    {
+        struct RumbleLog {
+            float last_intensity = -1.0f;
+            int last_hard = -1;
+            int calls = 0;
+            static void fn(void* user, sl_input_device, uint64_t, float intensity, int hard_stop) {
+                auto* log = static_cast<RumbleLog*>(user);
+                log->last_intensity = intensity;
+                log->last_hard = hard_stop;
+                ++log->calls;
+            }
+        } log;
+        sl_input_backend backend{};
+        backend.rumble = RumbleLog::fn;
+        backend.user = &log;
+        sl_input_desc desc{};
+        desc.backend = &backend;
+        sonar::input::Input in;
+        REQUIRE_EQ(in.init(&desc), SL_OK);
+        sl_input_device_desc pad_desc{};
+        pad_desc.kind = SL_INPUT_DEVICE_GAMEPAD;
+        pad_desc.caps = SL_INPUT_DEVICE_CAN_RUMBLE;
+        pad_desc.backend_id = 42;
+        pad_desc.persistent_id = 42;
+        const sl_input_device pad = in.device_add(&pad_desc, 0);
+        REQUIRE(pad.id != 0);
+        REQUIRE_EQ(in.port_set_rumble_strength(0, 0.5f), SL_OK);
+        REQUIRE_EQ(in.device_pulse_rumble(pad, 0.8f, 150, 1000000000ull), SL_OK);
+        CHECK_EQ(log.calls, 1);
+        CHECK(std::fabs(log.last_intensity - 0.4f) < 1e-5f);
+        // Before expiry: stays on.
+        in.update(1100000000ull);
+        CHECK_EQ(log.calls, 1);
+        // At/after expiry: turns off.
+        in.update(1150000000ull);
+        CHECK_EQ(log.calls, 2);
+        CHECK_EQ(log.last_intensity, 0.0f);
+        CHECK_EQ(in.device_pulse_rumble(pad, 0.5f, 0, 1200000000ull), SL_ERROR_INVALID_ARGUMENT);
+    }
+
+    // 2. In shared seating, an unassigned device rejoins the next free port on Start / Enter.
+    {
+        Rig rig;
+        REQUIRE_EQ(rig.in.set_seating(SL_INPUT_SEATING_SHARED, 0), SL_OK);
+        const sl_input_device kb = rig.add(1, SL_INPUT_DEVICE_KEYBOARD, 10);
+        const sl_input_device pad1 = rig.add(2, SL_INPUT_DEVICE_GAMEPAD, 11);
+        const sl_input_device pad2 = rig.add(3, SL_INPUT_DEVICE_GAMEPAD, 12);
+        CHECK_EQ(rig.in.device_port(kb), 0u);
+        CHECK_EQ(rig.in.device_port(pad1), 0u);
+        CHECK_EQ(rig.in.device_port(pad2), 1u);
+        // Pad 2 drops out to unassigned, then presses Start to rejoin Port 1.
+        REQUIRE_EQ(rig.in.device_set_port(pad2, SL_INPUT_PORT_NONE, 4), SL_OK);
+        CHECK_EQ(rig.in.device_port(pad2), SL_INPUT_PORT_NONE);
+        rig.button(pad2, 5, SL_INPUT_GAMEPAD_START, true);
+        CHECK_EQ(rig.in.device_port(pad2), 1u);
+        // Keyboard drops out, then presses Return to claim Port 2 (lowest empty port).
+        REQUIRE_EQ(rig.in.device_set_port(kb, SL_INPUT_PORT_NONE, 6), SL_OK);
+        rig.key(kb, 7, SL_INPUT_KEY_RETURN, true);
+        CHECK_EQ(rig.in.device_port(kb), 2u);
+    }
+
+    // 3. Two identical controllers (same product GUID, distinct persistent_id) persist presets & types independently.
+    {
+        sl_init_desc init{};
+        init.log_level = SL_LOG_WARN;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+        REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
+        REQUIRE_EQ(sl_input_set_seating(SL_INPUT_SEATING_PLUG, 0), SL_OK);
+
+        sl_input_device_desc p1_desc{};
+        p1_desc.kind = SL_INPUT_DEVICE_GAMEPAD;
+        p1_desc.backend_id = 1;
+        p1_desc.persistent_id = 0x1111222233334444ull;
+        p1_desc.name = "DualSense Wireless Controller";
+        p1_desc.product = "030000004c050000e60c000000016800";
+
+        sl_input_device_desc p2_desc = p1_desc;
+        p2_desc.backend_id = 2;
+        p2_desc.persistent_id = 0x5555666677778888ull;
+
+        const sl_input_device pad1 = sl_input_device_add(&p1_desc, 1);
+        const sl_input_device pad2 = sl_input_device_add(&p2_desc, 2);
+        REQUIRE(pad1.id != 0);
+        REQUIRE(pad2.id != 0);
+
+        REQUIRE_EQ(sl_input_device_apply_preset(pad1, "Modern (Xbox / PS)", 3), SL_OK);
+        REQUIRE_EQ(sl_input_device_apply_preset(pad2, "Nintendo Switch", 4), SL_OK);
+        REQUIRE_EQ(sl_input_device_set_controller_type(pad1, SL_INPUT_CONTROLLER_PLAYSTATION), SL_OK);
+        REQUIRE_EQ(sl_input_device_set_controller_type(pad2, SL_INPUT_CONTROLLER_NINTENDO_SWITCH), SL_OK);
+
+        char saved[8192];
+        size_t saved_len = 0;
+        REQUIRE_EQ(sl_settings_save_text(saved, sizeof saved, &saved_len), SL_OK);
+        sl_shutdown();
+
+        // Restart and reconnect in reverse order: each controller restores its own preset & type.
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        REQUIRE_EQ(sl_settings_load_text(saved, saved_len, nullptr), SL_OK);
+        REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+        REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
+        REQUIRE_EQ(sl_input_set_seating(SL_INPUT_SEATING_PLUG, 0), SL_OK);
+
+        const sl_input_device pad2_back = sl_input_device_add(&p2_desc, 10);
+        const sl_input_device pad1_back = sl_input_device_add(&p1_desc, 11);
+        sl_input_device_info i1{}, i2{};
+        REQUIRE_EQ(sl_input_device_get_info(pad1_back, &i1), SL_OK);
+        REQUIRE_EQ(sl_input_device_get_info(pad2_back, &i2), SL_OK);
+        CHECK_EQ(i1.controller_type, SL_INPUT_CONTROLLER_PLAYSTATION);
+        CHECK_EQ(i2.controller_type, SL_INPUT_CONTROLLER_NINTENDO_SWITCH);
+
+        // Press South on both: Modern maps South->A, Switch maps South->B.
+        const sl_input_event ev_down{12, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_SOUTH, 1};
+        REQUIRE_EQ(sl_input_device_event(pad2_back, &ev_down), SL_OK);
+        REQUIRE_EQ(sl_input_device_event(pad1_back, &ev_down), SL_OK);
+        sl_input_begin_tick(20);
+        sl_input_gc_pad g0{}, g1{};
+        REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &g0), SL_OK);
+        REQUIRE_EQ(sl_input_gc_read(1, SL_INPUT_VIEW_TICK, &g1), SL_OK);
+        CHECK_EQ(g0.buttons, uint16_t{SL_INPUT_GC_BUTTON_B}); // pad2_back on port 0 = Switch
+        CHECK_EQ(g1.buttons, uint16_t{SL_INPUT_GC_BUTTON_A}); // pad1_back on port 1 = Modern
+        sl_shutdown();
+    }
+}

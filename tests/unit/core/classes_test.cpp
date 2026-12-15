@@ -2342,6 +2342,28 @@ TEST_CASE("lights a level lines up merge the same at any rounding") {
     }
 }
 
+TEST_CASE("split-screen duplicate world lights deduplicate without starving distinct rooms") {
+    using sonar::render::dedup_split_view_lights;
+    using sonar::render::PlacedLight;
+    sl_view_desc views[4]{};
+    const float coords[4][2] = {{0.0f, 0.0f}, {320.0f, 0.0f}, {0.0f, 240.0f}, {320.0f, 240.0f}};
+    for (int i = 0; i < 4; ++i) {
+        views[i] = world_view(static_cast<float>(i) * 10.0f);
+        views[i].viewport = {coords[i][0], coords[i][1], 320.0f, 240.0f, 0.0f, 1.0f};
+    }
+    sonar::Vector<PlacedLight> lights;
+    // Same world lamp seen by all 4 split-screen players + unique lamp seen only by P4 in another room.
+    for (uint32_t v = 0; v < 4; ++v)
+        REQUIRE(lights.push_back(PlacedLight{{10.0f, 2.0f, 5.0f}, 8.0f, {0.6f, 0.4f, 0.2f}, 1.0f, v, 1.0f, 0, 0.5f}));
+    REQUIRE(lights.push_back(PlacedLight{{90.0f, 2.0f, 5.0f}, 8.0f, {0.1f, 0.5f, 0.9f}, 1.0f, 3, 1.0f, 0, 0.5f}));
+    dedup_split_view_lights(lights, views, 4);
+    REQUIRE_EQ(lights.size(), size_t{2});
+    CHECK_EQ(lights[0].position[0], 10.0f);
+    CHECK(std::fabs(lights[0].color[0] - 0.6f) < 1e-6f);
+    CHECK_EQ(lights[1].position[0], 90.0f);
+    CHECK_EQ(lights[1].view, 3u);
+}
+
 TEST_CASE("the color a draw shows") {
     // A light no rule colors takes the color its draw shows, its combiner run once at its textures' means, scaled as
     // its blend scales the source. A house's window in Animal Crossing glows while the house's light is on: its color

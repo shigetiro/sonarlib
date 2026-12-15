@@ -1948,6 +1948,7 @@ void WindowSystem::attach(Device& d, uint64_t time_ns) {
     d.input = sl_input_device_add(&desc, time_ns);
     if (!d.input.id)
         return;
+    input_mark_platform_device(d.input, time_ns);
     sl_input_event held[max_snapshot];
     const uint32_t count = platform::device_snapshot(d.backend_id, time_ns, held, max_snapshot);
     for (uint32_t i = 0; i < count; ++i) {

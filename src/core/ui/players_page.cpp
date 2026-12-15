@@ -2,6 +2,7 @@
 // The Players & Controllers page: seating mode, rumble, player slot assignment (single-player shared + co-op),
 // 1-click inline per-device presets with active detection, rumble identify, auto-detected controller family with
 // manual override, and collapsible live interactive button/key remapping.
+#include "input/input.hpp"
 #include "ui/pages.hpp"
 
 #include <sonar/runtime.h>
@@ -222,16 +223,9 @@ void PlayersPage::load_effective_bindings(int dev_idx, sl_input_binding* out, ui
     count = 0;
     if (dev_idx < 0 || static_cast<uint32_t>(dev_idx) >= device_count_)
         return;
-    sl_input_profile own = SL_INPUT_PROFILE_NONE;
-    const uint32_t own_count = sl_input_device_get_bindings(devices_[dev_idx], &own, out, SL_INPUT_MAX_BINDINGS);
-    if (own == SL_INPUT_PROFILE_GAMECUBE && own_count > 0) {
-        count = own_count < SL_INPUT_MAX_BINDINGS ? own_count : SL_INPUT_MAX_BINDINGS;
-        return;
-    }
-    const uint32_t port = infos_[dev_idx].port != SL_INPUT_PORT_NONE ? infos_[dev_idx].port : 0;
-    const uint32_t port_count = sl_input_port_get_bindings(port, out, SL_INPUT_MAX_BINDINGS);
-    if (port_count > 0) {
-        count = port_count < SL_INPUT_MAX_BINDINGS ? port_count : SL_INPUT_MAX_BINDINGS;
+    const uint32_t eff = sonar::input_effective_bindings(devices_[dev_idx], out, SL_INPUT_MAX_BINDINGS);
+    if (eff > 0) {
+        count = eff < SL_INPUT_MAX_BINDINGS ? eff : SL_INPUT_MAX_BINDINGS;
         return;
     }
     count = sl_input_default_bindings_for_type(SL_INPUT_PROFILE_GAMECUBE, infos_[dev_idx].controller_type,
@@ -349,22 +343,26 @@ void PlayersPage::write(Markup& m, Snapshot& snapshot, const SettingRules& rules
         m.close();
     }
 
-    // Detect whether a keyboard and gamepad currently share a port (for 1-click Split Kb + Pad co-op).
-    bool can_split_kb_pad = false;
-    if (ports > 1) {
-        for (uint32_t p = 0; p < ports && !can_split_kb_pad; ++p) {
+    // Detect whether multiple independent device groups share a port (for 1-click Split co-op).
+    bool can_split_shared = false;
+    bool split_is_kb_pad = false;
+    if (ports > 1 && free_port() != SL_INPUT_PORT_NONE) {
+        for (uint32_t p = 0; p < ports && !can_split_shared; ++p) {
             bool has_kb = false;
-            bool has_pad = false;
+            uint32_t pads = 0;
             for (uint32_t i = 0; i < device_count_; ++i) {
                 if (infos_[i].port != p)
                     continue;
                 if (infos_[i].kind == SL_INPUT_DEVICE_KEYBOARD)
                     has_kb = true;
                 else if (infos_[i].kind == SL_INPUT_DEVICE_GAMEPAD)
-                    has_pad = true;
+                    ++pads;
             }
-            if (has_kb && has_pad && free_port() != SL_INPUT_PORT_NONE)
-                can_split_kb_pad = true;
+            const uint32_t groups = (has_kb ? 1u : 0u) + pads;
+            if (groups >= 2) {
+                can_split_shared = true;
+                split_is_kb_pad = has_kb && pads > 0;
+            }
         }
     }
 
@@ -407,9 +405,9 @@ void PlayersPage::write(Markup& m, Snapshot& snapshot, const SettingRules& rules
     m.close();
     if (ports > 1) {
         m.open("div", "pl-swaps", "btns");
-        if (can_split_kb_pad) {
+        if (can_split_shared) {
             m.stop("div", "pl-split-kb", "btn small primary", action_stop(StopKind::button, "split-kb", ""));
-            m.raw("Split Kb + Pad (P1 / P2)");
+            m.raw(split_is_kb_pad ? "Split Kb + Pad (P1 / P2)" : "Split Shared Port");
         }
         for (uint32_t p = 0; p + 1 < ports; ++p) {
             std::snprintf(id, sizeof id, "pl-swap%u", p);
@@ -652,28 +650,22 @@ bool PlayersPage::act(const char* act, const char* value) {
     }
     if (std::strcmp(act, "split-kb") == 0) {
         const uint32_t ports = sl_input_port_count();
-        const uint32_t target = free_port();
-        if (target == SL_INPUT_PORT_NONE) {
+        if (free_port() == SL_INPUT_PORT_NONE) {
             set_notice("No free player slot available", true);
             return true;
         }
         for (uint32_t p = 0; p < ports; ++p) {
-            bool has_kb = false;
-            int pad_idx = -1;
-            for (uint32_t i = 0; i < device_count_; ++i) {
-                if (infos_[i].port != p)
-                    continue;
-                if (infos_[i].kind == SL_INPUT_DEVICE_KEYBOARD)
-                    has_kb = true;
-                else if (infos_[i].kind == SL_INPUT_DEVICE_GAMEPAD && pad_idx < 0)
-                    pad_idx = static_cast<int>(i);
-            }
-            if (has_kb && pad_idx >= 0) {
-                if (sl_input_device_set_port(devices_[pad_idx], target, now) == SL_OK) {
-                    (void)sl_input_device_pulse_rumble(devices_[pad_idx], 0.55f, 160);
+            sl_input_device moved{0};
+            uint32_t target = SL_INPUT_PORT_NONE;
+            if (sl_input_split_shared_port(p, now, &moved, &target) == SL_OK) {
+                sl_input_device_info moved_info{};
+                moved_info.struct_size = sizeof moved_info;
+                if (sl_input_device_get_info(moved, &moved_info) == SL_OK) {
+                    if (moved_info.kind == SL_INPUT_DEVICE_GAMEPAD)
+                        (void)sl_input_device_pulse_rumble(moved, 0.55f, 160);
                     char msg[notice_size];
-                    std::snprintf(msg, sizeof msg, "Co-op split: Keyboard is Player %u, %s is Player %u", p + 1,
-                                  shown_name(infos_[pad_idx]), target + 1);
+                    std::snprintf(msg, sizeof msg, "Co-op split: %s moved to Player %u", shown_name(moved_info),
+                                  target + 1);
                     set_notice(msg);
                 }
                 return true;

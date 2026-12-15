@@ -4,7 +4,9 @@
 
 #include "input/presets.hpp"
 #include "input/profile.hpp"
+#include "input/synthetic_backend.hpp"
 
+#include <sonar/base/memory.hpp>
 #include <sonar/time.h>
 
 #include <cmath>
@@ -42,6 +44,11 @@ void copy_name(char (&out)[SL_INPUT_DEVICE_NAME_SIZE], const char* in) {
 } // namespace
 
 // ---- Lifetime ---------------------------------------------------------------------------------------------------
+
+Input::~Input() {
+    if (SyntheticBackend* backend = script_backend_.exchange(nullptr, std::memory_order_acq_rel))
+        mem_delete(backend);
+}
 
 sl_result Input::init(const sl_input_desc* desc) {
     if (port_count_ != 0)
@@ -159,11 +166,31 @@ void Input::refresh(uint8_t p, uint64_t time) {
     send(p, time);
 }
 
+bool Input::uses_type_defaults(const Device& d, uint8_t p) const {
+#if defined(SL_PLATFORM_CONSOLE)
+    (void)d;
+    (void)p;
+    return false;
+#else
+    if (!d.platform_device || !settings_bound_ || script_loaded() || d.kind != SL_INPUT_DEVICE_GAMEPAD)
+        return false;
+    const MainPort& port = ports_[p];
+    return d.own_profile == SL_INPUT_PROFILE_NONE && !port.custom_bindings && port.profile == SL_INPUT_PROFILE_GAMECUBE;
+#endif
+}
+
 const sl_input_binding* Input::bindings_of(const Device& d, uint8_t p, uint32_t& count) const {
     const MainPort& port = ports_[p];
     if (d.own_profile != SL_INPUT_PROFILE_NONE && d.own_profile == port.profile) {
         count = d.own_count;
         return d.own;
+    }
+    if (uses_type_defaults(d, p)) {
+        const sl_input_controller_type effective =
+            d.override_type != SL_INPUT_CONTROLLER_UNKNOWN ? d.override_type : d.detected_type;
+        if (const sl_input_binding* span =
+                default_bindings_for_type_span(static_cast<sl_input_profile>(port.profile), effective, d.kind, count))
+            return span;
     }
     count = port.settings.binding_count;
     return port.settings.bindings;
@@ -391,15 +418,21 @@ sl_result Input::device_event(sl_input_device device, const sl_input_event* even
         if (d->kind != SL_INPUT_DEVICE_MOUSE || event->code >= 32)
             return SL_ERROR_INVALID_ARGUMENT;
         const uint32_t bit = 1u << event->code;
+        if (down && !(raw.mouse & bit))
+            source = SL_INPUT_SOURCE_MOUSE_BUTTON;
         raw.mouse = down ? raw.mouse | bit : raw.mouse & ~bit;
         break;
     }
     default: return SL_ERROR_INVALID_ARGUMENT;
     }
+    if (source != SL_INPUT_SOURCE_NONE) {
+        d->last_event_ns = event->time_ns;
+        d->last_event_seq = ++activity_seq_;
+    }
     send_pending();
     // In press and shared seating, an unseated device pressing Start or Enter claims the next free port;
     // in press seating while nobody plays yet, any press port 0's bindings read also seats player 1.
-    if (source != SL_INPUT_SOURCE_NONE && d->port == port_none &&
+    if (source != SL_INPUT_SOURCE_NONE && source != SL_INPUT_SOURCE_MOUSE_BUTTON && d->port == port_none &&
         ((claims && seating_ != SL_INPUT_SEATING_PLUG) ||
          (seating_ == SL_INPUT_SEATING_PRESS && nobody_seated() && reads(*d, 0, source, event->code))))
         claim(*d);
@@ -411,6 +444,7 @@ sl_result Input::device_event(sl_input_device device, const sl_input_event* even
 }
 
 sl_result Input::device_pulse_rumble(sl_input_device device, float intensity, uint32_t duration_ms, uint64_t now_ns) {
+    ScriptLock sl(*this);
     Device* d = devices_.get(device);
     if (!d || std::isnan(intensity) || duration_ms == 0)
         return SL_ERROR_INVALID_ARGUMENT;
@@ -426,6 +460,7 @@ sl_result Input::device_pulse_rumble(sl_input_device device, float intensity, ui
 }
 
 void Input::update(uint64_t now_ns) {
+    ScriptLock sl(*this);
     send_pending();
     if (const uint8_t seating = seating_request_.exchange(no_request, std::memory_order_acq_rel);
         seating != no_request && !script_loaded())
@@ -464,6 +499,7 @@ void Input::update(uint64_t now_ns) {
 }
 
 void Input::stop_rumble() {
+    ScriptLock sl(*this);
     for (std::atomic<uint8_t>& command : rumble_command_)
         command.store(SL_INPUT_RUMBLE_STOP, std::memory_order_relaxed);
     devices_.for_each([](uint32_t, Device& d) {
@@ -505,6 +541,7 @@ sl_result Input::set_seating(uint32_t seating, uint64_t time_ns) {
 }
 
 sl_result Input::port_swap(uint32_t a, uint32_t b, uint64_t time_ns) {
+    ScriptLock sl(*this);
     if (a >= port_count_ || b >= port_count_)
         return SL_ERROR_INVALID_ARGUMENT;
     if (a == b)
@@ -533,6 +570,7 @@ sl_result Input::port_swap(uint32_t a, uint32_t b, uint64_t time_ns) {
 }
 
 sl_result Input::device_set_port(sl_input_device device, uint32_t port, uint64_t time_ns) {
+    ScriptLock sl(*this);
     Device* d = devices_.get(device);
     if (!d || (port != SL_INPUT_PORT_NONE && port >= port_count_))
         return SL_ERROR_INVALID_ARGUMENT;
@@ -552,12 +590,159 @@ sl_result Input::device_set_port(sl_input_device device, uint32_t port, uint64_t
     return SL_OK;
 }
 
+sl_result Input::split_shared_port(uint32_t port, uint64_t time_ns, sl_input_device* moved_device,
+                                   uint32_t* target_port) {
+    ScriptLock sl(*this);
+    if (moved_device)
+        *moved_device = sl_input_device{0};
+    if (target_port)
+        *target_port = SL_INPUT_PORT_NONE;
+    if (port >= port_count_)
+        return SL_ERROR_INVALID_ARGUMENT;
+    const uint8_t target = free_seat();
+    if (target == port_none)
+        return SL_ERROR_NOT_FOUND;
+
+    struct Group {
+        bool is_kb_mouse = false;
+        sl_input_device primary = sl_input_device{0};
+        uint64_t last_event_ns = 0;
+        uint64_t last_event_seq = 0;
+        uint64_t order = UINT64_MAX;
+    };
+
+    Group groups[max_devices];
+    uint32_t group_count = 0;
+
+    // Keyboards and mice on `port` form one group only when a keyboard is present; a lone mouse is never split out.
+    Group kb_group{};
+    kb_group.is_kb_mouse = true;
+    bool has_kb = false;
+    uint64_t kb_primary_order = UINT64_MAX;
+    devices_.for_each([&](uint32_t id, const Device& d) {
+        if (d.port != port || d.kind == SL_INPUT_DEVICE_GAMEPAD)
+            return;
+        if (d.kind == SL_INPUT_DEVICE_KEYBOARD) {
+            has_kb = true;
+            if (d.order < kb_primary_order) {
+                kb_primary_order = d.order;
+                kb_group.primary = sl_input_device{id};
+            }
+        }
+        if (d.order < kb_group.order)
+            kb_group.order = d.order;
+        if (d.last_event_seq != 0 &&
+            (kb_group.last_event_seq == 0 || d.last_event_ns > kb_group.last_event_ns ||
+             (d.last_event_ns == kb_group.last_event_ns && d.last_event_seq > kb_group.last_event_seq))) {
+            kb_group.last_event_ns = d.last_event_ns;
+            kb_group.last_event_seq = d.last_event_seq;
+        }
+    });
+    if (has_kb)
+        groups[group_count++] = kb_group;
+
+    // Each gamepad on `port` is its own independent group.
+    devices_.for_each([&](uint32_t id, const Device& d) {
+        if (d.port != port || d.kind != SL_INPUT_DEVICE_GAMEPAD)
+            return;
+        Group g{};
+        g.is_kb_mouse = false;
+        g.primary = sl_input_device{id};
+        g.last_event_ns = d.last_event_ns;
+        g.last_event_seq = d.last_event_seq;
+        g.order = d.order;
+        groups[group_count++] = g;
+    });
+
+    if (group_count < 2)
+        return SL_ERROR_NOT_FOUND;
+
+    // Keep the most recently active group on `port`. On a tie (or before any press), keep Keyboard+Mouse first,
+    // otherwise keep the earliest-added gamepad.
+    const auto keep_better = [](const Group& a, const Group& b) {
+        const bool a_active = a.last_event_seq != 0;
+        const bool b_active = b.last_event_seq != 0;
+        if (a_active != b_active)
+            return a_active;
+        if (a_active) {
+            if (a.last_event_ns != b.last_event_ns)
+                return a.last_event_ns > b.last_event_ns;
+            if (a.last_event_seq != b.last_event_seq)
+                return a.last_event_seq > b.last_event_seq;
+        }
+        if (a.is_kb_mouse != b.is_kb_mouse)
+            return a.is_kb_mouse;
+        return a.order < b.order;
+    };
+
+    uint32_t keeper = 0;
+    for (uint32_t i = 1; i < group_count; ++i)
+        if (keep_better(groups[i], groups[keeper]))
+            keeper = i;
+
+    // Pick which other group moves to `target`: most active among remaining, else gamepad over kb, else earliest added.
+    uint32_t mover = keeper == 0 ? 1u : 0u;
+    for (uint32_t i = 0; i < group_count; ++i) {
+        if (i == keeper || i == mover)
+            continue;
+        const Group& a = groups[i];
+        const Group& b = groups[mover];
+        const bool a_active = a.last_event_seq != 0;
+        const bool b_active = b.last_event_seq != 0;
+        bool better = false;
+        if (a_active != b_active)
+            better = a_active;
+        else if (a_active && a.last_event_ns != b.last_event_ns)
+            better = a.last_event_ns > b.last_event_ns;
+        else if (a_active && a.last_event_seq != b.last_event_seq)
+            better = a.last_event_seq > b.last_event_seq;
+        else if (a.is_kb_mouse != b.is_kb_mouse)
+            better = !a.is_kb_mouse;
+        else
+            better = a.order < b.order;
+        if (better)
+            mover = i;
+    }
+
+    send_pending();
+    const Group& moving = groups[mover];
+    if (moving.is_kb_mouse) {
+        uint32_t ids[max_devices];
+        uint32_t n = 0;
+        devices_.for_each([&](uint32_t id, Device& d) {
+            if (d.port == port && d.kind != SL_INPUT_DEVICE_GAMEPAD) {
+                ids[n++] = id;
+                detach(d);
+            }
+        });
+        for (uint32_t i = 0; i < n; ++i)
+            if (Device* d = devices_.get(ids[i]))
+                attach(*d, target);
+    } else {
+        Device* d = devices_.get(moving.primary);
+        if (!d)
+            return SL_ERROR_NOT_FOUND;
+        detach(*d);
+        ports_[target].waiting_for = 0;
+        attach(*d, target);
+    }
+    refresh(static_cast<uint8_t>(port), time_ns);
+    refresh(target, time_ns);
+    if (moved_device)
+        *moved_device = moving.primary;
+    if (target_port)
+        *target_port = target;
+    return SL_OK;
+}
+
 uint32_t Input::device_port(sl_input_device device) const {
+    ScriptLock sl(*this);
     const Device* d = devices_.get(device);
     return d ? d->port : SL_INPUT_PORT_NONE;
 }
 
 uint32_t Input::device_list(sl_input_device* out, uint32_t capacity) const {
+    ScriptLock sl(*this);
     // In the order added: each device's place is how many were added before it.
     const uint32_t count = devices_.size();
     devices_.for_each([&](uint32_t id, const Device& d) {
@@ -570,6 +755,7 @@ uint32_t Input::device_list(sl_input_device* out, uint32_t capacity) const {
 }
 
 bool Input::device_info(sl_input_device device, sl_input_device_info& out) const {
+    ScriptLock sl(*this);
     const Device* d = devices_.get(device);
     if (!d)
         return false;
@@ -586,15 +772,74 @@ bool Input::device_info(sl_input_device device, sl_input_device_info& out) const
 }
 
 sl_result Input::device_set_controller_type(sl_input_device device, sl_input_controller_type type) {
+    ScriptLock sl(*this);
     Device* d = devices_.get(device);
     const uint32_t raw_type = static_cast<uint32_t>(type);
     if (!d || raw_type > SL_INPUT_CONTROLLER_GAMECUBE)
         return SL_ERROR_INVALID_ARGUMENT;
     d->override_type = type;
+    if (d->port != port_none && uses_type_defaults(*d, d->port)) {
+        uint32_t used = 0;
+        const sl_input_binding* list = bindings_of(*d, d->port, used);
+        reset_toggles(list, used, d->kind, d->raw, d->toggles);
+        evaluate_device(*d);
+        refresh(d->port, sent_time_);
+    }
     return SL_OK;
 }
 
+void Input::device_mark_platform(sl_input_device device, uint64_t time_ns) {
+    ScriptLock sl(*this);
+    Device* d = devices_.get(device);
+    if (!d || d->platform_device)
+        return;
+    d->platform_device = true;
+    if (d->port != port_none && uses_type_defaults(*d, d->port)) {
+        uint32_t used = 0;
+        const sl_input_binding* list = bindings_of(*d, d->port, used);
+        reset_toggles(list, used, d->kind, d->raw, d->toggles);
+        evaluate_device(*d);
+        refresh(d->port, time_ns);
+    }
+}
+
+void Input::set_settings_bound(bool bound, uint64_t time_ns) {
+    ScriptLock sl(*this);
+    if (settings_bound_ == bound)
+        return;
+    settings_bound_ = bound;
+    if (!bound)
+        return;
+    uint32_t touched = 0;
+    devices_.for_each([&](uint32_t, Device& d) {
+        if (d.port != port_none && uses_type_defaults(d, d.port)) {
+            uint32_t used = 0;
+            const sl_input_binding* list = bindings_of(d, d.port, used);
+            reset_toggles(list, used, d.kind, d.raw, d.toggles);
+            evaluate_device(d);
+            touched |= 1u << d.port;
+        }
+    });
+    for (uint8_t p = 0; p < port_count_; ++p)
+        if (touched & (1u << p))
+            refresh(p, time_ns);
+}
+
+uint32_t Input::effective_bindings(sl_input_device device, sl_input_binding* out, uint32_t capacity) const {
+    ScriptLock sl(*this);
+    const Device* d = devices_.get(device);
+    if (!d || port_count_ == 0)
+        return 0;
+    const uint8_t p = d->port != port_none ? d->port : 0;
+    uint32_t count = 0;
+    const sl_input_binding* bindings = bindings_of(*d, p, count);
+    for (uint32_t i = 0; out && i < capacity && i < count; ++i)
+        out[i] = bindings[i];
+    return count;
+}
+
 uint32_t Input::port_device_count(uint32_t port) const {
+    ScriptLock sl(*this);
     const MainPort* p = port_at(port);
     return p ? p->devices : 0;
 }
@@ -607,6 +852,7 @@ sl_result Input::port_set_profile(uint32_t port, sl_input_profile profile, uint6
     send_pending();
     p->settings.reset(desc);
     p->profile = static_cast<uint8_t>(profile);
+    p->custom_bindings = false;
     const uint8_t index = static_cast<uint8_t>(port);
     reevaluate_port(index, true);
     refresh(index, time_ns);
@@ -626,6 +872,7 @@ sl_result Input::port_set_bindings(uint32_t port, const sl_input_binding* bindin
     for (uint32_t i = 0; i < count; ++i)
         p->settings.bindings[i] = bindings[i];
     p->settings.binding_count = count;
+    p->custom_bindings = true;
     const uint8_t index = static_cast<uint8_t>(port);
     reevaluate_port(index, true);
     refresh(index, time_ns);
@@ -634,6 +881,7 @@ sl_result Input::port_set_bindings(uint32_t port, const sl_input_binding* bindin
 
 sl_result Input::device_set_bindings(sl_input_device device, sl_input_profile profile, const sl_input_binding* bindings,
                                      uint32_t count, uint64_t time_ns) {
+    ScriptLock sl(*this);
     Device* d = devices_.get(device);
     const ProfileDesc* desc = find_profile(static_cast<uint32_t>(profile));
     if (!d || (!desc && profile != SL_INPUT_PROFILE_NONE) || count > SL_INPUT_MAX_BINDINGS || (count > 0 && !bindings))
@@ -658,6 +906,7 @@ sl_result Input::device_set_bindings(sl_input_device device, sl_input_profile pr
 
 uint32_t Input::device_bindings(sl_input_device device, sl_input_profile* profile, sl_input_binding* out,
                                 uint32_t capacity) const {
+    ScriptLock sl(*this);
     const Device* d = devices_.get(device);
     if (profile)
         *profile = d ? static_cast<sl_input_profile>(d->own_profile) : SL_INPUT_PROFILE_NONE;
@@ -765,6 +1014,7 @@ const View& Input::view(sl_input_view v) const {
 void Input::begin_tick(uint64_t deadline_ns) {
     if (port_count_ == 0)
         return;
+    script_pump(deadline_ns);
     std::lock_guard lock(game_mutex_);
     if (deadline_ns < tick_deadline_)
         deadline_ns = tick_deadline_;
@@ -788,6 +1038,7 @@ void Input::begin_tick(uint64_t deadline_ns) {
 void Input::begin_retrace(uint64_t deadline_ns) {
     if (port_count_ == 0)
         return;
+    script_pump(deadline_ns);
     std::lock_guard lock(game_mutex_);
     while (const Event* e = staged(retrace_events_ - tick_events_)) {
         if (e->time_ns > deadline_ns)
@@ -967,12 +1218,25 @@ Input::Layer Input::replay_boundary(PairFn fn, void* user) {
 
 // ---- Game side: device scripts ----------------------------------------------------------------------------------
 
-void Input::script_set(Vector<SetStep>&& steps, sl_rate video_rate) {
-    std::lock_guard lock(game_mutex_);
-    set_steps_ = std::move(steps);
-    set_next_ = 0;
-    script_rate_ = video_rate;
-    script_loaded_.store(true, std::memory_order_release);
+void Input::script_set(Vector<SetStep>&& steps, sl_rate video_rate, SyntheticBackend* deferred_backend) {
+    {
+        std::lock_guard lock(game_mutex_);
+        set_steps_ = std::move(steps);
+        set_next_ = 0;
+        script_rate_ = video_rate;
+        script_loaded_.store(true, std::memory_order_release);
+    }
+    if (SyntheticBackend* old = script_backend_.exchange(deferred_backend, std::memory_order_acq_rel))
+        mem_delete(old);
+}
+
+void Input::script_pump(uint64_t deadline_ns) {
+    SyntheticBackend* backend = script_backend_.load(std::memory_order_acquire);
+    if (!backend)
+        return;
+    std::lock_guard lock(script_mutex_);
+    if (!backend->done())
+        (void)backend->pump(*this, deadline_ns);
 }
 
 sl_rate Input::script_rate() const {

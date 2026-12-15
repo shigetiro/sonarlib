@@ -20,6 +20,8 @@ const char* axis_label(sl_input_controller_type type, sl_input_gamepad_axis axis
 const char* source_label(sl_input_controller_type type, sl_input_source source, char* buffer, size_t capacity) noexcept;
 
 // Recommended default bindings for a controller family and device kind.
+const sl_input_binding* default_bindings_for_type_span(sl_input_profile profile, sl_input_controller_type type,
+                                                       sl_input_device_kind kind, uint32_t& count) noexcept;
 uint32_t default_bindings_for_type(sl_input_profile profile, sl_input_controller_type type, sl_input_device_kind kind,
                                    sl_input_binding* out, uint32_t capacity) noexcept;
 

@@ -311,6 +311,7 @@ sl_input_set_seating
 sl_input_settings_bind
 sl_input_shutdown
 sl_input_source_label
+sl_input_split_shared_port
 sl_input_update
 sl_is_initialized
 sl_j3d_begin_frame

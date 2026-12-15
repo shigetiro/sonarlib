@@ -563,6 +563,17 @@ SL_API sl_result sl_input_device_set_port(sl_input_device device, uint32_t port,
     port keeps its own bindings and stick and trigger settings. SL_ERROR_INVALID_ARGUMENT for a port out of range,
     SL_ERROR_NOT_INITIALIZED while input is stopped; the same port twice does nothing. Main thread. */
 SL_API sl_result sl_input_port_swap(uint32_t a, uint32_t b, uint64_t time_ns);
+/** Splits a port shared by multiple independent device groups (such as a keyboard/mouse pair and a gamepad, or two
+    gamepads) by keeping the most recently active group on `port` and moving another group to the lowest free port at
+    `time_ns`. Keyboards and mice on `port` count as one group and move together; a mouse without a keyboard on `port`
+    is not split out on its own. When activity is tied (or no press has occurred yet), the keyboard/mouse group stays
+    on `port` and otherwise the earliest-added gamepad stays. When `moved_device` or `target_port` is non-NULL, writes
+    the primary moved device (preferring a keyboard over a mouse if the keyboard/mouse group moved) and its new port.
+    Returns SL_OK when a group was moved, SL_ERROR_NOT_FOUND when `port` has fewer than two splittable groups or no
+    free port exists, SL_ERROR_INVALID_ARGUMENT for a port out of range, or SL_ERROR_NOT_INITIALIZED while input is
+    stopped. Main thread. */
+SL_API sl_result sl_input_split_shared_port(uint32_t port, uint64_t time_ns, sl_input_device* moved_device,
+                                            uint32_t* target_port);
 
 /** Writes up to `capacity` of the devices added and not removed, in the order they were added, and returns how many
     there are; `out` may be NULL to count them. 0 while input is stopped. Main thread. */

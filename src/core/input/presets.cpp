@@ -95,8 +95,8 @@ constexpr sl_input_binding gc_switch_pad[] = {
     make_bind(SL_INPUT_CONTROL_TRIGGER(SL_INPUT_GC_TRIGGER_R), pad_axis(SL_INPUT_GAMEPAD_RIGHT_TRIGGER)),
 };
 
-// Ergonomic PC keyboard default: WASD movement, Arrows D-pad, IJKL C-stick, Space=A, Q=B, E=X, F=Y, R=Z, Tab=L,
-// LShift=R (palette shift / trigger), Enter=Start.
+// Ergonomic PC keyboard default: WASD movement, Arrows D-pad, IJKL C-stick, Space=A, Q/Backspace/Esc=B, E=X, F=Y,
+// R=Z, Tab=L, LShift=R (palette shift / trigger), Enter=Start.
 constexpr sl_input_binding gc_keyboard_standard[] = {
     make_bind(SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_MAIN, SL_INPUT_DIR_UP), key_src(SL_INPUT_KEY_W)),
     make_bind(SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_MAIN, SL_INPUT_DIR_LEFT), key_src(SL_INPUT_KEY_A)),
@@ -108,6 +108,8 @@ constexpr sl_input_binding gc_keyboard_standard[] = {
     make_bind(SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_C, SL_INPUT_DIR_RIGHT), key_src(SL_INPUT_KEY_L)),
     make_bind(gc_btn(SL_INPUT_GC_BIT_A), key_src(SL_INPUT_KEY_SPACE)),
     make_bind(gc_btn(SL_INPUT_GC_BIT_B), key_src(SL_INPUT_KEY_Q)),
+    make_bind(gc_btn(SL_INPUT_GC_BIT_B), key_src(SL_INPUT_KEY_BACKSPACE)),
+    make_bind(gc_btn(SL_INPUT_GC_BIT_B), key_src(SL_INPUT_KEY_ESCAPE)),
     make_bind(gc_btn(SL_INPUT_GC_BIT_X), key_src(SL_INPUT_KEY_E)),
     make_bind(gc_btn(SL_INPUT_GC_BIT_Y), key_src(SL_INPUT_KEY_F)),
     make_bind(gc_btn(SL_INPUT_GC_BIT_Z), key_src(SL_INPUT_KEY_R)),
@@ -458,24 +460,35 @@ const char* source_label(sl_input_controller_type type, sl_input_source source, 
     return buffer;
 }
 
-uint32_t default_bindings_for_type(sl_input_profile profile, sl_input_controller_type type, sl_input_device_kind kind,
-                                   sl_input_binding* out, uint32_t capacity) noexcept {
+const sl_input_binding* default_bindings_for_type_span(sl_input_profile profile, sl_input_controller_type type,
+                                                       sl_input_device_kind kind, uint32_t& count) noexcept {
+    count = 0;
     if (profile != SL_INPUT_PROFILE_GAMECUBE)
-        return 0;
-    if (kind == SL_INPUT_DEVICE_KEYBOARD || kind == SL_INPUT_DEVICE_MOUSE)
-        return copy_bindings(gc_keyboard_standard, static_cast<uint32_t>(std::size(gc_keyboard_standard)), out,
-                             capacity);
+        return nullptr;
+    if (kind == SL_INPUT_DEVICE_KEYBOARD || kind == SL_INPUT_DEVICE_MOUSE) {
+        count = static_cast<uint32_t>(std::size(gc_keyboard_standard));
+        return gc_keyboard_standard;
+    }
     switch (type) {
     case SL_INPUT_CONTROLLER_GAMECUBE:
-        return copy_bindings(gc_positional_pad, static_cast<uint32_t>(std::size(gc_positional_pad)), out, capacity);
+        count = static_cast<uint32_t>(std::size(gc_positional_pad));
+        return gc_positional_pad;
     case SL_INPUT_CONTROLLER_NINTENDO_SWITCH:
-        return copy_bindings(gc_switch_pad, static_cast<uint32_t>(std::size(gc_switch_pad)), out, capacity);
+        count = static_cast<uint32_t>(std::size(gc_switch_pad));
+        return gc_switch_pad;
     case SL_INPUT_CONTROLLER_XBOX:
     case SL_INPUT_CONTROLLER_PLAYSTATION:
     case SL_INPUT_CONTROLLER_GENERIC:
     case SL_INPUT_CONTROLLER_UNKNOWN:
-    default: return copy_bindings(gc_modern_pad, static_cast<uint32_t>(std::size(gc_modern_pad)), out, capacity);
+    default: count = static_cast<uint32_t>(std::size(gc_modern_pad)); return gc_modern_pad;
     }
+}
+
+uint32_t default_bindings_for_type(sl_input_profile profile, sl_input_controller_type type, sl_input_device_kind kind,
+                                   sl_input_binding* out, uint32_t capacity) noexcept {
+    uint32_t count = 0;
+    const sl_input_binding* src = default_bindings_for_type_span(profile, type, kind, count);
+    return src ? copy_bindings(src, count, out, capacity) : 0;
 }
 
 uint32_t preset_list(sl_input_profile profile, sl_input_preset_info* out, uint32_t capacity) {

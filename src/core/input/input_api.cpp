@@ -719,6 +719,17 @@ bool input_script_rate(sl_rate& rate) {
     return true;
 }
 
+void input_mark_platform_device(sl_input_device device, uint64_t time_ns) {
+    Use input;
+    if (input)
+        input->device_mark_platform(device, time_ns);
+}
+
+uint32_t input_effective_bindings(sl_input_device device, sl_input_binding* out, uint32_t capacity) {
+    Use input;
+    return input ? input->effective_bindings(device, out, capacity) : 0;
+}
+
 } // namespace sonar
 
 using namespace sonar;
@@ -844,6 +855,16 @@ sl_result sl_input_device_set_port(sl_input_device device, uint32_t port, uint64
 sl_result sl_input_port_swap(uint32_t a, uint32_t b, uint64_t time_ns) {
     Use input;
     return input ? input->port_swap(a, b, time_ns) : SL_ERROR_NOT_INITIALIZED;
+}
+
+sl_result sl_input_split_shared_port(uint32_t port, uint64_t time_ns, sl_input_device* moved_device,
+                                     uint32_t* target_port) {
+    if (moved_device)
+        *moved_device = sl_input_device{0};
+    if (target_port)
+        *target_port = SL_INPUT_PORT_NONE;
+    Use input;
+    return input ? input->split_shared_port(port, time_ns, moved_device, target_port) : SL_ERROR_NOT_INITIALIZED;
 }
 
 uint32_t sl_input_device_list(sl_input_device* out, uint32_t capacity) {
@@ -1143,6 +1164,11 @@ sl_result sl_input_settings_bind(void) {
     apply_rumble(sl_settings_find(rumble_key));
     // Before the window's devices join input, which they do at its next pump.
     apply_seats(sl_settings_find(seats_key), true);
+    {
+        Use input;
+        if (input)
+            input->set_settings_bound(true, 0);
+    }
     return SL_OK;
 }
 
@@ -1401,8 +1427,16 @@ sl_result sl_input_script_load(const sl_input_script_desc* desc, sl_input_script
     if (result == SL_OK) {
         // The script's seating, whatever sonar.input.seats says, before its devices come.
         (void)input->set_seating(seating, 0);
-        input->script_set(std::move(sets), rate);
-        (void)backend->pump(UINT64_MAX);
+        if (seating == SL_INPUT_SEATING_SHARED) {
+            // Keep the backend alive and pump lazily at each tick/retrace so mid-run port splits (such as
+            // sl_input_split_shared_port) route subsequent scripted events to their updated ports.
+            input->script_set(std::move(sets), rate, backend);
+            input->script_pump(0);
+            backend = nullptr;
+        } else {
+            input->script_set(std::move(sets), rate);
+            (void)backend->pump(UINT64_MAX);
+        }
     }
     mem_delete(backend);
     return result;

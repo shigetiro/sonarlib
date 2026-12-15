@@ -1102,8 +1102,8 @@ TEST_CASE("a script refuses what it can't place") {
         {"0 size 400 16385", 1, "size takes a width and a height, each 1 to 16384"},
         {"0 size 400 300 now", 1, "size takes a width and a height, each 1 to 16384"},
         {"18446744073709551615 0 add gamepad", 1, "the retrace is past what the clock reaches"},
-        {"seats", 1, "seats takes press or plug"},
-        {"seats sit", 1, "seats takes press or plug"},
+        {"seats", 1, "seats takes shared, press or plug"},
+        {"seats sit", 1, "seats takes shared, press or plug"},
         {"seats press now", 1, "the line goes on past its step"},
         {"seats press\nseats plug", 2, "seats comes once, before every step"},
         {"0 0 add gamepad\nseats press", 2, "seats comes once, before every step"},
@@ -2862,6 +2862,192 @@ TEST_CASE("device pulse rumble, shared seating Start rejoin, and independent ide
         REQUIRE_EQ(sl_input_gc_read(1, SL_INPUT_VIEW_TICK, &g1), SL_OK);
         CHECK_EQ(g0.buttons, uint16_t{SL_INPUT_GC_BUTTON_B}); // pad2_back on port 0 = Switch
         CHECK_EQ(g1.buttons, uint16_t{SL_INPUT_GC_BUTTON_A}); // pad1_back on port 1 = Modern
+        sl_shutdown();
+    }
+}
+
+TEST_CASE("sl_input_split_shared_port: activity retention, keyboard+mouse pairing, no-ops, and shared script routing") {
+    // 1. Uninitialized returns SL_ERROR_NOT_INITIALIZED and clears outputs.
+    {
+        sl_input_device moved{99};
+        uint32_t target = 7;
+        CHECK_EQ(sl_input_split_shared_port(0, 0, &moved, &target), SL_ERROR_NOT_INITIALIZED);
+        CHECK_EQ(moved.id, 0u);
+        CHECK_EQ(target, SL_INPUT_PORT_NONE);
+    }
+
+    // 2. Single device, keyboard+mouse alone, lone mouse+gamepad, invalid port, and no free port are clean no-ops.
+    {
+        sl_init_desc init{};
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+        REQUIRE_EQ(sl_input_set_seating(SL_INPUT_SEATING_SHARED, 0), SL_OK);
+
+        sl_input_device moved{99};
+        uint32_t target = 7;
+        CHECK_EQ(sl_input_split_shared_port(4, 1, &moved, &target), SL_ERROR_INVALID_ARGUMENT);
+        CHECK_EQ(sl_input_split_shared_port(0, 1, &moved, &target), SL_ERROR_NOT_FOUND);
+
+        auto add_dev = [](sl_input_device_kind kind, uint64_t bid) {
+            sl_input_device_desc d{};
+            d.kind = kind;
+            d.backend_id = bid;
+            d.persistent_id = bid;
+            return sl_input_device_add(&d, 1);
+        };
+        const sl_input_device mouse = add_dev(SL_INPUT_DEVICE_MOUSE, 10);
+        const sl_input_device pad1 = add_dev(SL_INPUT_DEVICE_GAMEPAD, 11);
+        REQUIRE(mouse.id != 0);
+        REQUIRE(pad1.id != 0);
+        CHECK_EQ(sl_input_device_get_port(mouse), 0u);
+        CHECK_EQ(sl_input_device_get_port(pad1), 0u);
+        // Lone mouse without a keyboard does not form a splittable group.
+        CHECK_EQ(sl_input_split_shared_port(0, 2, &moved, &target), SL_ERROR_NOT_FOUND);
+
+        // Remove pad1, add keyboard -> Keyboard + Mouse alone is 1 group -> no split.
+        REQUIRE_EQ(sl_input_device_remove(pad1, 3), SL_OK);
+        const sl_input_device kb = add_dev(SL_INPUT_DEVICE_KEYBOARD, 12);
+        REQUIRE(kb.id != 0);
+        CHECK_EQ(sl_input_split_shared_port(0, 4, &moved, &target), SL_ERROR_NOT_FOUND);
+
+        // Add gamepad back (same persistent_id to reclaim Port 0) -> Keyboard + Mouse + Gamepad sharing Port 0 with no
+        // presses yet: tie-breaker keeps Keyboard + Mouse on Port 0 and moves Gamepad to Port 1.
+        const sl_input_device pad = add_dev(SL_INPUT_DEVICE_GAMEPAD, 11);
+        REQUIRE(pad.id != 0);
+        CHECK_EQ(sl_input_device_get_port(pad), 0u);
+        REQUIRE_EQ(sl_input_split_shared_port(0, 5, &moved, &target), SL_OK);
+        CHECK_EQ(moved.id, pad.id);
+        CHECK_EQ(target, 1u);
+        CHECK_EQ(sl_input_device_get_port(kb), 0u);
+        CHECK_EQ(sl_input_device_get_port(mouse), 0u);
+        CHECK_EQ(sl_input_device_get_port(pad), 1u);
+
+        // Put pad back on Port 0, press a gamepad button more recently than keyboard:
+        // Gamepad stays on Port 0, BOTH Keyboard AND Mouse move together to Port 1.
+        REQUIRE_EQ(sl_input_device_set_port(pad, 0, 6), SL_OK);
+        const sl_input_event kb_down{10, SL_INPUT_EVENT_KEY, SL_INPUT_KEY_SPACE, 1};
+        const sl_input_event kb_up{11, SL_INPUT_EVENT_KEY, SL_INPUT_KEY_SPACE, 0};
+        const sl_input_event pad_down{20, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_SOUTH, 1};
+        const sl_input_event pad_up{21, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_SOUTH, 0};
+        REQUIRE_EQ(sl_input_device_event(kb, &kb_down), SL_OK);
+        REQUIRE_EQ(sl_input_device_event(kb, &kb_up), SL_OK);
+        REQUIRE_EQ(sl_input_device_event(pad, &pad_down), SL_OK);
+        REQUIRE_EQ(sl_input_device_event(pad, &pad_up), SL_OK);
+        REQUIRE_EQ(sl_input_split_shared_port(0, 22, &moved, &target), SL_OK);
+        CHECK_EQ(moved.id, kb.id);
+        CHECK_EQ(target, 1u);
+        CHECK_EQ(sl_input_device_get_port(pad), 0u);
+        CHECK_EQ(sl_input_device_get_port(kb), 1u);
+        CHECK_EQ(sl_input_device_get_port(mouse), 1u);
+
+        // Put kb + mouse back on Port 0, click mouse more recently than gamepad -> kb+mouse stay on Port 0, pad moves.
+        REQUIRE_EQ(sl_input_device_set_port(kb, 0, 23), SL_OK);
+        REQUIRE_EQ(sl_input_device_set_port(mouse, 0, 23), SL_OK);
+        const sl_input_event m_down{30, SL_INPUT_EVENT_MOUSE_BUTTON, 1, 1};
+        const sl_input_event m_up{31, SL_INPUT_EVENT_MOUSE_BUTTON, 1, 0};
+        REQUIRE_EQ(sl_input_device_event(mouse, &m_down), SL_OK);
+        REQUIRE_EQ(sl_input_device_event(mouse, &m_up), SL_OK);
+        REQUIRE_EQ(sl_input_split_shared_port(0, 32, &moved, &target), SL_OK);
+        CHECK_EQ(moved.id, pad.id);
+        CHECK_EQ(target, 1u);
+        CHECK_EQ(sl_input_device_get_port(kb), 0u);
+        CHECK_EQ(sl_input_device_get_port(mouse), 0u);
+        CHECK_EQ(sl_input_device_get_port(pad), 1u);
+
+        // Fill all 4 ports (pad2 shares Port 0 with kb+mouse, pad is on Port 1, pad3 on Port 2, pad4 on Port 3)
+        // so no free port remains -> SL_ERROR_NOT_FOUND even though Port 0 is shared.
+        const sl_input_device pad2 = add_dev(SL_INPUT_DEVICE_GAMEPAD, 14);
+        const sl_input_device pad3 = add_dev(SL_INPUT_DEVICE_GAMEPAD, 15);
+        const sl_input_device pad4 = add_dev(SL_INPUT_DEVICE_GAMEPAD, 16);
+        REQUIRE(pad2.id != 0);
+        REQUIRE(pad3.id != 0);
+        REQUIRE(pad4.id != 0);
+        CHECK_EQ(sl_input_device_get_port(pad2), 0u);
+        CHECK_EQ(sl_input_device_get_port(pad3), 2u);
+        CHECK_EQ(sl_input_device_get_port(pad4), 3u);
+        CHECK_EQ(sl_input_split_shared_port(0, 34, &moved, &target), SL_ERROR_NOT_FOUND);
+
+        // Two gamepads sharing Port 0 (pad2 and pad4) while Port 3 is free: most recently active stays on Port 0.
+        REQUIRE_EQ(sl_input_device_remove(kb, 35), SL_OK);
+        REQUIRE_EQ(sl_input_device_remove(mouse, 35), SL_OK);
+        REQUIRE_EQ(sl_input_device_set_port(pad4, 0, 36), SL_OK);
+        const sl_input_event p4_down{40, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_START, 1};
+        const sl_input_event p4_up{41, SL_INPUT_EVENT_GAMEPAD_BUTTON, SL_INPUT_GAMEPAD_START, 0};
+        REQUIRE_EQ(sl_input_device_event(pad4, &p4_down), SL_OK);
+        REQUIRE_EQ(sl_input_device_event(pad4, &p4_up), SL_OK);
+        REQUIRE_EQ(sl_input_split_shared_port(0, 42, &moved, &target), SL_OK);
+        CHECK_EQ(moved.id, pad2.id);
+        CHECK_EQ(target, 3u);
+        CHECK_EQ(sl_input_device_get_port(pad4), 0u);
+        CHECK_EQ(sl_input_device_get_port(pad2), 3u);
+
+        sl_shutdown();
+    }
+
+    // 3. Default keyboard Cancel/Back binds Q, Backspace, and Escape to GC B.
+    {
+        Rig rig;
+        const sl_input_device kb = rig.add(1, SL_INPUT_DEVICE_KEYBOARD);
+        for (uint16_t key :
+             {uint16_t{SL_INPUT_KEY_Q}, uint16_t{SL_INPUT_KEY_BACKSPACE}, uint16_t{SL_INPUT_KEY_ESCAPE}}) {
+            static uint64_t t = 10;
+            rig.key(kb, t, key, true);
+            rig.in.begin_tick(t + 1);
+            CHECK_EQ(rig.pad(0).buttons, uint16_t{SL_INPUT_GC_BUTTON_B});
+            rig.key(kb, t + 2, key, false);
+            rig.in.begin_tick(t + 3);
+            CHECK_EQ(rig.pad(0).buttons, 0u);
+            t += 10;
+        }
+    }
+
+    // 4. `seats shared` script pumps lazily so mid-run sl_input_split_shared_port routes later steps to the new port.
+    {
+        sl_init_desc init{};
+        init.log_level = SL_LOG_ERROR;
+        init.flags = SL_INIT_NO_LOG_FILE;
+        REQUIRE_EQ(sl_init(&init), SL_OK);
+        REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+        const char script[] = "seats shared\n"
+                              "0 0 add keyboard\n"
+                              "0 1 add gamepad\n"
+                              "1 0 press space\n"
+                              "2 0 release space\n"
+                              "4 1 press south\n"
+                              "5 1 release south\n";
+        const sl_input_script_desc sdesc{script, sizeof script - 1, {60, 1}};
+        REQUIRE_EQ(sl_input_script_load(&sdesc, nullptr), SL_OK);
+        CHECK_EQ(sl_input_get_seating(), SL_INPUT_SEATING_SHARED);
+        sl_input_device devs[2]{};
+        REQUIRE_EQ(sl_input_device_list(devs, 2), 2u);
+        CHECK_EQ(sl_input_device_get_port(devs[0]), 0u);
+        CHECK_EQ(sl_input_device_get_port(devs[1]), 0u);
+
+        // Advance to retrace 2: keyboard pressed Space on Port 0, gamepad has not pressed yet.
+        const uint64_t t2 = sl_rate_time_ns(sl_rate{60, 1}, 2);
+        sl_input_begin_tick(t2);
+        CHECK_EQ(sl_input_port_is_connected(0, SL_INPUT_VIEW_TICK), 1);
+        CHECK_EQ(sl_input_port_is_connected(1, SL_INPUT_VIEW_TICK), 0);
+
+        // Mid-run split keeps active keyboard on Port 0 and moves gamepad to Port 1.
+        sl_input_device moved{};
+        uint32_t target = SL_INPUT_PORT_NONE;
+        REQUIRE_EQ(sl_input_split_shared_port(0, t2, &moved, &target), SL_OK);
+        CHECK_EQ(moved.id, devs[1].id);
+        CHECK_EQ(target, 1u);
+
+        // Advance to retrace 4: gamepad's scripted `press south` lands on Port 1, not Port 0.
+        const uint64_t t4 = sl_rate_time_ns(sl_rate{60, 1}, 4);
+        sl_input_begin_tick(t4);
+        sl_input_gc_pad p0{}, p1{};
+        REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &p0), SL_OK);
+        REQUIRE_EQ(sl_input_gc_read(1, SL_INPUT_VIEW_TICK, &p1), SL_OK);
+        CHECK_EQ(p0.connected, 1);
+        CHECK_EQ(p0.buttons, 0u);
+        CHECK_EQ(p1.connected, 1);
+        CHECK_EQ(p1.buttons, uint16_t{SL_INPUT_GC_BUTTON_A});
         sl_shutdown();
     }
 }

@@ -58,9 +58,12 @@
 
 namespace sonar::input {
 
+class SyntheticBackend;
+
 class Input {
   public:
     Input() = default;
+    ~Input();
     Input(const Input&) = delete;
     Input& operator=(const Input&) = delete;
 
@@ -88,11 +91,15 @@ class Input {
     }
     sl_result device_set_port(sl_input_device device, uint32_t port, uint64_t time_ns);
     sl_result port_swap(uint32_t a, uint32_t b, uint64_t time_ns);
+    sl_result split_shared_port(uint32_t port, uint64_t time_ns, sl_input_device* moved_device, uint32_t* target_port);
     uint32_t device_port(sl_input_device device) const;
     // sl_input_device_list and sl_input_device_get_info.
     uint32_t device_list(sl_input_device* out, uint32_t capacity) const;
     bool device_info(sl_input_device device, sl_input_device_info& out) const;
     sl_result device_set_controller_type(sl_input_device device, sl_input_controller_type type);
+    void device_mark_platform(sl_input_device device, uint64_t time_ns);
+    void set_settings_bound(bool bound, uint64_t time_ns);
+    uint32_t effective_bindings(sl_input_device device, sl_input_binding* out, uint32_t capacity) const;
     uint32_t port_device_count(uint32_t port) const;
     sl_result port_set_profile(uint32_t port, sl_input_profile profile, uint64_t time_ns);
     sl_result port_set_bindings(uint32_t port, const sl_input_binding* bindings, uint32_t count, uint64_t time_ns);
@@ -164,7 +171,8 @@ class Input {
         String value;
         uint32_t width = 0, height = 0; // a size step's; 0 for the others
     };
-    void script_set(Vector<SetStep>&& steps, sl_rate video_rate);
+    void script_set(Vector<SetStep>&& steps, sl_rate video_rate, SyntheticBackend* deferred_backend = nullptr);
+    void script_pump(uint64_t deadline_ns);
     bool script_loaded() const { return script_loaded_.load(std::memory_order_acquire); }
     sl_rate script_rate() const;
     void script_due(size_t& begin, size_t& end);
@@ -193,6 +201,9 @@ class Input {
         uint64_t persistent_id = 0;
         uint8_t port = SL_INPUT_PORT_NONE;
         uint64_t order = 0; // when it was added, counting devices
+        uint64_t last_event_ns = 0;
+        uint64_t last_event_seq = 0;
+        bool platform_device = false;
         char name[SL_INPUT_DEVICE_NAME_SIZE] = {};
         char product[SL_INPUT_DEVICE_NAME_SIZE] = {};
         sl_input_controller_type detected_type = SL_INPUT_CONTROLLER_UNKNOWN;
@@ -215,6 +226,7 @@ class Input {
     struct MainPort {
         PortSettings settings;
         uint8_t profile = 0;
+        bool custom_bindings = false;
         uint32_t devices = 0;
         uint32_t gamepads = 0;
         uint64_t waiting_for = 0; // persistent id of the gamepad that left it, kept until it returns or is given away
@@ -230,7 +242,9 @@ class Input {
     void send(uint8_t p, uint64_t time);
     void send_pending();
     void refresh(uint8_t p, uint64_t time);
-    // The bindings a device uses on port p: its own when their profile is the port's, else the port's.
+    // The bindings a device uses on port p: its own when their profile is the port's, else its controller-type
+    // defaults for a bound desktop platform gamepad, else the port's.
+    bool uses_type_defaults(const Device& d, uint8_t p) const;
     const sl_input_binding* bindings_of(const Device& d, uint8_t p, uint32_t& count) const;
     void evaluate_device(Device& d);
     void reevaluate_port(uint8_t p, bool reset);
@@ -265,9 +279,31 @@ class Input {
     uint8_t seating_ = SL_INPUT_SEATING_PLUG;
     static constexpr uint8_t no_request = 0xFF;
     std::atomic<uint8_t> seating_request_{no_request};
-    uint64_t added_ = 0;     // devices added, for their order
-    uint64_t sent_time_ = 0; // the latest time sent: event times never go back
+    uint64_t added_ = 0;        // devices added, for their order
+    uint64_t activity_seq_ = 0; // fresh press counter, for tie-breaking last activity
+    uint64_t sent_time_ = 0;    // the latest time sent: event times never go back
     bool any_pending_ = false;
+    bool settings_bound_ = false;
+    // Deferred synthetic backend for `seats shared` scripts, pumped lazily as ticks/retraces advance so runtime
+    // port splits reroute subsequent scripted events cleanly. Null outside shared-seat scripts (zero lock overhead).
+    std::atomic<SyntheticBackend*> script_backend_{nullptr};
+    mutable std::recursive_mutex script_mutex_;
+
+    struct ScriptLock {
+        std::recursive_mutex* mutex = nullptr;
+        explicit ScriptLock(const Input& in) {
+            if (in.script_backend_.load(std::memory_order_acquire) != nullptr) {
+                mutex = &in.script_mutex_;
+                mutex->lock();
+            }
+        }
+        ~ScriptLock() {
+            if (mutex)
+                mutex->unlock();
+        }
+        ScriptLock(const ScriptLock&) = delete;
+        ScriptLock& operator=(const ScriptLock&) = delete;
+    };
 
     // ---- Game side --------------------------------------------------------------------------------------------
     RingBuffer<Event> staging_; // staging_[0] is event number tick_events_
@@ -324,5 +360,9 @@ bool input_take_script_close();
 bool input_take_script_size(uint32_t& width, uint32_t& height);
 // sl_input_script_is_loaded and its video rate, for sl_runtime_start. False, leaving `rate` alone, without a script.
 bool input_script_rate(sl_rate& rate);
+// Marks a device added by the window/platform layer so bound desktop runs apply controller-type default layouts.
+void input_mark_platform_device(sl_input_device device, uint64_t time_ns);
+// Effective bindings currently driving `device` (own bindings, controller-type defaults, or port bindings).
+uint32_t input_effective_bindings(sl_input_device device, sl_input_binding* out, uint32_t capacity);
 
 } // namespace sonar

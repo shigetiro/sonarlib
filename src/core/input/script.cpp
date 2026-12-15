@@ -143,12 +143,17 @@ sl_result parse_script(std::string_view text, Vector<ScriptStep>& out, ScriptErr
             std::string_view rest = line.substr(5);
             const std::string_view how = word(rest);
             step.kind = ScriptStep::seats;
-            step.value = how == "press" ? SL_INPUT_SEATING_PRESS : SL_INPUT_SEATING_PLUG;
-            if (how != "press" && how != "plug")
-                refused = "seats takes press or plug";
-            else if (!trim(rest).empty())
+            if (how == "shared")
+                step.value = SL_INPUT_SEATING_SHARED;
+            else if (how == "press")
+                step.value = SL_INPUT_SEATING_PRESS;
+            else if (how == "plug")
+                step.value = SL_INPUT_SEATING_PLUG;
+            else
+                refused = "seats takes shared, press or plug";
+            if (!refused && !trim(rest).empty())
                 refused = "the line goes on past its step";
-            else if (!out.empty())
+            else if (!refused && !out.empty())
                 refused = "seats comes once, before every step";
         } else {
             refused = parse_line(line, added, step);

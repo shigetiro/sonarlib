@@ -4521,3 +4521,64 @@ TEST_CASE("window: a remembering window opens in the chosen mode") {
     CHECK_EQ(window_info(window).mode, SL_WINDOW_BORDERLESS);
     sl_shutdown();
 }
+
+TEST_CASE("window: bound desktop input applies controller-type default layouts without dirtying settings") {
+    start();
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    REQUIRE_EQ(sl_input_settings_bind(), SL_OK);
+    const Pad pad = attach_pad();
+    CHECK_EQ(sl_window_pump(), SL_OK);
+
+    // Find the attached gamepad handle.
+    sl_input_device devs[8]{};
+    const uint32_t count = sl_input_device_list(devs, 8);
+    sl_input_device pad_dev{};
+    for (uint32_t i = 0; i < count; ++i) {
+        sl_input_device_info info{};
+        REQUIRE_EQ(sl_input_device_get_info(devs[i], &info), SL_OK);
+        if (info.kind == SL_INPUT_DEVICE_GAMEPAD) {
+            pad_dev = devs[i];
+            break;
+        }
+    }
+    REQUIRE(pad_dev.id != 0);
+
+    // Modern layout by default for Generic / Xbox / PS pads: East=B, South=A, West=X.
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_EAST, true));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_buttons(), uint16_t{SL_INPUT_GC_BUTTON_B});
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_EAST, false));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+
+    // No custom layout was persisted, so settings stay completely clean.
+    sl_input_profile own = SL_INPUT_PROFILE_GAMECUBE;
+    CHECK_EQ(sl_input_device_get_bindings(pad_dev, &own, nullptr, 0), 0u);
+    CHECK_EQ(own, SL_INPUT_PROFILE_NONE);
+    char saved[4096];
+    size_t saved_len = 0;
+    REQUIRE_EQ(sl_settings_save_text(saved, sizeof saved, &saved_len), SL_OK);
+    CHECK(std::string(saved, saved_len).find("sonar.input.layout.") == std::string::npos);
+
+    // Switching controller type to Nintendo Switch updates automatic defaults to Switch labels (East=A, South=B).
+    REQUIRE_EQ(sl_input_device_set_controller_type(pad_dev, SL_INPUT_CONTROLLER_NINTENDO_SWITCH), SL_OK);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_EAST, true));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_buttons(), uint16_t{SL_INPUT_GC_BUTTON_A});
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_EAST, false));
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_SOUTH, true));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_buttons(), uint16_t{SL_INPUT_GC_BUTTON_B});
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_SOUTH, false));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+
+    // Switching controller type to GameCube restores authentic GameCube positional layout (West=B, East=X).
+    REQUIRE_EQ(sl_input_device_set_controller_type(pad_dev, SL_INPUT_CONTROLLER_GAMECUBE), SL_OK);
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_WEST, true));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+    CHECK_EQ(gc_buttons(), uint16_t{SL_INPUT_GC_BUTTON_B});
+    REQUIRE(SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_WEST, false));
+    CHECK_EQ(sl_window_pump(), SL_OK);
+
+    detach_pad(pad);
+    sl_shutdown();
+}

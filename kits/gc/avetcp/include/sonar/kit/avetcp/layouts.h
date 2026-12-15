@@ -3,7 +3,7 @@
    The host layouts of the records AVE-TCP shares with the game, in AVE-TCP's field order with pointers and callbacks
    at the host's width: what the game passes to the kit's functions and what the kit gives back, in memory the game
    owns. A port checks its decompilation's declarations against them with sonar/kit/avetcp/layout_check.h, which
-   compares each record's size and the offset and size of each field. AVE-TCP's own names for them, or pso-decomp's
+   compares each record's size and the offset and size of each field. AVE-TCP's own names for them, or the decomp's
    where the stack's are lost, are in each record's comment. The stack's own records, its TCBs, its packets and its
    tables, are the kit's and no one else's. */
 #ifndef SONAR_KIT_AVETCP_LAYOUTS_H
@@ -125,14 +125,13 @@ typedef struct sl_avetcp_if_config_ipv6 {
     sl_avetcp_ipv6_event_fn callback; /**< callback */
 } sl_avetcp_if_config_ipv6;
 
-/** IfConfigRequest: if_config's request, an interface's addresses. */
+/** IfAddrRecord / IfConfigRequest: if_config's request and if_get's output, an interface's addresses. */
 typedef struct sl_avetcp_if_config {
     int32_t family; /**< family: 4 or 6 */
     union {
         sl_avetcp_if_config_ipv4 ipv4; /**< ipv4 */
         sl_avetcp_if_config_ipv6 ipv6; /**< ipv6 */
     };
-    uint8_t pad1c[4]; /**< pad1C */
 } sl_avetcp_if_config;
 
 /** NetLinkStatus: PPP's link, as ppp_stat gives it. */

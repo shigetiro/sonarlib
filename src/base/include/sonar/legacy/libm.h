@@ -47,9 +47,10 @@
 #ifdef __cplusplus
 #include <cmath>
 #if defined(_LIBCPP_VERSION)
-/* libc++ <compare> (pulled in by <algorithm>, <optional>, etc.) calls std::__math::frexp and <unordered_map>'s
-   <__hash_table> (pulled in by <functional> and <map>) calls std::ceil / std::__math::ceil; pre-include them before
-   defining the math rename macros. */
+/* libc++ <compare> (pulled in by <algorithm>, <optional>, etc.) calls std::__math::frexp, <unordered_map>'s
+   <__hash_table> (pulled in by <functional> and <map>) calls std::ceil / std::__math::ceil, and <format>'s
+   <__format/formatter_floating_point.h> (pulled in by <chrono>, and by <ostream>/<thread>/<filesystem> on Apple
+   libc++) calls std::isfinite / __math::isfinite; pre-include them before defining any math macros. */
 #pragma push_macro("__abs")
 #pragma push_macro("__memcpy")
 #pragma push_macro("__alloca")
@@ -61,6 +62,9 @@
 #if defined(__has_include)
 #if __has_include(<compare>) && __cplusplus >= 202002L
 #include <compare>
+#endif
+#if __has_include(<format>) && __cplusplus >= 202002L
+#include <format>
 #endif
 #endif
 #include <unordered_map>

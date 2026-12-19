@@ -18,7 +18,7 @@ _OPENED = re.compile(r"^(\.+) (.+)$")
 # GCC's list of the headers with no include guard, after -H's lines.
 _GUARDS = "Multiple include guards may be useful for:"
 # The output, dependency-file and compile options, those with a value and those without.
-_WITH_VALUE = ("-o", "-MF", "-MT", "-MQ")
+_WITH_VALUE = ("-o", "-MF", "-MT", "-MQ", "-MJ", "-dependency-file", "--dependency-file")
 _ALONE = ("-c", "-MD", "-MMD")
 
 

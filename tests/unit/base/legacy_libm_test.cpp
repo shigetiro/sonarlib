@@ -5,6 +5,11 @@
 #include "sl_test.hpp"
 
 #include <cstring>
+#if defined(__has_include)
+#if __has_include(<format>)
+#include <format>
+#endif
+#endif
 #include <functional>
 #include <map>
 #include <unordered_map>

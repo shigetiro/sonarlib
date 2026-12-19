@@ -36,6 +36,27 @@
 #include <sonar/legacy/fp.h>
 
 #include <string.h>
+#ifdef _WIN32
+/* On Windows, pre-include the host's C/C++ library headers before redefining __declspec and before libm.h / libc.h
+   rename math and string functions, so Windows CRT __declspec attributes parse natively. */
+#include <limits.h>
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#ifdef __cplusplus
+#include <climits>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
+#include <typeinfo>
+#endif
+#endif
 
 /** |x| in two's complement: INT_MIN gives INT_MIN. Any thread. */
 static inline int sl_cw_abs(int x) {
@@ -62,6 +83,20 @@ static inline int sl_cw_lhbrx(const void* base, int offset) {
 #define SL_CW_DECLSPEC_section SL_CW_IGNORE(
 /** What `__declspec(weak)` expands to: `__attribute__((weak))`. */
 #define SL_CW_DECLSPEC_weak __attribute__((weak)) SL_CW_IGNORE(
+#ifdef _WIN32
+#define SL_CW_DECLSPEC_dllimport __attribute__((dllimport)) SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_dllexport __attribute__((dllexport)) SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_noreturn __attribute__((noreturn)) SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_noinline __attribute__((noinline)) SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_selectany __attribute__((selectany)) SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_noalias SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_restrict SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_allocator SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_novtable SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_align(n) __attribute__((aligned(n))) SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_allocate(s) SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_uuid(u) SL_CW_IGNORE(
+#endif
 /** Expands to nothing: takes what is left of a `__declspec` and its closing parenthesis. */
 #define SL_CW_IGNORE(...)
 

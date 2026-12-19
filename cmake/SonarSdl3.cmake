@@ -41,14 +41,23 @@ endif()
 if(UNIX AND NOT APPLE AND NOT ANDROID AND NOT EMSCRIPTEN)
     find_path(_sl_x11_include X11/Xlib.h)
     find_path(_sl_xext_include X11/extensions/Xext.h)
+    find_path(_sl_xtst_include X11/extensions/XTest.h)
+    find_path(_sl_xss_include X11/extensions/scrnsaver.h)
     find_path(_sl_wayland_include wayland-client.h)
     find_path(_sl_xkb_include xkbcommon/xkbcommon.h)
-    mark_as_advanced(_sl_x11_include _sl_xext_include _sl_wayland_include _sl_xkb_include)
+    mark_as_advanced(_sl_x11_include _sl_xext_include _sl_xtst_include _sl_xss_include _sl_wayland_include
+                     _sl_xkb_include)
     if(NOT (_sl_x11_include AND _sl_xext_include) AND NOT (_sl_wayland_include AND _sl_xkb_include))
         message(FATAL_ERROR "sonarlib: building SDL ${SONAR_SDL3_VERSION} from source on Linux/BSD needs X11 or "
                             "Wayland development headers (e.g. libx11-dev libxext-dev libxrandr-dev libxcursor-dev "
                             "libxi-dev, or libwayland-dev libxkbcommon-dev wayland-protocols), or an installed SDL "
                             "3.2+ package with -DSONAR_SDL3_RAYS=OFF.")
+    endif()
+    if(NOT _sl_xtst_include)
+        set(SDL_X11_XTEST OFF CACHE BOOL "" FORCE)
+    endif()
+    if(NOT _sl_xss_include)
+        set(SDL_X11_XSCRNSAVER OFF CACHE BOOL "" FORCE)
     endif()
 endif()
 

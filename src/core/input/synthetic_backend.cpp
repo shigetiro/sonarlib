@@ -14,7 +14,7 @@ bool SyntheticBackend::add(uint64_t time, uint32_t slot, sl_input_device_kind ki
         return false;
     Step step;
     step.time = time;
-    step.kind = Step::add;
+    step.kind = Step::Kind::add;
     step.slot = slot;
     step.desc.kind = kind;
     step.desc.caps = caps;
@@ -28,7 +28,7 @@ bool SyntheticBackend::remove(uint64_t time, uint32_t slot) {
         return false;
     Step step;
     step.time = time;
-    step.kind = Step::remove;
+    step.kind = Step::Kind::remove;
     step.slot = slot;
     return steps_.push_back(step);
 }
@@ -38,7 +38,7 @@ bool SyntheticBackend::raw(uint64_t time, uint32_t slot, sl_input_event_type typ
         return false;
     Step step;
     step.time = time;
-    step.kind = Step::event;
+    step.kind = Step::Kind::event;
     step.slot = slot;
     step.raw.time_ns = time;
     step.raw.type = static_cast<uint16_t>(type);
@@ -67,8 +67,8 @@ uint32_t SyntheticBackend::deliver(Target& input, uint64_t now) {
     while (next_ < steps_.size() && steps_[next_].time <= now) {
         const Step& step = steps_[next_++];
         switch (step.kind) {
-        case Step::add: devices_[step.slot] = input.device_add(&step.desc, step.time); break;
-        case Step::remove:
+        case Step::Kind::add: devices_[step.slot] = input.device_add(&step.desc, step.time); break;
+        case Step::Kind::remove:
             (void)input.device_remove(devices_[step.slot], step.time);
             devices_[step.slot] = sl_input_device{0};
             break;

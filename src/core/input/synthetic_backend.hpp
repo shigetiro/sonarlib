@@ -23,7 +23,7 @@ class SyntheticBackend {
 
     struct Step {
         uint64_t time = 0;
-        enum Kind : uint8_t { add, remove, event } kind = event;
+        enum class Kind : uint8_t { add, remove, event } kind = Kind::event;
         uint32_t slot = 0; // the script's name for a device
         sl_input_device_desc desc = {};
         sl_input_event raw = {};

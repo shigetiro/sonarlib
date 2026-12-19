@@ -91,7 +91,7 @@ if(SONAR_TARGET_CONSOLE STREQUAL "dreamcast" AND NOT SONAR_FREETYPE_FETCHED)
 endif()
 set_target_properties(sonar_rmlui PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
     POSITION_INDEPENDENT_CODE "${CMAKE_POSITION_INDEPENDENT_CODE}")
-if(MSVC)
+if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     target_compile_options(sonar_rmlui PRIVATE /W0 /utf-8 /fp:precise)
 else()
     target_compile_options(sonar_rmlui PRIVATE -w -ffp-contract=off)

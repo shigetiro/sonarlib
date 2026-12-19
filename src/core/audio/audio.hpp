@@ -110,10 +110,10 @@ class Engine {
 
     // A change at a sample of the next frame, on its slot's list or, unused, on the free list.
     struct Change {
-        enum Kind : uint32_t { params, start, stop };
+        enum class Kind : uint32_t { params, start, stop };
         uint32_t next = no_change;
         uint32_t sample = 0;
-        Kind kind = params;
+        Kind kind = Kind::params;
         uint32_t keep = 0; // SL_VOICE_KEEP_*
         sl_voice_params block{};
     };

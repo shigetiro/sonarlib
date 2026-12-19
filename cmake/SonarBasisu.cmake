@@ -13,7 +13,7 @@ target_compile_definitions(sonar_basisu PUBLIC
     BASISD_SUPPORT_PVRTC1=0 BASISD_SUPPORT_PVRTC2=0 BASISD_SUPPORT_ETC2_EAC_A8=0 BASISD_SUPPORT_ETC2_EAC_RG11=0
     BASISD_SUPPORT_ATC=0 BASISD_SUPPORT_FXT1=0 BASISD_SUPPORT_BC7_MODE5=0)
 set_target_properties(sonar_basisu PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
-if(MSVC)
+if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     target_compile_options(sonar_basisu PRIVATE /W0 /utf-8 /fp:precise /Gy)
 else()
     target_compile_options(sonar_basisu PRIVATE -w -ffp-contract=off -ffunction-sections -fdata-sections)

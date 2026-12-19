@@ -756,7 +756,7 @@ void stream_free(Engine& e, uint32_t stid);
 uint32_t stream_activate(Engine& e, uint32_t stid);
 void stream_deactivate(Engine& e, uint32_t stid);
 
-// Studios & Aux Effects (aux.cpp):
+// Studios & Aux Effects (aux_bus.cpp):
 void aux_init(Engine& e);
 void aux_shutdown(Engine& e);
 void aux_activate_studio(Engine& e, uint8_t studio, bool is_master, uint8_t type);

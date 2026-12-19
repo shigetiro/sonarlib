@@ -38,7 +38,7 @@ sl_target_defaults(sonar_base)
 # too (cmake/SonarLibrary.cmake).
 function(sl_legacy_usage target)
     target_compile_features(${target} INTERFACE c_std_11 cxx_std_20)
-    if(NOT MSVC)
+    if(NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
         target_compile_options(${target} INTERFACE
             "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy/compiler.h>"
             "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include sonar/legacy/libm.h>"

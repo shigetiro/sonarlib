@@ -63,7 +63,7 @@ Requirements: 64-bit Linux (the primary tested host) with a Vulkan or OpenGL GPU
 as pinned releases.
 
 ```sh
-git clone https://github.com/zeroz41/sonarlib.git
+git clone https://github.com/team-osp/sonarlib.git
 cd sonarlib
 cmake --preset dev
 cmake --build --preset dev
@@ -75,7 +75,7 @@ For ray-traced shadows and reflections on Vulkan, configure with `-DSONAR_SDL3_R
 profile or Dreamcast SH-4 cross-compilation, use `--preset legacy-gl1` or `--preset dreamcast-kos` (see
 [Building](docs/building.md)).
 
-To see a full game running on sonarlib, check out [pre:burst](https://github.com/zeroz41/re-burst), a native port of
+To see a full game running on sonarlib, check out [pre:burst](https://github.com/team-osp/re-burst), a native port of
 *Phantasy Star Online Episode I & II Plus* targeting PC and Sega Dreamcast.
 
 ## Use it in a port

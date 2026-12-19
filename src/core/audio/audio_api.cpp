@@ -632,7 +632,7 @@ sl_result Engine::voice_set_params_at(sl_voice voice, uint32_t sample, const sl_
         return SL_ERROR_NOT_FOUND;
     Change change;
     change.sample = sample;
-    change.kind = Change::params;
+    change.kind = Change::Kind::params;
     change.keep = keep;
     change.block = params;
     return queue(*slot, change);
@@ -652,7 +652,7 @@ sl_result Engine::voice_run_at(sl_voice voice, uint32_t sample, bool run) {
         return SL_ERROR_INVALID_ARGUMENT;
     Change change;
     change.sample = sample;
-    change.kind = run ? Change::start : Change::stop;
+    change.kind = run ? Change::Kind::start : Change::Kind::stop;
     return queue(*slot, change);
 }
 
@@ -867,7 +867,7 @@ void Engine::mix_slot(Slot& slot, uint32_t count, float* const* buses) {
         Change& change = changes_[index];
         mix_to(change.sample);
         switch (change.kind) {
-        case Change::params: {
+        case Change::Kind::params: {
             sl_voice_params& params = voice.params;
             const sl_voice_ramp volume = params.volume;
             sl_voice_ramp sends[SL_VOICE_SEND_COUNT];
@@ -880,14 +880,14 @@ void Engine::mix_slot(Slot& slot, uint32_t count, float* const* buses) {
                     params.sends[send].value = sends[send].value;
             break;
         }
-        case Change::start:
+        case Change::Kind::start:
             if (!voice.running) {
                 voice.running = true;
                 reads = Reads{};
             }
             mixing = true;
             break;
-        case Change::stop:
+        case Change::Kind::stop:
             voice.running = false;
             mixing = false;
             break;

@@ -816,6 +816,9 @@ struct ScaledCopy {
     uint32_t scale = 0;
     gpu::Texture* levels = nullptr;
     gpu::Texture* effect_dequant = nullptr;
+    gpu::Texture* feedback = nullptr;
+    uint64_t feedback_serial = ~uint64_t{0};
+    bool feedback_reading = false;
 };
 
 struct MaterialMirror {
@@ -1098,6 +1101,7 @@ static_assert(offsetof(CombinerUniforms, lod_bias) == 2 * sizeof(Row) &&
 struct SamplerSet {
     const TextureMirror* textures[SL_DRAW_MAX_TEXTURES] = {};
     gpu::Sampler* samplers[SL_DRAW_MAX_TEXTURES] = {};
+    gpu::Sampler* copy_linear[SL_DRAW_MAX_TEXTURES] = {};
     uint32_t count = 0;
     uint32_t replaced = 0;       // bit n: slot n binds its texture's pack replacement, which its swizzle was chosen for
     uint32_t levels = 0;         // bit n: slot n binds its texture's made levels, where they are in place
@@ -2304,6 +2308,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
             return SL_GPU_BACKEND_AUTO;
         return device_->caps().backend == gpu::Backend::gl ? SL_GPU_BACKEND_GL : SL_GPU_BACKEND_SDLGPU;
     }
+    sl_render_texture_caps texture_caps() const override {
+        const uint8_t bc = device_ && device_->caps().texture_bc ? 1u : 0u;
+        return {0u, 30u, 0u, bc, 1u, 0u};
+    }
     void stats(sl_render_stats& out) const override {
         out.pipelines = made_.load(std::memory_order_relaxed);
         out.pipelines_warmed = warmed_.load(std::memory_order_relaxed);
@@ -2371,6 +2379,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         const ScaledCopy& c = scaled_copies_[handle_index(t.id)];
         if (c.id != t.id)
             return t.texture;
+        if (t.copy_target && c.feedback_reading && c.feedback)
+            return c.feedback;
         if (effect_dequant && !replaced && c.effect_dequant)
             return c.effect_dequant;
         gpu::Texture* const stand_in = levels ? c.levels : c.texture;
@@ -2962,6 +2972,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     struct TextureBinding {
         gpu::Sampler* sampler;
         uint32_t stand_in;
+        gpu::Sampler* copy_linear = nullptr;
     };
     TextureBinding texture_binding(const TextureMirror& t, const sl_sampler_desc& desc, LastSampler& last,
                                    bool stand_ins) const {
@@ -2969,8 +2980,21 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         if (kind == stand_in_levels && desc.min_filter == SL_FILTER_NEAREST)
             kind = stand_in_none; // its first level alone: the texture itself
         const SamplerKey key = sampler_key(desc);
-        if (kind == stand_in_none && detail_.anisotropy < 2)
-            return {find_sampler(key, last), kind};
+        const auto copy_linear_for = [&](gpu::Sampler* chosen) -> gpu::Sampler* {
+            if (!t.copy_target)
+                return nullptr;
+            if (key.min_filter != SL_FILTER_NEAREST && key.mag_filter != SL_FILTER_NEAREST)
+                return chosen;
+            SamplerKey lin = key;
+            lin.min_filter = SL_FILTER_LINEAR;
+            lin.mag_filter = SL_FILTER_LINEAR;
+            gpu::Sampler* s = find_sampler(lin, last);
+            return s ? s : linear_sampler_;
+        };
+        if (kind == stand_in_none && detail_.anisotropy < 2) {
+            gpu::Sampler* const sampler = find_sampler(key, last);
+            return {sampler, kind, copy_linear_for(sampler)};
+        }
         const SamplerKey detail = detail_key(key, kind, detail_.anisotropy);
         gpu::Sampler* sampler = find_sampler(detail, last);
         if (!sampler && !(detail == key)) {
@@ -2978,7 +3002,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                 kind = stand_in_none;
             sampler = find_sampler(key, last);
         }
-        return {sampler, kind};
+        return {sampler, kind, copy_linear_for(sampler)};
     }
     // A combiner draw's texture bindings, slot by slot: the draw's texture and sampler where the texture is on the
     // device, the white texture elsewhere, and each texture's Swizzle. False when a sampler is missing: the draw is
@@ -3857,6 +3881,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     std::atomic<bool> rescaled_{false};     // the scale changed since init, so copy targets may be rescaled
     Vector<ScaledCopy> scaled_copies_;      // by handle index; under draw_mutex_
     std::atomic<bool> replaced_any_{false}; // a replacement was staged, so destroys look for theirs
+    std::atomic<bool> feedback_any_{false}; // a feedback copy target was made, so destroys look for theirs
     Vector<gpu::Texture*> retired_;         // replaced by rescaling, released after the frame's submit
     // By handle index, the texture whose stand-in draws prepared from now on bind in its place, 0 for none, with
     // its StandIn from bit 32: set once the stand-in's upload, or its levels' making, is submitted (staged_done);
@@ -3885,9 +3910,8 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     uint32_t levels_generation_ = 0;
     bool levels_rescan_ = false;
     bool levels_warned_ = false;
-    uint64_t levels_formats_ = 0;                            // bit f: gpu::Format f takes made levels; fixed after init
-    std::atomic<uint64_t> mipmapped_{0};                     // sl_render_stats::mipmapped
-    static constexpr uint64_t levels_frame_bytes = 8u << 20; // a submit's levels past the first, but after a change
+    uint64_t levels_formats_ = 0;        // bit f: gpu::Format f takes made levels; fixed after init
+    std::atomic<uint64_t> mipmapped_{0}; // sl_render_stats::mipmapped
     // A block-compressed texture takes made levels, held in RGBA8; fixed after init.
     bool levels_decode_ = false;
     // Serializes what records the main target or the shared draw state: present() and read_pixels(),
@@ -3922,6 +3946,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         Making making = Making::waiting;
         uint32_t width = 0, height = 0; // and the texture's size
         bool decode = false;            // and whether it is block-compressed: its first level is blitted, not copied
+        bool installed = false;         // placed in scaled_copies_[index].levels at record_uploads
     };
     struct Staged {
         std::mutex mutex; // guards bytes, copies, the recorded counts and replacements
@@ -4433,7 +4458,6 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
         // the seconds since then the chooser has yet to fade by (PlaneChooser::choose).
         uint64_t shown_ns = UINT64_MAX;
         double seconds = 0.0;
-        double wave_seconds = 0.0; // wrapped game time in seconds for procedural water waves
         // The present's first view of the world's eye from the world: the views with it reflect, by the mirror and
         // the kept scene, and its planes are chosen from; a view of another world, a map's or a portrait's, does not.
         sl_mat34 eye{};
@@ -4661,6 +4685,7 @@ GpuSink::~GpuSink() {
         device_->release(t.texture);
     for (ScaledCopy& c : scaled_copies_) {
         device_->release(c.texture);
+        device_->release(c.feedback);
         device_->release(c.levels);
         device_->release(c.effect_dequant);
     }
@@ -5539,14 +5564,17 @@ void GpuSink::texture_destroyed(uint32_t id) {
         for (size_t i = staged_.replacements.size(); i-- > 0;) {
             if (staged_.replacements[i].id != id)
                 continue;
-            device_->release(staged_.replacements[i].texture);
+            if (!staged_.replacements[i].installed)
+                device_->release(staged_.replacements[i].texture);
             staged_.replacements.erase(i);
         }
     }
     if (const size_t idx = handle_index(id); idx < effect_dequant_ready_.size())
         std::atomic_ref<uint32_t>(effect_dequant_ready_[idx]).store(0u, std::memory_order_release);
     device_->release(t.texture);
-    if ((t.copy_target && rescaled_.load(std::memory_order_acquire)) || replaced) {
+    if ((t.copy_target &&
+         (rescaled_.load(std::memory_order_acquire) || feedback_any_.load(std::memory_order_acquire))) ||
+        replaced) {
         const std::lock_guard<std::mutex> lock(destroyed_mutex_);
         if (!destroyed_copies_.push_back(id))
             SL_WARN("render", "a rescaled copy target or a replacement outlives its texture until its slot is reused");
@@ -6092,6 +6120,32 @@ bool GpuSink::record_uploads(gpu::CommandBuffer* cmd) {
     if (ok) {
         staged_.recorded = static_cast<uint32_t>(staged_.copies.size());
         staged_.recorded_bytes = bytes;
+        for (Replacement& r : staged_.replacements) {
+            if (r.making != Making::recording)
+                continue;
+            const size_t index = handle_index(r.id);
+            std::atomic_ref<uint64_t> stand_in(stand_ins_[index]);
+            const uint64_t now = stand_in.load(std::memory_order_relaxed);
+            const auto kind = static_cast<uint32_t>(now >> 32);
+            const bool pack =
+                static_cast<uint32_t>(now) == r.id && (kind == stand_in_pack || kind == stand_in_pack_levels);
+            if (r.cancelled || r.serial != levels_serial || pack)
+                continue;
+            ScaledCopy& c = scaled_copies_[index];
+            if (c.id != r.id) {
+                retire(c.texture);
+                retire(c.feedback);
+                retire(c.levels);
+                retire(c.effect_dequant);
+                c = {r.id, nullptr, 1, r.texture, nullptr};
+            } else if (c.levels != r.texture) {
+                retire(c.levels);
+                c.levels = r.texture;
+            }
+            stand_in.store(uint64_t{r.id} | uint64_t{stand_in_levels} << 32, std::memory_order_release);
+            any_stand_in_.store(true, std::memory_order_release);
+            r.installed = true;
+        }
     } else {
         for (Replacement& r : staged_.replacements)
             if (r.making == Making::recording)
@@ -6214,9 +6268,16 @@ void GpuSink::staged_done(bool submitted) {
         if (index < hits_.ready.size() && static_cast<uint32_t>(hits_.ready[index]) == c.id)
             hits_.ready[index] = 0;
     }
-    for (Replacement& r : staged_.replacements)
+    for (Replacement& r : staged_.replacements) {
+        if (!submitted && r.installed) {
+            ScaledCopy& c = scaled_copies_[handle_index(r.id)];
+            if (c.id == r.id && c.levels == r.texture)
+                c.levels = nullptr;
+            r.installed = false;
+        }
         if (r.making == Making::recording)
             r.making = submitted ? Making::made : Making::waiting;
+    }
     if (!submitted)
         return;
     const size_t left = staged_.copies.size() - recorded;
@@ -6248,6 +6309,16 @@ void GpuSink::staged_done(bool submitted) {
         const uint64_t now = stand_in.load(std::memory_order_relaxed);
         const auto kind = static_cast<uint32_t>(now >> 32);
         const bool pack = static_cast<uint32_t>(now) == r.id && (kind == stand_in_pack || kind == stand_in_pack_levels);
+        if (r.installed) {
+            if (r.cancelled || (r.from && (r.serial != levels_serial || pack))) {
+                ScaledCopy& c = scaled_copies_[index];
+                if (c.id == r.id && c.levels == r.texture) {
+                    retire(c.levels);
+                    c.levels = nullptr;
+                }
+            }
+            continue;
+        }
         if (r.cancelled || (r.from && (r.serial != levels_serial || pack))) {
             device_->release(r.texture); // after the command buffer that wrote it
             continue;
@@ -6256,6 +6327,7 @@ void GpuSink::staged_done(bool submitted) {
         if (r.stand_in == stand_in_effect_dequant) {
             if (c.id != r.id) {
                 retire(c.texture);
+                retire(c.feedback);
                 retire(c.levels);
                 retire(c.effect_dequant);
                 c = {r.id, nullptr, 1, nullptr, r.texture};
@@ -6271,6 +6343,7 @@ void GpuSink::staged_done(bool submitted) {
         if (c.id != r.id)
             retire(c.effect_dequant);
         retire(c.texture);
+        retire(c.feedback);
         retire(c.levels);
         c = r.from ? ScaledCopy{r.id, nullptr, 1, r.texture, kept_dequant}
                    : ScaledCopy{r.id, r.texture, 1, nullptr, kept_dequant};
@@ -6378,7 +6451,7 @@ void GpuSink::stage_levels(const Resources& resources) {
     }
     if (levels_queue_.empty())
         return;
-    uint64_t bytes = 0;
+    const uint64_t active_serial = levels_serial_.load(std::memory_order_acquire);
     size_t next = 0;
     for (; next < levels_queue_.size(); ++next) {
         const uint32_t id = levels_queue_[next];
@@ -6395,12 +6468,6 @@ void GpuSink::stage_levels(const Resources& resources) {
         const uint32_t width = t.size & 0xFFFFu, height = t.size >> 16;
         const uint32_t levels = texture_max_levels(width, height);
         const gpu::Format format = levels_format(t.format);
-        uint64_t chain = 0;
-        for (uint32_t level = 0; level < levels; ++level)
-            chain += gpu::format_bytes(format, texture_level_side(width, level), texture_level_side(height, level));
-        if (!changed && bytes && bytes + chain > levels_frame_bytes)
-            break; // the rest at the next submits
-        bytes += chain;
         gpu::TextureDesc desc{};
         desc.type = gpu::TextureType::tex2d;
         desc.format = format;
@@ -6414,7 +6481,17 @@ void GpuSink::stage_levels(const Resources& resources) {
         if (kept) {
             const std::lock_guard<std::mutex> lock(staged_.mutex);
             kept = staged_.replacements.push_back({id, made, false, stand_in_levels, t.texture, serial, Making::waiting,
-                                                   width, height, format != t.format});
+                                                   width, height, format != t.format, false});
+            if (kept && active_serial == serial) {
+                std::atomic_ref<uint64_t> si(stand_ins_[handle_index(id)]);
+                const uint64_t cur = si.load(std::memory_order_relaxed);
+                const auto cur_kind = static_cast<uint32_t>(cur >> 32);
+                if (static_cast<uint32_t>(cur) != id ||
+                    (cur_kind != stand_in_pack && cur_kind != stand_in_pack_levels)) {
+                    si.store(uint64_t{id} | uint64_t{stand_in_levels} << 32, std::memory_order_release);
+                    any_stand_in_.store(true, std::memory_order_release);
+                }
+            }
         }
         if (!kept) {
             device_->release(made);
@@ -6486,6 +6563,8 @@ void GpuSink::set_effects(const Effects& effects) {
     if (params_changed)
         ++pair_generation_;
     if (bounce_changed || neutral_changed) {
+        if (bounce_changed && effects.bounce && probe_.ready)
+            probe_.just_started = true;
         if (bounce_changed && !effects.bounce && !reflections_ && !(lighting_ & SL_LIGHTING_IMPROVED_EFFECTS)) {
             if (effects_chain_)
                 effects_chain_->release_history();
@@ -9013,8 +9092,7 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
     const bool was_ready = probe_.ready;
     bool full_refresh = !probe_.ready || !surround_.kept || probe_.far <= 0.0 ||
                         std::fabs(reach.far - probe_.far) > 0.25 * std::max(reach.far, probe_.far) ||
-                        current.draw_distance != probe_.draw_distance ||
-                        (probe_.just_started && max_draws > 0 && diff_draws * 16u > max_draws);
+                        current.draw_distance != probe_.draw_distance || probe_.just_started;
     probe_.just_started = false;
     double move_dist = 0.0;
     if (!full_refresh) {
@@ -9283,8 +9361,7 @@ void GpuSink::reflect_block(const sl_view_desc& view, uint32_t v, const Mapping&
                                        : effects_.tuning.reflection_strength;
     reflect_uniforms(seen && mirror_.drawn ? &mirror_.plane : nullptr, seen && surfaces_.marched, view.camera.view,
                      projection, 2 * std::max(1u, (target_width_ + 1) / 2), 2 * std::max(1u, (target_height_ + 1) / 2),
-                     reflect_strength, out.reflect, static_cast<float>(mirror_.wave_seconds),
-                     world_meter_ > 0.0f ? 1.0f / world_meter_ : 0.0f);
+                     reflect_strength, out.reflect);
     // Ray-traced reflections already apply distance-scaled texture cone filtering plus the joint bilateral filter, so
     // scale their mip reach to avoid double-blurring while keeping distant rough reflections silky.
     const float march_mip_scale = reflections_ == SL_REFLECTIONS_RAYS ? 0.65f : 1.0f;
@@ -10159,6 +10236,7 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         SamplerKey key;
         uint32_t kind = stand_in_none;
         uint32_t chosen_kind = stand_in_none;
+        bool copy_target = false;
     };
     SeenSampler seen_samplers[8];
     uint8_t seen_sampler_mask = 0;
@@ -10177,11 +10255,18 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
         const uint32_t chosen_kind = resolve_kind(levels_chosen);
         const uint32_t slot = (hash_bytes(&key, sizeof key) ^ (kind * 2654435761u) ^ (chosen_kind * 40503u)) & 7u;
         if ((seen_sampler_mask >> slot & 1u) && seen_samplers[slot].kind == kind &&
-            seen_samplers[slot].chosen_kind == chosen_kind && seen_samplers[slot].key == key)
+            seen_samplers[slot].chosen_kind == chosen_kind && (!t.copy_target || seen_samplers[slot].copy_target) &&
+            seen_samplers[slot].key == key)
             return;
-        seen_samplers[slot] = {key, kind, chosen_kind};
+        seen_samplers[slot] = {key, kind, chosen_kind, t.copy_target};
         seen_sampler_mask |= static_cast<uint8_t>(1u << slot);
         claim_sampler(key);
+        if (t.copy_target && (key.min_filter == SL_FILTER_NEAREST || key.mag_filter == SL_FILTER_NEAREST)) {
+            SamplerKey lin = key;
+            lin.min_filter = SL_FILTER_LINEAR;
+            lin.mag_filter = SL_FILTER_LINEAR;
+            claim_sampler(lin);
+        }
         if (kind != stand_in_none || detail_.anisotropy >= 2)
             if (const SamplerKey detail = detail_key(key, kind, detail_.anisotropy); !(detail == key))
                 claim_sampler(detail);
@@ -11183,6 +11268,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             const TextureBinding binding = texture_binding(*texture, d.textures[0].sampler, last_sampler, stand_ins);
             set.textures[0] = texture;
             set.samplers[0] = binding.sampler;
+            set.copy_linear[0] = binding.copy_linear;
             set.count = 1;
             set.replaced = binding.stand_in == stand_in_pack || binding.stand_in == stand_in_pack_levels ? 1u : 0u;
             set.levels = binding.stand_in == stand_in_levels ? 1u : 0u;
@@ -11345,10 +11431,9 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             if (reflects != reflects_none) {
                 const DrawClass& c = frame.classes[order[head]];
                 fs.reflect_strength = c.strength;
-                // Sharp water (rough == 0) encodes wave amplitude 1.0 in the upper 16 bits of reflect_shine; glass
-                // mirrors keep 0 so they remain completely flat while liquids receive animated wave normals.
-                // Metallic surfaces carry their peak Fresnel reflectance in reflect_shine so reflections preserve
-                // metallic specular response even when added_lights is off.
+                // Sharp liquids (SL_DRAW_CLASS_WATER, rough == 0) set the upper 16 bits of reflect_shine to 1.0 so
+                // reflected() applies physical water optics and game-driven ripple glints while flat glass mirrors
+                // keep 0. Metallic surfaces carry their peak Fresnel reflectance in reflect_shine.
                 const float rough = c.cls == SL_DRAW_CLASS_WATER && c.rough == 0
                                         ? 1.0f
                                         : reflective_roughness(c.rough, c.plane, c.shine[0]);
@@ -12452,9 +12537,28 @@ void GpuSink::rescale_copy_target(gpu::CommandBuffer* cmd, sl_texture texture) {
     }
     // The game thread's texture is its own to release; one made here is replaced once this frame is submitted.
     ScaledCopy& c = scaled_copies_[handle_index(t.id)];
-    if (c.texture && !retired_.push_back(c.texture))
-        device_->release(c.texture); // released by SDL once the GPU is done with it
+    gpu::Texture* made_feedback = nullptr;
+    uint64_t kept_feedback_serial = ~uint64_t{0};
+    if (c.id == t.id && c.feedback) {
+        desc.debug_name = "rescaled copy target feedback";
+        made_feedback = device_->create_texture(desc);
+        gpu::BlitDesc fb_blit = blit;
+        fb_blit.source.texture = c.feedback;
+        fb_blit.destination.texture = made_feedback;
+        if (made_feedback && device_->blit(cmd, fb_blit))
+            kept_feedback_serial = c.feedback_serial;
+        else {
+            device_->release(made_feedback);
+            made_feedback = nullptr;
+        }
+    }
+    retire(c.texture);
+    retire(c.feedback);
+    retire(c.levels);
+    retire(c.effect_dequant);
     c = {t.id, made, scale_};
+    c.feedback = made_feedback;
+    c.feedback_serial = kept_feedback_serial;
 }
 
 void GpuSink::release_retired() {
@@ -12467,6 +12571,8 @@ void GpuSink::run_copy(gpu::CommandBuffer* cmd, const sl_copy_desc& copy, const 
     const TextureMirror& t = textures_[handle_index(copy.texture.id)];
     if (!t.texture || !t.copy_target || device_scale(t) != scale_)
         return; // reported when it was made or rescaled
+    if (ScaledCopy& sc = scaled_copies_[handle_index(t.id)]; sc.id == t.id)
+        sc.feedback_reading = false;
     if ((copy.flags & SL_COPY_FLAG_DEPTH) && !depth_sampled_ && !depth_color_) {
         if (!depth_copy_logged_)
             SL_WARN("render", "the GPU cannot sample the GPU sink's depth, or resolve it as a color when "
@@ -12678,9 +12784,6 @@ void GpuSink::present(const sl_resolved_frame& frame, const Frame& current, cons
                                        : 0.0;
             if (reflections_ == SL_REFLECTIONS_PLANAR)
                 mirror_.seconds = std::min(mirror_.seconds + seconds, 2.0 * mirror_fade_seconds);
-            // Derive wave phase directly from absolute simulation time (or frame serial) so toggling reflections live
-            // mid-session produces the exact same wave phase as starting with them enabled.
-            mirror_.wave_seconds = std::fmod(abs_seconds, 1024.0);
             if (shown != UINT64_MAX)
                 mirror_.shown_ns = shown;
         }
@@ -12806,12 +12909,14 @@ void GpuSink::fit_target() {
     ui_scale_ = asked_ui_scale_;
     fit_draw_scale(followed, window);
     store_layout();
-    if (rescaled_.load(std::memory_order_acquire) || replaced_any_.load(std::memory_order_relaxed)) {
+    if (rescaled_.load(std::memory_order_acquire) || replaced_any_.load(std::memory_order_relaxed) ||
+        feedback_any_.load(std::memory_order_acquire)) {
         const std::lock_guard<std::mutex> lock(destroyed_mutex_);
         for (uint32_t id : destroyed_copies_) {
             ScaledCopy& c = scaled_copies_[handle_index(id)];
             if (c.id == id) {
                 device_->release(c.texture);
+                device_->release(c.feedback);
                 device_->release(c.levels);
                 device_->release(c.effect_dequant);
                 c = {};
@@ -13309,6 +13414,10 @@ void GpuSink::draw_main(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame,
             draw_reflection(cmd, frame, current, views, prepared, map, recorded, presented);
         if ((reflections_ || effects_.bounce || (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0) && recorded) {
             draw_probe(cmd, frame, current, views, prepared, map, recorded);
+            if (probe_.last_cut) {
+                screen_history_ = {};
+                surround_pending_ = false;
+            }
             if (effects_chain_)
                 effects_chain_->update_irradiance(cmd, probe_.last_cut, effects_.bounce,
                                                   (lighting_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0);
@@ -13413,12 +13522,90 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
     device_->push_debug_group(cmd, "main_scene");
     bool main_group_open = true;
     const auto close_main_group = [&] {
+        for (uint32_t c = 0; c < m.frame.copy_count; ++c) {
+            const uint32_t tid = m.frame.copies[c].texture.id;
+            if (!tid)
+                continue;
+            ScaledCopy& sc = scaled_copies_[handle_index(tid)];
+            if (sc.id == tid)
+                sc.feedback_reading = false;
+        }
         if (main_group_open) {
             device_->pop_debug_group(cmd);
             main_group_open = false;
         }
     };
     const sl_resolved_frame& frame = m.frame;
+    if (frame.copy_count != 0 && m.current) {
+        for (uint32_t c = 0; c < frame.copy_count; ++c) {
+            if (!m.current->copy_ok[c])
+                continue;
+            const uint32_t tid = frame.copies[c].texture.id;
+            if (!tid)
+                continue;
+            uint32_t first_view = frame.copies[c].view.id;
+            bool earlier_entry = false;
+            for (uint32_t c2 = 0; c2 < frame.copy_count; ++c2) {
+                if (!m.current->copy_ok[c2] || frame.copies[c2].texture.id != tid)
+                    continue;
+                if (c2 < c)
+                    earlier_entry = true;
+                first_view = std::min(first_view, frame.copies[c2].view.id);
+            }
+            if (earlier_entry)
+                continue;
+            bool read_before_copy = false;
+            for (uint32_t i = 0; i < frame.draw_count && !read_before_copy; ++i) {
+                if (!m.current->draw_ok[i] || frame.draws[i].view.id > first_view)
+                    continue;
+                const sl_draw_desc& d = frame.draws[i].desc;
+                for (uint32_t s = 0; s < d.texture_count; ++s)
+                    if (d.textures[s].texture.id == tid) {
+                        read_before_copy = true;
+                        break;
+                    }
+            }
+            if (!read_before_copy)
+                continue;
+            const TextureMirror& t = textures_[handle_index(tid)];
+            if (!t.texture || !t.copy_target || device_scale(t) != scale_)
+                continue;
+            ScaledCopy& sc = scaled_copies_[handle_index(tid)];
+            if (sc.id != tid) {
+                retire(sc.texture);
+                retire(sc.feedback);
+                retire(sc.levels);
+                retire(sc.effect_dequant);
+                sc = {tid, nullptr, t.scale};
+            }
+            const uint32_t w = (t.size & 0xFFFFu) * scale_, h = (t.size >> 16) * scale_;
+            if (!sc.feedback) {
+                gpu::TextureDesc desc{};
+                desc.type = gpu::TextureType::tex2d;
+                desc.format = gpu::Format::rgba8_unorm;
+                desc.usage = gpu::texture_color_target | gpu::texture_sampler;
+                desc.width = w;
+                desc.height = h;
+                desc.debug_name = "copy target feedback";
+                sc.feedback = device_->create_texture(desc);
+                sc.feedback_serial = ~uint64_t{0};
+                if (sc.feedback)
+                    feedback_any_.store(true, std::memory_order_release);
+            }
+            if (sc.feedback && sc.feedback_serial != frame.serial) {
+                gpu::Texture* const primary = sc.texture ? sc.texture : t.texture;
+                gpu::BlitDesc blit{};
+                blit.source = {primary, 0, 0, 0, 0, 0, w, h, 0};
+                blit.destination = {sc.feedback, 0, 0, 0, 0, 0, w, h, 0};
+                blit.filter = gpu::Filter::nearest;
+                blit.load = gpu::LoadOp::dont_care;
+                if (device_->blit(cmd, blit))
+                    sc.feedback_serial = frame.serial;
+            }
+            if (sc.feedback && sc.feedback_serial == frame.serial)
+                sc.feedback_reading = true;
+        }
+    }
     const Records& r = records_;
     const bool larger = image && (width != target_width_ || height != target_height_);
     // The first view's clear, where it clears color and depth over the whole target, is the pass's load op: the
@@ -13570,11 +13757,17 @@ bool GpuSink::record_main_pass(gpu::CommandBuffer* cmd, gpu::Texture* image, uin
             const uint32_t after = copy.flags & (SL_COPY_FLAG_CLEAR_COLOR | SL_COPY_FLAG_CLEAR_DEPTH);
             if (ps.pass && after) {
                 const bool whole = copy.source.width == 0;
+                const bool full_frame =
+                    view.tile.width == 0 &&
+                    (whole || (copy.source.x <= 0 && int64_t{copy.source.x} + copy.source.width >= width_ &&
+                               copy.source.y <= 0 && int64_t{copy.source.y} + copy.source.height >= height_));
                 device_->set_viewport(ps.pass, {0.0f, 0.0f, drawn_w, drawn_h, 0.0f, 1.0f});
-                device_->set_scissor(ps.pass, whole ? columns(copied, m.map, 0, 0, width_, height_)
-                                                    : columns(copied, m.map, copy.source.x, copy.source.y,
-                                                              int64_t{copy.source.x} + copy.source.width,
-                                                              int64_t{copy.source.y} + copy.source.height));
+                device_->set_scissor(
+                    ps.pass, full_frame ? gpu::Rect{0, 0, static_cast<int32_t>(drawn_w), static_cast<int32_t>(drawn_h)}
+                                        : (whole ? columns(copied, m.map, 0, 0, width_, height_)
+                                                 : columns(copied, m.map, copy.source.x, copy.source.y,
+                                                           int64_t{copy.source.x} + copy.source.width,
+                                                           int64_t{copy.source.y} + copy.source.height)));
                 draw_clear(cmd, ps.pass,
                            clear_pipelines_[after == SL_COPY_FLAG_CLEAR_COLOR   ? clear_color
                                             : after == SL_COPY_FLAG_CLEAR_DEPTH ? clear_depth
@@ -15421,6 +15614,8 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
     const bool shadowed = shadow_level_ && target == 0 && lights_view(view);
     const bool reflecting = reflections_ && target == 0 && lights_view(view);
     const bool motion = motion_ && target == 0;
+    const bool lowered_copy = target == 0 && (drawn_width(draw_scale_) != display_width_ * scale_ ||
+                                              drawn_height(draw_scale_) != height_ * scale_);
     gpu::GraphicsPipeline* bound = nullptr;
     // The vertex buffers and index buffer last bound, which a call binds again only when its own differ.
     gpu::BufferBinding bound_vertices[3] = {};
@@ -15630,7 +15825,7 @@ void GpuSink::draw_view(gpu::CommandBuffer* cmd, gpu::RenderPass* pass, const sl
                                                                     (set.levels >> t & 1u) != 0,
                                                                     (set.effect_dequant >> t & 1u) != 0)
                                                    : white_,
-                                   set.samplers[t]};
+                                   lowered_copy && set.copy_linear[t] ? set.copy_linear[t] : set.samplers[t]};
                 count = set.count;
             }
             if (maps || effect_vol || reflects || soft || effect_probe) {
@@ -15872,6 +16067,7 @@ bool GpuSink::combiner_bindings(const sl_draw_desc& d, SamplerSet& out, uint32_t
         const TextureBinding binding = texture_binding(texture, d.textures[t].sampler, last, stand_ins);
         out.textures[t] = &texture;
         out.samplers[t] = binding.sampler;
+        out.copy_linear[t] = binding.copy_linear;
         if (!out.samplers[t])
             return false;
         const bool replaced = binding.stand_in == stand_in_pack || binding.stand_in == stand_in_pack_levels;

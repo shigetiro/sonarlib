@@ -536,21 +536,10 @@ TEST_CASE("gpu: the scene's ray structures of morphed meshes") {
 }
 
 TEST_CASE("gpu: Stage 3C emissive effect crossed-quad proxy hits all 3 axes on BLENDED and never casts shadows") {
-    sl_init_desc init{};
-    init.app_name = "gpu-ray-effect-proxy-test";
-    init.log_level = SL_LOG_ERROR;
-    init.flags = SL_INIT_NO_LOG_FILE;
-    REQUIRE_EQ(sl_init(&init), SL_OK);
-    sl_render_desc desc{};
-    desc.sink = SL_RENDER_SINK_GPU;
-    desc.width = desc.height = size;
-    desc.flags = SL_RENDER_RAY_SCENE;
-    desc.lighting = SL_LIGHTING_IMPROVED_EFFECTS | SL_LIGHTING_ADDED;
-    desc.reflections = SL_REFLECTIONS_RAYS;
-    desc.pipeline_cache = "";
-    REQUIRE_EQ(sl_render_init(&desc), SL_OK);
-
+    Library library;
 #if SONAR_TEST_RAYS
+    REQUIRE_EQ(sl_render_set_lighting(SL_LIGHTING_IMPROVED_EFFECTS | SL_LIGHTING_ADDED), SL_OK);
+    REQUIRE_EQ(sl_render_set_reflections(SL_REFLECTIONS_RAYS), SL_OK);
     sl_material_desc md{};
     md.blend = SL_BLEND_ADD;
     md.cull = SL_CULL_NONE;
@@ -626,5 +615,4 @@ TEST_CASE("gpu: Stage 3C emissive effect crossed-quad proxy hits all 3 axes on B
     for (uint32_t i = 0; i < 3; ++i)
         CHECK_EQ(sh[i].t, -1.0f);
 #endif
-    sl_shutdown();
 }

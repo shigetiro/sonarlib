@@ -380,10 +380,15 @@ static_assert(primer_spirv[primer_constant] == 0x5eed5eedu, "the primer's consta
 // Whether a device's driver needs the primer: NVIDIA's, on Vulkan.
 bool needs_primer(SDL_GPUDevice* gpu) {
     const char* backend = SDL_GetGPUDeviceDriver(gpu);
+    if (!backend || std::strcmp(backend, "vulkan") != 0 || !(SDL_GetGPUShaderFormats(gpu) & SDL_GPU_SHADERFORMAT_SPIRV))
+        return false;
+#if SDL_VERSION_ATLEAST(3, 4, 0)
     const char* driver =
         SDL_GetStringProperty(SDL_GetGPUDeviceProperties(gpu), SDL_PROP_GPU_DEVICE_DRIVER_NAME_STRING, nullptr);
-    return backend && std::strcmp(backend, "vulkan") == 0 && driver && std::strcmp(driver, "NVIDIA") == 0 &&
-           (SDL_GetGPUShaderFormats(gpu) & SDL_GPU_SHADERFORMAT_SPIRV);
+    return driver && std::strcmp(driver, "NVIDIA") == 0;
+#else
+    return true;
+#endif
 }
 
 // Compiles the primer on a new device, before any other thread can make a pipeline on it.
@@ -435,8 +440,12 @@ class SdlDevice final : public Device {
         caps_.backend = Backend::sdlgpu;
         const char* driver = SDL_GetGPUDeviceDriver(gpu_);
         SDL_strlcpy(caps_.driver, driver ? driver : "", sizeof(caps_.driver));
+#if SDL_VERSION_ATLEAST(3, 4, 0)
         const char* name =
             SDL_GetStringProperty(SDL_GetGPUDeviceProperties(gpu_), SDL_PROP_GPU_DEVICE_NAME_STRING, nullptr);
+#else
+        const char* name = nullptr;
+#endif
         SDL_strlcpy(caps_.device_name, name ? name : "", sizeof(caps_.device_name));
         caps_.shader_formats = shader_formats_from_sdl(SDL_GetGPUShaderFormats(gpu_)) & requested_formats;
         // SDL_GPU has no logic ops, geometry shaders or timestamp queries, and cannot sample multisampled depth. Metal

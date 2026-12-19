@@ -2036,7 +2036,7 @@ void Classes::classify(Frame& f, Resources& r) {
             TextureMotion& m = *entry.value;
             if (m.seen != frame) {
                 const float* now = &rec.world.m[0][0];
-                m.moved = !entry.inserted && m.seen + 1 == frame && differs(now, m.m, 12, matrix_change);
+                m.moved = !entry.inserted && !s.view_cut[v] && differs(now, m.m, 12, matrix_change);
                 std::memcpy(m.m, now, sizeof m.m);
                 m.seen = frame;
             }

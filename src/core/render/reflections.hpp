@@ -334,7 +334,6 @@ constexpr float no_plane_d = 3.0e38f;
 // surfaces. A null plane gives the plane of none; marched false, a trace of 0; with neither, or a projection whose rows
 // of x, y and w cannot be inverted, or a view that cannot, the block of no reflection, strength 0.
 void reflect_uniforms(const ReflectPlane* plane, bool marched, const sl_mat34& view, const sl_mat44& projection,
-                      uint32_t width, uint32_t height, float strength, ReflectUniforms& out, float wave_time = 0.0f,
-                      float inv_meter = 0.0f);
+                      uint32_t width, uint32_t height, float strength, ReflectUniforms& out);
 
 } // namespace sonar::render

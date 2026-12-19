@@ -98,15 +98,21 @@ float4 main(FullscreenVertex v) : SV_Target0 {
             count += 1.0;
         }
     }
-    // Padded variance-guided AABB clamping (Salvi 2016 + low-frequency motion margin): on smooth broad walls the 3x3
-    // neighborhood sigma is near zero, so padding by a small share of mean keeps temporal history from collapsing and
-    // snapping during horizontal camera motion while still reacting cleanly to genuine lighting changes.
+    // Padded variance-guided AABB clamping (Salvi 2016 + motion-gated low-frequency margin): on smooth broad walls the
+    // 3x3 neighborhood sigma is near zero, so padding proportional to camera reprojection speed keeps temporal history
+    // from collapsing during horizontal camera motion while clamping strictly within [least, most] when stationary so
+    // live lighting and scene changes converge immediately without trapped DC bias.
     const float inv_n = 1.0 / count;
     const float3 mean = m1 * inv_n;
     const float3 sigma = sqrt(max(m2 * inv_n - mean * mean, 0.0));
+    const float motion = saturate((length(t - float2(q)) - 0.05) * 0.5);
+    const float3 base_lo = max(least, mean - 1.5 * sigma);
+    const float3 base_hi = min(most, mean + 1.5 * sigma);
     const float3 margin = max(2.5 * sigma, 0.035 * mean + 0.012);
-    const float3 v_lo = max(min(least, mean - margin), 0.0);
-    const float3 v_hi = max(most, mean + margin);
+    const float3 move_lo = max(min(least, mean - margin), 0.0);
+    const float3 move_hi = max(most, mean + margin);
+    const float3 v_lo = lerp(base_lo, move_lo, motion);
+    const float3 v_hi = lerp(base_hi, move_hi, motion);
     const float3 kept = clamp(sum / total, v_lo, v_hi);
     return float4(lerp(c.rgb, kept, keep * saturate(2.0 * total)), c.a);
 }

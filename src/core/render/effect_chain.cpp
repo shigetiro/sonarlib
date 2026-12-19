@@ -602,6 +602,7 @@ bool EffectChain::pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::T
         if (cut) {
             irradiance_valid_ = false;
             effect_irradiance_valid_ = false;
+            bounce_kept_state_.valid = false;
         }
     }
     return true;

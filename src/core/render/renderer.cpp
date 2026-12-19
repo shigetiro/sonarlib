@@ -685,10 +685,10 @@ void sort_kept(T* keys, uint32_t n, PrepareMemo::Sort<T>* kept, Less less) {
 }
 
 // The frame's drawing order (frame.hpp, order). Each run of order-independent draws is grouped by material and
-// textures, the groups in the order of their first draws, and each group's draws are sorted by a hash of their
-// state, then by index: a group binds its pipeline and textures once, draws of one state are next to each other, the
-// groups keep the game's order, and every host orders them alike. With the memo held, the views' first places and
-// each place's input to the sorts the same as the kept ones take the kept order.
+// textures, the groups in the order of their first draws, and within each group draws are grouped by state in the
+// order of each state's first draw, then by index: a group binds its pipeline and textures once, draws of one state
+// are next to each other, groups and states keep the game's order, and every host orders them alike. With the memo
+// held, the views' first places and each place's input to the sorts the same as the kept ones take the kept order.
 void order_draws_by_view(Frame& f) {
     uint32_t* first = f.view_first.data();
     uint32_t* order = f.order.data();
@@ -800,16 +800,26 @@ void order_draws(Frame& f, PrepareMemo* memo) {
                 for (uint32_t j = k; j < end; ++j)
                     keys[j] = {places ? places[j].material : material_hash(f.draws[order[j]].desc), order[j]};
                 std::sort(keys + k, keys + end, before);
-                // Then by the group's first draw, the top half of the state's hash and index. Two states whose
-                // hashes share that half go by index among each other, which can part a batch, never change a pixel.
+                // Then by the group's first draw and each state's first draw, so states keep the game's first-seen
+                // order regardless of handle generation IDs while batching identical states together.
                 for (uint32_t a = k; a < end;) {
                     uint32_t b = a + 1;
                     while (b < end && keys[b].id == keys[a].id)
                         ++b;
                     const uint64_t group = uint64_t{keys[a].index} << 32;
                     for (uint32_t j = a; j < b; ++j)
-                        keys[j].id = group | (states ? states[keys[j].index]
-                                                     : state_hash(f.draws[keys[j].index].desc, keys[j].id) >> 32);
+                        keys[j].id =
+                            states ? states[keys[j].index] : state_hash(f.draws[keys[j].index].desc, keys[j].id) >> 32;
+                    std::sort(keys + a, keys + b, before);
+                    for (uint32_t sa = a; sa < b;) {
+                        uint32_t sb = sa + 1;
+                        while (sb < b && keys[sb].id == keys[sa].id)
+                            ++sb;
+                        const uint64_t sub = group | keys[sa].index;
+                        for (uint32_t j = sa; j < sb; ++j)
+                            keys[j].id = sub;
+                        sa = sb;
+                    }
                     a = b;
                 }
                 if (f.any_unseen)

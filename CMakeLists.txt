@@ -79,7 +79,7 @@ endif()
 option(SONAR_WITH_SDL3 "Build the SDL3 backends: windows, displays, devices and the GPU (OFF: headless or console)"
        ${_sl_sdl3_default})
 option(SONAR_WITH_GL "Build the backup OpenGL 3.3 / GLES 3.0 GPU backend (requires SONAR_WITH_SDL3)" ON)
-option(SONAR_FETCH_SDL3 "Build a pinned SDL3 release from source when no installed SDL 3.4 is found" ON)
+option(SONAR_FETCH_SDL3 "Build a pinned SDL3 release from source when no installed SDL 3.2 is found" ON)
 option(SONAR_SDL3_RAYS
        "Build the pinned SDL3 from source with sonarlib's ray query patches (third_party/sdl3/patches), skipping an installed SDL"
        OFF)
@@ -92,6 +92,9 @@ option(SONAR_UI_COMPACT_FONTS
        ${_sl_compact_fonts_default})
 option(SONAR_FETCH_RMLUI "Download the pinned RmlUi release the overlay builds on" ON)
 option(SONAR_FETCH_FREETYPE "Build a pinned FreeType release from source when no installed FreeType is found" ON)
+option(SONAR_SFD_WITH_FFMPEG
+       "Use an installed FFmpeg in formats/sfd instead of the built-in MPEG-1 Sofdec decoder"
+       OFF)
 
 # Shaders & BC7 transcoder. The modern GPU sink draws with them; the legacy fixed-function profile needs neither.
 if(SONAR_GPU_PROFILE STREQUAL "legacy")

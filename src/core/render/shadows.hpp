@@ -287,14 +287,8 @@ struct ReflectUniforms {
     // a fragment on it takes where the march gives the rest, and the mirror's levels: a rough surface reads each
     // blurred by its roughness squared times its levels (pso-rewritten's planarSample), 0 where it has its first alone.
     float trace[4];
-    // The world position from the view's eye space: each row times (x, y, z, 1); its 3x3 transpose maps a world vector
-    // back to eye space (used for procedural world-space water waves).
-    float world[3][4];
-    // Procedural liquid waves: animation time in seconds (wrapped), inverse world meter (1 / world_meter; 0 disables
-    // procedural waves), wave normal amplitude, 0.
-    float wave[4];
 };
-static_assert(sizeof(ReflectUniforms) == 10 * 16);
+static_assert(sizeof(ReflectUniforms) == 6 * 16);
 
 // The water's Fresnel reflectance, f0 0.02, and a polished surface's, 0.04, a dielectric's (17k.2): a reflective
 // draw's (DrawClass::f0), the plane's in ReflectUniforms::mirror and, off the plane, the draw's in its block.

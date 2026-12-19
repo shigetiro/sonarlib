@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# SDL3 for the platform and GPU backends: an installed SDL 3.4 or later, else a pinned release built from source as
+# SDL3 for the platform and GPU backends: an installed SDL 3.2 or later, else a pinned release built from source as
 # a static library with only the subsystems sonarlib uses. Sets SONAR_SDL3_TARGET to the target to link,
 # SONAR_SDL3_FIXES to whether that SDL carries sonarlib's fixes, and SONAR_SDL3_PIPELINE_CACHE to whether it carries
 # sonarlib's pipeline cache.
@@ -20,7 +20,7 @@ if(SONAR_SDL3_RAYS)
                             "set SONAR_FETCH_SDL3=ON or SONAR_SDL3_RAYS=OFF.")
     endif()
 else()
-    find_package(SDL3 3.4 CONFIG QUIET)
+    find_package(SDL3 3.2 CONFIG QUIET)
 endif()
 if(SDL3_FOUND)
     if(TARGET SDL3::SDL3)
@@ -33,9 +33,23 @@ if(SDL3_FOUND)
 endif()
 
 if(NOT SONAR_FETCH_SDL3)
-    message(FATAL_ERROR "sonarlib: SDL 3.4 or later not found. Install it, set SONAR_FETCH_SDL3=ON to build "
+    message(FATAL_ERROR "sonarlib: SDL 3.2 or later not found. Install it, set SONAR_FETCH_SDL3=ON to build "
                         "SDL ${SONAR_SDL3_VERSION} from source, or set SONAR_WITH_SDL3=OFF to build without "
                         "windows.")
+endif()
+
+if(UNIX AND NOT APPLE AND NOT ANDROID AND NOT EMSCRIPTEN)
+    find_path(_sl_x11_include X11/Xlib.h)
+    find_path(_sl_xext_include X11/extensions/Xext.h)
+    find_path(_sl_wayland_include wayland-client.h)
+    find_path(_sl_xkb_include xkbcommon/xkbcommon.h)
+    mark_as_advanced(_sl_x11_include _sl_xext_include _sl_wayland_include _sl_xkb_include)
+    if(NOT (_sl_x11_include AND _sl_xext_include) AND NOT (_sl_wayland_include AND _sl_xkb_include))
+        message(FATAL_ERROR "sonarlib: building SDL ${SONAR_SDL3_VERSION} from source on Linux/BSD needs X11 or "
+                            "Wayland development headers (e.g. libx11-dev libxext-dev libxrandr-dev libxcursor-dev "
+                            "libxi-dev, or libwayland-dev libxkbcommon-dev wayland-protocols), or an installed SDL "
+                            "3.2+ package with -DSONAR_SDL3_RAYS=OFF.")
+    endif()
 endif()
 
 message(STATUS "sonarlib: building SDL ${SONAR_SDL3_VERSION} from source")

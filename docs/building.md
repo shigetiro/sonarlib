@@ -18,7 +18,7 @@ POSIX-only.
 
 ### Dependencies
 
-SDL 3.4, FreeType and the shader tools (glslang and SPIRV-Tools) come from the system when CMake finds them. Otherwise,
+SDL 3.2 (or newer), FreeType and the shader tools (glslang and SPIRV-Tools) come from the system when CMake finds them. Otherwise,
 and always for RmlUi, SPIRV-Headers and SPIRV-Cross, the build downloads pinned releases, checks each by SHA-256 and
 builds them. `SONAR_FETCH_SDL3`, `SONAR_FETCH_RMLUI`, `SONAR_FETCH_FREETYPE` and `SONAR_FETCH_SHADER_TOOLS` turn the
 downloads off. DXC, for Direct3D 12's shaders, is used when installed and never downloaded.

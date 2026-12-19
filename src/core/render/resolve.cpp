@@ -295,19 +295,26 @@ bool cropped(const Planar& a, uint32_t ia, const Planar& b, uint32_t ib, uint32_
 }
 
 // The most primitives a pair of marked 2D frame meshes whose vertex counts differ pairs one by one (regroup()), and the
-// most such pairs a pair of frames tries (Renderer::pair_by_place()).
+// most such pairs a pair of frames tries (Renderer::pair_by_place()). Desktop runs allow up to 1024 primitives (512
+// quads) so long typewriter conversations and multi-line scrolling message boxes stay interpolated past 64 glyphs.
+#if defined(SL_PLATFORM_CONSOLE)
 constexpr uint32_t max_regroup = 128;
+#else
+constexpr uint32_t max_regroup = 1024;
+#endif
+constexpr uint32_t max_regroup_full_scan = 128;
+constexpr uint32_t max_regroup_window = 64;
 constexpr uint32_t max_regroups = 32;
 
 // Writes to `out` the previous vertices of a marked 2D frame mesh paired by place with one of another vertex count,
 // as a window's that grows a slice: each of its primitives the previous mesh's primitive near it (near_boxes()) at a
 // crop of its texture (cropped()) whose corners lie closest to its own, where no other of its primitives lies closer
-// to that one. A primitive that pairs with none and has each vertex where a paired one has one, as the slice a window
-// opens between two it drew edge to edge, takes those vertices' previous places, so grows out of the seam rather than
-// show at its full size beside them; its texture coordinates are its own, as are the vertices of any other. Returns
-// how many paired; 0 where either mesh draws other than triangles or lines without indices, or more than max_regroup
-// of them.
-uint32_t regroup(const sl_mesh_desc& prev, const sl_mesh_desc& cur, uint8_t* out) {
+// to that one. When `fill_seams` is true (non-text UI panels), a primitive that pairs with none and has each vertex
+// where a paired one has one, as the slice a window opens between two it drew edge to edge, takes those vertices'
+// previous places, so grows out of the seam rather than show at its full size beside them; its texture coordinates are
+// its own, as are the vertices of any other. Returns how many paired; 0 where either mesh draws other than triangles
+// or lines without indices, or more than max_regroup of them.
+uint32_t regroup(const sl_mesh_desc& prev, const sl_mesh_desc& cur, uint8_t* out, bool fill_seams) {
     std::memcpy(out, cur.vertices, size_t{cur.vertex_stride} * cur.vertex_count);
     const uint32_t n = primitive_vertices(cur);
     Planar p, c, pu, cu;
@@ -330,8 +337,11 @@ uint32_t regroup(const sl_mesh_desc& prev, const sl_mesh_desc& cur, uint8_t* out
         cur_distance[k] = std::numeric_limits<float>::infinity();
         cur_best[k] = UINT32_MAX;
     }
-    for (uint32_t k = 0; k < cur_count; ++k)
-        for (uint32_t j = 0; j < prev_count; ++j) {
+    const bool windowed = prev_count > max_regroup_full_scan || cur_count > max_regroup_full_scan;
+    for (uint32_t k = 0; k < cur_count; ++k) {
+        const uint32_t j_begin = windowed && k > max_regroup_window ? k - max_regroup_window : 0u;
+        const uint32_t j_end = windowed ? std::min(prev_count, k + max_regroup_window + 1u) : prev_count;
+        for (uint32_t j = j_begin; j < j_end; ++j) {
             if (!near_boxes(prev_boxes[j], cur_boxes[k]) || (textured && !cropped(pu, j * n, cu, k * n, n)))
                 continue;
             float distance = 0.0f;
@@ -350,6 +360,7 @@ uint32_t regroup(const sl_mesh_desc& prev, const sl_mesh_desc& cur, uint8_t* out
                 prev_best[j] = k;
             }
         }
+    }
     uint32_t paired = 0;
     uint32_t from[max_regroup]; // each current primitive's paired previous one, or UINT32_MAX
     for (uint32_t k = 0; k < cur_count; ++k) {
@@ -362,7 +373,7 @@ uint32_t regroup(const sl_mesh_desc& prev, const sl_mesh_desc& cur, uint8_t* out
                     size_t{n} * cur.vertex_stride);
         ++paired;
     }
-    if (!paired || paired == cur_count)
+    if (!fill_seams || !paired || paired == cur_count)
         return paired;
     // The unpaired that lie at a seam: each vertex within a 4096th of the mesh's larger side of a paired one's.
     float whole[4];
@@ -646,7 +657,8 @@ void Renderer::pair_by_place(const Frame& prev, const Frame& cur) {
                     uint8_t* out =
                         previous_made_.data() + (static_cast<const uint8_t*>(m.vertices) - cur.mesh_data.data());
                     ++regroups;
-                    pairs = regroup(a, m, out) != 0;
+                    const bool fill_seams = (cur.draws[place_draws_[c]].desc.flags & SL_DRAW_TEXT) == 0;
+                    pairs = regroup(a, m, out, fill_seams) != 0;
                 }
                 if (pairs) {
                     mesh_match_[c] = prev_placed_[r].mesh;

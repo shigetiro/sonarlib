@@ -6,7 +6,7 @@ include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 # The SDL3 the backends linked, from this prefix when sonarlib built it from source.
 if(NOT "@SONAR_PACKAGE_SDL3@" STREQUAL "")
-    find_dependency(SDL3 3.4 CONFIG HINTS "${PACKAGE_PREFIX_DIR}")
+    find_dependency(SDL3 3.2 CONFIG HINTS "${PACKAGE_PREFIX_DIR}")
 endif()
 
 # The FreeType the overlay's RmlUi linked: the system's, or the copy sonarlib built and installed in this prefix.

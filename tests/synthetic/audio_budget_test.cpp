@@ -181,7 +181,7 @@ void measure(const char* name, sl_audio_tier tier, uint32_t output_rate, sl_audi
     std::printf("  %s, %u voices: %.3f ms median a frame, %.3f ms at the 99th percentile (budget %.2f ms, a "
                 "quarter of %.0f ms)\n",
                 name, voices, frame, percentile_99(ms), budget_ms, period_ms);
-    if (SL_TEST_ENFORCE_BUDGETS)
+    if constexpr (SL_TEST_ENFORCE_BUDGETS != 0)
         CHECK(frame < budget_ms);
 }
 

@@ -274,7 +274,9 @@ void write_axes(uint op_flags, uint row, uint view, float offset, float4 place) 
 // A light's position and direction in view space (write_view's light block).
 void write_light(uint row, uint x, uint view) {
     const Mat34 view_from_world = present34(1u + view * VIEW_ROWS + 8u);
-    const Mat34 w = x != NONE ? world(x) : identity34();
+    Mat34 w = identity34();
+    if (x != NONE)
+        w = world(x);
     store(row, float4(transform_point(view_from_world, float3(w.r0.w, w.r1.w, w.r2.w)), 1.0f));
     store(row + 1u, float4(transform_vector(view_from_world, float3(w.r0.z, w.r1.z, w.r2.z)), 0.0f));
 }

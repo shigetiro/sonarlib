@@ -48,11 +48,16 @@
 #define rand sl_legacy_rand
 #define srand sl_legacy_srand
 /** memcpy is memmove, which moves overlapping bytes as the console's memcpy did. */
+#undef memcpy
 #define memcpy memmove
 /** The string copies become sl_legacy_strcpy and the rest, which copy forward as MSL's did. */
+#undef strcpy
 #define strcpy sl_legacy_strcpy
+#undef strncpy
 #define strncpy sl_legacy_strncpy
+#undef strcat
 #define strcat sl_legacy_strcat
+#undef strncat
 #define strncat sl_legacy_strncat
 /** @} */
 

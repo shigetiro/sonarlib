@@ -68,9 +68,10 @@ CHECK_FLAGS = []
 # The files whose text the walk's facts depend on, beside rewrite.py's.
 SOURCES = ("puns.py", "locate.py")
 PATTERNS = ("cast", "index", "copy", "union")
-_COPIES = ("memcpy", "memmove", "__memcpy", "__builtin_memcpy", "__builtin_memmove")
+_COPIES = ("memcpy", "memmove", "__memcpy", "__builtin_memcpy", "__builtin_memmove",
+           "__builtin___memcpy_chk", "__builtin___memmove_chk")
 # The functions that write one byte everywhere they write: no order of bytes changes what they leave.
-_FILLS = ("memset", "__memset", "__builtin_memset", "bzero")
+_FILLS = ("memset", "__memset", "__builtin_memset", "__builtin___memset_chk", "bzero", "__builtin___bzero_chk")
 # The bytes of a window a finding compares, at most.
 _WINDOW = 4096
 # libclang's CXUnaryOperatorKind and CXEvalResultKind.

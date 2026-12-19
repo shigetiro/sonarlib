@@ -137,7 +137,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
     REQUIRE_EQ(sl_render_init(&desc), SL_OK);
     // Each classic draw by its specialized pipeline, made at the warm-up's first submit, as the GPU sink draws a
     // player's.
-    if (SL_TEST_SINK == SL_RENDER_SINK_GPU) {
+    if constexpr (SL_TEST_SINK == SL_RENDER_SINK_GPU) {
         REQUIRE_EQ(sl_render_set_shader_wait(1), SL_OK);
         REQUIRE_EQ(sl_render_set_specialized_shaders(1), SL_OK);
     }
@@ -238,7 +238,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
             // pushed.
             // Every classic draw by the specialized shaders, and no pipeline made: the ubershader and blocking-compile
             // rows.
-            if (SL_TEST_SINK == SL_RENDER_SINK_GPU) {
+            if constexpr (SL_TEST_SINK == SL_RENDER_SINK_GPU) {
                 CHECK_EQ(counts[0], uint64_t{draws});
                 CHECK_EQ(counts[1], uint64_t{views});
                 CHECK_EQ(counts[3], uint64_t{8});
@@ -260,7 +260,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
         std::printf("    present, its own work: %.3f ms median (budget %.1f ms)\n", own, present_budget_ms);
         std::printf("    present, waiting for the worker: %u of %u presents, %.3f ms median\n", waited, samples,
                     median(wait_ms, samples));
-        if (SL_TEST_SINK == SL_RENDER_SINK_GPU) {
+        if constexpr (SL_TEST_SINK == SL_RENDER_SINK_GPU) {
             const auto per_present = [&](uint32_t c) {
                 return static_cast<double>(encoded[c]) / static_cast<double>(samples);
             };
@@ -272,7 +272,7 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
             std::printf("    present, waiting for the GPU: %llu of %u presents, %.3f ms in all\n",
                         static_cast<unsigned long long>(gpu_waits), samples, ms_of(gpu_wait_ns));
         }
-        if (SL_TEST_ENFORCE_BUDGETS) {
+        if constexpr (SL_TEST_ENFORCE_BUDGETS != 0) {
             CHECK(total < record_budget_ms);
             CHECK(own < present_budget_ms);
         }
@@ -334,12 +334,12 @@ TEST_CASE("recording a tick and presenting a blended frame of 5,000 draws stay w
                     ms_of(after.present_wait_ns - before.present_wait_ns));
         std::printf("    begins waiting for the worker: %llu, %.3f ms in all\n",
                     static_cast<unsigned long long>(begin_waits), ms_of(after.begin_wait_ns - before.begin_wait_ns));
-        if (SL_TEST_SINK == SL_RENDER_SINK_GPU)
+        if constexpr (SL_TEST_SINK == SL_RENDER_SINK_GPU)
             std::printf("    presents waiting for the GPU: %llu, %.3f ms in all\n",
                         static_cast<unsigned long long>(after.gpu_waits - before.gpu_waits),
                         ms_of(after.gpu_wait_ns - before.gpu_wait_ns));
         // A begin takes a slot whose frame was submitted two ticks before or earlier.
-        if (SL_TEST_ENFORCE_BUDGETS)
+        if constexpr (SL_TEST_ENFORCE_BUDGETS != 0)
             CHECK_EQ(begin_waits, uint64_t{0});
     }
 

@@ -1388,7 +1388,14 @@ class Walk:
         name = self.qualified(callee)
         roles = self.byte_counts.get(name)
         if roles is None and name.startswith("__builtin_"):
-            roles = _BYTE_COUNTS.get(name[len("__builtin_"):])
+            base = name[len("__builtin_"):]
+            if base.startswith("__") and base.endswith("_chk"):
+                base = base[2:-4]
+                chk = _BYTE_COUNTS.get(base)
+                if chk is not None:
+                    name, roles = base, chk + "-"
+            else:
+                roles = _BYTE_COUNTS.get(base)
         arguments = list(e.get_arguments())
         if roles is None or len(arguments) != len(roles):
             return

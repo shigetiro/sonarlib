@@ -31,6 +31,8 @@
 #if defined(_FORTIFY_SOURCE) && _FORTIFY_SOURCE > 1
 #undef _FORTIFY_SOURCE
 #define _FORTIFY_SOURCE 1
+#elif defined(__APPLE__) && !defined(_FORTIFY_SOURCE) && defined(__OPTIMIZE__) && __OPTIMIZE__ > 0
+#define _FORTIFY_SOURCE 1
 #endif
 
 #include <sonar/legacy/fp.h>
@@ -153,6 +155,9 @@ static inline int sl_cw_lhbrx(const void* base, int offset) {
 /** A full, sequentially consistent memory fence. */
 #define __sync() __atomic_thread_fence(__ATOMIC_SEQ_CST)
 /** `n` bytes on the caller's stack, freed when the calling function returns, as the compiler's builtin. */
+#ifdef __alloca
+#undef __alloca
+#endif
 #define __alloca(n) __builtin_alloca(n)
 
 #endif

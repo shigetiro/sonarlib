@@ -312,13 +312,13 @@ TEST_CASE("resource counts match each shader's declarations") {
 }
 
 TEST_CASE("MSL uses SDL_GPU's Metal slots") {
-    if (!format_enabled[SL_SHADER_BLOB_MSL])
-        return;
-    const sl_shader_blob* textured = blob_of("textured.frag", SL_SHADER_BLOB_MSL);
-    CHECK(contains(textured, "[[texture(0)]]"));
-    CHECK(contains(textured, "[[sampler(0)]]"));
-    CHECK(contains(blob_of("transform.vert", SL_SHADER_BLOB_MSL), "[[buffer(0)]]"));
-    CHECK(contains(blob_of("transform.vert", SL_SHADER_BLOB_MSL), "[[attribute(1)]]"));
+    if constexpr (format_enabled[SL_SHADER_BLOB_MSL]) {
+        const sl_shader_blob* textured = blob_of("textured.frag", SL_SHADER_BLOB_MSL);
+        CHECK(contains(textured, "[[texture(0)]]"));
+        CHECK(contains(textured, "[[sampler(0)]]"));
+        CHECK(contains(blob_of("transform.vert", SL_SHADER_BLOB_MSL), "[[buffer(0)]]"));
+        CHECK(contains(blob_of("transform.vert", SL_SHADER_BLOB_MSL), "[[attribute(1)]]"));
+    }
 }
 
 TEST_CASE("GLSL and ESSL use the fixed names the gl backend binds by") {
@@ -346,6 +346,6 @@ TEST_CASE("a set without a format returns no blob") {
     REQUIRE(set != nullptr);
     CHECK(sl_shader_blob_set_find(nullptr, SL_SHADER_BLOB_SPIRV) == nullptr);
     CHECK(sl_shader_blob_set_find(set, SL_SHADER_BLOB_FORMAT_COUNT) == nullptr);
-    if (!format_enabled[SL_SHADER_BLOB_DXIL])
+    if constexpr (!format_enabled[SL_SHADER_BLOB_DXIL])
         CHECK(sl_shader_blob_set_find(set, SL_SHADER_BLOB_DXIL) == nullptr);
 }

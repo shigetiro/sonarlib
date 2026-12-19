@@ -783,8 +783,14 @@ TEST_CASE("a stack overflow on the main thread writes a report") {
     TempDir tmp("overflow");
     const int status = crash_child(tmp.str(), Crash::overflow, nullptr);
     REQUIRE(WIFSIGNALED(status));
-    CHECK_EQ(WTERMSIG(status), SIGSEGV);
+    const int sig = WTERMSIG(status);
+#if defined(SL_PLATFORM_MACOS)
+    CHECK(sig == SIGSEGV || sig == SIGBUS);
+    check_report(tmp.str(), sig == SIGBUS ? "SIGBUS" : "SIGSEGV");
+#else
+    CHECK_EQ(sig, SIGSEGV);
     check_report(tmp.str(), "SIGSEGV");
+#endif
 }
 #endif
 

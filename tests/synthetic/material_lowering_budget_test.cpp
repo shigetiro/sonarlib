@@ -60,7 +60,7 @@ TEST_CASE("lowering and writing the largest record") {
                 c.name.c_str(), vertex_count, fragment_count, words);
     std::printf("  lowering and writing: median %.3f ms, fastest %.3f, slowest %.3f (budget %.1f%s)\n", median,
                 times.front(), times.back(), budget_ms, SL_TEST_ENFORCE_BUDGETS ? "" : ", not enforced");
-    if (SL_TEST_ENFORCE_BUDGETS) {
+    if constexpr (SL_TEST_ENFORCE_BUDGETS != 0) {
         CHECK(median <= budget_ms);
     }
 }

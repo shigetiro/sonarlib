@@ -7709,6 +7709,86 @@ void GpuSink::choose_key(const Frame& current, uint32_t views) {
             c.color[k] = l.color[k];
         }
     }
+    // When multiple distinct far lights exist in the same frame (e.g. per-actor directional overrides alongside the
+    // scene's directional light), discard candidates whose (color, direction) group lights less than a quarter of the
+    // visible world draws lit by the main scene directional light so a single actor's override never hijacks the sun.
+    if (current.light_count > 1 && current.draw_count >= 8) {
+        const auto same_far_group = [&](const KeyCandidate& a, const KeyCandidate& b) {
+            if (std::memcmp(a.color, b.color, sizeof a.color) != 0)
+                return false;
+            double da[3], db[3], la = 0.0, lb = 0.0;
+            for (int k = 0; k < 3; ++k) {
+                da[k] = static_cast<double>(a.position[k]) - reach.camera[k];
+                db[k] = static_cast<double>(b.position[k]) - reach.camera[k];
+                la += da[k] * da[k];
+                lb += db[k] * db[k];
+            }
+            if (!(la > 0.0) || !(lb > 0.0))
+                return false;
+            la = 1.0 / std::sqrt(la);
+            lb = 1.0 / std::sqrt(lb);
+            double d2 = 0.0;
+            for (int k = 0; k < 3; ++k) {
+                const double diff = da[k] * la - db[k] * lb;
+                d2 += diff * diff;
+            }
+            return d2 <= 0.01 * 0.01;
+        };
+        uint32_t first_far = UINT32_MAX;
+        bool multiple_far_groups = false;
+        for (uint32_t i = 0; i < current.light_count; ++i) {
+            if (!far_light(shadow_.candidates[i], reach))
+                continue;
+            if (first_far == UINT32_MAX) {
+                first_far = i;
+            } else if (!same_far_group(shadow_.candidates[first_far], shadow_.candidates[i])) {
+                multiple_far_groups = true;
+                break;
+            }
+        }
+        Vector<uint32_t> hits;
+        if (multiple_far_groups && hits.resize(current.light_count, 0u)) {
+            for (uint32_t d = 0; d < current.draw_count; ++d) {
+                const sl_draw_desc& desc = current.draws[d].desc;
+                if (!current.draw_ok[d] || current.unseen[d] || !desc.lights)
+                    continue;
+                const uint32_t dv = current.draws[d].view.id;
+                if (dv == 0 || dv > current.view_count || !lights_view(current.views[dv - 1]))
+                    continue;
+                const MaterialMirror& material = materials_[handle_index(desc.material.id)];
+                const uint32_t channel = material.channels[0];
+                if (!material.combiner || !material.channel_count || !(channel & 1u))
+                    continue;
+                for (uint32_t k = 0; k < desc.light_count; ++k) {
+                    if (!(channel >> 8 & 1u << k))
+                        continue;
+                    const uint32_t li = desc.lights[k].id - 1;
+                    if (li < current.light_count)
+                        ++hits[li];
+                }
+            }
+            Vector<uint32_t> group_hits;
+            uint32_t max_group = 0;
+            if (group_hits.resize(current.light_count, 0u)) {
+                for (uint32_t i = 0; i < current.light_count; ++i) {
+                    if (!far_light(shadow_.candidates[i], reach))
+                        continue;
+                    uint32_t sum = 0;
+                    for (uint32_t j = 0; j < current.light_count; ++j)
+                        if (far_light(shadow_.candidates[j], reach) &&
+                            same_far_group(shadow_.candidates[i], shadow_.candidates[j]))
+                            sum += hits[j];
+                    group_hits[i] = sum;
+                    max_group = std::max(max_group, sum);
+                }
+                if (max_group >= 8) {
+                    for (uint32_t i = 0; i < current.light_count; ++i)
+                        if (far_light(shadow_.candidates[i], reach) && group_hits[i] * 4 < max_group)
+                            shadow_.candidates[i] = {};
+                }
+            }
+        }
+    }
     shadow_.chosen = shadow_.key.choose(shadow_.candidates.data(), current.light_count, reach);
     const uint32_t level = shadow_.key.level();
     shadow_.sky = shadow_.chosen == UINT32_MAX && level != UINT32_MAX;

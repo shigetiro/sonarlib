@@ -3,6 +3,7 @@
 #include "dump/dump.hpp"
 #include "fs/mods.hpp"
 #include "input/input.hpp"
+#include "input/presets.hpp"
 #include "log/log.hpp"
 #include "net/net.hpp"
 #include "render/render.hpp"
@@ -132,6 +133,7 @@ void sl_shutdown(void) {
 #endif
     sonar::audio_shutdown();
     sonar::input_shutdown();
+    sonar::input::reset_registered_presets();
     sl_goldens_close(); // before the renderer it reads back
     sl_measure_close(); // and the renderer it presents
     sonar::render_shutdown();

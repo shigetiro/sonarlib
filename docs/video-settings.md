@@ -176,26 +176,26 @@ Only the picture changes. It works through the port's culling hooks, which read 
 ## The preset
 
 `sonar.video.preset` sets the picture's quality and effects together. `original` is the console's look: every
-enhancement off. The other levels tier resolution scaling, draw distance, texture filtering, anti-aliasing, dynamic
-lighting, shadows, reflections and post effects while leaving user preferences for UI scale and texture packs intact.
+enhancement off. The other levels tier resolution scaling, texture filtering, anti-aliasing, dynamic lighting,
+shadows, reflections, draw distance and post effects while never altering user preferences for texture packs or UI
+scale.
 
 | Level | Its settings |
 |---|---|
-| `original` | Render scale 1, bilinear scaling, LOD bias 0, UI scale 100, draw distance `game`, sharpness at its default, and every other setting it sets off. These values are fixed, whatever a port's defaults. |
+| `original` | Render scale 1, bilinear scaling, LOD bias 0, draw distance `game`, sharpness at its default, and every other setting it sets off. These values are fixed, whatever a port's defaults. |
+| `performance` | `standard` with dynamic resolution on and generated mipmaps on. |
 | `standard` | Every shared setting at its registered default. |
-| `performance` | `standard` with dynamic resolution on, SMAA, mipmaps on, 4x anisotropy, smooth text, far-plane draw distance, per-pixel lighting and low shadows. |
-| `enhanced` | `standard` with 2x multisampling, smooth cutouts, mipmaps on, 8x anisotropy, smooth text, far-plane draw distance, per-pixel lighting, made normals, added lights, medium shadows, screen reflections, faint bloom, ambient occlusion, bounce lighting and vibrancy. |
-| `ultra` | `standard` with 2x multisampling, smooth cutouts, SMAA ultra, FSR 1 scaling, RCAS sharpening, mipmaps on, 4x anisotropy, smooth text, far-plane draw distance, per-pixel lighting, made normals, added lights, bounce lighting, vibrancy, high shadows, planar reflections and faint bloom. |
+| `enhanced` | `standard` with SMAA, mipmaps on, 8x anisotropy, smooth text, vibrancy, per-pixel lighting, made normals, added lights and low shadows. |
+| `ultra` | `standard` with SMAA ultra, mipmaps on, 16x anisotropy, smooth text, far-plane draw distance, per-pixel lighting, made normals, added lights, faint bloom, ambient occlusion, bounce lighting, vibrancy, medium shadows and screen reflections. |
 | `rays` | `ultra` with ray-traced shadows and ray-traced reflections (labeled `Ray traced`; marked unavailable without ray queries). |
 | `custom` | Any other mix; choosing it changes nothing. |
 
 Every level sets the shared settings: `render_scale`, `dynamic_resolution`, `supersampling`, `msaa`, `smooth_cutouts`,
 `antialiasing`, `upscale`, `sharpen`, `sharpness`, `mipmaps`, `anisotropy`, `lod_bias`, `widescreen`, `interpolation`,
 `smooth_motion`, `smooth_text`, `draw_distance`, `bloom`, `ambient_occlusion`, `bounce_lighting`, `vibrancy`,
-`pixel_lighting`, `made_normals`, `added_lights`, `improved_effects`, `shadows` and `reflections`. Only `original` also sets `ui_scale`
-and `texture_packs`, so custom HUD size and packs survive the other levels. No level sets timing, the window, `hdr`,
-`exact_materials`, `specialized_shaders`, or `present_delay`. A port's own enhancement setting can follow `original` by
-watching the preset.
+`pixel_lighting`, `made_normals`, `added_lights`, `improved_effects`, `shadows` and `reflections`. No level ever alters
+`texture_packs`, `ui_scale`, timing, the window, `hdr`, `exact_materials`, `specialized_shaders`, or `present_delay`. A
+port's own enhancement setting can follow `original` by watching the preset.
 
 The preset applies at once (`SL_SETTING_APPLY_NOW`) and is never saved (`SL_SETTING_TRANSIENT`): it shows the first
 level whose values its settings all hold, or `custom`. Given on the command line, a level overrides its settings for

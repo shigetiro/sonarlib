@@ -4085,6 +4085,75 @@ TEST_CASE("the Players page supports inline presets, identify buzz, split co-op,
     sl_input_shutdown();
 }
 
+TEST_CASE(
+    "the Players page binds Escape on keyboard, appends multi-key bindings, clears bindings, and shows custom labels") {
+    Library library;
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+    const sl_input_binding pso_kb[] = {
+        {SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_A), 0, {{SL_INPUT_SOURCE_KEY, 0, SL_INPUT_KEY_DOWN}}},
+        {SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_START), 0, {{SL_INPUT_SOURCE_KEY, 0, SL_INPUT_KEY_ESCAPE}}},
+    };
+    REQUIRE_EQ(sl_input_register_preset("PSO PC", SL_INPUT_PROFILE_GAMECUBE, SL_INPUT_DEVICE_KEYBOARD, pso_kb, 2, 1),
+               SL_OK);
+    REQUIRE_EQ(sl_input_set_control_label(SL_INPUT_PROFILE_GAMECUBE, SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_START),
+                                          "Start (Main Menu)"),
+               SL_OK);
+
+    sl_input_device_desc kb_desc{};
+    kb_desc.kind = SL_INPUT_DEVICE_KEYBOARD;
+    kb_desc.backend_id = 1;
+    const sl_input_device kb = sl_input_device_add(&kb_desc, 0);
+    REQUIRE(kb.id != 0);
+    REQUIRE_EQ(sl_input_device_apply_preset(kb, "PSO PC", 0), SL_OK);
+
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Players")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+    CHECK(Library::text("pl-d0").find("PSO PC") != std::string::npos);
+
+    library.click("pl-toggle-binds");
+    library.frame();
+    CHECK(Library::text("pl-binds").find("Start (Main Menu)") != std::string::npos);
+
+    // Click Bind on A (row 0) and press Escape: on a keyboard device Escape binds instead of cancelling capture.
+    library.click("pl-b0");
+    CHECK(Library::has("pl-listening"));
+    library.key(SL_INPUT_KEY_ESCAPE);
+    CHECK(!Library::has("pl-listening"));
+
+    // Click + on A (row 0) and press Return to append a second key to A.
+    REQUIRE(Library::has("pl-add0"));
+    library.click("pl-add0");
+    CHECK(Library::has("pl-listening"));
+    library.key(SL_INPUT_KEY_RETURN);
+    CHECK(!Library::has("pl-listening"));
+
+    sl_input_binding bindings[SL_INPUT_MAX_BINDINGS]{};
+    sl_input_profile prof = SL_INPUT_PROFILE_NONE;
+    uint32_t n = sl_input_device_get_bindings(kb, &prof, bindings, SL_INPUT_MAX_BINDINGS);
+    bool has_esc_a = false, has_ret_a = false;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (bindings[i].control == SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_A) &&
+            bindings[i].sources[0].kind == SL_INPUT_SOURCE_KEY) {
+            if (bindings[i].sources[0].code == SL_INPUT_KEY_ESCAPE)
+                has_esc_a = true;
+            if (bindings[i].sources[0].code == SL_INPUT_KEY_RETURN)
+                has_ret_a = true;
+        }
+    }
+    CHECK(has_esc_a);
+    CHECK(has_ret_a);
+
+    // Click Clear on A (row 0) to remove all bindings for A.
+    REQUIRE(Library::has("pl-clr0"));
+    library.click("pl-clr0");
+    n = sl_input_device_get_bindings(kb, &prof, bindings, SL_INPUT_MAX_BINDINGS);
+    for (uint32_t i = 0; i < n; ++i)
+        CHECK(bindings[i].control != SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_A));
+
+    sl_input_shutdown();
+}
+
 TEST_CASE("page sections attach isolated markup, stops, inline buttons, fields and fault isolation to built-in pages") {
     struct SectionState {
         int opened_frames = 0;

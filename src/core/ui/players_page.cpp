@@ -64,6 +64,9 @@ constexpr ControlRow gc_controls[] = {
 };
 
 const char* control_label(uint16_t control) {
+    const char* custom = sl_input_control_label(SL_INPUT_PROFILE_GAMECUBE, control);
+    if (custom && custom[0] && std::strcmp(custom, "Control") != 0)
+        return custom;
     for (const ControlRow& row : gc_controls)
         if (row.control == control)
             return row.label;
@@ -263,47 +266,56 @@ bool PlayersPage::capture_source(sl_input_source source) {
     }
     const sl_input_device_info& info = infos_[dev_idx];
     if (!source_matches_kind(info.kind, source.kind)) {
-        // Allow keyboard to cancel with Escape; ignore mismatched device events while listening.
+        // Allow keyboard to cancel a gamepad/mouse rebind with Escape; ignore mismatched device events while listening.
         if (source.kind == SL_INPUT_SOURCE_KEY && source.code == SL_INPUT_KEY_ESCAPE) {
             capture_active_ = false;
+            capture_append_ = false;
             set_notice("Rebind cancelled");
             return true;
         }
         return false;
-    }
-    if (source.kind == SL_INPUT_SOURCE_KEY && source.code == SL_INPUT_KEY_ESCAPE) {
-        capture_active_ = false;
-        set_notice("Rebind cancelled");
-        return true;
     }
 
     sl_input_binding current[SL_INPUT_MAX_BINDINGS];
     uint32_t current_count = 0;
     load_effective_bindings(dev_idx, current, current_count);
 
-    // Build updated device-specific binding list keeping all other controls intact.
+    // Build updated device-specific binding list keeping all other controls intact (and keeping existing keys on the
+    // target control when appending via '+').
     sl_input_binding updated[SL_INPUT_MAX_BINDINGS];
     uint32_t n = 0;
+    bool already_present = false;
     for (uint32_t i = 0; i < current_count && n < SL_INPUT_MAX_BINDINGS; ++i) {
         if (!source_matches_kind(info.kind, current[i].sources[0].kind))
             continue;
-        if (current[i].control == capture_control_)
-            continue;
+        if (current[i].control == capture_control_) {
+            if (!capture_append_)
+                continue;
+            if (current[i].flags == 0 && current[i].sources[1].kind == SL_INPUT_SOURCE_NONE &&
+                current[i].sources[0].kind == source.kind && current[i].sources[0].code == source.code &&
+                (current[i].sources[0].direction == 0 ? 1 : current[i].sources[0].direction) ==
+                    (source.direction == 0 ? 1 : source.direction))
+                already_present = true;
+        }
         updated[n++] = current[i];
     }
-    if (n < SL_INPUT_MAX_BINDINGS) {
+    if (!already_present && n < SL_INPUT_MAX_BINDINGS) {
         sl_input_binding b{};
         b.control = capture_control_;
         b.sources[0] = source;
         updated[n++] = b;
     }
+    const bool appended = capture_append_;
     const sl_result r =
         sl_input_device_set_bindings(devices_[dev_idx], SL_INPUT_PROFILE_GAMECUBE, updated, n, sl_runtime_time_ns());
     capture_active_ = false;
+    capture_append_ = false;
     if (r == SL_OK) {
         char lbl[48], msg[notice_size];
         sl_input_source_label(info.controller_type, source, lbl, sizeof lbl);
-        std::snprintf(msg, sizeof msg, "Bound %s to %s", control_label(capture_control_), lbl);
+        std::snprintf(msg, sizeof msg, appended ? "Added %s to %s" : "Bound %s to %s",
+                      appended ? lbl : control_label(capture_control_),
+                      appended ? control_label(capture_control_) : lbl);
         set_notice(msg);
     } else {
         set_notice("Could not bind that input", true);
@@ -321,8 +333,11 @@ void PlayersPage::write(Markup& m, Snapshot& snapshot, const SettingRules& rules
     const uint32_t ports = sl_input_port_count();
 
     if (capture_active_) {
+        const int cap_dev = find_selected_device();
+        const bool kb_cap = cap_dev >= 0 && infos_[cap_dev].kind == SL_INPUT_DEVICE_KEYBOARD;
         m.leaf("div", "pl-listening", "banner");
-        m.format("Listening for <b>%s</b> &mdash; press any button, key, or trigger (Esc to cancel)...",
+        m.format(kb_cap ? "Listening for <b>%s</b> &mdash; press any key (click Cancel to abort)..."
+                        : "Listening for <b>%s</b> &mdash; press any button or trigger (Esc to cancel)...",
                  control_label(capture_control_));
     }
 
@@ -614,20 +629,29 @@ void PlayersPage::write(Markup& m, Snapshot& snapshot, const SettingRules& rules
             continue;
         const bool listening = capture_active_ && capture_control_ == row.control;
         format_binding_for_control(sel, effective, effective_count, row.control, binding_text, sizeof binding_text);
+        const bool has_bind = std::strcmp(binding_text, "Unbound") != 0;
         std::snprintf(id, sizeof id, "pl-b%u", c);
         std::snprintf(value, sizeof value, "%u", static_cast<unsigned>(row.control));
         m.stop("tr", id, listening ? "pick sel" : "pick", action_stop(StopKind::button, "rebind", value));
         m.raw("<td>");
-        m.text(row.label);
+        m.text(control_label(row.control));
         m.raw("</td><td><span class=\"bind-key");
         if (listening)
             m.raw(" listening");
         m.raw("\">");
-        m.text(listening ? "Press input..." : binding_text);
-        m.raw("</span></td><td>");
+        m.text(listening ? (capture_append_ ? "Press additional input..." : "Press input...") : binding_text);
+        m.raw("</span></td><td><span class=\"btns\">");
         m.format("<span class=\"btn small\" data-act=\"rebind\" data-v=\"%u\">%s</span>",
                  static_cast<unsigned>(row.control), listening ? "Cancel" : "Bind");
-        m.raw("</td>");
+        if (!listening) {
+            m.format("<span class=\"btn small\" id=\"pl-add%u\" data-act=\"add-bind\" data-v=\"%u\">+</span>", c,
+                     static_cast<unsigned>(row.control));
+            if (has_bind) {
+                m.format("<span class=\"btn small\" id=\"pl-clr%u\" data-act=\"clear-bind\" data-v=\"%u\">Clear</span>",
+                         c, static_cast<unsigned>(row.control));
+            }
+        }
+        m.raw("</span></td>");
     }
     m.close();
     m.close();
@@ -846,10 +870,50 @@ bool PlayersPage::act(const char* act, const char* value) {
         const uint16_t ctrl = static_cast<uint16_t>(std::strtoul(value ? value : "0", nullptr, 10));
         if (capture_active_ && capture_control_ == ctrl) {
             capture_active_ = false;
+            capture_append_ = false;
         } else {
             show_customize_ = true;
             capture_active_ = true;
+            capture_append_ = false;
             capture_control_ = ctrl;
+        }
+        return true;
+    }
+    if (std::strcmp(act, "add-bind") == 0) {
+        const uint16_t ctrl = static_cast<uint16_t>(std::strtoul(value ? value : "0", nullptr, 10));
+        show_customize_ = true;
+        capture_active_ = true;
+        capture_append_ = true;
+        capture_control_ = ctrl;
+        return true;
+    }
+    if (std::strcmp(act, "clear-bind") == 0) {
+        const int sel = find_selected_device();
+        if (sel >= 0) {
+            const uint16_t ctrl = static_cast<uint16_t>(std::strtoul(value ? value : "0", nullptr, 10));
+            const sl_input_device_info& info = infos_[sel];
+            sl_input_binding current[SL_INPUT_MAX_BINDINGS];
+            uint32_t current_count = 0;
+            load_effective_bindings(sel, current, current_count);
+            sl_input_binding updated[SL_INPUT_MAX_BINDINGS];
+            uint32_t n = 0;
+            for (uint32_t i = 0; i < current_count && n < SL_INPUT_MAX_BINDINGS; ++i) {
+                if (!source_matches_kind(info.kind, current[i].sources[0].kind))
+                    continue;
+                if (current[i].control == ctrl)
+                    continue;
+                updated[n++] = current[i];
+            }
+            capture_active_ = false;
+            capture_append_ = false;
+            const sl_result r = sl_input_device_set_bindings(devices_[sel], SL_INPUT_PROFILE_GAMECUBE, updated, n, now);
+            if (r == SL_OK) {
+                char msg[notice_size];
+                std::snprintf(msg, sizeof msg, "Cleared %s", control_label(ctrl));
+                set_notice(msg);
+            } else {
+                set_notice("Could not clear binding", true);
+            }
         }
         return true;
     }

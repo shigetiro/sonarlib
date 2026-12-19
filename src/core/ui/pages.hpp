@@ -426,6 +426,7 @@ class PlayersPage {
     uint32_t selected_id_ = 0;  // selected sl_input_device.id for remapping/presets
     bool show_customize_ = false;
     bool capture_active_ = false;
+    bool capture_append_ = false;
     uint16_t capture_control_ = 0;
     char preset_name_[SL_INPUT_PRESET_NAME_SIZE] = {};
     sl_input_preset_info presets_[max_presets]{};

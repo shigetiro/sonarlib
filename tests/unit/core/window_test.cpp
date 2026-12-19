@@ -1968,7 +1968,8 @@ TEST_CASE("window: sonarlib's settings carry the table's labels, units and costs
     CHECK_EQ(sl_settings_get_choice(draw_distance), 0u);
     const sl_setting preset = find("sonar.video.preset");
     CHECK_EQ(sl_settings_get_cost(preset, 0), SL_SETTING_COST_SAVES);
-    CHECK_EQ(sl_settings_get_cost(preset, 1), SL_SETTING_COST_FREE);
+    CHECK_EQ(sl_settings_get_cost(preset, 1), SL_SETTING_COST_SAVES);
+    CHECK_EQ(sl_settings_get_cost(preset, 2), SL_SETTING_COST_FREE);
     CHECK_EQ(sl_settings_get_cost(preset, 3), SL_SETTING_COST_MODERATE);
     CHECK_EQ(sl_settings_get_cost(preset, 4), SL_SETTING_COST_HEAVY);
     CHECK_EQ(sl_settings_get_cost(preset, 5), SL_SETTING_COST_HEAVY);
@@ -3409,14 +3410,14 @@ TEST_CASE("window: the lighting settings") {
     CHECK(std::fabs(followed.effect_ambient_floor - 0.08f) < 1e-4f);
     CHECK_EQ(followed.effect_debug_view, 4u);
     CHECK(followed.effect_no_dither);
-    // Presets tier lighting: original/standard leave it off, performance turns on per-pixel lighting, and
-    // enhanced/ultra/rays enable per-pixel lighting, made normals, and added lights while keeping improved_effects off.
+    // Presets tier lighting: original/performance/standard leave it off, and enhanced/ultra/rays enable per-pixel
+    // lighting, made normals, and added lights while keeping improved_effects off.
     const sl_setting preset = sl_settings_find("sonar.video.preset");
     REQUIRE(preset.id != 0);
     for (uint32_t level = 0; level < 6; ++level) {
         REQUIRE_EQ(sl_settings_set_choice(preset, level), SL_OK);
         present_frame(window);
-        CHECK_EQ(sl_settings_get_bool(pixels), level >= 2 ? 1 : 0);
+        CHECK_EQ(sl_settings_get_bool(pixels), level >= 3 ? 1 : 0);
         CHECK_EQ(sl_settings_get_bool(made), level >= 3 ? 1 : 0);
         CHECK_EQ(sl_settings_get_bool(added), level >= 3 ? 1 : 0);
         CHECK_EQ(sl_settings_get_bool(improved), 0);
@@ -3490,11 +3491,10 @@ TEST_CASE("window: the shadows setting") {
         REQUIRE(windows->followed(&followed));
         CHECK_EQ(followed.shadows, levels[i]);
     }
-    // Presets tier shadows: off for original/standard, low for performance, medium for enhanced, high for ultra,
-    // rays for rays.
+    // Presets tier shadows: off for original/performance/standard, low for enhanced, medium for ultra, rays for rays.
     const sl_setting preset = sl_settings_find("sonar.video.preset");
     REQUIRE(preset.id != 0);
-    const int64_t want_shadows[] = {0, 0, 1, 2, 3, 4};
+    const int64_t want_shadows[] = {0, 0, 0, 1, 2, 4};
     for (uint32_t level = 0; level < 6; ++level) {
         REQUIRE_EQ(sl_settings_set_choice(preset, level), SL_OK);
         CHECK_EQ(target(shadows), want_shadows[level]);
@@ -3579,11 +3579,10 @@ TEST_CASE("window: the reflections setting") {
     present_frame(window);
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.reflections, SL_REFLECTIONS_PLANAR);
-    // Presets tier reflections: off for original/standard/performance, screen for enhanced, planar for ultra, rays for
-    // rays.
+    // Presets tier reflections: off for original/performance/standard/enhanced, screen for ultra, rays for rays.
     const sl_setting preset = sl_settings_find("sonar.video.preset");
     REQUIRE(preset.id != 0);
-    const int64_t want_reflections[] = {0, 0, 0, 2, 1, 3};
+    const int64_t want_reflections[] = {0, 0, 0, 0, 2, 3};
     for (uint32_t level = 0; level < 6; ++level) {
         REQUIRE_EQ(sl_settings_set_choice(preset, level), SL_OK);
         CHECK_EQ(target(reflections), want_reflections[level]);
@@ -3664,16 +3663,16 @@ TEST_CASE("window: the effect settings") {
     present_frame(window);
     REQUIRE(windows->followed_effects(&bloom_now, &occlusion_now));
     CHECK_EQ(bloom_now, SL_BLOOM_SUBTLE);
-    // Presets tier bloom and ambient occlusion: off for original/standard/performance, faint/on for enhanced,
-    // faint/off for ultra and rays.
+    // Presets tier bloom and ambient occlusion: off for original/performance/standard/enhanced, faint/on for ultra
+    // and rays.
     const sl_setting preset = sl_settings_find("sonar.video.preset");
     REQUIRE(preset.id != 0);
-    const uint32_t want_bloom[] = {0u, 0u, 0u, 1u, 1u, 1u};
+    const uint32_t want_bloom[] = {0u, 0u, 0u, 0u, 1u, 1u};
     for (uint32_t level = 0; level < 6; ++level) {
         REQUIRE_EQ(sl_settings_set_choice(preset, level), SL_OK);
         present_frame(window);
         CHECK_EQ(sl_settings_get_choice(bloom), want_bloom[level]);
-        CHECK_EQ(sl_settings_get_bool(occlusion), level == 3 ? 1 : 0);
+        CHECK_EQ(sl_settings_get_bool(occlusion), level >= 4 ? 1 : 0);
     }
     sl_shutdown();
 
@@ -3728,13 +3727,11 @@ constexpr PresetValues preset_standard{0, 0, 1,      "off", 1, "off", "bilinear"
 // The console's: its resolution, 4:3, no frames blended, all effects off.
 constexpr PresetValues preset_original{1, 0, 1,      "off", 0, "off", "bilinear", "off", 87, 0, "off", 0,     0,    0,
                                        0, 0, "game", "off", 0, 0,     0,          0,     0,  0, 0,     "off", "off"};
-// The settings original alone sets, and the text of each one's console value.
-constexpr const char* original_alone[][2] = {
-    {"sonar.video.ui_scale", "100"},
-    {"sonar.video.texture_packs", "false"},
+// Settings presets must NEVER alter under any level (including original).
+constexpr const char* untouched_by_presets[][2] = {
+    {"sonar.video.ui_scale", "80"},
+    {"sonar.video.texture_packs", "true"},
 };
-// Their values that are not the console's, each a value the setting can take.
-constexpr const char* original_alone_not[] = {"80", "true"};
 
 // The text of a setting's target, as sl_settings_set_text reads it.
 std::string target_text(const char* key) {
@@ -3786,21 +3783,20 @@ void check_preset_values(const PresetValues& v) {
     CHECK_EQ(target_text("sonar.video.reflections"), std::string(v.reflections));
 }
 
-// Sets each setting original alone sets to a value not the console's.
-void set_original_alone_not() {
-    for (size_t i = 0; i < std::size(original_alone); ++i)
-        CHECK_EQ(
-            std::string(original_alone[i][0]) + " " +
-                std::to_string(sl_settings_set_text(sl_settings_find(original_alone[i][0]), original_alone_not[i])),
-            std::string(original_alone[i][0]) + " 0");
+// Sets each user-preference setting outside presets to a non-default value.
+void set_untouched_prefs() {
+    for (size_t i = 0; i < std::size(untouched_by_presets); ++i)
+        CHECK_EQ(std::string(untouched_by_presets[i][0]) + " " +
+                     std::to_string(sl_settings_set_text(sl_settings_find(untouched_by_presets[i][0]),
+                                                         untouched_by_presets[i][1])),
+                 std::string(untouched_by_presets[i][0]) + " 0");
 }
 
-// Whether each setting original alone sets is at the console's value, or else at set_original_alone_not's.
-void check_original_alone(bool console) {
-    for (size_t i = 0; i < std::size(original_alone); ++i) {
-        const std::string key = original_alone[i][0];
-        CHECK_EQ(key + "=" + setting_text(original_alone[i][0]),
-                 key + "=" + (console ? original_alone[i][1] : original_alone_not[i]));
+// Verifies user preferences for UI scale and texture packs remain untouched.
+void check_untouched_prefs() {
+    for (size_t i = 0; i < std::size(untouched_by_presets); ++i) {
+        const std::string key = untouched_by_presets[i][0];
+        CHECK_EQ(key + "=" + setting_text(untouched_by_presets[i][0]), key + "=" + untouched_by_presets[i][1]);
     }
 }
 
@@ -3839,92 +3835,77 @@ TEST_CASE("window: the preset") {
     CHECK_EQ(info.flags & SL_SETTING_TRANSIENT, SL_SETTING_TRANSIENT);
     CHECK_EQ(info.flags & SL_SETTING_HIDDEN, 0u);
     CHECK_EQ(std::strcmp(info.label, "Preset"), 0);
-    const char* const levels[] = {"original", "standard", "performance", "enhanced", "ultra", "rays", "custom"};
+    const char* const levels[] = {"original", "performance", "standard", "enhanced", "ultra", "rays", "custom"};
     REQUIRE_EQ(info.choice_count, 7u);
     for (uint32_t i = 0; i < 7; ++i)
         CHECK_EQ(std::strcmp(sl_settings_get_choice_name(preset, i), levels[i]), 0);
-    // Every setting at its default: standard.
-    CHECK_EQ(sl_settings_get_choice(preset), 1u);
+    // Every setting at its default: standard (index 2).
+    CHECK_EQ(sl_settings_get_choice(preset), 2u);
     check_preset_values(preset_standard);
 
     // Each level sets its settings, applied together at the next present.
     PresetValues performance = preset_standard;
     performance.dynamic_resolution = 1;
-    performance.antialiasing = "smaa";
     performance.mipmaps = 1;
-    performance.anisotropy = "4x";
-    performance.smooth_text = 1;
-    performance.draw_distance = "far_plane";
-    performance.pixel_lighting = 1;
-    performance.shadows = "low";
     PresetValues enhanced = preset_standard;
-    enhanced.msaa = "2x";
-    enhanced.smooth_cutouts = 1;
+    enhanced.antialiasing = "smaa";
     enhanced.mipmaps = 1;
     enhanced.anisotropy = "8x";
     enhanced.smooth_text = 1;
-    enhanced.draw_distance = "far_plane";
-    enhanced.bloom = "faint";
-    enhanced.ambient_occlusion = 1;
-    enhanced.bounce_lighting = 1;
     enhanced.vibrancy = 1;
     enhanced.pixel_lighting = 1;
     enhanced.made_normals = 1;
     enhanced.added_lights = 1;
-    enhanced.shadows = "medium";
-    enhanced.reflections = "screen";
+    enhanced.shadows = "low";
     PresetValues ultra = preset_standard;
-    ultra.msaa = "2x";
-    ultra.smooth_cutouts = 1;
     ultra.antialiasing = "smaa_ultra";
-    ultra.upscale = "fsr1";
-    ultra.sharpen = "rcas";
     ultra.mipmaps = 1;
-    ultra.anisotropy = "4x";
+    ultra.anisotropy = "16x";
     ultra.smooth_text = 1;
     ultra.draw_distance = "far_plane";
     ultra.bloom = "faint";
+    ultra.ambient_occlusion = 1;
     ultra.bounce_lighting = 1;
     ultra.vibrancy = 1;
     ultra.pixel_lighting = 1;
     ultra.made_normals = 1;
     ultra.added_lights = 1;
-    ultra.shadows = "high";
-    ultra.reflections = "planar";
+    ultra.shadows = "medium";
+    ultra.reflections = "screen";
     PresetValues rays = ultra;
     rays.shadows = "rays";
     rays.reflections = "rays";
-    const PresetValues* values[] = {&preset_original, &preset_standard, &performance, &enhanced, &ultra, &rays};
+    const PresetValues* values[] = {&preset_original, &performance, &preset_standard, &enhanced, &ultra, &rays};
     sonar::WindowSystem* windows = sonar::window_system();
     REQUIRE(windows != nullptr);
     present_frame(window);
     sonar::WindowSystem::Followed followed{};
-    for (const uint32_t level : {3u, 0u, 4u, 5u, 2u, 1u, 3u}) {
+    for (const uint32_t level : {3u, 0u, 4u, 5u, 1u, 2u, 3u}) {
         REQUIRE_EQ(sl_settings_set_choice(preset, level), SL_OK);
         CHECK_EQ(sl_settings_get_choice(preset), level);
         check_preset_values(*values[level]);
         present_frame(window);
         REQUIRE(windows->followed(&followed));
-        CHECK_EQ(followed.samples, level >= 3 ? 2u : 1u);
+        CHECK_EQ(followed.samples, 1u);
         CHECK_EQ(followed.supersampling, 1u);
-        CHECK_EQ(followed.mipmaps, level >= 2);
-        CHECK_EQ(followed.anisotropy, level == 3 ? 8u : level >= 2 ? 4u : 0u);
-        CHECK_EQ(followed.dynamic_resolution_ns != 0, level == 2);
+        CHECK_EQ(followed.mipmaps, level == 1 || level >= 3);
+        CHECK_EQ(followed.anisotropy, level >= 4 ? 16u : level == 3 ? 8u : 0u);
+        CHECK_EQ(followed.dynamic_resolution_ns != 0, level == 1);
         CHECK_EQ(followed.vibrancy, level >= 3);
     }
     CHECK_EQ(sl_settings_get_choice(preset), 3u); // enhanced
 
-    // Original alone resets UI scale and texture packs; the other levels leave them.
-    set_original_alone_not();
+    // No preset ever alters UI scale or texture packs — including original and reset.
+    set_untouched_prefs();
     present_frame(window);
     CHECK_EQ(sl_settings_get_choice(preset), 3u);
-    for (const uint32_t level : {1u, 2u, 4u, 5u, 3u}) {
+    for (const uint32_t level : {0u, 1u, 2u, 4u, 5u, 6u, 0u, 3u}) {
         REQUIRE_EQ(sl_settings_set_choice(preset, level), SL_OK);
-        check_original_alone(false);
+        check_untouched_prefs();
     }
     REQUIRE_EQ(sl_settings_set_choice(preset, 0), SL_OK);
     check_preset_values(preset_original);
-    check_original_alone(true);
+    check_untouched_prefs();
     present_frame(window);
     CHECK_EQ(sl_settings_get_choice(preset), 0u);
     // One of them away from the console's reads custom; back, original.
@@ -3935,15 +3916,15 @@ TEST_CASE("window: the preset") {
     REQUIRE_EQ(sl_settings_set_bool(occlusion, 0), SL_OK);
     present_frame(window);
     CHECK_EQ(sl_settings_get_choice(preset), 0u);
-    // A level after it brings the enhanced settings back while leaving original-only settings as set.
+    // A level after it brings the enhanced settings back while leaving UI scale and texture packs untouched.
     REQUIRE_EQ(sl_settings_set_choice(preset, 3), SL_OK);
     check_preset_values(enhanced);
-    check_original_alone(true);
+    check_untouched_prefs();
     // A reset of the preset, as a settings page's "reset to defaults", is standard's, not original's.
     REQUIRE_EQ(sl_settings_reset(preset), SL_OK);
-    CHECK_EQ(sl_settings_get_choice(preset), 1u);
+    CHECK_EQ(sl_settings_get_choice(preset), 2u);
     check_preset_values(preset_standard);
-    check_original_alone(true);
+    check_untouched_prefs();
     REQUIRE_EQ(sl_settings_set_choice(preset, 3), SL_OK);
 
     // A change of one of its settings reads custom, and back to a level's values reads that level.
@@ -3954,16 +3935,14 @@ TEST_CASE("window: the preset") {
     REQUIRE_EQ(sl_settings_set_text(anisotropy, "8x"), SL_OK);
     present_frame(window);
     CHECK_EQ(sl_settings_get_choice(preset), 3u);
-    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.msaa"), "2x"), SL_OK);
-    REQUIRE_EQ(sl_settings_set_text(anisotropy, "4x"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(anisotropy, "16x"), SL_OK);
     REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.antialiasing"), "smaa_ultra"), SL_OK);
-    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.upscale"), "fsr1"), SL_OK);
-    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.sharpen"), "rcas"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.draw_distance"), "far_plane"), SL_OK);
     REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.bloom"), "faint"), SL_OK);
-    REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.video.ambient_occlusion"), 0), SL_OK);
+    REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.video.ambient_occlusion"), 1), SL_OK);
     REQUIRE_EQ(sl_settings_set_bool(sl_settings_find("sonar.video.bounce_lighting"), 1), SL_OK);
-    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.shadows"), "high"), SL_OK);
-    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.reflections"), "planar"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.shadows"), "medium"), SL_OK);
+    REQUIRE_EQ(sl_settings_set_text(sl_settings_find("sonar.video.reflections"), "screen"), SL_OK);
     present_frame(window);
     CHECK_EQ(sl_settings_get_choice(preset), 4u); // ultra's values, set by hand
     // Choosing custom changes nothing, and reads custom only while the settings match no level.
@@ -3974,9 +3953,9 @@ TEST_CASE("window: the preset") {
     present_frame(window);
     const std::string saved = saved_settings(); // in its [sonar.video] table
     CHECK(saved.find("[sonar.video]") != std::string::npos);
-    CHECK(saved.find("\nmsaa = \"2x\"") != std::string::npos);
+    CHECK(saved.find("\nantialiasing = \"smaa\"") != std::string::npos);
     CHECK(saved.find("\nanisotropy = \"8x\"") != std::string::npos);
-    CHECK(saved.find("\ndraw_distance = \"far_plane\"") != std::string::npos);
+    CHECK(saved.find("\nshadows = \"low\"") != std::string::npos);
     CHECK(saved.find("preset") == std::string::npos);
     sl_shutdown();
 
@@ -4001,14 +3980,15 @@ TEST_CASE("window: the preset") {
     REQUIRE(windows->followed(&followed));
     CHECK_EQ(followed.supersampling, 1u);
     CHECK_EQ(followed.samples, 4u);
-    CHECK_EQ(followed.anisotropy, 4u);
+    CHECK_EQ(followed.anisotropy, 16u);
     const std::string session = saved_settings();
     CHECK(session.find("shadows") == std::string::npos);
     CHECK(session.find("anisotropy") == std::string::npos);
     CHECK(session.find("preset") == std::string::npos);
     sl_shutdown();
 
-    // Original on the command line overrides the look settings too, for the session, and saves none of them.
+    // Original on the command line overrides the picture settings for the session without overriding texture_packs or
+    // ui_scale, and saves none of them.
     start();
     REQUIRE_EQ(sl_settings_override("sonar.video.preset=original"), SL_OK);
     REQUIRE_EQ(sl_settings_override("sonar.video.bloom=strong"), SL_OK);
@@ -4020,6 +4000,8 @@ TEST_CASE("window: the preset") {
     check_preset_values(original_with_bloom);
     CHECK(sl_settings_is_overridden(sl_settings_find("sonar.video.widescreen")));
     CHECK(sl_settings_is_overridden(sl_settings_find("sonar.video.shadows")));
+    CHECK(!sl_settings_is_overridden(sl_settings_find("sonar.video.texture_packs")));
+    CHECK(!sl_settings_is_overridden(sl_settings_find("sonar.video.ui_scale")));
     CHECK_EQ(target_text("sonar.video.bloom"), std::string("strong"));
     CHECK_EQ(target_text("sonar.video.ambient_occlusion"), std::string("0"));
     const sl_setting preset_console = sl_settings_find("sonar.video.preset");
@@ -4047,10 +4029,10 @@ TEST_CASE("window: the preset") {
     REQUIRE(ported.id != 0);
     REQUIRE_EQ(sl_window_settings_bind(ported), SL_OK);
     const sl_setting port_preset = sl_settings_find("sonar.video.preset");
-    CHECK_EQ(sl_settings_get_choice(port_preset), 1u); // standard, with 4x
+    CHECK_EQ(sl_settings_get_choice(port_preset), 2u); // standard, with 4x
     REQUIRE_EQ(sl_settings_set_choice(port_preset, 4), SL_OK);
-    CHECK_EQ(target_text("sonar.video.msaa"), std::string("2x"));
-    REQUIRE_EQ(sl_settings_set_choice(port_preset, 1), SL_OK);
+    CHECK_EQ(target_text("sonar.video.msaa"), std::string("4x"));
+    REQUIRE_EQ(sl_settings_set_choice(port_preset, 2), SL_OK);
     CHECK_EQ(target_text("sonar.video.msaa"), std::string("4x"));
     REQUIRE_EQ(sl_settings_set_choice(port_preset, 0), SL_OK);
     CHECK_EQ(target_text("sonar.video.msaa"), std::string("off"));

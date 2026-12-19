@@ -99,6 +99,7 @@ class Input {
     sl_result device_set_controller_type(sl_input_device device, sl_input_controller_type type);
     void device_mark_platform(sl_input_device device, uint64_t time_ns);
     void set_settings_bound(bool bound, uint64_t time_ns);
+    void refresh_type_defaults(uint64_t time_ns);
     uint32_t effective_bindings(sl_input_device device, sl_input_binding* out, uint32_t capacity) const;
     uint32_t port_device_count(uint32_t port) const;
     sl_result port_set_profile(uint32_t port, sl_input_profile profile, uint64_t time_ns);

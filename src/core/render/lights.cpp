@@ -874,32 +874,61 @@ bool LightsWriter::write(const PlacedLight* lights, uint32_t light_count, const 
 
             Box& box = boxes_[i];
             box.lo[0] = 1, box.hi[0] = 0; // culled
-            float lo_x = INFINITY, hi_x = -INFINITY, lo_y = INFINITY, hi_y = -INFINITY;
+            if (!(reach > 0.0f))
+                continue;
+            float corners[8][3];
+            float ws[8];
             float lo_w = INFINITY, hi_w = -INFINITY;
-            bool behind = false;
             for (uint32_t k = 0; k < 8; ++k) {
-                const float corner[3] = {c.x + ((k & 1) ? reach : -reach), c.y + ((k & 2) ? reach : -reach),
-                                         c.z + ((k & 4) ? reach : -reach)};
-                const float w = dot4(m3, corner);
-                lo_w = std::min(lo_w, w), hi_w = std::max(hi_w, w);
-                if (!(w > min_w)) {
-                    behind = true;
-                    continue;
-                }
-                const float x = dot4(m0, corner) / w, y = dot4(m1, corner) / w;
-                lo_x = std::min(lo_x, x), hi_x = std::max(hi_x, x);
-                lo_y = std::min(lo_y, y), hi_y = std::max(hi_y, y);
+                corners[k][0] = c.x + ((k & 1) ? reach : -reach);
+                corners[k][1] = c.y + ((k & 2) ? reach : -reach);
+                corners[k][2] = c.z + ((k & 4) ? reach : -reach);
+                ws[k] = dot4(m3, corners[k]);
+                lo_w = std::min(lo_w, ws[k]);
+                hi_w = std::max(hi_w, ws[k]);
             }
             // Nothing within its reach is between the near plane and the far one.
-            if (!(reach > 0.0f) || hi_w < near || lo_w > far)
+            if (hi_w < near || lo_w > far)
                 continue;
-            if (behind) {
-                lo_x = lo_y = 0.0f;
-                hi_x = static_cast<float>(gx), hi_y = static_cast<float>(gy);
+            // Clip the box polyhedron against w >= w_clip so lights straddling the camera plane project to their
+            // exact screen footprint instead of broadcasting across every cell on screen.
+            const float w_clip = std::max(near, min_w);
+            float lo_x = INFINITY, hi_x = -INFINITY, lo_y = INFINITY, hi_y = -INFINITY;
+            bool any_front = false;
+            const auto project_pt = [&](const float (&pt)[3], float w) {
+                const float x = dot4(m0, pt) / w, y = dot4(m1, pt) / w;
+                lo_x = std::min(lo_x, x), hi_x = std::max(hi_x, x);
+                lo_y = std::min(lo_y, y), hi_y = std::max(hi_y, y);
+                any_front = true;
+            };
+            for (uint32_t k = 0; k < 8; ++k) {
+                if (ws[k] >= w_clip)
+                    project_pt(corners[k], ws[k]);
             }
+            for (uint32_t axis = 0; axis < 3; ++axis) {
+                const uint32_t bit = 1u << axis;
+                for (uint32_t a = 0; a < 8; ++a) {
+                    if (a & bit)
+                        continue;
+                    const uint32_t b = a | bit;
+                    if ((ws[a] < w_clip) == (ws[b] < w_clip))
+                        continue;
+                    const float denom = ws[b] - ws[a];
+                    if (!(std::fabs(denom) > 1e-12f))
+                        continue;
+                    const float t = std::clamp((w_clip - ws[a]) / denom, 0.0f, 1.0f);
+                    const float pt[3] = {corners[a][0] + t * (corners[b][0] - corners[a][0]),
+                                         corners[a][1] + t * (corners[b][1] - corners[a][1]),
+                                         corners[a][2] + t * (corners[b][2] - corners[a][2])};
+                    project_pt(pt, w_clip);
+                }
+            }
+            if (!any_front ||
+                !(hi_x > 0.0f && lo_x < static_cast<float>(gx) && hi_y > 0.0f && lo_y < static_cast<float>(gy)))
+                continue;
             cell_span(lo_x, hi_x, gx, &box.lo[0], &box.hi[0]);
             cell_span(lo_y, hi_y, gy, &box.lo[1], &box.hi[1]);
-            cell_span(slice(lo_w), slice(hi_w), gz, &box.lo[2], &box.hi[2]);
+            cell_span(slice(std::max(lo_w, w_clip)), slice(hi_w), gz, &box.lo[2], &box.hi[2]);
         }
         // Bin the shared owner-0 lights once, then for each owner tag t > 0 reuse the base cell counts and only add
         // the few lights specific to owner t.

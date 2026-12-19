@@ -1087,13 +1087,24 @@ int flat_order(const FlatOccluder& a, const FlatOccluder& b) {
     return order != 0 ? order : static_cast<int>(a.axis) - static_cast<int>(b.axis);
 }
 
+uint64_t view_identity_key(const Frame& f, uint32_t v) {
+    return v < f.view_count && f.views[v].id != 0 ? hash_combine(1, f.views[v].id) : hash_combine(2, v);
+}
+
+uint32_t find_view_by_identity(const Frame& f, uint64_t key) {
+    for (uint32_t v = 0; v < f.view_count; ++v)
+        if (view_identity_key(f, v) == key)
+            return v;
+    return UINT32_MAX;
+}
+
 // An added light as a frame left it, for the next frame's fades (fade_lights): its place in its view's world, its color
-// before its fade, its reach, coverage and size, its fade, its view and its kind.
+// before its fade, its reach, coverage and size, its fade, its view identity and its kind.
 struct KeptLight {
     float at[3];
     float color[3];
     float reach, coverage, size, fade;
-    uint32_t view;
+    uint64_t view_key;
     LightKind kind;
 };
 
@@ -1129,6 +1140,7 @@ void fade_lights(Frame& f, const Vector<KeptLight>& kept, Vector<uint8_t>& match
         const float radius = 0.5f * l.reach;
         if (!std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z) || !(radius >= 0.0f))
             continue;
+        const uint64_t l_view_key = view_identity_key(f, l.view);
         // The nearest of kept of its view and kind within half its reach, by x first.
         const KeptLight* first = std::lower_bound(kept.begin(), kept.end(), at.x - radius,
                                                   [](const KeptLight& k, float x) { return k.at[0] < x; });
@@ -1136,7 +1148,7 @@ void fade_lights(Frame& f, const Vector<KeptLight>& kept, Vector<uint8_t>& match
         float best_d2 = radius * radius;
         for (const KeptLight* k = first; k != kept.end() && k->at[0] <= at.x + radius; ++k) {
             const size_t j = static_cast<size_t>(k - kept.begin());
-            if (matched[j] || k->view != l.view || k->kind != l.kind)
+            if (matched[j] || k->view_key != l_view_key || k->kind != l.kind)
                 continue;
             const float dx = k->at[0] - at.x, dy = k->at[1] - at.y, dz = k->at[2] - at.z;
             const float d2 = dx * dx + dy * dy + dz * dz;
@@ -1154,7 +1166,8 @@ void fade_lights(Frame& f, const Vector<KeptLight>& kept, Vector<uint8_t>& match
     }
     for (size_t j = 0; j < kept.size(); ++j) {
         const KeptLight& k = kept[j];
-        if (matched[j] || k.view >= f.view_count || fresh[k.view] || !(k.fade > fade_out_step))
+        const uint32_t kv = find_view_by_identity(f, k.view_key);
+        if (matched[j] || kv >= f.view_count || fresh[kv] || !(k.fade > fade_out_step))
             continue;
         FrameLight light{UINT32_MAX,
                          UINT32_MAX,
@@ -1163,7 +1176,7 @@ void fade_lights(Frame& f, const Vector<KeptLight>& kept, Vector<uint8_t>& match
                          {k.color[0], k.color[1], k.color[2]},
                          k.coverage,
                          k.kind,
-                         k.view};
+                         kv};
         light.size = k.size;
         light.fade = k.fade - fade_out_step;
         if (!f.given_lights.push_back(light))
@@ -1185,7 +1198,7 @@ void keep_lights(Frame& f, Vector<KeptLight>& kept) {
                                                l.coverage,
                                                l.size,
                                                l.fade,
-                                               l.view,
+                                               view_identity_key(f, l.view),
                                                l.kind});
         }
         if (l.fade < 1.0f)
@@ -1367,11 +1380,12 @@ void smooth_effect_clusters(Frame& f, Vector<KeptLight>& kept, Vector<uint8_t>& 
     for (FrameLight& fl : clusters) {
         if (fl.view >= fresh.size() || fresh[fl.view])
             continue;
+        const uint64_t fl_view_key = view_identity_key(f, fl.view);
         size_t best = kept.size();
         float best_d2 = 1e30f;
         const float fl2 = fl.color[0] * fl.color[0] + fl.color[1] * fl.color[1] + fl.color[2] * fl.color[2];
         for (size_t j = 0; j < kept.size(); ++j) {
-            if (matched[j] || kept[j].view != fl.view)
+            if (matched[j] || kept[j].view_key != fl_view_key)
                 continue;
             const float dx = fl.center[0] - kept[j].at[0];
             const float dy = fl.center[1] - kept[j].at[1];
@@ -1414,12 +1428,13 @@ void smooth_effect_clusters(Frame& f, Vector<KeptLight>& kept, Vector<uint8_t>& 
     constexpr float decay_step = 0.62f;
     constexpr float decay_floor = 0.015f;
     for (size_t j = 0; j < kept.size(); ++j) {
-        if (matched[j] || kept[j].view >= fresh.size() || fresh[kept[j].view])
+        const uint32_t kv = find_view_by_identity(f, kept[j].view_key);
+        if (matched[j] || kv >= f.view_count || kv >= fresh.size() || fresh[kv])
             continue;
         const KeptLight& prev = kept[j];
         bool covered_by_host = false;
         for (uint32_t h = 0; h < host_count; ++h) {
-            if (hosts[h].view != prev.view)
+            if (hosts[h].view != kv)
                 continue;
             const float dx = prev.at[0] - hosts[h].at[0], dy = prev.at[1] - hosts[h].at[1],
                         dz = prev.at[2] - hosts[h].at[2];
@@ -1435,9 +1450,9 @@ void smooth_effect_clusters(Frame& f, Vector<KeptLight>& kept, Vector<uint8_t>& 
         const float cb = prev.color[2] * decay_step;
         if (std::max({cr, cg, cb}) < decay_floor)
             continue;
-        FrameLight trail{UINT32_MAX,        UINT32_MAX,   {prev.at[0], prev.at[1], prev.at[2]},
-                         prev.reach,        {cr, cg, cb}, 1.0f,
-                         LightKind::moving, prev.view};
+        FrameLight trail{
+            UINT32_MAX,        UINT32_MAX, {prev.at[0], prev.at[1], prev.at[2]}, prev.reach, {cr, cg, cb}, 1.0f,
+            LightKind::moving, kv};
         trail.size = prev.size;
         trail.fade = prev.fade * decay_step;
         trail.effect_cluster = 1;
@@ -1453,7 +1468,7 @@ void smooth_effect_clusters(Frame& f, Vector<KeptLight>& kept, Vector<uint8_t>& 
                                        1.0f,
                                        fl.size,
                                        fl.fade,
-                                       fl.view,
+                                       view_identity_key(f, fl.view),
                                        LightKind::moving});
         fl.fade = 1.0f; // already baked into fl.color
         if (!f.given_lights.push_back(fl))
@@ -1814,7 +1829,7 @@ void Classes::classify(Frame& f, Resources& r) {
         s.view_moved[v] = 0;
         s.view_fresh[v] = 1;
         s.effect_fresh[v] = 1;
-        const uint64_t key = view.id ? hash_combine(1, view.id) : hash_combine(2, v);
+        const uint64_t key = view_identity_key(f, v);
         const auto entry = s.view_motions.try_emplace(key, ViewMotion{});
         if (!entry.value)
             continue;

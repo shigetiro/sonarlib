@@ -4430,3 +4430,91 @@ TEST_CASE("classes: Stage 3C effect light clustering, host dedup, temporal smoot
     classes_want(sonar::render::classes_want_improved_effects, false);
     classes_want(sonar::render::classes_want_reflections, false);
 }
+
+TEST_CASE("fade_lights preserves brightness across pre-scene view index shifts and LightsWriter clips behind boxes") {
+    using sonar::render::light_cell_first_bits;
+    using sonar::render::light_grid_x;
+    using sonar::render::light_grid_y;
+    using sonar::render::light_grid_z;
+    using sonar::render::light_header_rows;
+    using sonar::render::LightsWriter;
+    using sonar::render::PlacedLight;
+
+    Scene scene("classes_view_shift_fade");
+    classes_want(classes_want_goldens | classes_want_lights, true);
+    const sl_mesh cube = make_mesh(cube_desc());
+    const sl_material add = make_material(SL_BLEND_ADD, no_depth_write);
+
+    sl_view_desc main_view = world_view(0.0f);
+    main_view.id = 0x5CE01u;
+    sl_view_desc pre_hud = world_view(0.0f, SL_VIEW_2D);
+    pre_hud.id = 0x2D01u;
+
+    auto emit_frame = [&](bool with_pre_view) -> float {
+        Recorder r;
+        if (with_pre_view)
+            (void)r.view(pre_hud);
+        const sl_view w = r.view(main_view);
+        const sl_xform xf[1] = {r.place(xid(990), 0.0f, 2.0f, -15.0f)};
+        sl_draw_desc d = draw_of(cube, add, xf, 1);
+        d.cls = SL_DRAW_CLASS_WORLD;
+        d.flags = SL_DRAW_GIVES_LIGHT;
+        d.color = {1.0f, 0.8f, 0.4f, 1.0f};
+        r.draw_at(0, w, d);
+        r.submit();
+        REQUIRE_EQ(r.f->given_lights.size(), size_t{1});
+        return r.f->given_lights[0].fade;
+    };
+
+    // Frame 1: fresh view starts at full brightness (fade = 1.0).
+    CHECK_EQ(emit_frame(false), 1.0f);
+    // Frame 2: inserting a pre-scene view shifts main_view from index 0 to index 1 while view.id stays stable;
+    // the light must match its previous state and stay at fade = 1.0 without duplicating stale kept lights.
+    CHECK_EQ(emit_frame(true), 1.0f);
+    // Frame 3: removing the pre-scene view shifts main_view back to index 0; fade still stays 1.0.
+    CHECK_EQ(emit_frame(false), 1.0f);
+
+    // Near-plane clipping in LightsWriter: an off-screen light straddling w <= 0 must be culled completely, and a
+    // left-side light straddling w <= 0 must only populate left-half X cells rather than all 16 columns.
+    const sl_view_desc v = world_view(0.0f);
+    PlacedLight lights[2] = {};
+    // Light 0: center at (-350, 0, -50), reach 140 -> back corners have z = +90 (w = -90 < 0), and x in [-490, -210]
+    // lies completely outside the 90-degree frustum (|x| <= w) at w <= 190.
+    lights[0] = PlacedLight{{-350.0f, 0.0f, -50.0f}, 140.0f, {1.0f, 1.0f, 1.0f}, 0.0f, 0};
+    // Light 1: center at (-145, 0, -50), reach 140 -> x_max = -5 < 0 (strictly left of screen center x = 0!), while
+    // back corners straddle w < 0. Must populate some left cells and zero right-half cells (x >= light_grid_x / 2).
+    lights[1] = PlacedLight{{-145.0f, 0.0f, -50.0f}, 140.0f, {1.0f, 1.0f, 1.0f}, 0.0f, 0};
+
+    LightsWriter writer;
+    REQUIRE(writer.write(lights, 2, &v, 1, false));
+    const sonar::Vector<uint32_t>& words = writer.words();
+    const uint32_t header = words[0];
+    const uint32_t light_words = (header + light_header_rows) * 4u;
+    const uint32_t cell_words = light_words + 2u * 8u + 2u;
+    const uint32_t cell_count = light_grid_x * light_grid_y * light_grid_z;
+    const uint32_t index_words = cell_words + cell_count;
+    uint32_t left_hits = 0, right_hits = 0, offscreen_hits = 0;
+    for (uint32_t cz = 0; cz < light_grid_z; ++cz) {
+        for (uint32_t cy = 0; cy < light_grid_y; ++cy) {
+            for (uint32_t cx = 0; cx < light_grid_x; ++cx) {
+                const uint32_t cell = words[cell_words + (cz * light_grid_y + cy) * light_grid_x + cx];
+                const uint32_t first = cell & ((1u << light_cell_first_bits) - 1u);
+                const uint32_t cnt = cell >> light_cell_first_bits;
+                for (uint32_t k = 0; k < cnt; ++k) {
+                    const uint32_t place = first + k;
+                    const uint32_t idx = (words[index_words + (place >> 2)] >> ((place & 3u) << 3)) & 0xFFu;
+                    if (idx == 0u)
+                        ++offscreen_hits;
+                    else if (cx < light_grid_x / 2u)
+                        ++left_hits;
+                    else
+                        ++right_hits;
+                }
+            }
+        }
+    }
+    CHECK_EQ(offscreen_hits, 0u);
+    CHECK(left_hits > 0u);
+    CHECK_EQ(right_hits, 0u);
+    classes_want(classes_want_goldens | classes_want_lights, false);
+}

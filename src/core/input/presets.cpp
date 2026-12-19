@@ -197,6 +197,38 @@ constexpr BuiltinPreset builtin_presets[] = {
      gc_keyboard_retro, static_cast<uint32_t>(std::size(gc_keyboard_retro))},
 };
 
+constexpr uint32_t max_registered_presets = 16;
+struct RegisteredPreset {
+    char name[SL_INPUT_PRESET_NAME_SIZE] = {};
+    sl_input_profile profile = SL_INPUT_PROFILE_NONE;
+    sl_input_device_kind kind = static_cast<sl_input_device_kind>(0);
+    sl_input_binding bindings[SL_INPUT_MAX_BINDINGS] = {};
+    uint32_t count = 0;
+    bool is_default = false;
+};
+RegisteredPreset g_registered_presets[max_registered_presets];
+uint32_t g_registered_preset_count = 0;
+
+constexpr uint32_t max_custom_control_labels = 64;
+struct CustomControlLabel {
+    sl_input_profile profile = SL_INPUT_PROFILE_NONE;
+    uint16_t control = 0;
+    char label[64] = {};
+};
+CustomControlLabel g_control_labels[max_custom_control_labels];
+uint32_t g_control_label_count = 0;
+
+const RegisteredPreset* find_registered(const char* name, sl_input_profile profile) noexcept {
+    if (!name)
+        return nullptr;
+    for (uint32_t i = 0; i < g_registered_preset_count; ++i) {
+        const RegisteredPreset& p = g_registered_presets[i];
+        if ((profile == SL_INPUT_PROFILE_NONE || p.profile == profile) && std::strcmp(p.name, name) == 0)
+            return &p;
+    }
+    return nullptr;
+}
+
 bool has_word_ci(const char* haystack, const char* needle) noexcept {
     if (!haystack || !needle || !*needle)
         return false;
@@ -460,9 +492,81 @@ const char* source_label(sl_input_controller_type type, sl_input_source source, 
     return buffer;
 }
 
+const char* control_label(sl_input_profile profile, uint16_t control) noexcept {
+    for (uint32_t i = 0; i < g_control_label_count; ++i)
+        if (g_control_labels[i].profile == profile && g_control_labels[i].control == control &&
+            g_control_labels[i].label[0] != '\0')
+            return g_control_labels[i].label;
+    if (profile == SL_INPUT_PROFILE_GAMECUBE) {
+        switch (control) {
+        case SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_A): return "A";
+        case SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_B): return "B";
+        case SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_X): return "X";
+        case SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_Y): return "Y";
+        case SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_Z): return "Z";
+        case SL_INPUT_CONTROL_TRIGGER(SL_INPUT_GC_TRIGGER_L): return "L Trigger";
+        case SL_INPUT_CONTROL_TRIGGER(SL_INPUT_GC_TRIGGER_R): return "R Trigger";
+        case SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_START): return "Start";
+        case SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_UP): return "D-Pad Up";
+        case SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_DOWN): return "D-Pad Down";
+        case SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_LEFT): return "D-Pad Left";
+        case SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_RIGHT): return "D-Pad Right";
+        case SL_INPUT_CONTROL_STICK(SL_INPUT_GC_STICK_MAIN): return "Stick";
+        case SL_INPUT_CONTROL_STICK(SL_INPUT_GC_STICK_C): return "C-Stick";
+        case SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_MAIN, SL_INPUT_DIR_UP): return "Stick Up";
+        case SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_MAIN, SL_INPUT_DIR_DOWN): return "Stick Down";
+        case SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_MAIN, SL_INPUT_DIR_LEFT): return "Stick Left";
+        case SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_MAIN, SL_INPUT_DIR_RIGHT): return "Stick Right";
+        case SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_C, SL_INPUT_DIR_UP): return "C-Stick Up";
+        case SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_C, SL_INPUT_DIR_DOWN): return "C-Stick Down";
+        case SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_C, SL_INPUT_DIR_LEFT): return "C-Stick Left";
+        case SL_INPUT_CONTROL_STICK_DIR(SL_INPUT_GC_STICK_C, SL_INPUT_DIR_RIGHT): return "C-Stick Right";
+        default: break;
+        }
+    }
+    return "Control";
+}
+
+sl_result set_control_label(sl_input_profile profile, uint16_t control, const char* label) {
+    if (!find_profile(static_cast<uint32_t>(profile)))
+        return SL_ERROR_INVALID_ARGUMENT;
+    for (uint32_t i = 0; i < g_control_label_count; ++i) {
+        if (g_control_labels[i].profile == profile && g_control_labels[i].control == control) {
+            if (!label || !label[0]) {
+                for (uint32_t j = i + 1; j < g_control_label_count; ++j)
+                    g_control_labels[j - 1] = g_control_labels[j];
+                --g_control_label_count;
+            } else {
+                std::snprintf(g_control_labels[i].label, sizeof g_control_labels[i].label, "%s", label);
+            }
+            return SL_OK;
+        }
+    }
+    if (!label || !label[0])
+        return SL_OK;
+    if (g_control_label_count >= max_custom_control_labels)
+        return SL_ERROR_OUT_OF_MEMORY;
+    CustomControlLabel& dst = g_control_labels[g_control_label_count++];
+    dst.profile = profile;
+    dst.control = control;
+    std::snprintf(dst.label, sizeof dst.label, "%s", label);
+    return SL_OK;
+}
+
 const sl_input_binding* default_bindings_for_type_span(sl_input_profile profile, sl_input_controller_type type,
                                                        sl_input_device_kind kind, uint32_t& count) noexcept {
     count = 0;
+    if (!find_profile(static_cast<uint32_t>(profile)))
+        return nullptr;
+    const sl_input_device_kind match_kind =
+        (kind == SL_INPUT_DEVICE_KEYBOARD || kind == SL_INPUT_DEVICE_MOUSE) ? SL_INPUT_DEVICE_KEYBOARD : kind;
+    for (uint32_t i = 0; i < g_registered_preset_count; ++i) {
+        const RegisteredPreset& p = g_registered_presets[i];
+        if (p.profile == profile && p.is_default && (p.kind == match_kind || p.kind == 0)) {
+            count = p.count;
+            return p.bindings;
+        }
+    }
     if (profile != SL_INPUT_PROFILE_GAMECUBE)
         return nullptr;
     if (kind == SL_INPUT_DEVICE_KEYBOARD || kind == SL_INPUT_DEVICE_MOUSE) {
@@ -491,6 +595,50 @@ uint32_t default_bindings_for_type(sl_input_profile profile, sl_input_controller
     return src ? copy_bindings(src, count, out, capacity) : 0;
 }
 
+sl_result register_preset(const char* name, sl_input_profile profile, sl_input_device_kind kind,
+                          const sl_input_binding* bindings, uint32_t count, bool make_default) {
+    const ProfileDesc* desc = find_profile(static_cast<uint32_t>(profile));
+    const uint32_t raw_kind = static_cast<uint32_t>(kind);
+    if (!desc || !valid_preset_name(name) || find_builtin(name, SL_INPUT_PROFILE_NONE) ||
+        raw_kind > SL_INPUT_DEVICE_MOUSE || count > SL_INPUT_MAX_BINDINGS || (count > 0 && !bindings))
+        return SL_ERROR_INVALID_ARGUMENT;
+    for (uint32_t i = 0; i < count; ++i)
+        if (!binding_valid(*desc, bindings[i]))
+            return SL_ERROR_INVALID_ARGUMENT;
+    uint32_t slot = g_registered_preset_count;
+    for (uint32_t i = 0; i < g_registered_preset_count; ++i) {
+        if (g_registered_presets[i].profile == profile && std::strcmp(g_registered_presets[i].name, name) == 0) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == g_registered_preset_count) {
+        if (g_registered_preset_count >= max_registered_presets)
+            return SL_ERROR_OUT_OF_MEMORY;
+        ++g_registered_preset_count;
+    }
+    if (make_default) {
+        for (uint32_t i = 0; i < g_registered_preset_count; ++i)
+            if (g_registered_presets[i].profile == profile && g_registered_presets[i].kind == kind)
+                g_registered_presets[i].is_default = false;
+    }
+    RegisteredPreset& dst = g_registered_presets[slot];
+    std::snprintf(dst.name, sizeof dst.name, "%s", name);
+    dst.profile = profile;
+    dst.kind = kind;
+    dst.count = count;
+    for (uint32_t i = 0; i < count; ++i)
+        dst.bindings[i] = bindings[i];
+    if (make_default)
+        dst.is_default = true;
+    return SL_OK;
+}
+
+void reset_registered_presets() noexcept {
+    g_registered_preset_count = 0;
+    g_control_label_count = 0;
+}
+
 uint32_t preset_list(sl_input_profile profile, sl_input_preset_info* out, uint32_t capacity) {
     if (!find_profile(static_cast<uint32_t>(profile)))
         return 0;
@@ -500,6 +648,18 @@ uint32_t preset_list(sl_input_profile profile, sl_input_preset_info* out, uint32
             out[total] = info;
         ++total;
     };
+    for (uint32_t i = 0; i < g_registered_preset_count; ++i) {
+        const RegisteredPreset& p = g_registered_presets[i];
+        if (p.profile != profile)
+            continue;
+        sl_input_preset_info info{};
+        std::snprintf(info.name, sizeof info.name, "%s", p.name);
+        info.profile = p.profile;
+        info.device_kind = p.kind;
+        info.controller_type = SL_INPUT_CONTROLLER_UNKNOWN;
+        info.builtin = 1;
+        push(info);
+    }
     for (const BuiltinPreset& p : builtin_presets) {
         if (p.profile != profile)
             continue;
@@ -538,7 +698,7 @@ uint32_t preset_list(sl_input_profile profile, sl_input_preset_info* out, uint32
     std::sort(found.names.begin(), found.names.end(),
               [](const String& a, const String& b) { return a.view() < b.view(); });
     for (const String& name : found.names) {
-        if (find_builtin(name.c_str(), profile))
+        if (find_builtin(name.c_str(), profile) || find_registered(name.c_str(), profile))
             continue;
         sl_input_preset_info info{};
         std::snprintf(info.name, sizeof info.name, "%s", name.c_str());
@@ -554,7 +714,7 @@ uint32_t preset_list(sl_input_profile profile, sl_input_preset_info* out, uint32
 sl_result preset_save(const char* name, sl_input_profile profile, const sl_input_binding* bindings, uint32_t count) {
     const ProfileDesc* desc = find_profile(static_cast<uint32_t>(profile));
     if (!desc || !valid_preset_name(name) || find_builtin(name, SL_INPUT_PROFILE_NONE) ||
-        count > SL_INPUT_MAX_BINDINGS || (count > 0 && !bindings))
+        find_registered(name, SL_INPUT_PROFILE_NONE) || count > SL_INPUT_MAX_BINDINGS || (count > 0 && !bindings))
         return SL_ERROR_INVALID_ARGUMENT;
     for (uint32_t i = 0; i < count; ++i)
         if (!binding_valid(*desc, bindings[i]))
@@ -579,6 +739,12 @@ sl_result preset_load(const char* name, sl_input_profile profile, sl_input_bindi
     const ProfileDesc* desc = find_profile(static_cast<uint32_t>(profile));
     if (!desc || !name || !name[0] || !count || (capacity > 0 && !out))
         return SL_ERROR_INVALID_ARGUMENT;
+    if (const RegisteredPreset* reg = find_registered(name, profile)) {
+        if (reg->count > capacity)
+            return SL_ERROR_INVALID_ARGUMENT;
+        *count = copy_bindings(reg->bindings, reg->count, out, capacity);
+        return SL_OK;
+    }
     if (const BuiltinPreset* builtin = find_builtin(name, profile)) {
         if (builtin->count > capacity)
             return SL_ERROR_INVALID_ARGUMENT;
@@ -624,7 +790,8 @@ sl_result preset_load(const char* name, sl_input_profile profile, sl_input_bindi
 }
 
 sl_result preset_delete(const char* name) {
-    if (!valid_preset_name(name) || find_builtin(name, SL_INPUT_PROFILE_NONE))
+    if (!valid_preset_name(name) || find_builtin(name, SL_INPUT_PROFILE_NONE) ||
+        find_registered(name, SL_INPUT_PROFILE_NONE))
         return SL_ERROR_INVALID_ARGUMENT;
     if (!sonar::fs::global_file_system().running())
         return SL_ERROR_NOT_INITIALIZED;

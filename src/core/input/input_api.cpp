@@ -913,6 +913,18 @@ const char* sl_input_source_label(sl_input_controller_type type, sl_input_source
     return input::source_label(type, source, buffer, capacity);
 }
 
+const char* sl_input_control_label(sl_input_profile profile, uint16_t control) {
+    return input::control_label(profile, control);
+}
+
+sl_result sl_input_set_control_label(sl_input_profile profile, uint16_t control, const char* label) {
+    return input::set_control_label(profile, control, label);
+}
+
+uint32_t sl_input_device_get_effective_bindings(sl_input_device device, sl_input_binding* out, uint32_t capacity) {
+    return input_effective_bindings(device, out, capacity);
+}
+
 sl_result sl_input_device_set_controller_type(sl_input_device device, sl_input_controller_type type) {
     Use input;
     if (!input)
@@ -941,6 +953,17 @@ sl_result sl_input_device_reset_bindings(sl_input_device device, uint64_t time_n
     if (result == SL_OK && layouts_on(*input))
         save_layout(*input, device, profile);
     return result;
+}
+
+sl_result sl_input_register_preset(const char* name, sl_input_profile profile, sl_input_device_kind device_kind,
+                                   const sl_input_binding* bindings, uint32_t count, int make_default) {
+    const sl_result r = input::register_preset(name, profile, device_kind, bindings, count, make_default != 0);
+    if (r == SL_OK && make_default != 0) {
+        Use input;
+        if (input)
+            input->refresh_type_defaults(0);
+    }
+    return r;
 }
 
 uint32_t sl_input_preset_list(sl_input_profile profile, sl_input_preset_info* out, uint32_t capacity) {

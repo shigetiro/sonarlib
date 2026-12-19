@@ -172,7 +172,8 @@ bool Input::uses_type_defaults(const Device& d, uint8_t p) const {
     (void)p;
     return false;
 #else
-    if (!d.platform_device || !settings_bound_ || script_loaded() || d.kind != SL_INPUT_DEVICE_GAMEPAD)
+    if (!d.platform_device || !settings_bound_ || script_loaded() ||
+        (d.kind != SL_INPUT_DEVICE_GAMEPAD && d.kind != SL_INPUT_DEVICE_KEYBOARD))
         return false;
     const MainPort& port = ports_[p];
     return d.own_profile == SL_INPUT_PROFILE_NONE && !port.custom_bindings && port.profile == SL_INPUT_PROFILE_GAMECUBE;
@@ -408,7 +409,8 @@ sl_result Input::device_event(sl_input_device device, const sl_input_event* even
         const uint64_t bit = uint64_t{1} << (event->code % 64);
         uint64_t& word = raw.keys[event->code / 64];
         if (down && !(word & bit)) {
-            claims = event->code == SL_INPUT_KEY_RETURN || event->code == SL_INPUT_KEY_KP_ENTER;
+            claims = event->code == SL_INPUT_KEY_RETURN || event->code == SL_INPUT_KEY_KP_ENTER ||
+                     event->code == SL_INPUT_KEY_ESCAPE;
             source = SL_INPUT_SOURCE_KEY;
         }
         word = down ? word | bit : word & ~bit;
@@ -810,6 +812,11 @@ void Input::set_settings_bound(bool bound, uint64_t time_ns) {
     settings_bound_ = bound;
     if (!bound)
         return;
+    refresh_type_defaults(time_ns);
+}
+
+void Input::refresh_type_defaults(uint64_t time_ns) {
+    ScriptLock sl(*this);
     uint32_t touched = 0;
     devices_.for_each([&](uint32_t, Device& d) {
         if (d.port != port_none && uses_type_defaults(d, d.port)) {

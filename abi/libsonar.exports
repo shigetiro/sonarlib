@@ -262,6 +262,7 @@ sl_input_begin_tick
 sl_input_bindings_from_text
 sl_input_bindings_to_text
 sl_input_button_label
+sl_input_control_label
 sl_input_controller_type_name
 sl_input_default_bindings
 sl_input_default_bindings_for_type
@@ -269,6 +270,7 @@ sl_input_device_add
 sl_input_device_apply_preset
 sl_input_device_event
 sl_input_device_get_bindings
+sl_input_device_get_effective_bindings
 sl_input_device_get_info
 sl_input_device_get_port
 sl_input_device_list
@@ -301,12 +303,14 @@ sl_input_read
 sl_input_record_get_state
 sl_input_record_start
 sl_input_record_stop
+sl_input_register_preset
 sl_input_replay_import_saves
 sl_input_replay_is_active
 sl_input_replay_read_info
 sl_input_replay_start
 sl_input_replay_stop
 sl_input_rumble
+sl_input_set_control_label
 sl_input_set_seating
 sl_input_settings_bind
 sl_input_shutdown

@@ -3051,3 +3051,79 @@ TEST_CASE("sl_input_split_shared_port: activity retention, keyboard+mouse pairin
         sl_shutdown();
     }
 }
+
+TEST_CASE("port-registered presets, custom control labels, effective bindings, and Escape seating work") {
+    sl_init_desc init{};
+    init.log_level = SL_LOG_ERROR;
+    init.flags = SL_INIT_NO_LOG_FILE;
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    REQUIRE_EQ(sl_input_init(nullptr), SL_OK);
+
+    // Custom control labels override built-in labels and clear back to built-in when NULL/empty.
+    const uint16_t ctrl_start = SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_START);
+    CHECK_EQ(std::string(sl_input_control_label(SL_INPUT_PROFILE_GAMECUBE, ctrl_start)), "Start");
+    REQUIRE_EQ(sl_input_set_control_label(SL_INPUT_PROFILE_GAMECUBE, ctrl_start, "Start (Main Menu)"), SL_OK);
+    CHECK_EQ(std::string(sl_input_control_label(SL_INPUT_PROFILE_GAMECUBE, ctrl_start)), "Start (Main Menu)");
+    REQUIRE_EQ(sl_input_set_control_label(SL_INPUT_PROFILE_GAMECUBE, ctrl_start, nullptr), SL_OK);
+    CHECK_EQ(std::string(sl_input_control_label(SL_INPUT_PROFILE_GAMECUBE, ctrl_start)), "Start");
+
+    // Cannot overwrite a fixed library preset name.
+    const sl_input_binding custom_kb[] = {
+        {SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_A), 0, {{SL_INPUT_SOURCE_KEY, 0, SL_INPUT_KEY_DOWN}}},
+        {SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_B), 0, {{SL_INPUT_SOURCE_KEY, 0, SL_INPUT_KEY_LEFT}}},
+        {SL_INPUT_CONTROL_BUTTON(SL_INPUT_GC_BIT_START), 0, {{SL_INPUT_SOURCE_KEY, 0, SL_INPUT_KEY_ESCAPE}}},
+    };
+    CHECK_EQ(sl_input_register_preset("Keyboard Standard", SL_INPUT_PROFILE_GAMECUBE, SL_INPUT_DEVICE_KEYBOARD,
+                                      custom_kb, 3, 1),
+             SL_ERROR_INVALID_ARGUMENT);
+
+    // Registering a default keyboard preset makes it the recommended keyboard layout and protects it as read-only.
+    REQUIRE_EQ(sl_input_register_preset("PSO PC", SL_INPUT_PROFILE_GAMECUBE, SL_INPUT_DEVICE_KEYBOARD, custom_kb, 3, 1),
+               SL_OK);
+    sl_input_preset_info presets[16]{};
+    const uint32_t preset_count = sl_input_preset_list(SL_INPUT_PROFILE_GAMECUBE, presets, 16);
+    REQUIRE(preset_count >= 1u);
+    CHECK_EQ(std::string(presets[0].name), "PSO PC");
+    CHECK_EQ(presets[0].builtin, 1);
+    CHECK_EQ(presets[0].device_kind, SL_INPUT_DEVICE_KEYBOARD);
+    CHECK_EQ(sl_input_preset_save("PSO PC", SL_INPUT_PROFILE_GAMECUBE, custom_kb, 3), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_input_preset_delete("PSO PC"), SL_ERROR_INVALID_ARGUMENT);
+
+    sl_input_binding loaded[SL_INPUT_MAX_BINDINGS]{};
+    uint32_t loaded_count = 0;
+    REQUIRE_EQ(sl_input_preset_load("PSO PC", SL_INPUT_PROFILE_GAMECUBE, loaded, SL_INPUT_MAX_BINDINGS, &loaded_count),
+               SL_OK);
+    CHECK_EQ(loaded_count, 3u);
+    CHECK_EQ(sl_input_default_bindings_for_type(SL_INPUT_PROFILE_GAMECUBE, SL_INPUT_CONTROLLER_UNKNOWN,
+                                                SL_INPUT_DEVICE_KEYBOARD, loaded, SL_INPUT_MAX_BINDINGS),
+             3u);
+
+    // Escape claims a keyboard seat in SL_INPUT_SEATING_PRESS mode, and sl_input_device_get_effective_bindings works.
+    REQUIRE_EQ(sl_input_set_seating(SL_INPUT_SEATING_PRESS, 0), SL_OK);
+    sl_input_device_desc kb_desc{};
+    kb_desc.kind = SL_INPUT_DEVICE_KEYBOARD;
+    kb_desc.backend_id = 1;
+    const sl_input_device kb = sl_input_device_add(&kb_desc, 0);
+    REQUIRE(kb.id != 0);
+    CHECK_EQ(sl_input_device_get_port(kb), SL_INPUT_PORT_NONE);
+
+    REQUIRE_EQ(sl_input_device_apply_preset(kb, "PSO PC", 5), SL_OK);
+    CHECK_EQ(sl_input_device_get_effective_bindings(kb, loaded, SL_INPUT_MAX_BINDINGS), 3u);
+
+    sl_input_event ev{};
+    ev.time_ns = 10;
+    ev.type = SL_INPUT_EVENT_KEY;
+    ev.code = SL_INPUT_KEY_ESCAPE;
+    ev.value = 1;
+    REQUIRE_EQ(sl_input_device_event(kb, &ev), SL_OK);
+    CHECK_EQ(sl_input_device_get_port(kb), 0u);
+    sl_input_begin_tick(11);
+    sl_input_gc_pad pad{};
+    REQUIRE_EQ(sl_input_gc_read(0, SL_INPUT_VIEW_TICK, &pad), SL_OK);
+    CHECK_EQ(pad.buttons, uint16_t{SL_INPUT_GC_BUTTON_START});
+
+    // sl_shutdown clears registered presets and custom control labels.
+    sl_shutdown();
+    CHECK(sl_input_default_bindings_for_type(SL_INPUT_PROFILE_GAMECUBE, SL_INPUT_CONTROLLER_UNKNOWN,
+                                             SL_INPUT_DEVICE_KEYBOARD, loaded, SL_INPUT_MAX_BINDINGS) > 3u);
+}

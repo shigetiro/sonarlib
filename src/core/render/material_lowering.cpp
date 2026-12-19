@@ -1437,7 +1437,7 @@ class ChannelLighting {
     // area light's, a glow's in the floor or the lintel it sits in, or the least, what carries a point light, a lamp's
     // glass or an actor's body; so neither hides it. None from a view that traces none, or toward a light of an owner
     // alone (a ray stop below 0): that lights its owner's draws from within, and its rays would meet its owner.
-    Value light_seen(Value light, const F3& d, Value d2, Value reach, Value lit);
+    Value light_seen(Value light, const F3& d, Value d2, Value reach, Value lit, Value soft);
 
     Graph& g_;
     const Specialization& special_;
@@ -1572,15 +1572,17 @@ void ChannelLighting::add_lights(Value view, bool scale_unlit, const F3& normal,
         lit_cos = g_.max(lit_cos, back);
     }
     const Value diffuse = g_.sel(near, lit_cos, one);
+    const Value rgb = g_.construct({g_.extract(color, 0), g_.extract(color, 1), g_.extract(color, 2)});
     Value lit = falloff;
     if (rays) {
-        const Value reaches = g_.gt(falloff, zero);
-        const Value faces = g_.gt(diffuse, zero);
-        const Value seen = light_seen(light, d, d2, reach, g_.land(reaches, faces));
+        const Value peak_c = g_.max(g_.extract(color, 0), g_.max(g_.extract(color, 1), g_.extract(color, 2)));
+        const Value contrib = g_.mul(peak_c, g_.mul(falloff, diffuse));
+        const Value significant = g_.gt(contrib, g_.cf(0.0015f));
+        const Value soft = g_.gt(contrib, g_.cf(0.015f));
+        const Value seen = light_seen(light, d, d2, reach, significant, soft);
         lit = g_.mul(falloff, seen);
     }
     const Value scale = g_.mul(g_.mul(lit, diffuse), diff_energy);
-    const Value rgb = g_.construct({g_.extract(color, 0), g_.extract(color, 1), g_.extract(color, 2)});
     const Value given = g_.mul(rgb, scale);
     const Value fixed = g_.sel(g_.eq(kind, one), one, zero), console = g_.sel(g_.eq(kind, g_.cf(2.0f)), one, zero);
     const Value moving = g_.sub(g_.sub(one, fixed), console);
@@ -2312,7 +2314,7 @@ void ChannelLighting::start_rays(const F3& normal, Value h4) {
     ray_sn_ = sn;
 }
 
-Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reach, Value lit) {
+Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reach, Value lit, Value soft) {
     const Value zero = g_.cf(0.0f), one = g_.cf(1.0f);
     const Value stop = g_.cast(g_.load(1, g_.add(ray_stops_, light)), f32);
     const Value alone = g_.gt(zero, stop);
@@ -2328,8 +2330,8 @@ Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reac
     const Value traced = g_.land(ray_traced_, g_.lnot(alone));
     const Value cast = g_.land(open, traced);
     g_.if_begin(cast);
-    // World vector from receiver to light, plus a per-pixel rotated 4-tap area-light disc perpendicular to it so
-    // local lights cast smooth, distance-dependent soft shadows instead of harsh 1-pixel binary cutouts.
+    // World vector from receiver to light. Faint outer-tail lights trace one direct center ray; visibly bright lights
+    // trace a per-pixel rotated 2+2 area-light disc perpendicular to it for smooth, distance-dependent soft shadows.
     F3 way{};
     for (uint32_t r = 0; r < 3; ++r) {
         const Value m = ray_world_[r];
@@ -2337,6 +2339,12 @@ Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reac
         sum = g_.add(sum, g_.mul(g_.extract(m, 1), d[1]));
         way[r] = g_.add(sum, g_.mul(g_.extract(m, 2), d[2]));
     }
+    const Value occ_mask = g_.cu(SL_RAY_MASK_OCCLUDES);
+    // Faint outer-tail lights (!soft) skip the tangent frame and area-disc probes, tracing a single center ray.
+    std::array<Value, 4> tap0_way = {way[0], way[1], way[2], end};
+    F3 t1{}, t2{};
+    Value src_r = zero;
+    g_.if_begin(soft);
     const Value wlen2 = g_.max(dot3(way, way), g_.cf(1e-12f));
     const Value wlen = g_.sqrt(wlen2);
     const Value inv_wlen = g_.rsqrt(wlen2);
@@ -2344,25 +2352,41 @@ Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reac
     // Orthonormal tangent frame (t1, t2) perpendicular to wdir.
     const Value steep = g_.lt(g_.abs(wdir[1]), g_.cf(0.9f));
     const F3 ref{g_.sel(steep, zero, one), g_.sel(steep, one, zero), zero};
-    F3 t1{g_.sub(g_.mul(ref[1], wdir[2]), g_.mul(ref[2], wdir[1])),
-          g_.sub(g_.mul(ref[2], wdir[0]), g_.mul(ref[0], wdir[2])),
-          g_.sub(g_.mul(ref[0], wdir[1]), g_.mul(ref[1], wdir[0]))};
-    normalize_nonzero(t1);
-    const F3 t2{g_.sub(g_.mul(wdir[1], t1[2]), g_.mul(wdir[2], t1[1])),
-                g_.sub(g_.mul(wdir[2], t1[0]), g_.mul(wdir[0], t1[2])),
-                g_.sub(g_.mul(wdir[0], t1[1]), g_.mul(wdir[1], t1[0]))};
-    // Source disc radius in world units: proportional to emitter size, clamped so penumbras stay clean and grounded.
-    const Value src_r =
+    F3 t1_in{g_.sub(g_.mul(ref[1], wdir[2]), g_.mul(ref[2], wdir[1])),
+             g_.sub(g_.mul(ref[2], wdir[0]), g_.mul(ref[0], wdir[2])),
+             g_.sub(g_.mul(ref[0], wdir[1]), g_.mul(ref[1], wdir[0]))};
+    normalize_nonzero(t1_in);
+    const F3 t2_in{g_.sub(g_.mul(wdir[1], t1_in[2]), g_.mul(wdir[2], t1_in[1])),
+                   g_.sub(g_.mul(wdir[2], t1_in[0]), g_.mul(wdir[0], t1_in[2])),
+                   g_.sub(g_.mul(wdir[0], t1_in[1]), g_.mul(wdir[1], t1_in[0]))};
+    const Value src_r_in =
         g_.min(g_.max(g_.mul(radius, g_.cf(0.55f)), g_.mul(wlen, g_.cf(0.03f))), g_.mul(wlen, g_.cf(0.14f)));
-    // Adaptive 2+2 area-light disc probe: trace 2 opposite disc taps first; only on penumbra edges where they
-    // disagree (~10-15% of pixels), trace 2 orthogonal taps to preserve smooth soft area-light penumbras at ~half cost.
     static constexpr float area_taps[4][2] = {
         {0.42f, 0.18f},
         {-0.42f, -0.18f},
         {-0.22f, 0.64f},
         {0.34f, -0.86f},
     };
-    const Value occ_mask = g_.cu(SL_RAY_MASK_OCCLUDES);
+    const Value ox0 = g_.cf(area_taps[0][0]), oy0 = g_.cf(area_taps[0][1]);
+    const Value du0 = g_.mul(g_.sub(g_.mul(ox0, ray_cs_), g_.mul(oy0, ray_sn_)), src_r_in);
+    const Value dv0 = g_.mul(g_.add(g_.mul(ox0, ray_sn_), g_.mul(oy0, ray_cs_)), src_r_in);
+    std::array<Value, 3> tap0_soft{};
+    for (uint32_t c = 0; c < 3; ++c) {
+        tap0_soft[c] = g_.add(way[c], g_.add(g_.mul(t1_in[c], du0), g_.mul(t2_in[c], dv0)));
+    }
+    g_.if_end();
+    for (uint32_t c = 0; c < 3; ++c) {
+        t1[c] = g_.if_merge(zero, t1_in[c]);
+        t2[c] = g_.if_merge(zero, t2_in[c]);
+        tap0_way[c] = g_.if_merge(way[c], tap0_soft[c]);
+    }
+    src_r = g_.if_merge(zero, src_r_in);
+
+    const auto trace_way = [&](const std::array<Value, 4>& w) {
+        const Value cand = g_.ray_candidates(ray_scene_slot, ray_from_, g_.construct(w), occ_mask);
+        const Value passes = cutout_candidate_passes(g_, cand);
+        return g_.ray_candidates_end(cand, passes);
+    };
     const auto trace_area_tap = [&](uint32_t tap) {
         const Value ox = g_.cf(area_taps[tap][0]), oy = g_.cf(area_taps[tap][1]);
         const Value du = g_.mul(g_.sub(g_.mul(ox, ray_cs_), g_.mul(oy, ray_sn_)), src_r);
@@ -2372,13 +2396,12 @@ Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reac
             tap_way[c] = g_.add(way[c], g_.add(g_.mul(t1[c], du), g_.mul(t2[c], dv)));
         }
         tap_way[3] = end;
-        const Value cand = g_.ray_candidates(ray_scene_slot, ray_from_, g_.construct(tap_way), occ_mask);
-        const Value passes = cutout_candidate_passes(g_, cand);
-        return g_.ray_candidates_end(cand, passes);
+        return trace_way(tap_way);
     };
-    const Value met0 = trace_area_tap(0);
-    const Value met1 = trace_area_tap(1);
+    const Value met0 = trace_way(tap0_way);
     const Value fast_seen = g_.sel(met0, zero, one);
+    g_.if_begin(soft);
+    const Value met1 = trace_area_tap(1);
     const Value penumbra = g_.ne(met0, met1);
     g_.if_begin(penumbra);
     const Value met2 = trace_area_tap(2);
@@ -2386,7 +2409,9 @@ Value ChannelLighting::light_seen(Value light, const F3& d, Value d2, Value reac
     const Value refined_seen =
         g_.add(g_.cf(0.25f), g_.add(g_.sel(met2, zero, g_.cf(0.25f)), g_.sel(met3, zero, g_.cf(0.25f))));
     g_.if_end();
-    const Value seen_sum = g_.if_merge(fast_seen, refined_seen);
+    const Value soft_seen = g_.if_merge(fast_seen, refined_seen);
+    g_.if_end();
+    const Value seen_sum = g_.if_merge(fast_seen, soft_seen);
     g_.if_end();
     return g_.if_merge(one, seen_sum);
 }

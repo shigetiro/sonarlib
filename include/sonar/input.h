@@ -533,8 +533,8 @@ typedef enum sl_input_seating {
     /** As they are added: keyboards and mice the keyboard port, each gamepad the lowest free one. The default. */
     SL_INPUT_SEATING_PLUG = 0,
     /** As they first press: a device without a port takes the lowest port with no device when it presses Start on a
-        gamepad, or Return or the keypad's Enter on a keyboard, and the press reaches the game. While no port has a
-        device or waits for one, any button or key the device's bindings on port 0 read takes port 0 too, so one
+        gamepad, or Return, the keypad's Enter or Escape on a keyboard, and the press reaches the game. While no port
+        has a device or waits for one, any button or key the device's bindings on port 0 read takes port 0 too, so one
         player needs no join; sticks, triggers and mice never take a port. Ports no removed gamepad is waiting for go
         first; with none left, a waiting port is given away. Every keyboard and mouse without a port joins the one a
         keyboard claims, and a gamepad that comes back returns to its port while it waits. With desc.keyboard_port
@@ -605,6 +605,19 @@ SL_API const char* sl_input_axis_label(sl_input_controller_type type, sl_input_g
     text into `buffer` and returns `buffer` (or "" when buffer is NULL or capacity is 0). Any thread. */
 SL_API const char* sl_input_source_label(sl_input_controller_type type, sl_input_source source, char* buffer,
                                          size_t capacity);
+/** Human-readable display label for a profile control (`SL_INPUT_CONTROL_*`), returning any port-configured label
+    set by `sl_input_set_control_label` or the profile's built-in label (never NULL). Any thread. */
+SL_API const char* sl_input_control_label(sl_input_profile profile, uint16_t control);
+/** Sets or clears (`label` NULL or empty) a custom human-readable display label for `control` in `profile`, shown in
+    the overlay's controller and keyboard remapping table (copied, truncated to 63 bytes). SL_ERROR_INVALID_ARGUMENT
+    for an unknown profile. Main thread. */
+SL_API sl_result sl_input_set_control_label(sl_input_profile profile, uint16_t control, const char* label);
+/** Writes up to `capacity` of the effective bindings currently driving `device` (its own per-device bindings if set,
+    otherwise its active controller-type or registered device-kind defaults on a bound desktop window, otherwise its
+    port's bindings) and returns how many there are; `out` may be NULL to count them. 0 for a stale device or while
+    input is stopped. Main thread. */
+SL_API uint32_t sl_input_device_get_effective_bindings(sl_input_device device, sl_input_binding* out,
+                                                       uint32_t capacity);
 /** Overrides a gamepad's detected controller family (`SL_INPUT_CONTROLLER_UNKNOWN` restores auto-detection).
     SL_ERROR_INVALID_ARGUMENT for a stale device or unknown controller type; SL_ERROR_NOT_INITIALIZED while input is
     stopped. Main thread. */
@@ -627,6 +640,13 @@ typedef struct sl_input_preset_info {
     int32_t builtin;                                         /**< nonzero for a read-only built-in preset */
 } sl_input_preset_info;
 
+/** Registers a read-only built-in preset named `name` for `profile` and `device_kind` (copied, up to
+    `SL_INPUT_MAX_BINDINGS` bindings), appearing alongside the library's built-in presets in `sl_input_preset_list`.
+    When `make_default` is nonzero, it becomes the recommended default layout for `device_kind` in `profile`
+    (`sl_input_default_bindings_for_type` and `sl_input_device_reset_bindings`). Cannot overwrite one of the
+    library's fixed built-in preset names (`SL_ERROR_INVALID_ARGUMENT`). Cleared by `sl_shutdown`. Main thread. */
+SL_API sl_result sl_input_register_preset(const char* name, sl_input_profile profile, sl_input_device_kind device_kind,
+                                          const sl_input_binding* bindings, uint32_t count, int make_default);
 /** Lists built-in and user-saved presets for `profile` into `out` (up to `capacity`) and returns the total count;
     `out` may be NULL to count them. User presets are read from `config:input_presets`. Main thread. */
 SL_API uint32_t sl_input_preset_list(sl_input_profile profile, sl_input_preset_info* out, uint32_t capacity);

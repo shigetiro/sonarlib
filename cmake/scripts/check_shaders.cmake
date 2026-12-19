@@ -5,6 +5,7 @@
 #
 # Inputs: MANIFESTS (manifest files, ;-separated), GLSLANG, SPIRV_VAL (spirv-val: cmake/SonarShaders.cmake).
 # Each manifest line is <format>|<stage>|<path>.
+cmake_minimum_required(VERSION 3.25)
 
 if(NOT SPIRV_VAL OR SPIRV_VAL MATCHES "NOTFOUND$")
     message(FATAL_ERROR "SPIRV_VAL names no spirv-val, so SPIR-V cannot be validated")

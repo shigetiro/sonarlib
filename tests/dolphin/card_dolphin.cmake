@@ -4,6 +4,7 @@
 # and SAV files added, and the game's own writes through kits/card exported.
 #
 # cmake -DFIXTURES=<card_fixtures> -DSL_CARD=<sl-card> -DCHECKER=<card_checker> -DWORK_DIR=<dir> -P card_dolphin.cmake
+cmake_minimum_required(VERSION 3.25)
 
 foreach(var FIXTURES SL_CARD CHECKER WORK_DIR)
     if(NOT DEFINED ${var})

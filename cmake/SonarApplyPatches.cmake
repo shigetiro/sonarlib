@@ -4,6 +4,7 @@
 # expression SKIP, if given, is left out. A patch already applied is skipped, so the step can run again on the same
 # tree; one that applies neither way stops the configure.
 #   cmake -DGIT_EXECUTABLE=git -DPATCH_DIR=<patches> [-DSKIP=<regex>] -DSOURCE_DIR=<tree> -P SonarApplyPatches.cmake
+cmake_minimum_required(VERSION 3.25)
 
 foreach(_var GIT_EXECUTABLE PATCH_DIR SOURCE_DIR)
     if(NOT DEFINED ${_var})
@@ -27,13 +28,13 @@ if(NOT _patches)
 endif()
 foreach(_patch IN LISTS _patches)
     get_filename_component(_name "${_patch}" NAME)
-    execute_process(COMMAND "${GIT_EXECUTABLE}" apply --check --reverse "${_patch}"
+    execute_process(COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change --ignore-whitespace --check --reverse "${_patch}"
                     WORKING_DIRECTORY "${_tree}" RESULT_VARIABLE _applied OUTPUT_QUIET ERROR_QUIET)
     if(_applied EQUAL 0)
         message(STATUS "${_name}: already applied")
         continue()
     endif()
-    execute_process(COMMAND "${GIT_EXECUTABLE}" apply "${_patch}"
+    execute_process(COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change --ignore-whitespace "${_patch}"
                     WORKING_DIRECTORY "${_tree}" RESULT_VARIABLE _result ERROR_VARIABLE _error)
     if(NOT _result EQUAL 0)
         message(FATAL_ERROR "SonarApplyPatches: ${_name} does not apply to ${_tree}:\n${_error}")

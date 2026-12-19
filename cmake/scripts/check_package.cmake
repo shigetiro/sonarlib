@@ -9,6 +9,7 @@
 #       -DVERSION=<sonarlib's version> -DBINDIR=<the install's bin directory, relative> -DLIBDIR=<its lib directory>
 #       -DSHARED=<ON for a shared build> -DSOVERSION=<libsonar's> -DPKG_CONFIG=<pkg-config, or empty>
 #       -P check_package.cmake
+cmake_minimum_required(VERSION 3.25)
 
 set(root "${BUILD_DIR}/package-test")
 set(prefix "${root}/prefix")
@@ -36,8 +37,13 @@ endif()
 # The installed tools run from the prefix and name the version (when SONAR_BUILD_TOOLS is ON).
 if(NOT DEFINED BUILD_TOOLS OR BUILD_TOOLS)
     foreach(tool sl-schema sl-seam-audit sl-disc sl-card sl-package)
-        execute_process(COMMAND "${prefix}/${BINDIR}/${tool}" --version RESULT_VARIABLE result OUTPUT_VARIABLE output
+        set(tool_bin "${prefix}/${BINDIR}/${tool}")
+        if(CMAKE_HOST_WIN32 AND EXISTS "${tool_bin}.exe")
+            set(tool_bin "${tool_bin}.exe")
+        endif()
+        execute_process(COMMAND "${tool_bin}" --version RESULT_VARIABLE result OUTPUT_VARIABLE output
                         ERROR_VARIABLE output)
+        string(REPLACE "\r\n" "\n" output "${output}")
         if(NOT result EQUAL 0 OR NOT output STREQUAL "${tool} ${VERSION}\n")
             message(FATAL_ERROR "package test: the installed ${tool} --version gave ${result}:\n${output}")
         endif()

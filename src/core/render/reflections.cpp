@@ -876,9 +876,16 @@ uint32_t place_hit_lights(const PlacedLight* lights, uint32_t light_count, const
                 best[worst] = cand;
         }
     }
-    std::sort(best, best + n, [](const Candidate& a, const Candidate& b) {
-        return a.score != b.score ? a.score > b.score : a.index < b.index;
-    });
+    for (uint32_t i = 1; i < n; ++i) {
+        const Candidate key = best[i];
+        uint32_t j = i;
+        while (j > 0 &&
+               (key.score != best[j - 1].score ? key.score > best[j - 1].score : key.index < best[j - 1].index)) {
+            best[j] = best[j - 1];
+            --j;
+        }
+        best[j] = key;
+    }
     for (uint32_t i = 0; i < n; ++i) {
         for (int k = 0; k < 3; ++k) {
             out.lights[i][0][k] = static_cast<float>(best[i].w[k]);

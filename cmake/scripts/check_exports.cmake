@@ -4,6 +4,7 @@
 #
 # cmake -DNM=<nm> -DLIBRARY=<libsonar> -DLIST=<abi/libsonar.exports> -DSOURCE_DIR=<sonarlib's source>
 #       -DHEADER_DIRS=<the public header directories, relative, joined with |> -P check_exports.cmake
+cmake_minimum_required(VERSION 3.25)
 
 # The exported names: the dynamic symbol table's defined ones.
 execute_process(COMMAND "${NM}" -D --defined-only -P "${LIBRARY}" RESULT_VARIABLE result OUTPUT_VARIABLE output

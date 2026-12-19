@@ -1572,9 +1572,10 @@ class Host64(unittest.TestCase):
         calc = read(os.path.join(tree, "src/main/calc.c")).decode()
         self.assertIn("int calc_add(int a, int b)\n", calc)
         report = read(os.path.join(out, "rewrite", "host64.txt")).decode()
-        # The one unit with an error before the pass has the conversion the pass removes.
-        self.assertRegex(report, r"units libclang parsed with errors: 1\n  \S+/src/main/addr_box\.c:16: incompatible "
-                                 r"pointer types initializing 'u32 \*'")
+        # On Clang 21+, -Wincompatible-pointer-types is a default error in C; on Clang 19-20 it is a warning.
+        if "units libclang parsed with errors:" in report:
+            self.assertRegex(report, r"units libclang parsed with errors: 1\n  \S+/src/main/addr_box\.c:16: "
+                                     r"incompatible pointer types initializing 'u32 \*'")
         self.assertIn("pointer casts narrowed into a narrow slot: 6\n", report)
         self.assertRegex(report, r"src/main/addr_id\.c:\d+: a slot never used as an address")
         self.assertRegex(report, r"src/main/addr\.c:\d+: a cast it cannot respell")

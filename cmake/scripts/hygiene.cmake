@@ -3,6 +3,7 @@
 # notes, and each library header's include guard named after its path below sonar/ (sonar/kit/pad/pad.h has
 # SONAR_KIT_PAD_PAD_H). Run as a unit test:
 # cmake -DGIT=<git> -DSOURCE_DIR=<repo> -P hygiene.cmake
+cmake_minimum_required(VERSION 3.25)
 
 execute_process(COMMAND "${GIT}" -c core.quotePath=false ls-files WORKING_DIRECTORY "${SOURCE_DIR}"
                 OUTPUT_VARIABLE listing RESULT_VARIABLE result)

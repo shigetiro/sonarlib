@@ -2,6 +2,7 @@
 # Checks that every C and C++ file git tracks is as clang-format writes it, by the repository's .clang-format. A file
 # under third_party/ or matching the regular expression EXCLUDE is left out. Run as a unit test:
 # cmake -DGIT=<git> -DCLANG_FORMAT=<clang-format> -DSOURCE_DIR=<repo> [-DEXCLUDE=<regex>] -P check_format.cmake
+cmake_minimum_required(VERSION 3.25)
 
 execute_process(COMMAND "${GIT}" -c core.quotePath=false ls-files -- "*.c" "*.cc" "*.cpp" "*.h" "*.hpp" "*.inl"
                 WORKING_DIRECTORY "${SOURCE_DIR}" OUTPUT_VARIABLE listing RESULT_VARIABLE result)

@@ -35,24 +35,24 @@
 
 #include <sonar/legacy/fp.h>
 
+/* Pre-include the host C/C++ headers that sonar/legacy/libc.h wraps before defining CodeWarrior's __abs, __memcpy,
+   __alloca and __declspec macros; sonar/legacy/libm.h pre-includes <math.h> / <cmath> with __fabs pushed. */
+#include <stdlib.h>
 #include <string.h>
+#ifdef __cplusplus
+#include <cstdlib>
+#include <cstring>
+#endif
 #ifdef _WIN32
-/* On Windows, pre-include the host's C/C++ library headers before redefining __declspec and before libm.h / libc.h
-   rename math and string functions, so Windows CRT __declspec attributes parse natively. */
 #include <limits.h>
-#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #ifdef __cplusplus
 #include <climits>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <new>
 #include <typeinfo>
 #endif
@@ -78,6 +78,9 @@ static inline int sl_cw_lhbrx(const void* base, int offset) {
 /** CodeWarrior's `__declspec(spec)`. `__declspec(section "name")` is dropped, since the host places the data, and
     `__declspec(weak)` becomes `__attribute__((weak))`. Any other spec leaves an undefined name, SL_CW_DECLSPEC_ and
     the spec, so the build stops with an error that names it. */
+#ifdef __declspec
+#undef __declspec
+#endif
 #define __declspec(spec) SL_CW_DECLSPEC_##spec)
 /** What `__declspec(section "name")` expands to: nothing, the section's name passed to SL_CW_IGNORE. */
 #define SL_CW_DECLSPEC_section SL_CW_IGNORE(

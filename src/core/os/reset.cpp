@@ -29,7 +29,9 @@ namespace {
 constexpr uint32_t reset_magic = 0x534c5253u; // "SLRS"
 constexpr uint32_t reset_version = 1;
 constexpr size_t header_size = 16;
+#if defined(SL_PLATFORM_LINUX)
 constexpr const char* reset_env = "SONAR_RESET_STATE";
+#endif
 
 std::mutex reset_lock;
 sl_os_reset_fn handler_fn = nullptr; // under reset_lock

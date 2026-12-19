@@ -1,0 +1,3 @@
+# Keep LF line endings across platforms so git apply patches and guide checks match verbatim on Windows checkouts.
+* text=auto eol=lf
+*.patch text eol=lf

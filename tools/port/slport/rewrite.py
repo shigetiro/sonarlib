@@ -52,6 +52,44 @@ def _module(name):
 _loaded = None
 
 
+def _configure_libclang(ci):
+    """Configures clang.cindex to find libclang via LIBCLANG_PATH or standard LLVM locations when default loading fails."""
+    if ci.Config.loaded:
+        return
+    env_path = os.environ.get("LIBCLANG_PATH")
+    if env_path:
+        if os.path.isfile(env_path):
+            ci.Config.set_library_file(env_path)
+        elif os.path.isdir(env_path):
+            ci.Config.set_library_path(env_path)
+        return
+    try:
+        ci.Index.create()
+        return
+    except Exception:
+        pass
+    import glob
+    candidates = [
+        "/opt/homebrew/opt/llvm/lib/libclang.dylib",
+        "/usr/local/opt/llvm/lib/libclang.dylib",
+        "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/libclang.dylib",
+        "/Library/Developer/CommandLineTools/usr/lib/libclang.dylib",
+    ]
+    for pattern in (
+        "/usr/lib/llvm-*/lib/libclang-*.so.1",
+        "/usr/lib/llvm-*/lib/libclang.so*",
+        "/usr/lib/*-linux-gnu/libclang-*.so.1",
+        "/usr/lib/*-linux-gnu/libclang.so*",
+        "/usr/lib64/libclang.so*",
+    ):
+        candidates.extend(sorted(glob.glob(pattern), reverse=True))
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            ci.Config.loaded = False
+            ci.Config.set_library_file(candidate)
+            return
+
+
 def load():
     """clang.cindex, with the few functions this file calls that it does not wrap, and libclang's resource
     directory; an Error naming what is missing when they do not load."""
@@ -60,6 +98,7 @@ def load():
         return _loaded
     try:
         import clang.cindex as ci
+        _configure_libclang(ci)
         ci.Index.create()
         lib = ci.conf.lib
     except Exception as error:  # an ImportError, or libclang's own failure to load
@@ -98,6 +137,54 @@ def load():
         lib.clang_Cursor_isAnonymousRecordDecl.argtypes = [ci.Cursor]
         lib.clang_Cursor_isAnonymousRecordDecl.restype = ctypes.c_uint
         ci.Cursor.is_anonymous_record_decl = lambda self: bool(lib.clang_Cursor_isAnonymousRecordDecl(self))
+    if getattr(ci.SourceLocation, "__lt__", object.__lt__) is object.__lt__ and hasattr(
+            lib, "clang_isBeforeInTranslationUnit"):
+        lib.clang_isBeforeInTranslationUnit.argtypes = [ci.SourceLocation, ci.SourceLocation]
+        lib.clang_isBeforeInTranslationUnit.restype = ctypes.c_uint
+        ci.SourceLocation.__lt__ = lambda self, other: bool(lib.clang_isBeforeInTranslationUnit(self, other))
+    if not hasattr(ci, "BinaryOperator") and hasattr(lib, "clang_getCursorBinaryOperatorKind"):
+        import enum
+
+        class BinaryOperator(enum.IntEnum):
+            Invalid = 0
+            PtrMemD = 1
+            PtrMemI = 2
+            Mul = 3
+            Div = 4
+            Rem = 5
+            Add = 6
+            Sub = 7
+            Shl = 8
+            Shr = 9
+            Cmp = 10
+            LT = 11
+            GT = 12
+            LE = 13
+            GE = 14
+            EQ = 15
+            NE = 16
+            And = 17
+            Xor = 18
+            Or = 19
+            LAnd = 20
+            LOr = 21
+            Assign = 22
+            MulAssign = 23
+            DivAssign = 24
+            RemAssign = 25
+            AddAssign = 26
+            SubAssign = 27
+            ShlAssign = 28
+            ShrAssign = 29
+            AndAssign = 30
+            XorAssign = 31
+            OrAssign = 32
+            Comma = 33
+
+        lib.clang_getCursorBinaryOperatorKind.argtypes = [ci.Cursor]
+        lib.clang_getCursorBinaryOperatorKind.restype = ctypes.c_int
+        ci.BinaryOperator = BinaryOperator
+        ci.Cursor.binary_operator = property(lambda self: BinaryOperator(lib.clang_getCursorBinaryOperatorKind(self)))
     if getattr(lib.clang_getClangVersion, "errcheck", None) is None:
         lib.clang_getClangVersion.argtypes = []
         lib.clang_getClangVersion.restype = ci._CXString
@@ -124,12 +211,15 @@ def _resource_dir(version, loaded=None):
             candidate = os.path.normpath(os.path.join(candidate, major.group(1))) if major else None
             if candidate and os.path.isdir(os.path.join(candidate, "include")):
                 return candidate
-    try:
-        found = subprocess.run(["clang", "-print-resource-dir"], capture_output=True, text=True).stdout.strip()
-    except OSError:
-        found = ""
-    if found and os.path.isdir(found):
-        return found
+    bins = [f"clang-{major.group(1)}"] if major else []
+    bins.append("clang")
+    for binary in bins:
+        try:
+            found = subprocess.run([binary, "-print-resource-dir"], capture_output=True, text=True).stdout.strip()
+        except OSError:
+            found = ""
+        if found and os.path.isdir(found):
+            return found
     raise Error(f"rewrite passes need libclang's resource directory, which {version} does not show; install clang")
 
 

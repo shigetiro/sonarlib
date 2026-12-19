@@ -33,6 +33,9 @@ void crash_thread_end() {}
 // dbghelp.h needs windows.h first.
 #include <dbghelp.h>
 #include <signal.h>
+#ifdef exception_code
+#undef exception_code
+#endif
 #else
 #include <cerrno>
 #include <signal.h>
@@ -75,8 +78,10 @@ namespace sonar {
 
 namespace {
 
+#if !defined(SL_PLATFORM_WINDOWS)
 // Room for the handler, the report writer and backtrace_symbols_fd; sanitizer runtimes add their own frames.
 constexpr size_t alt_stack_size = SL_CRASH_SANITIZED ? size_t{256} << 10 : size_t{64} << 10;
+#endif
 constexpr int max_frames = 64;
 
 // Formats into a small buffer and writes it out when full, so a report needs no heap and few writes.

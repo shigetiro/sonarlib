@@ -17,6 +17,8 @@
 #define SL_TEST_ELF 1
 #endif
 
+#if defined(SL_TEST_ELF)
+
 namespace {
 
 int initialized[64] = {1, 2, 3, 4, 5, 6, 7, 8};
@@ -47,8 +49,6 @@ int holder(const std::vector<sl_mem_range>& in, const void* p, size_t size) {
 }
 
 } // namespace
-
-#if defined(SL_TEST_ELF)
 
 TEST_CASE("an initialized array and a const one lie in the image's data, and zeroed data, code and the heap do not") {
     // Used, so neither array is dropped or folded into code.

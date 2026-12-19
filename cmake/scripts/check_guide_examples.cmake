@@ -6,6 +6,7 @@
 #
 # and must equal the file after its opening comment: the license line, the comment that follows it and the blank lines
 # after that. Run as a unit test: cmake -DSOURCE_DIR=<repo> -P check_guide_examples.cmake
+cmake_minimum_required(VERSION 3.25)
 
 file(GLOB guides "${SOURCE_DIR}/docs/*.md")
 list(APPEND guides "${SOURCE_DIR}/README.md")
@@ -16,6 +17,7 @@ set(checked 0)
 foreach(guide IN LISTS guides)
     file(RELATIVE_PATH guide_name "${SOURCE_DIR}" "${guide}")
     file(READ "${guide}" rest)
+    string(REPLACE "\r\n" "\n" rest "${rest}")
     while(TRUE)
         string(FIND "${rest}" "${marker_prefix}" at)
         if(at EQUAL -1)
@@ -55,6 +57,7 @@ foreach(guide IN LISTS guides)
             continue()
         endif()
         file(READ "${SOURCE_DIR}/${path}" code)
+        string(REPLACE "\r\n" "\n" code "${code}")
         # The opening comment: a // license line, then a /* */ comment, then blank lines.
         string(REGEX REPLACE "^//[^\n]*\n" "" code "${code}")
         if(code MATCHES "^/\\*")

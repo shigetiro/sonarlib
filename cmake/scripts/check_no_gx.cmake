@@ -3,6 +3,7 @@
 # materials and draws itself; GX's interface stays the game's, and the front end is a test scaffold.
 #
 # cmake -DNM=<nm> -DLIBRARIES=<the kits' static libraries, joined with |> -P check_no_gx.cmake
+cmake_minimum_required(VERSION 3.25)
 
 string(REPLACE "|" ";" libraries "${LIBRARIES}")
 if(NOT libraries)

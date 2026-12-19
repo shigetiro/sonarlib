@@ -3,6 +3,7 @@
 # divergence is reported by the name of the variable it changed.
 #
 # cmake -DTICK30=<exe> -DCOMPARE=<sl-dump-compare> -DWORK_DIR=<dir> -P dump_tick30.cmake
+cmake_minimum_required(VERSION 3.25)
 
 foreach(var TICK30 COMPARE WORK_DIR)
     if(NOT DEFINED ${var})

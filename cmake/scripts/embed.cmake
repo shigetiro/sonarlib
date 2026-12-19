@@ -6,6 +6,7 @@
 #
 # Each file becomes an entry of the table `embedded_files`, named by its file name, its bytes followed by a NUL that
 # its size does not count, so text can be read as a C string.
+cmake_minimum_required(VERSION 3.25)
 
 if(NOT OUT OR NOT NAMESPACE OR NOT INPUTS)
     message(FATAL_ERROR "embed.cmake: OUT, NAMESPACE and INPUTS are required")

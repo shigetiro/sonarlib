@@ -4,6 +4,7 @@
 # "test exists" is never mistaken for "test passes".
 #
 # Inputs: CTEST, BUILD_DIR, CONFIG, MANIFEST.
+cmake_minimum_required(VERSION 3.25)
 
 set(results "${BUILD_DIR}/sonar-test-results.xml")
 file(REMOVE "${results}")

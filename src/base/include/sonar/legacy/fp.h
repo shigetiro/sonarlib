@@ -140,7 +140,7 @@ static inline int sl_fp_detail_round_25(double c, double* out) {
    a * c_round is exact in double whenever a has at most 28 significand bits (every single has 24) and the product
    cannot overflow or underflow, avoiding a slow libm fma() + feclearexcept() call with bit-identical results. */
 static inline int sl_fp_detail_fused_single(double a, double c, double b, double* r) {
-    double c_round;
+    double c_round = 0.0;
     if (!sl_fp_detail_round_25(c, &c_round))
         return 0;
 #if defined(__FMA__) || defined(__aarch64__)
@@ -205,7 +205,7 @@ static inline float sl_fp_detail_subs(double a, double b) {
 }
 
 static inline float sl_fp_detail_muls(double a, double c) {
-    double c_round;
+    double c_round = 0.0;
     if (__builtin_expect(sl_fp_detail_round_25(c, &c_round), 1)) {
         const double r = a * c_round;
         if (__builtin_expect(r == r, 1))

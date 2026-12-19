@@ -655,6 +655,7 @@ void check_report(const std::string& root, const char* cause) {
     CHECK(contains(read_host_file(logs + "/" + log_files[0]), "the last record before the crash"));
 }
 
+#if defined(SL_PLATFORM_LINUX) && defined(__GLIBC__)
 // The lines of the stack section of the one report in `root`'s log directory.
 std::string report_stack(const std::string& root) {
     const std::vector<std::string> reports = files(root + "/logs", "crash-", ".txt");
@@ -712,6 +713,7 @@ NamedFrame check_named_frame(const std::string& stack, const char* name, Functio
         CHECK_EQ(frame.address - frame.offset, reinterpret_cast<uintptr_t>(function));
     return frame;
 }
+#endif
 
 } // namespace
 

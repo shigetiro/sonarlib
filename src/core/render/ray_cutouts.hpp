@@ -58,7 +58,7 @@ struct CutoutRecipe {
     uint8_t texture = none;
     uint8_t generator = none;
     uint8_t factor_count = 0;
-    CutoutFactor factors[max_factors] = {};
+    CutoutFactor factors[max_factors];
     uint32_t pass[8] = {};
 };
 CutoutRecipe cutout_recipe(const Material& material);

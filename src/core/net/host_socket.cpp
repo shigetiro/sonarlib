@@ -13,6 +13,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mswsock.h>
 #include <mstcpip.h>
 #else
 #include <arpa/inet.h>
@@ -155,7 +156,7 @@ void close_native(HostSocket socket) {
 bool make_non_blocking(HostSocket socket) {
 #if defined(SL_PLATFORM_WINDOWS)
     u_long on = 1;
-    return ioctlsocket(as_native(socket), FIONBIO, &on) == 0;
+    return ioctlsocket(as_native(socket), static_cast<long>(FIONBIO), &on) == 0;
 #else
     const int fd_flags = fcntl(socket, F_GETFD);
     if (fd_flags < 0 || fcntl(socket, F_SETFD, fd_flags | FD_CLOEXEC) != 0)
@@ -653,26 +654,26 @@ sl_result host_resolve(const char* name, sl_net_family family, sl_net_addr* out,
 sl_result host_route_address(sl_net_family family, sl_net_addr& out) {
     out = sl_net_addr{};
     // A documentation address (RFC 5737, RFC 3849), which no host has: the route to it is the default route.
-    sl_net_addr far{};
-    far.family = family;
-    far.port = 9;
+    sl_net_addr probe{};
+    probe.family = family;
+    probe.port = 9;
     if (family == SL_NET_IPV4) {
-        far.bytes[0] = 192;
-        far.bytes[1] = 0;
-        far.bytes[2] = 2;
-        far.bytes[3] = 1;
+        probe.bytes[0] = 192;
+        probe.bytes[1] = 0;
+        probe.bytes[2] = 2;
+        probe.bytes[3] = 1;
     } else {
-        far.bytes[0] = 0x20;
-        far.bytes[1] = 0x01;
-        far.bytes[2] = 0x0d;
-        far.bytes[3] = 0xb8;
-        far.bytes[15] = 1;
+        probe.bytes[0] = 0x20;
+        probe.bytes[1] = 0x01;
+        probe.bytes[2] = 0x0d;
+        probe.bytes[3] = 0xb8;
+        probe.bytes[15] = 1;
     }
     HostSocket socket;
     if (host_open(family, Kind::datagram, socket) != SL_OK)
         return SL_ERROR_NOT_FOUND;
     sl_net_error error;
-    const bool routed = host_connect(socket, far, error) == Io::ok && host_local_addr(socket, out);
+    const bool routed = host_connect(socket, probe, error) == Io::ok && host_local_addr(socket, out);
     close_native(socket);
     if (!routed) {
         out = sl_net_addr{};

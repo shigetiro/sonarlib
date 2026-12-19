@@ -2079,7 +2079,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
                       const float* morph_normals) override;
     void mesh_destroyed(uint32_t id) override;
     void material_created(uint32_t id, const Material& material) override;
-    void material_destroyed(uint32_t id) override { materials_[handle_index(id)] = {}; }
+    void material_destroyed(uint32_t id) override { materials_[handle_index(id)] = MaterialMirror{}; }
     void texture_created(uint32_t id, const Texture& texture, const void* data) override;
     void texture_updated(uint32_t id, const Texture& texture, const void* data) override;
     void texture_destroyed(uint32_t id) override;
@@ -5326,7 +5326,7 @@ void GpuSink::material_created(uint32_t id, const Material& material) {
     m.light_slots = 0;
     m.specialization = 0;
     m.cutout = false;
-    m.rays = {};
+    m.rays = CutoutRecipe{};
     m.hits = hit_recipe(material);
     if (material.blend == SL_BLEND_OPAQUE &&
         (material.alpha_cutoff > 0.0f || (material.has_combiner && material.combiner.alpha_test)))

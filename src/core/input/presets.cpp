@@ -653,7 +653,8 @@ uint32_t preset_list(sl_input_profile profile, sl_input_preset_info* out, uint32
         if (p.profile != profile)
             continue;
         sl_input_preset_info info{};
-        std::snprintf(info.name, sizeof info.name, "%s", p.name);
+        std::memcpy(info.name, p.name, sizeof info.name);
+        info.name[sizeof info.name - 1] = '\0';
         info.profile = p.profile;
         info.device_kind = p.kind;
         info.controller_type = SL_INPUT_CONTROLLER_UNKNOWN;
@@ -664,7 +665,7 @@ uint32_t preset_list(sl_input_profile profile, sl_input_preset_info* out, uint32
         if (p.profile != profile)
             continue;
         sl_input_preset_info info{};
-        std::snprintf(info.name, sizeof info.name, "%s", p.name);
+        std::snprintf(info.name, sizeof info.name, "%.*s", static_cast<int>(sizeof info.name - 1), p.name);
         info.profile = p.profile;
         info.device_kind = p.kind;
         info.controller_type = p.type;
@@ -701,7 +702,7 @@ uint32_t preset_list(sl_input_profile profile, sl_input_preset_info* out, uint32
         if (find_builtin(name.c_str(), profile) || find_registered(name.c_str(), profile))
             continue;
         sl_input_preset_info info{};
-        std::snprintf(info.name, sizeof info.name, "%s", name.c_str());
+        std::snprintf(info.name, sizeof info.name, "%.*s", static_cast<int>(sizeof info.name - 1), name.c_str());
         info.profile = profile;
         info.device_kind = static_cast<sl_input_device_kind>(0);
         info.controller_type = SL_INPUT_CONTROLLER_UNKNOWN;

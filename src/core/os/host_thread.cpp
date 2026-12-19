@@ -146,12 +146,20 @@ void host_thread_set_name(const char* name) {
 #elif defined(SL_PLATFORM_MACOS)
     pthread_setname_np(name);
 #elif defined(SL_PLATFORM_WINDOWS)
+    using SetDescription = HRESULT(WINAPI*)(HANDLE, PCWSTR);
+    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    if (!kernel)
+        return;
+    auto set =
+        reinterpret_cast<SetDescription>(reinterpret_cast<void*>(GetProcAddress(kernel, "SetThreadDescription")));
+    if (!set)
+        return;
     wchar_t wide[64];
     size_t i = 0;
     for (; name[i] && i + 1 < sizeof wide / sizeof wide[0]; ++i)
         wide[i] = static_cast<wchar_t>(static_cast<unsigned char>(name[i]));
     wide[i] = 0;
-    SetThreadDescription(GetCurrentThread(), wide);
+    set(GetCurrentThread(), wide);
 #endif
 }
 

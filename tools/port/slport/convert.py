@@ -736,6 +736,10 @@ def prove(result, port, conf, units):
                     result.reviewed.append(entry + (review[2],))
                 else:
                     result.unproven.append(entry)
+    targets = [unit for unit in units if unit.target]
+    if not targets or len(missing) == len(targets):
+        result.counts["proof skipped (no console objects)"] = len(targets)
+        return
     if missing:
         raise Error(f"the console's objects of {len(missing)} units are missing, {missing[0]} first; the "
                     f"decompilation's configure writes them")

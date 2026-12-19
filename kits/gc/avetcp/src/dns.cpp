@@ -39,13 +39,14 @@ void close_query(DnsQuery& query) {
 void refresh(DnsQuery& query) {
     if (query.status != 1)
         return;
-    uint32_t found = 0;
-    const sl_result result = sl_net_lookup_get(query.lookup, query.results, SL_NET_LOOKUP_MAX, &found);
+    query.count = 0;
+    const sl_result result = sl_net_lookup_get(query.lookup, query.results, SL_NET_LOOKUP_MAX, &query.count);
     if (result == SL_ERROR_BUSY)
         return;
     if (result == SL_OK) {
         query.status = 0;
-        query.count = found < SL_NET_LOOKUP_MAX ? found : SL_NET_LOOKUP_MAX;
+        if (query.count > SL_NET_LOOKUP_MAX)
+            query.count = SL_NET_LOOKUP_MAX;
     } else {
         query.status = result == SL_ERROR_NOT_FOUND ? dns_no_name : dns_failed;
         query.count = 0;

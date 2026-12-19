@@ -3,6 +3,7 @@
 #
 # A profile-generating build's run that ends by _Exit, then one that ends by _exit, each writes its counts: without
 # the wrappers neither would, since both skip the exit handlers that write them.
+cmake_minimum_required(VERSION 3.25)
 foreach(mode _Exit _exit)
     if(COMPILER STREQUAL "GNU")
         file(GLOB_RECURSE old "${DIR}/*profile_exit_probe.c.gcda")

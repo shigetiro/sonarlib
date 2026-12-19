@@ -31,10 +31,16 @@
 #error "sonar/legacy/libm.h supports little-endian hosts only"
 #endif
 
+#pragma push_macro("__fabs")
+#pragma push_macro("__fabsf")
+#undef __fabs
+#undef __fabsf
 #include <math.h>
 #ifdef __cplusplus
 #include <cmath>
 #endif
+#pragma pop_macro("__fabsf")
+#pragma pop_macro("__fabs")
 
 /** @name C library math renames */
 /** @{ */
@@ -262,6 +268,15 @@ int sl_legacy_fpclassifyd(double x);
 #undef isfinite
 #undef isnan
 #undef isinf
+#undef matherr
+#undef exception
+#undef HUGE
+#undef DOMAIN
+#undef SING
+#undef OVERFLOW
+#undef UNDERFLOW
+#undef TLOSS
+#undef PLOSS
 #endif
 
 #endif

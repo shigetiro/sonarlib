@@ -926,7 +926,9 @@ class Writer {
         put("#ifdef __cplusplus");
         put("#include <type_traits>");
         put("#define " + macro_ + "TO(member) static_cast<std::remove_reference_t<decltype(member)>>");
-        put("#define " + macro_ + "TO_POINTER(member) reinterpret_cast<std::remove_reference_t<decltype(member)>>");
+        put("#define " + macro_ +
+            "STORE_POINTER(member, value) ((member) = reinterpret_cast<std::remove_reference_t<decltype(member)>>("
+            "value))");
         put("#define " + macro_ + "TO_BITS(member) " + macro_ + "TO(member)");
         put("#define " + macro_ + "ASSERT(condition, message) static_assert(condition, message)");
         if (walks_)
@@ -934,10 +936,13 @@ class Writer {
         put("#else");
         put("#if defined(__GNUC__) || defined(__clang__)");
         put("#define " + macro_ + "TO(member) (__typeof__(member))");
+        put("#define " + macro_ + "STORE_POINTER(member, value) ((member) = (__typeof__(member))(value))");
         put("#else");
         put("#define " + macro_ + "TO(member)");
+        put("#define " + macro_ +
+            "STORE_POINTER(member, value) do { const uintptr_t sl_ptr_ = (value); memcpy(&(member), &sl_ptr_, "
+            "sizeof sl_ptr_); } while (0)");
         put("#endif");
-        put("#define " + macro_ + "TO_POINTER(member) " + macro_ + "TO(member)");
         put("#define " + macro_ + "TO_BITS(member)");
         put("#define " + macro_ + "ASSERT(condition, message) _Static_assert(condition, message)");
         if (walks_)
@@ -1156,8 +1161,8 @@ class Writer {
                 at + ");");
             break;
         case Type::ptr:
-            put(e.indent + e.member + " = " + macro_ + "TO_POINTER(" + e.member + ")((uintptr_t)" +
-                load(f.type, order_) + "(" + at + "));");
+            put(e.indent + macro_ + "STORE_POINTER(" + e.member + ", (uintptr_t)" + load(f.type, order_) + "(" + at +
+                "));");
             break;
         case Type::u8: put(e.indent + e.member + " = " + macro_ + "TO(" + e.member + ")(s[" + e.offset + "]);"); break;
         case Type::s8:

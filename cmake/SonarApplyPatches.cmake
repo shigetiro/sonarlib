@@ -14,9 +14,18 @@ endforeach()
 
 file(REAL_PATH "${SOURCE_DIR}" _tree)
 # The tree sits inside sonarlib's build folder, often inside a git checkout: git must not take it for part of that
-# repository, or it would read the patch's paths from that repository's top.
-get_filename_component(_above "${_tree}" DIRECTORY)
-set(ENV{GIT_CEILING_DIRECTORIES} "${_above}")
+# repository, or it would silently skip patch paths outside the build subdirectory. GIT_CEILING_DIRECTORIES fails when
+# native Windows CMake invokes MSYS2/POSIX git (drive colons split the list), so isolate ${_tree} as its own temporary
+# repository for the duration of git apply.
+set(_temp_git FALSE)
+if(NOT EXISTS "${_tree}/.git")
+    execute_process(COMMAND "${GIT_EXECUTABLE}" init -q
+                    WORKING_DIRECTORY "${_tree}" RESULT_VARIABLE _init_res ERROR_VARIABLE _init_err)
+    if(NOT _init_res EQUAL 0)
+        message(FATAL_ERROR "SonarApplyPatches: git init failed in ${_tree}:\n${_init_err}")
+    endif()
+    set(_temp_git TRUE)
+endif()
 
 file(GLOB _patches "${PATCH_DIR}/*.patch")
 if(DEFINED SKIP)
@@ -24,6 +33,9 @@ if(DEFINED SKIP)
 endif()
 list(SORT _patches)
 if(NOT _patches)
+    if(_temp_git)
+        file(REMOVE_RECURSE "${_tree}/.git")
+    endif()
     message(FATAL_ERROR "SonarApplyPatches: no patches in ${PATCH_DIR}")
 endif()
 foreach(_patch IN LISTS _patches)
@@ -37,7 +49,13 @@ foreach(_patch IN LISTS _patches)
     execute_process(COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change --ignore-whitespace "${_patch}"
                     WORKING_DIRECTORY "${_tree}" RESULT_VARIABLE _result ERROR_VARIABLE _error)
     if(NOT _result EQUAL 0)
+        if(_temp_git)
+            file(REMOVE_RECURSE "${_tree}/.git")
+        endif()
         message(FATAL_ERROR "SonarApplyPatches: ${_name} does not apply to ${_tree}:\n${_error}")
     endif()
     message(STATUS "${_name}: applied")
 endforeach()
+if(_temp_git)
+    file(REMOVE_RECURSE "${_tree}/.git")
+endif()

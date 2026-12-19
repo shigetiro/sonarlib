@@ -2066,6 +2066,10 @@ void offset_depth(Mat44& clip, float offset) {
         clip.m[2][c] += offset * clip.m[3][c];
 }
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324) // structure was padded due to alignment specifier: holds alignas(64) NullSink
+#endif
 class GpuSink final : public RenderSink, public SwapchainOverlay {
   public:
     GpuSink(bool hash, uint32_t width, uint32_t height) : checks_(hash, width, height) {}
@@ -4576,6 +4580,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     UiRenderer* ui_ = nullptr; // null when it could not be made: the overlay is not drawn
 #endif
 };
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 GpuSink::~GpuSink() {
     // Its wants end with it, so a renderer started after it draws the classes they hid.

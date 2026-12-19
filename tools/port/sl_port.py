@@ -142,6 +142,10 @@ def command_rewrite(port, args):
                                 if getattr(report.results[name], "FAULTS", ()))
             print(f"sl_port: rewrite: {len(faults)} fault{'' if len(faults) == 1 else 's'}, which --faults fails "
                   f"on, listed in {reports}")
+            for fault in faults[:20]:
+                print(f"  {fault}")
+            if len(faults) > 20:
+                print(f"  ... and {len(faults) - 20} more")
         return
     failures = []
     for name in passes:

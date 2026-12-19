@@ -1449,6 +1449,10 @@ LoweredMaterial lower_material(const Material& m) {
     return out;
 }
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324) // structure was padded due to alignment specifier: holds alignas(64) NullSink
+#endif
 class FixedSink final : public RenderSink, public PresentTarget {
   public:
     FixedSink(bool hash, uint32_t width, uint32_t height, gpu::FixedDriver* driver)
@@ -5018,6 +5022,9 @@ class FixedSink final : public RenderSink, public PresentTarget {
     std::atomic<uint64_t> stat_draw_calls_{0};
     std::atomic<uint64_t> stat_tex_binds_{0};
 };
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 } // namespace
 

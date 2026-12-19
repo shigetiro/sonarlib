@@ -15,6 +15,7 @@
 #include <sonar/render.h>
 #include <sonar/sonar.h>
 
+#include <algorithm>
 #include <cmath>
 
 #include <RmlUi/Core/Context.h>

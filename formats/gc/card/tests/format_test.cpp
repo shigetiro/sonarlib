@@ -90,8 +90,8 @@ TEST_CASE("card checksums sum words and their complements, storing 0xFFFF as 0")
     const uint8_t words[] = {0x12, 0x34, 0xab, 0xcd};
     uint16_t sum, inverse;
     sl_card_checksum(words, sizeof words, &sum, &inverse);
-    CHECK_EQ(sum, static_cast<uint16_t>(0x1234 + 0xabcd));
-    CHECK_EQ(inverse, static_cast<uint16_t>(0xedcb + 0x5432));
+    CHECK_EQ(sum, static_cast<uint16_t>(0x1234u + 0xabcdu));
+    CHECK_EQ(inverse, static_cast<uint16_t>((0xedcbu + 0x5432u) & 0xffffu));
 
     const uint8_t all_ones[] = {0xff, 0xff};
     sl_card_checksum(all_ones, sizeof all_ones, &sum, &inverse);

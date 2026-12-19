@@ -33,6 +33,10 @@
 
 namespace sonar::render {
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324) // structure was padded due to alignment specifier: holds alignas(64) sl_hash_state
+#endif
 class NullSink final : public RenderSink {
   public:
     // The main target is width x height pixels.
@@ -55,6 +59,9 @@ class NullSink final : public RenderSink {
     uint32_t logged_frames_ = 0; // frames whose problems were logged
     sl_hash_state state_;
 };
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 // The frame's hash, as above, using `state` as scratch. Game thread.
 uint64_t hash_frame(const Frame& frame, sl_hash_state& state);

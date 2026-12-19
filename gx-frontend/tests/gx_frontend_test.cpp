@@ -847,8 +847,8 @@ TEST_CASE("gx front end: FIFO-log frames play from the log's state and memory") 
     sl_gxf_load_dff_state(gxf, &dff);
     // The log's texture memory, which its builder fills with each byte's offset times 7.
     REQUIRE(sl_gxf_tmem(gxf) != nullptr);
-    CHECK_EQ(sl_gxf_tmem(gxf)[0x12345], static_cast<uint8_t>(0x12345 * 7));
-    CHECK_EQ(sl_gxf_tmem(gxf)[SL_GXF_TMEM_BYTES - 1], static_cast<uint8_t>((SL_GXF_TMEM_BYTES - 1) * 7));
+    CHECK_EQ(sl_gxf_tmem(gxf)[0x12345], static_cast<uint8_t>((0x12345u * 7u) & 0xffu));
+    CHECK_EQ(sl_gxf_tmem(gxf)[SL_GXF_TMEM_BYTES - 1], static_cast<uint8_t>(((SL_GXF_TMEM_BYTES - 1u) * 7u) & 0xffu));
     std::vector<uint8_t> mem1(0x10000);
     sl_gx_dff_memory memory{mem1.data(), mem1.size(), nullptr, 0};
     for (uint32_t index = 0; index < 2; ++index) {

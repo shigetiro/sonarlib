@@ -23,7 +23,8 @@ TEST_CASE("the console typedefs keep their widths and signedness on every host")
     static_assert(sizeof(f32) == 4 && sizeof(f64) == 8);
     CHECK_EQ(static_cast<u32>(-1), UINT32_MAX);
     CHECK_EQ(static_cast<s32>(UINT32_MAX), -1);
-    CHECK_EQ(static_cast<u16>(0x12345), 0x2345u);
+    u32 wide = 0x12345u;
+    CHECK_EQ(static_cast<u16>(wide), 0x2345u);
 }
 
 TEST_CASE("size_t stays the host's") {

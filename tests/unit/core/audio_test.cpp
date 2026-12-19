@@ -21,6 +21,8 @@
 #include <deque>
 #include <limits>
 #include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 extern "C" int sl_test_audio_c(void);

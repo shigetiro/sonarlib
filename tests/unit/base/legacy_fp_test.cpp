@@ -269,8 +269,9 @@ TEST_CASE("the inline forms give the library's functions' results, bit for bit")
             return std::bit_cast<double>(bits | 0x7ff0000000000001u);
         }
         case 4: // a single halfway between two singles
-            return std::bit_cast<double>((std::bit_cast<uint64_t>(static_cast<double>(singles.next())) & ~0x1fffffffu) |
-                                         0x10000000u);
+            return std::bit_cast<double>(
+                (std::bit_cast<uint64_t>(static_cast<double>(singles.next())) & ~uint64_t{0x1fffffffu}) |
+                uint64_t{0x10000000u});
         case 5: // a multiplier whose 25-bit rounding carries
             return std::bit_cast<double>(next_bits() | 0x000000000fffffffu);
         default: // a single's significand at any double exponent, across the edges of the exact products

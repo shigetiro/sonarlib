@@ -53,6 +53,10 @@ bool same(const sl_input_state& a, const sl_input_state& b) {
     return true;
 }
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324) // structure was padded due to alignment specifier: holds alignas(64) Input
+#endif
 struct Rig {
     SyntheticBackend backend;
     Input in;
@@ -101,6 +105,9 @@ struct Rig {
         return p;
     }
 };
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 // ---- A runtime loop: tick clock, retrace clock, input, synthetic backend --------------------------------------
 

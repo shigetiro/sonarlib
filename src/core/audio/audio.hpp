@@ -53,6 +53,10 @@
 
 namespace sonar::audio {
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324) // structure was padded due to alignment specifier: holds alignas(64) sl_hash_state
+#endif
 class Engine {
   public:
     Engine() = default;
@@ -233,6 +237,9 @@ class Engine {
     uint64_t null_written_ = 0;
     uint32_t fold_active_frames_ = 0; // frames left until surround_/rear_ 1-frame delays are guaranteed silent
 };
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 } // namespace sonar::audio
 

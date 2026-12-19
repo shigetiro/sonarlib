@@ -35,9 +35,24 @@
 #pragma push_macro("__fabsf")
 #undef __fabs
 #undef __fabsf
+#if defined(SONAR_LEGACY_LIBM_UNIT) && !defined(__cplusplus)
+/* macOS <math.h> defines `struct exception`, which collides with MSL's fdlibm.h. Rename the host's struct while
+   pre-including <math.h> so MSL's own `struct exception` compiles cleanly. */
+#define exception sl_legacy_host_math_exception
 #include <math.h>
+#undef exception
+#else
+#include <math.h>
+#endif
 #ifdef __cplusplus
 #include <cmath>
+/* libc++ <compare> (pulled in by <algorithm>, <optional>, etc.) calls std::__math::frexp; pre-include it before
+   defining the math rename macros. */
+#if defined(__has_include)
+#if __has_include(<compare>) && __cplusplus >= 202002L
+#include <compare>
+#endif
+#endif
 #endif
 #pragma pop_macro("__fabsf")
 #pragma pop_macro("__fabs")
@@ -258,7 +273,10 @@ int sl_legacy_fpclassifyd(double x);
 #undef NAN
 #undef INFINITY
 #undef HUGE_VALF
+#undef MAXFLOAT
 #undef FP_NAN
+#undef FP_SNAN
+#undef FP_QNAN
 #undef FP_INFINITE
 #undef FP_ZERO
 #undef FP_NORMAL

@@ -324,22 +324,34 @@ def read_commands(root):
 
 
 def clang_arguments(directory, args, file, extra):
-    """A compile command's arguments for libclang: the compiler, '-c', '-o <file>' and the source dropped, and the
-    include directories made absolute."""
+    """A compile command's arguments for libclang: the compiler, '-c', '-o <file>' and the source dropped, response
+    files expanded, and the include directories made absolute."""
+    expanded = []
+    for raw in args[1:]:
+        if raw.startswith("@") and len(raw) > 1:
+            rsp = os.path.normpath(os.path.join(directory, raw[1:]))
+            if os.path.isfile(rsp):
+                expanded.extend(split_command(read_text(rsp)))
+                continue
+        expanded.append(raw)
     out = []
-    target = os.path.normpath(os.path.join(directory, file))
-    i = 1
-    while i < len(args):
-        arg = args[i]
+    target = os.path.normcase(os.path.abspath(os.path.join(directory, file)))
+    i = 0
+    while i < len(expanded):
+        arg = expanded[i]
         i += 1
-        if arg in ("-o", "-MF", "-MT", "-MQ"):
+        if arg in ("-o", "-MF", "-MT", "-MQ", "-MJ", "-dependency-file", "--dependency-file"):
             i += 1
             continue
-        if arg in ("-c", "-MD", "-MMD") or os.path.normpath(os.path.join(directory, arg)) == target:
+        if arg.startswith(("-o", "-MF", "-MT", "-MQ", "-MJ")) and len(arg) > 2:
+            continue
+        if arg in ("-c", "-MD", "-MMD"):
+            continue
+        if not arg.startswith("-") and os.path.normcase(os.path.abspath(os.path.join(directory, arg))) == target:
             continue
         for flag in ("-isystem", "-iquote", "-I"):
-            if arg == flag and i < len(args):
-                out += [flag, os.path.normpath(os.path.join(directory, args[i]))]
+            if arg == flag and i < len(expanded):
+                out += [flag, os.path.normpath(os.path.join(directory, expanded[i]))]
                 i += 1
                 break
             if arg.startswith(flag) and len(arg) > len(flag):

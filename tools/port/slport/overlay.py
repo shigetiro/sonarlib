@@ -260,12 +260,13 @@ def plan(manifest, decomp, lock, out, folder="tree", extra=None, units=(), port=
 def write(plan_, out, folder="tree"):
     """Writes each overlay whose text changed and removes those no longer planned."""
     tree = os.path.join(out, folder)
+    planned = {os.path.normcase(os.path.normpath(p)) for p in plan_.texts}
     for path, text in plan_.texts.items():
         write_if_changed(path, text)
     for directory, folders, names in os.walk(tree, topdown=False):
         for name in names:
             path = os.path.join(directory, name)
-            if path not in plan_.texts:
+            if os.path.normcase(os.path.normpath(path)) not in planned:
                 os.remove(path)
         if directory != tree and not os.listdir(directory):
             os.rmdir(directory)

@@ -407,13 +407,15 @@ _OLD_C = ("-Wno-error=int-conversion", "-Wno-error=incompatible-function-pointer
 
 
 def _map_path(arg, tree, base):
-    tree_nc = os.path.normcase(tree)
+    tree_n = os.path.normpath(tree)
+    tree_nc = os.path.normcase(tree_n)
     for prefix in ("-I", "-isystem", "-iquote", ""):
         if arg.startswith(prefix):
-            rest = arg[len(prefix):]
+            raw = arg[len(prefix):]
+            rest = os.path.normpath(raw) if raw else ""
             rest_nc = os.path.normcase(rest)
-            if rest_nc.startswith(tree_nc) and (len(rest) == len(tree) or rest[len(tree)] == os.sep):
-                return prefix + base + rest[len(tree):]
+            if rest_nc.startswith(tree_nc) and (len(rest) == len(tree_n) or rest[len(tree_n)] in ("/", "\\")):
+                return prefix + base + rest[len(tree_n):]
     return arg
 
 
@@ -678,7 +680,8 @@ class Worker:
         try:
             tu = self.index.parse(job.file, job.args, options=_KEEP_GOING)
         except ci.TranslationUnitLoadError as error:
-            raise Error(f"libclang cannot parse {job.file}: {error}")
+            raise Error(f"libclang cannot parse {job.file}: {error} "
+                        f"(exists={os.path.isfile(job.file)}, args={job.args!r})")
         info = self.lib.clang_getTranslationUnitTargetInfo(tu.obj)
         self.pointer_width = self.lib.clang_TargetInfo_getPointerWidth(info)
         self.lib.clang_TargetInfo_dispose(info)

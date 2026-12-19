@@ -5,7 +5,7 @@ All notable changes to sonarlib are recorded here. The format follows
 [semantic versioning](https://semver.org). Before 1.0, a minor release may change the API and the ABI; each such
 change is listed with what callers have to do.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-19
 
 The work since 0.3.1 built what a second game's port, Phantasy Star Online Episode I & II Plus, needed into the
 library, generic for any game that uses the same SDK modules and middleware. Each entry's detail is in the commits.

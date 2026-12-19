@@ -54,11 +54,9 @@
 #pragma push_macro("__abs")
 #pragma push_macro("__memcpy")
 #pragma push_macro("__alloca")
-#pragma push_macro("__declspec")
 #undef __abs
 #undef __memcpy
 #undef __alloca
-#undef __declspec
 #if defined(__has_include)
 #if __has_include(<compare>) && __cplusplus >= 202002L
 #include <compare>
@@ -68,7 +66,6 @@
 #endif
 #endif
 #include <unordered_map>
-#pragma pop_macro("__declspec")
 #pragma pop_macro("__alloca")
 #pragma pop_macro("__memcpy")
 #pragma pop_macro("__abs")

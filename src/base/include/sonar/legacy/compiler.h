@@ -108,6 +108,10 @@ static inline int sl_cw_lhbrx(const void* base, int offset) {
 #define SL_CW_DECLSPEC_restrict SL_CW_IGNORE(
 #define SL_CW_DECLSPEC_allocator SL_CW_IGNORE(
 #define SL_CW_DECLSPEC_novtable SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_deprecated SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_empty_bases SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_nothrow __attribute__((nothrow)) SL_CW_IGNORE(
+#define SL_CW_DECLSPEC_thread __thread SL_CW_IGNORE(
 #define SL_CW_DECLSPEC_align(n) __attribute__((aligned(n))) SL_CW_IGNORE(
 #define SL_CW_DECLSPEC_allocate(s) SL_CW_IGNORE(
 #define SL_CW_DECLSPEC_uuid(u) SL_CW_IGNORE(

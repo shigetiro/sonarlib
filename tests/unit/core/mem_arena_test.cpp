@@ -136,7 +136,7 @@ TEST_CASE("a placed arena's first byte lies its offset past a multiple of its al
 }
 
 TEST_CASE("on a 64-bit host an arena placed at 2^32 has the console's low 32 bits, two at once") {
-    if (sizeof(void*) < 8)
+    if constexpr (sizeof(void*) < 8)
         return; // a 32-bit host cannot reserve 2^32 bytes: the arena comes from the allocator (the fallback case)
     sl_mem_arena_desc desc{};
     desc.size = 64 * 1024 * 1024;
@@ -282,7 +282,7 @@ TEST_CASE("scale factors round up to 32 bytes and saturate") {
     CHECK_EQ(sl_mem_scale_size(SIZE_MAX, 2, 1), SIZE_MAX);
     CHECK_EQ(sl_mem_scale_size(SIZE_MAX - 5, 1, 1), SIZE_MAX);
     // (2^62 - 1) * 3 / 2 = 3 * 2^61 - 1.5: no overflow in between, then up to 32.
-    if (sizeof(size_t) == 8)
+    if constexpr (sizeof(size_t) == 8)
         CHECK_EQ(static_cast<uint64_t>(sl_mem_scale_size(static_cast<size_t>((uint64_t{1} << 62) - 1), 3, 2)),
                  uint64_t{3} << 61);
 }

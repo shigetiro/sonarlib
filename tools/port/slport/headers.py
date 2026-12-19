@@ -10,7 +10,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 from . import folders
-from .decomp import Error
+from .decomp import Error, split_command
 from .overlay import unit_sets
 
 # -H's line for each header the compiler opens: a dot for each level of #include, then the header's path.
@@ -34,7 +34,7 @@ def read_commands(path):
         directory = entry.get("directory", os.path.dirname(path))
         args = entry.get("arguments")
         if args is None:
-            args = shlex.split(entry.get("command", ""))
+            args = split_command(entry.get("command", ""))
         commands[os.path.normpath(os.path.join(directory, entry["file"]))] = (directory, args)
     return commands
 
@@ -55,7 +55,9 @@ def preprocess_arguments(args):
 
 
 def _under(path, folder):
-    return path == folder or path.startswith(folder + os.sep)
+    norm_p = os.path.normcase(path)
+    norm_f = os.path.normcase(folder)
+    return norm_p == norm_f or norm_p.startswith(norm_f + os.sep)
 
 
 def _preprocess(job):

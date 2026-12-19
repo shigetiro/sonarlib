@@ -3,6 +3,8 @@
 # component. The package test (tests/CMakeLists.txt) installs sonarlib, then configures, builds and runs this.
 cmake_minimum_required(VERSION 3.25)
 project(sonarlib_package_test LANGUAGES C CXX)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 
 option(SONARLIB_EXPECT_TOOLS "Expect the Tools component and sonar::import in the installed package" ON)
 if(SONARLIB_EXPECT_TOOLS)

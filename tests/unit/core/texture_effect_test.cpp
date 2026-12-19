@@ -2,6 +2,7 @@
 #include "render/texture_effect.hpp"
 #include "sl_test.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>

@@ -172,6 +172,10 @@ typedef enum sl_anchor {
 /** @} */
 
 /** A view, for sl_frame_view: its target, camera, area and clears. */
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(push)
+#pragma warning(disable : 4324) /* structure was padded due to alignment specifier */
+#endif
 typedef struct sl_view_desc {
     uint32_t struct_size SL_SIZE_INIT(sl_view_desc); /**< in C: SL_SIZE(sl_view_desc) */
     uint32_t target;                                 /**< SL_TARGET_* */
@@ -210,6 +214,9 @@ typedef struct sl_view_desc {
         is. */
     sl_rect tile;
 } sl_view_desc;
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#endif
 
 /** Whether a view spans a logical size `width` pixels wide, as the sinks read a view's columns: 1 when its viewport is
     the whole target, as one of no width or no height is, or begins at or left of column 0 and ends at or right of

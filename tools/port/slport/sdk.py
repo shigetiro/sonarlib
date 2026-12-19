@@ -108,7 +108,7 @@ def defined_symbols(nm, paths):
     defined = set()
     for path in paths:
         try:
-            result = subprocess.run([nm, "-g", "--defined-only", "--format=just-symbols", path], capture_output=True,
+            result = subprocess.run([nm, "-g", "-U", "-j", path], capture_output=True,
                                     text=True)
         except OSError as error:
             raise Error(f"cannot run {nm}: {error}") from None

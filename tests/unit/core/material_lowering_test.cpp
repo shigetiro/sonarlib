@@ -561,7 +561,7 @@ TEST_CASE("spirv-val accepts every module of the corpus") {
         write_host_file(file, code);
         const std::string command =
             quoted(SL_TEST_SPIRV_VAL) + " --target-env vulkan1.0 " + quoted(file) + " > " + quoted(out) + " 2>&1";
-        const int status = std::system(command.c_str());
+        const int status = sonar::test::run_shell_command(command);
         CHECK_EQ(status, 0);
         if (status != 0) {
             std::printf("    %s:\n%s\n", label.c_str(), read_host_file(out).c_str());

@@ -5,6 +5,8 @@
 
 #include "sl_test.hpp"
 
+#include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -56,6 +58,24 @@ inline std::string read_host_file(const std::string& path) {
 inline bool host_exists(const std::string& path) {
     std::error_code ec;
     return std::filesystem::exists(path, ec);
+}
+
+// Runs a shell command via std::system. On Windows, cmd.exe /c strips the first and last quote when a command begins
+// with '"' and has more than two quotes, so wrapping in an extra outer pair preserves inner quoting.
+inline int run_shell_command(const std::string& command) {
+#if defined(_WIN32)
+    const std::string wrapped = "\"" + command + "\"";
+    return std::system(wrapped.c_str());
+#else
+    return std::system(command.c_str());
+#endif
+}
+
+inline std::string strip_cr(std::string text) {
+#if defined(_WIN32)
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+#endif
+    return text;
 }
 
 } // namespace sonar::test

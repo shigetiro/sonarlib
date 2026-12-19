@@ -2,7 +2,9 @@
 // MSL's string copies for the host (sonar/legacy/libc.h), written from the behavior the console's library has: each
 // copies its bytes first to last, so a source after its destination in the same bytes moves as memmove would. No code
 // of the console's.
+#if defined(__GNUC__) || defined(__clang__)
 #include <sonar/legacy/libc.h>
+#endif
 
 #include <cstddef>
 

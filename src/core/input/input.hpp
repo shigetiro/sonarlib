@@ -60,6 +60,11 @@ namespace sonar::input {
 
 class SyntheticBackend;
 
+#if defined(SL_COMPILER_MSVC)
+#pragma warning(push)
+#pragma warning(disable : 4324) // structure was padded due to alignment specifier: holds SpscRing
+#endif
+
 class Input {
   public:
     Input() = default;
@@ -333,6 +338,10 @@ class Input {
 };
 
 } // namespace sonar::input
+
+#if defined(SL_COMPILER_MSVC)
+#pragma warning(pop)
+#endif
 
 namespace sonar {
 

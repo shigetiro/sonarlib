@@ -1116,8 +1116,6 @@ bool make_ginja_meshes(sl_ninja_model& m) {
         if (ginja_needs_normals)
             break;
     }
-#else
-    constexpr bool ginja_needs_normals = true;
 #endif
     uint32_t mesh_of[ginja_layouts] = {};
     for (uint32_t l = 0; l < ginja_layouts; ++l) {
@@ -1136,18 +1134,27 @@ bool make_ginja_meshes(sl_ninja_model& m) {
         };
         add(SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 12);
         if (normals >= 1) {
+#if defined(SL_PLATFORM_DREAMCAST)
             if (ginja_needs_normals)
                 add(SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12);
             else
                 stride += 12;
+#else
+            add(SL_VERTEX_NORMAL, SL_VERTEX_FLOAT3, 12);
+#endif
         }
         if (normals == 2) {
+#if defined(SL_PLATFORM_DREAMCAST)
             if (ginja_needs_normals) {
                 add(SL_VERTEX_BINORMAL, SL_VERTEX_FLOAT3, 12);
                 add(SL_VERTEX_TANGENT, SL_VERTEX_FLOAT3, 12);
             } else {
                 stride += 24;
             }
+#else
+            add(SL_VERTEX_BINORMAL, SL_VERTEX_FLOAT3, 12);
+            add(SL_VERTEX_TANGENT, SL_VERTEX_FLOAT3, 12);
+#endif
         }
         if (color)
             add(SL_VERTEX_COLOR, SL_VERTEX_UNORM8X4, 4);

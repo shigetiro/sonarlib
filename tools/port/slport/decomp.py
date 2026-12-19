@@ -264,6 +264,47 @@ def unit_of(units, module, split_path):
     return found[0]
 
 
+def split_command(text):
+    """Splits a compile_commands.json command string into argv, preserving Windows backslashes."""
+    if os.name != "nt":
+        return shlex.split(text)
+    args = []
+    current = []
+    in_quotes = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            slashes = 0
+            while i < n and text[i] == "\\":
+                slashes += 1
+                i += 1
+            if i < n and text[i] == '"':
+                current.append("\\" * (slashes // 2))
+                if slashes % 2 == 1:
+                    current.append('"')
+                else:
+                    in_quotes = not in_quotes
+                i += 1
+            else:
+                current.append("\\" * slashes)
+        elif ch == '"':
+            in_quotes = not in_quotes
+            i += 1
+        elif ch.isspace() and not in_quotes:
+            if current:
+                args.append("".join(current))
+                current = []
+            i += 1
+        else:
+            current.append(ch)
+            i += 1
+    if current:
+        args.append("".join(current))
+    return args
+
+
 def read_commands(root):
     """{absolute source path: [arguments]} from root/compile_commands.json."""
     path = os.path.join(root, "compile_commands.json")
@@ -276,7 +317,7 @@ def read_commands(root):
         directory = entry.get("directory", root)
         args = entry.get("arguments")
         if args is None:
-            args = shlex.split(entry.get("command", ""))
+            args = split_command(entry.get("command", ""))
         file = os.path.normpath(os.path.join(directory, entry["file"]))
         commands[file] = (directory, args)
     return commands

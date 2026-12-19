@@ -17,7 +17,7 @@ def symbols(nm, path):
     """The names of the symbols the file at path defines or uses, by nm: an archive's members' together, without ELF's
     version (GXInit@V1) or the underscore Mach-O puts before each C name."""
     try:
-        result = subprocess.run([nm, "--format=just-symbols", path], capture_output=True, text=True)
+        result = subprocess.run([nm, "-j", path], capture_output=True, text=True)
     except OSError as error:
         raise Error(f"cannot run {nm}: {error}") from None
     if result.returncode != 0:

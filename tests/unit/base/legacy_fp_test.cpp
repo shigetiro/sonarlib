@@ -657,7 +657,7 @@ TEST_CASE("sl_fp_fctiwz_i32's low bits are the console's conversion to a narrow 
     CHECK_EQ(static_cast<uint8_t>(sl_fp_fctiwz_i32(300.9)), 44u);
     CHECK_EQ(static_cast<uint8_t>(sl_fp_fctiwz_i32(nan)), 0u);
     CHECK_EQ(static_cast<uint8_t>(sl_fp_fctiwz_i32(1e10)), 0xffu);
-    CHECK_EQ(static_cast<int16_t>(sl_fp_fctiwz_i32(54192.0)), static_cast<int16_t>(0xd3b0));
+    CHECK_EQ(static_cast<int16_t>(sl_fp_fctiwz_i32(54192.0)), static_cast<int16_t>(static_cast<uint16_t>(0xd3b0u)));
     CHECK_EQ(static_cast<int16_t>(sl_fp_fctiwz_i32(-1e10)), 0);
     CHECK_EQ(static_cast<uint16_t>(sl_fp_fctiwz_i32(-2.5)), 0xfffeu);
     CHECK_EQ(sl_fp_fctiwz_i32(-0.0), 0);

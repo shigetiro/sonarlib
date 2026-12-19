@@ -9,8 +9,8 @@ int sl_test_hash_c(void);
 int sl_test_hash_c(void) {
     static const char text[] = "sonarlib";
     sl_hash_state state;
-    if (alignof(sl_hash_state) != SL_HASH_STATE_ALIGN || sizeof state.opaque != SL_HASH_STATE_SIZE)
-        return 1;
+    _Static_assert(alignof(sl_hash_state) == SL_HASH_STATE_ALIGN, "sl_hash_state alignment");
+    _Static_assert(sizeof state.opaque == SL_HASH_STATE_SIZE, "sl_hash_state size");
     if (sl_hash_xxh3(NULL, 0, 0) != 0x2D06800538D394C2ull)
         return 2;
     sl_hash_reset(&state, 7);

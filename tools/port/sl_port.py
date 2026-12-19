@@ -370,9 +370,16 @@ def command_census(args):
             file.write("\n")
 
 
+class _ArgParser(argparse.ArgumentParser):
+    def convert_arg_line_to_args(self, arg_line):
+        line = arg_line.strip()
+        return [line] if line else []
+
+
 def main(argv):
-    parser = argparse.ArgumentParser(prog="sl_port.py", description=__doc__.split("\n\n")[0],
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = _ArgParser(prog="sl_port.py", description=__doc__.split("\n\n")[0],
+                        formatter_class=argparse.RawDescriptionHelpFormatter,
+                        fromfile_prefix_chars="@")
     parser.add_argument("--port", default=".", help="the port's root (default: the current directory)")
     commands = parser.add_subparsers(dest="command", required=True)
     sub = commands.add_parser("configure")

@@ -15,6 +15,9 @@
 #include <sonar/base/memory.hpp>
 #include <sonar/base/vector.hpp>
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <SDL3/SDL.h>
 #ifdef GL_GLEXT_PROTOTYPES
 #undef GL_GLEXT_PROTOTYPES

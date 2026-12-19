@@ -195,7 +195,7 @@ TEST_CASE("pointers keep their offsets widened, null pointers stay 0, and back")
     CHECK(std::memcmp(out, expected.data(), sizeof out) == 0);
 
     // An offset past 32 bits has no console form, in the structure or one around it.
-    if (sizeof(uintptr_t) > 4) {
+    if constexpr (sizeof(uintptr_t) > 4) {
         test_pointers wide = p;
         wide.table = UINTPTR_MAX;
         CHECK_EQ(test_Pointers_to_console(out, &wide), 0);
@@ -568,7 +568,7 @@ TEST_CASE("update_console writes the fields a schema names and keeps every other
     CHECK(update_bytes<TEST_NODE_CONSOLE_SIZE>(test_Node_update_console, n) == node_expected);
 
     // An offset past 32 bits fails it as it fails to_console.
-    if (sizeof(uintptr_t) > 4) {
+    if constexpr (sizeof(uintptr_t) > 4) {
         n.links.table = UINTPTR_MAX;
         uint8_t out[TEST_NODE_CONSOLE_SIZE];
         CHECK_EQ(test_Node_update_console(out, &n), 0);
@@ -1547,7 +1547,7 @@ TEST_CASE("sl-schema writes the same bytes on every run and nothing on an error"
         const std::string out = (tmp.path() / dir / "out").string();
         const std::string command = "\"" + std::string(SL_TEST_SCHEMA_TOOL) + "\" \"" + schema + "\" -o \"" + out +
                                     ".c\" -H \"" + out + ".h\" --prefix test --include schema_test.h";
-        return std::system(command.c_str());
+        return sonar::test::run_shell_command(command);
     };
     REQUIRE_EQ(run(SL_TEST_SCHEMA_FILE, "first"), 0);
     REQUIRE_EQ(run(SL_TEST_SCHEMA_FILE, "second"), 0);

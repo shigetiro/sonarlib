@@ -137,14 +137,14 @@ Run run_tool(const TempDir& tmp, const std::string& args) {
     const std::string err = tmp / "run.err";
     const std::string command = quoted(SL_TEST_REPLAY_TOOL) + " " + args + " > " + quoted(out) + " 2> " + quoted(err);
     Run r;
-    const int status = std::system(command.c_str());
+    const int status = sonar::test::run_shell_command(command);
 #if defined(SL_PLATFORM_WINDOWS)
     r.status = status;
 #else
     r.status = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 #endif
-    r.out = read_host_file(out);
-    r.err = read_host_file(err);
+    r.out = sonar::test::strip_cr(read_host_file(out));
+    r.err = sonar::test::strip_cr(read_host_file(err));
     return r;
 }
 

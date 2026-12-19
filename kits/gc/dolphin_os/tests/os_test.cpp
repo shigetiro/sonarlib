@@ -184,7 +184,7 @@ TEST_CASE("a queue and a mutex initialized over used memory hold zero in every b
     Boot boot;
     REQUIRE(boot.attached);
     // The host's layout pads both after a 32-bit field where the console's had none.
-    if (sizeof(void*) == 8) {
+    if constexpr (sizeof(void*) == 8) {
         CHECK(uncovered(sl_dolphin_os_message_queue{}).bytes > 0);
         CHECK(uncovered(sl_dolphin_os_mutex{}).bytes > 0);
     }

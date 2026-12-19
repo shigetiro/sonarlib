@@ -148,8 +148,12 @@ def check(port):
         if blobs[entry["source"]] != entry["blob"]:
             raise Error(f"{entry['file']}'s original, {entry['source']}, is not the lock's")
         with open(decomp.path(entry["source"]), "rb") as file:
-            text = file.read()[entry["begin"]:entry["end"]]
+            raw = file.read()
+        text = raw[entry["begin"]:entry["end"]]
         if sha256(text) != entry["text_sha256"]:
+            if b"\r\n" in raw and sha256(raw.replace(b"\r\n", b"\n")[entry["begin"]:entry["end"]]) == entry["text_sha256"]:
+                raise Error(f"{entry['file']}'s original {entry['source']} is checked out with CRLF line endings; "
+                            f"configure git with core.autocrlf=false and core.eol=lf and re-checkout the decompilation")
             raise Error(f"{entry['file']}'s original definition in {entry['source']} is not the lock's")
     for entry in lock["headers"]:
         if blobs[entry["original"]] != entry["base"]:

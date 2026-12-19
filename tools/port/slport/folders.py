@@ -26,16 +26,20 @@ def library():
     return [_LIBRARY] if real == _LIBRARY else [_LIBRARY, real]
 
 
+def _starts_under(path, folder):
+    return os.path.normcase(path).startswith(os.path.normcase(folder) + os.sep)
+
+
 def builds(directories, port_root):
     """The outermost of directories, those a compile_commands.json's commands run in, that lie under the port's
     root; none where a command runs in the root itself, a build in the port's source folder (the module's
     docstring)."""
     root = os.path.abspath(port_root)
     found = {os.path.normpath(directory) for directory in directories if directory}
-    if root in found:
+    if any(os.path.normcase(d) == os.path.normcase(root) for d in found):
         return []
-    under = sorted(folder for folder in found if folder.startswith(root + os.sep))
-    return [folder for folder in under if not any(folder.startswith(other + os.sep) for other in under)]
+    under = sorted(folder for folder in found if _starts_under(folder, root))
+    return [folder for folder in under if not any(_starts_under(folder, other) for other in under)]
 
 
 def foreign(directories, port_root):
@@ -48,7 +52,8 @@ def nearest(path, folders):
     """(folder, kind) of the folder nearest to a file among folders, each (folder, kind): the longest that holds it,
     and the first given of two that are one folder; (None, None) where none holds it."""
     best, kind = None, None
+    norm = os.path.normcase(path)
     for folder, found in folders:
-        if (best is None or len(folder) > len(best)) and path.startswith(folder + os.sep):
+        if (best is None or len(folder) > len(best)) and norm.startswith(os.path.normcase(folder) + os.sep):
             best, kind = folder, found
     return best, kind

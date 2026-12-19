@@ -79,7 +79,9 @@ def cindex():
     if _cindex is None:
         try:
             import clang.cindex as module
+            from .rewrite import _configure_libclang
 
+            _configure_libclang(module)
             module.Index.create()
         except Exception as error:  # an ImportError, or libclang's own failure to load
             raise Error(f"locating needs clang's Python bindings (clang.cindex) and libclang: {error}")

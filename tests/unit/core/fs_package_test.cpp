@@ -189,7 +189,7 @@ std::string renamed(const std::string& bytes, const Layout& l, size_t entry, con
 
 int verify(const std::string& path) {
     const std::string command = std::string("\"") + SL_TEST_PACKAGE_TOOL + "\" verify \"" + path + "\"";
-    return std::system(command.c_str());
+    return sonar::test::run_shell_command(command);
 }
 
 } // namespace
@@ -435,8 +435,8 @@ TEST_CASE("a package mount tells why its importer left a path out, the newest la
     const std::string listed = tmp / "listed.txt";
     const std::string command = std::string("\"") + SL_TEST_PACKAGE_TOOL + "\" list \"" + (tmp / "old.slpack") +
                                 "\" --provenance > \"" + listed + "\"";
-    REQUIRE_EQ(std::system(command.c_str()), 0);
-    const std::string list_text = read_host_file(listed);
+    REQUIRE_EQ(sonar::test::run_shell_command(command), 0);
+    const std::string list_text = sonar::test::strip_cr(read_host_file(listed));
     const size_t left_at = list_text.find("source SLTE01 0 2\n"
                                           "left pending Zeta.bin: " +
                                           longest +
@@ -653,9 +653,14 @@ TEST_CASE("format v2 packed packages roundtrip, seek across LZ4 blocks, verify, 
         REQUIRE_EQ(sl_import_add(imp, &e), SL_OK);
     REQUIRE_EQ(sl_import_finish(imp, nullptr), SL_OK);
 
+#if defined(_WIN32)
+    const std::string pack_cmd =
+        std::string("\"") + SL_TEST_PACKAGE_TOOL + "\" pack \"" + raw_path + "\" \"" + packed_path + "\" > NUL";
+#else
     const std::string pack_cmd =
         std::string("\"") + SL_TEST_PACKAGE_TOOL + "\" pack \"" + raw_path + "\" \"" + packed_path + "\" > /dev/null";
-    REQUIRE_EQ(std::system(pack_cmd.c_str()), 0);
+#endif
+    REQUIRE_EQ(sonar::test::run_shell_command(pack_cmd), 0);
     CHECK_EQ(verify(packed_path), 0);
 
     const std::string raw_bytes = read_host_file(raw_path);
@@ -691,7 +696,7 @@ TEST_CASE("format v2 packed packages roundtrip, seek across LZ4 blocks, verify, 
     const std::string extracted = tmp / "extracted";
     const std::string ext_cmd =
         std::string("\"") + SL_TEST_PACKAGE_TOOL + "\" extract \"" + packed_path + "\" \"" + extracted + "\"";
-    REQUIRE_EQ(std::system(ext_cmd.c_str()), 0);
+    REQUIRE_EQ(sonar::test::run_shell_command(ext_cmd), 0);
     CHECK(read_host_file(extracted + "/big.bin") == compressible);
     CHECK(read_host_file(extracted + "/tiny.bin") == tiny);
     CHECK(read_host_file(extracted + "/rand.bin") == random_data);

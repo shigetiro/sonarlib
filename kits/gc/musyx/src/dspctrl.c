@@ -82,11 +82,11 @@ u32 salInitDspCtrl(u8 numVoices, u8 numStudios, u32 defaultStudioDPL2) {
     salMaxStudioNum = numStudios;
 
     dspARAMZeroBuffer = aramGetZeroBuffer();
-    if ((dspCmdList = (u16*)salMalloc(SL_MX_CMD_LIST_BYTES))) {
-        if ((dspSurround = (s32*)salMalloc(SL_MX_SURROUND_BYTES))) {
+    if ((dspCmdList = (u16*)salMalloc(SL_MX_CMD_LIST_BYTES)) != NULL) {
+        if ((dspSurround = (s32*)salMalloc(SL_MX_SURROUND_BYTES)) != NULL) {
             memset(dspSurround, 0, SL_MX_SURROUND_BYTES);
-            if ((dspVoice = (DSPvoice*)salMalloc((s32)(salNumVoices * sizeof(DSPvoice))))) {
-                if ((dspITDBuffer = salMalloc((s32)(salNumVoices * SL_MX_ITD_BYTES_PER_VOICE)))) {
+            if ((dspVoice = (DSPvoice*)salMalloc((s32)(salNumVoices * sizeof(DSPvoice)))) != NULL) {
+                if ((dspITDBuffer = salMalloc((s32)(salNumVoices * SL_MX_ITD_BYTES_PER_VOICE))) != NULL) {
                     itdPtr = (uaddr)dspITDBuffer;
                     for (i = 0; i < salNumVoices; ++i) {
                         dspVoice[i].state = 0;

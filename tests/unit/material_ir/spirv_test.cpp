@@ -230,7 +230,7 @@ int spirv_val(const TempDir& tmp, const std::string& name, const uint32_t* words
     write_host_file(file, bytes(words, count));
     const std::string command =
         quoted(SL_TEST_SPIRV_VAL) + " --target-env vulkan1.0 " + quoted(file) + " > " + quoted(out) + " 2>&1";
-    const int status = std::system(command.c_str());
+    const int status = sonar::test::run_shell_command(command);
     *output = read_host_file(out);
     return status;
 }

@@ -788,9 +788,10 @@ struct TextureMirror {
     CutoutMaskKind alpha_kind = CutoutMaskKind::unknown;
     // Stage 3 load-time effect texture stats and level-0 source bytes (kept until first effect bind dequantizes).
     EffectTextureStats effect_stats{};
-    uint32_t effect_stats_packed = 0;      // atomic_ref published on load / dequant, read by prepare_view
-    uint32_t pack_effect_stats_packed = 0; // atomic_ref published by texture_replaced(), read when set.replaced is set
-    uint32_t pack_size = 0;                // atomic_ref replacement physical width | (height << 16)
+    mutable uint32_t effect_stats_packed = 0; // atomic_ref published on load / dequant, read by prepare_view
+    mutable uint32_t pack_effect_stats_packed =
+        0;                          // atomic_ref published by texture_replaced(), read when set.replaced is set
+    mutable uint32_t pack_size = 0; // atomic_ref replacement physical width | (height << 16)
     sl_texture_format orig_format = SL_TEXTURE_RGBA8;
     Vector<uint8_t> effect_level0;
     bool effect_tried = false;
@@ -11540,7 +11541,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                         have_phys_scale = true;
                         if (is_rep) {
                             const uint32_t ps =
-                                std::atomic_ref<const uint32_t>(tm->pack_size).load(std::memory_order_acquire);
+                                std::atomic_ref<uint32_t>(tm->pack_size).load(std::memory_order_acquire);
                             const uint32_t lw = tm->size & 0xFFFFu, lh = tm->size >> 16u;
                             const uint32_t pw = ps & 0xFFFFu, ph = ps >> 16u;
                             if (lw > 0 && lh > 0 && pw > 0 && ph > 0) {
@@ -11552,12 +11553,11 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
                         }
                     }
                     if ((packed & (1u << 25u)) == 0) {
-                        uint32_t s = is_rep ? std::atomic_ref<const uint32_t>(tm->pack_effect_stats_packed)
+                        uint32_t s = is_rep ? std::atomic_ref<uint32_t>(tm->pack_effect_stats_packed)
                                                   .load(std::memory_order_acquire)
                                             : 0u;
                         if ((s & (1u << 25u)) == 0)
-                            s = std::atomic_ref<const uint32_t>(tm->effect_stats_packed)
-                                    .load(std::memory_order_acquire);
+                            s = std::atomic_ref<uint32_t>(tm->effect_stats_packed).load(std::memory_order_acquire);
                         if ((s & (1u << 25u)) != 0)
                             packed = s;
                     }

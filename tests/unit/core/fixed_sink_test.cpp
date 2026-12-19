@@ -30,6 +30,10 @@ using namespace sonar;
 using namespace sonar::gpu;
 using namespace sonar::render;
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(push)
+#pragma warning(disable : 4324) // structure was padded due to alignment specifier: holds alignas(32) FixedVertex
+#endif
 struct RecordedDraw {
     Primitive primitive = Primitive::triangle_list;
     FixedRasterState raster{};
@@ -48,6 +52,9 @@ struct RecordedDraw {
     uint32_t index_count = 0;
     FixedVertex first_vertex{};
 };
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#endif
 
 struct RecordedTex {
     uint32_t handle = 0;

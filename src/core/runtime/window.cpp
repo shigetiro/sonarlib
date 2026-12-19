@@ -845,7 +845,7 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
         if (result != SL_OK)
             return result;
     }
-    if (!improved_effects_enabled) {
+    if constexpr (!improved_effects_enabled) {
         if (const sl_setting setting = sl_settings_find(video_key::improved_effects); setting.id)
             (void)sl_settings_set_available(setting, 0, improved_effects_wip_note);
     }
@@ -1255,8 +1255,10 @@ uint32_t window_lighting_chosen() {
         flags |= SL_LIGHTING_MADE_NORMALS;
     if (settings_chosen_bool(video_key::added_lights))
         flags |= SL_LIGHTING_ADDED;
-    if (improved_effects_enabled && settings_chosen_bool(video_key::improved_effects))
-        flags |= SL_LIGHTING_IMPROVED_EFFECTS;
+    if constexpr (improved_effects_enabled) {
+        if (settings_chosen_bool(video_key::improved_effects))
+            flags |= SL_LIGHTING_IMPROVED_EFFECTS;
+    }
     return flags;
 }
 
@@ -2537,7 +2539,7 @@ void WindowSystem::apply_video_picture() {
     const sl_setting added_lights = sl_settings_find(video_key::added_lights);
     if (added_lights.id && sl_settings_get_bool(added_lights) != 0)
         lighting_ |= SL_LIGHTING_ADDED;
-    if (improved_effects_enabled) {
+    if constexpr (improved_effects_enabled) {
         const sl_setting improved_effects = sl_settings_find(video_key::improved_effects);
         if (improved_effects.id && sl_settings_get_bool(improved_effects) != 0)
             lighting_ |= SL_LIGHTING_IMPROVED_EFFECTS;

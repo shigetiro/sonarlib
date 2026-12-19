@@ -24,7 +24,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 
 from . import convert, folders, host64, layout, overlay, puns
-from .decomp import Error, clang_arguments
+from .decomp import Error, clang_arguments, split_command
 from .manifest import write_if_changed
 
 PASSES = {host64.NAME: host64, layout.NAME: layout, convert.NAME: convert}
@@ -69,13 +69,26 @@ def _configure_libclang(ci):
     except Exception:
         pass
     import glob
-    candidates = [
+    import shutil
+    candidates = []
+    clang_exe = shutil.which("clang")
+    if clang_exe:
+        clang_bin = os.path.dirname(os.path.realpath(clang_exe))
+        candidates.extend([
+            os.path.join(clang_bin, "libclang.dll"),
+            os.path.join(clang_bin, os.pardir, "lib", "libclang.dylib"),
+            os.path.join(clang_bin, os.pardir, "lib", "libclang.so"),
+        ])
+    candidates.extend([
         "/opt/homebrew/opt/llvm/lib/libclang.dylib",
         "/usr/local/opt/llvm/lib/libclang.dylib",
         "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/libclang.dylib",
         "/Library/Developer/CommandLineTools/usr/lib/libclang.dylib",
-    ]
+    ])
     for pattern in (
+        "/opt/homebrew/opt/llvm@*/lib/libclang.dylib",
+        "/usr/local/opt/llvm@*/lib/libclang.dylib",
+        "/usr/lib/sdk/llvm*/lib/libclang.so*",
         "/usr/lib/llvm-*/lib/libclang-*.so.1",
         "/usr/lib/llvm-*/lib/libclang.so*",
         "/usr/lib/*-linux-gnu/libclang-*.so.1",
@@ -84,6 +97,7 @@ def _configure_libclang(ci):
     ):
         candidates.extend(sorted(glob.glob(pattern), reverse=True))
     for candidate in candidates:
+        candidate = os.path.normpath(candidate)
         if os.path.isfile(candidate):
             ci.Config.loaded = False
             ci.Config.set_library_file(candidate)
@@ -346,21 +360,24 @@ def read_commands(entries, tree, decomp, base, version, resource, check_flags, m
     as a build without passes compiles it, and so is one whose file is under a directory of port_units, the port's
     own, as it is."""
     base_dir = os.path.join(os.path.dirname(tree), "base")
-    units = tuple(os.path.normpath(folder) + os.sep for folder in port_units)
+    tree_prefix = os.path.normcase(tree) + os.sep
+    decomp_prefix = os.path.normcase(decomp.root) + os.sep
+    units = tuple(os.path.normcase(os.path.normpath(folder)) + os.sep for folder in port_units)
     jobs = {}
     for entry in entries:
         directory = entry.get("directory", "")
         file = os.path.normpath(os.path.join(directory, entry.get("file", "")))
+        file_nc = os.path.normcase(file)
         own = False
-        if file.startswith(tree + os.sep):
+        if file_nc.startswith(tree_prefix):
             rel = os.path.relpath(file, tree)
-        elif not mapped and file.startswith(decomp.root + os.sep):
+        elif not mapped and file_nc.startswith(decomp_prefix):
             rel = os.path.relpath(file, decomp.root)
-        elif not mapped and units and file.startswith(units):
+        elif not mapped and units and file_nc.startswith(units):
             rel, own = file, True
         else:
             continue
-        args = entry.get("arguments") or shlex.split(entry.get("command", ""))
+        args = entry.get("arguments") or split_command(entry.get("command", ""))
         if not args:
             continue
         language = _language(args, file)
@@ -390,9 +407,13 @@ _OLD_C = ("-Wno-error=int-conversion", "-Wno-error=incompatible-function-pointer
 
 
 def _map_path(arg, tree, base):
+    tree_nc = os.path.normcase(tree)
     for prefix in ("-I", "-isystem", "-iquote", ""):
-        if arg.startswith(prefix + tree) and (len(arg) == len(prefix + tree) or arg[len(prefix + tree)] == os.sep):
-            return prefix + base + arg[len(prefix + tree):]
+        if arg.startswith(prefix):
+            rest = arg[len(prefix):]
+            rest_nc = os.path.normcase(rest)
+            if rest_nc.startswith(tree_nc) and (len(rest) == len(tree) or rest[len(tree)] == os.sep):
+                return prefix + base + rest[len(tree):]
     return arg
 
 
@@ -506,7 +527,7 @@ class Worker:
         return path in self.env["overrides"] or path.startswith(self.env["copies"])
 
     def relative(self, original):
-        return os.path.relpath(original, self.env["relative_to"])
+        return os.path.relpath(original, self.env["relative_to"]).replace(os.sep, "/")
 
     def bucket(self, path):
         """The list a walk adds the facts of the declarations in a file to; None where they are known or not
@@ -718,7 +739,8 @@ def parse_all(jobs, env, count):
     if count <= 1 or len(jobs) == 1:
         _start(env)
         return [_parse(job) for job in jobs]
-    context = multiprocessing.get_context("fork")
+    method = "fork" if sys.platform not in ("win32", "darwin") and "fork" in multiprocessing.get_all_start_methods() else "spawn"
+    context = multiprocessing.get_context(method)
     with ProcessPoolExecutor(max_workers=min(count, len(jobs)), mp_context=context, initializer=_start,
                              initargs=(env,)) as pool:
         ordered = sorted(jobs, key=lambda job: -_size(job.file))
@@ -974,8 +996,9 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
             reads_of.setdefault(job.source, set()).update(records[job.key][1][4])
     # The edits of an override are made in a copy of it the tree holds; the port's other files stay as they are.
     port_edits = {}
+    decomp_prefix = os.path.normcase(decomp.root) + os.sep
     for path in list(edits):
-        if not path.startswith(decomp.root + os.sep):
+        if not os.path.normcase(path).startswith(decomp_prefix):
             found = edits.pop(path)
             if path in overrides:
                 port_edits[path] = found
@@ -1011,7 +1034,7 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
             if original != source and original in plan.overlays:
                 parts.append((decomp.relative(original), text_sha(original)))
             elif original in plan.copies:
-                parts.append((os.path.relpath(original, manifest.root), text_sha(original)))
+                parts.append((os.path.relpath(original, manifest.root).replace(os.sep, "/"), text_sha(original)))
         head = b"// sonar-rewrite " + _digest(json.dumps(parts))[:16].encode() + b"\n"
         names = []
         for path in sorted(read & set(includes)):
@@ -1038,12 +1061,14 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
 
 
 def _original(path, base_dir, decomp_root):
-    if path.startswith(base_dir + os.sep):
+    if os.path.normcase(path).startswith(os.path.normcase(base_dir) + os.sep):
         return os.path.join(decomp_root, os.path.relpath(path, base_dir))
     return path
 
 
 def _escape(path):
+    if os.sep != "/":
+        path = path.replace(os.sep, "/")
     return path.replace("\\", "\\\\").replace(" ", "\\ ").replace("#", "\\#").replace("$", "$$")
 
 
@@ -1080,10 +1105,11 @@ class _Lines:
 def _place(lines, path, offset, decomp, manifest):
     if path is None:
         return "port.toml"  # an entry of the pass's table, not a place in a file
-    if path.startswith(decomp.root + os.sep):
+    path_nc = os.path.normcase(path)
+    if path_nc.startswith(os.path.normcase(decomp.root) + os.sep):
         shown = decomp.relative(path)
-    elif path.startswith(manifest.root + os.sep):
-        shown = os.path.relpath(path, manifest.root)
+    elif path_nc.startswith(os.path.normcase(manifest.root) + os.sep):
+        shown = os.path.relpath(path, manifest.root).replace(os.sep, "/")
     else:
         shown = path
     return f"{shown}:{lines.line(path, offset)}"

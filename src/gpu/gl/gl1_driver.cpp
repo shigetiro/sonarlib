@@ -37,6 +37,9 @@
 #include <GL/gl.h>
 #elif defined(SONAR_WITH_SDL3)
 #define SL_GL1_SDL3 1
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <SDL3/SDL.h>
 #ifdef GL_GLEXT_PROTOTYPES
 #undef GL_GLEXT_PROTOTYPES

@@ -645,10 +645,10 @@ void check_report(const std::string& root, const char* cause) {
     const std::vector<std::string> log_files = files(logs, "log-", ".log");
     REQUIRE_EQ(log_files.size(), size_t{1});
     CHECK(contains(text, "/" + log_files[0] + "\n"));
-    // backtrace_symbols_fd writes one line per frame, each with its address in brackets.
+    // backtrace_symbols_fd writes one line per frame with its hex address (glibc in brackets, macOS bare).
     const size_t stack = text.find("\nstack:\n");
     REQUIRE(stack != std::string::npos);
-    CHECK(text.find("[0x", stack) < text.find("\nlog tail:\n"));
+    CHECK(text.find("0x", stack) < text.find("\nlog tail:\n"));
     CHECK(contains(text, "info  test: the last record before the crash\n"));
     CHECK(contains(text, "\nsettings in effect:\nport.crash.level = 3\n"));
     // The handler wrote out the record the file's buffer held.
@@ -741,11 +741,18 @@ TEST_CASE("a segmentation fault writes a report and still kills the process") {
     const int status = crash_child(tmp.str(), Crash::segv, static_cast<volatile char*>(page));
     munmap(page, 4096);
     REQUIRE(WIFSIGNALED(status));
-    CHECK_EQ(WTERMSIG(status), SIGSEGV);
+    const int sig = WTERMSIG(status);
+#if defined(SL_PLATFORM_MACOS)
+    CHECK(sig == SIGSEGV || sig == SIGBUS);
+    const char* const sig_name = sig == SIGBUS ? "SIGBUS" : "SIGSEGV";
+#else
+    CHECK_EQ(sig, SIGSEGV);
+    const char* const sig_name = "SIGSEGV";
+#endif
     char address[32];
     std::snprintf(address, sizeof address, "address 0x%llx\n",
                   static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(page)));
-    check_report(tmp.str(), "SIGSEGV");
+    check_report(tmp.str(), sig_name);
     const std::vector<std::string> reports = files(tmp / "logs", "crash-", ".txt");
     if (!reports.empty())
         CHECK(contains(read_host_file(tmp / "logs" + "/" + reports[0]), address));

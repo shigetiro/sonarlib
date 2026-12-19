@@ -71,8 +71,7 @@ int sl_test_musyx_c(void) {
         group != NULL)
         return 6;
     sl_musyx_group_release(NULL);
-    if (sizeof(sl_musyx_sdir_entry) != (sizeof(void*) == 8 ? 0x28u : 0x20u))
-        return 7;
+    _Static_assert(sizeof(sl_musyx_sdir_entry) == (sizeof(void*) == 8 ? 0x28u : 0x20u), "sl_musyx_sdir_entry size");
     header.length = (2u << 24) | 16u;
     return header.length >> 24 == 2 ? 0 : 4;
 }

@@ -1183,7 +1183,7 @@ TEST_CASE("kit emu64 compile: a transient program is kept by its commands' words
     CHECK_EQ(cache.transients_kept(), 1u);
 
     // The padding between the words is not compared.
-    if (offsetof(Gfx, w1) > sizeof(uint32_t)) {
+    if constexpr (offsetof(Gfx, w1) > sizeof(uint32_t)) {
         reinterpret_cast<unsigned char*>(&list[1])[sizeof(uint32_t)] ^= 0xFF;
         REQUIRE(cache.find(list.data(), false) != nullptr);
         CHECK_EQ(cache.compiled(), 5u);

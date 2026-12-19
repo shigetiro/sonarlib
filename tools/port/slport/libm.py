@@ -31,7 +31,7 @@ def c_name(symbol):
 def undefined_symbols(nm, path):
     """The symbols the object at path uses and does not define, by nm."""
     try:
-        result = subprocess.run([nm, "-u", "--format=just-symbols", path], capture_output=True, text=True)
+        result = subprocess.run([nm, "-u", "-j", path], capture_output=True, text=True)
     except OSError as error:
         raise Error(f"cannot run {nm}: {error}") from None
     if result.returncode != 0:

@@ -37,11 +37,21 @@
 
 #include <sonar/legacy/fp.h>
 
-/* Pre-include the host C/C++ headers that sonar/legacy/libc.h wraps before defining CodeWarrior's __abs, __memcpy,
-   __alloca and __declspec macros; sonar/legacy/libm.h pre-includes <math.h> / <cmath> with __fabs pushed. */
+/* Pre-include the host C/C++ headers before defining CodeWarrior's __abs, __fabs, __fabsf, __memcpy, __alloca and
+   __declspec macros so host declarations (such as glibc's __fabs in <bits/mathcalls.h>) keep their own names even
+   when sonar/legacy/compiler.h is included without sonar/legacy/libm.h. */
+#if defined(SONAR_LEGACY_LIBM_UNIT) && !defined(__cplusplus)
+/* macOS <math.h> defines `struct exception`, which collides with MSL's fdlibm.h. */
+#define exception sl_legacy_host_math_exception
+#include <math.h>
+#undef exception
+#else
+#include <math.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #ifdef __cplusplus
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #endif

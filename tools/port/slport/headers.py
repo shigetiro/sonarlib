@@ -35,7 +35,7 @@ def read_commands(path):
         args = entry.get("arguments")
         if args is None:
             args = split_command(entry.get("command", ""))
-        commands[os.path.normpath(os.path.join(directory, entry["file"]))] = (directory, args)
+        commands[os.path.normcase(os.path.normpath(os.path.join(directory, entry["file"])))] = (directory, args)
     return commands
 
 
@@ -49,6 +49,8 @@ def preprocess_arguments(args):
         i += 1
         if arg in _WITH_VALUE:
             i += 1
+        elif arg.startswith(_WITH_VALUE) and len(arg) > 2:
+            continue
         elif arg not in _ALONE:
             out.append(arg)
     return out + ["-E", "-H", "-o", os.devnull]
@@ -112,8 +114,9 @@ def check_headers(manifest, decomp, out, commands_path):
     for name in units:
         overlay = os.path.normpath(os.path.join(tree, sources[name]))
         file = overlay if os.path.isfile(overlay) else decomp.path(sources[name])
-        if file in commands:
-            jobs.append((name, file, commands[file]))
+        key = os.path.normcase(file)
+        if key in commands:
+            jobs.append((name, file, commands[key]))
         else:
             failures[name].append(f"{name} has no command for {shown(file)} in {commands_path}")
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:

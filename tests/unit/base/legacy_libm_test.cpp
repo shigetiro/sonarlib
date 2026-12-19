@@ -5,6 +5,9 @@
 #include "sl_test.hpp"
 
 #include <cstring>
+#include <functional>
+#include <map>
+#include <unordered_map>
 // Again, after the forced header: the renames stay.
 #include <math.h>
 

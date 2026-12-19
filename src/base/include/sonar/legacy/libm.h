@@ -46,12 +46,28 @@
 #endif
 #ifdef __cplusplus
 #include <cmath>
-/* libc++ <compare> (pulled in by <algorithm>, <optional>, etc.) calls std::__math::frexp; pre-include it before
+#if defined(_LIBCPP_VERSION)
+/* libc++ <compare> (pulled in by <algorithm>, <optional>, etc.) calls std::__math::frexp and <unordered_map>'s
+   <__hash_table> (pulled in by <functional> and <map>) calls std::ceil / std::__math::ceil; pre-include them before
    defining the math rename macros. */
+#pragma push_macro("__abs")
+#pragma push_macro("__memcpy")
+#pragma push_macro("__alloca")
+#pragma push_macro("__declspec")
+#undef __abs
+#undef __memcpy
+#undef __alloca
+#undef __declspec
 #if defined(__has_include)
 #if __has_include(<compare>) && __cplusplus >= 202002L
 #include <compare>
 #endif
+#endif
+#include <unordered_map>
+#pragma pop_macro("__declspec")
+#pragma pop_macro("__alloca")
+#pragma pop_macro("__memcpy")
+#pragma pop_macro("__abs")
 #endif
 #endif
 #pragma pop_macro("__fabsf")

@@ -3420,5 +3420,32 @@ class Build(unittest.TestCase):
         ws.fails(self, "no CMakeCache.txt", "census", "--target", "fixture_port", ws.root)
 
 
+class ToolchainArgs(unittest.TestCase):
+    def test_windows_toolchain_args(self):
+        with tempfile.TemporaryDirectory() as root:
+            inc_cxx = os.path.join(root, "include", "c++", "v1")
+            inc_res = os.path.join(root, "lib", "clang", "20", "include")
+            inc_sys = os.path.join(root, "include")
+            for folder in (inc_cxx, inc_res, inc_sys):
+                os.makedirs(folder, exist_ok=True)
+            stderr = (f"#include <...> search starts here:\n {inc_cxx}\n {inc_res}\n {inc_sys}\nEnd of search list.\n")
+
+            def fake_run(cmd, **kwargs):
+                if "-dumpmachine" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="x86_64-w64-windows-gnu\n", stderr="")
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout="#define __SIZEOF_POINTER__ 8\n", stderr=stderr)
+
+            rewrite._cross_cache.clear()
+            with mock.patch.object(rewrite.os, "name", "nt"), \
+                    mock.patch.object(rewrite.subprocess, "run", side_effect=fake_run):
+                args = rewrite._cross_args("clang++.exe", "c++", os.path.join(root, "lib", "clang", "20"))
+            rewrite._cross_cache.clear()
+            self.assertEqual(args, (
+                "-target", "x86_64-w64-windows-gnu", "-nostdinc", "-nostdinc++",
+                "-isystem", inc_cxx, "-isystem", inc_res, "-isystem", inc_sys,
+            ))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

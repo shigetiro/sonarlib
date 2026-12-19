@@ -303,16 +303,17 @@ _cross_cache = {}
 
 
 def _cross_args(compiler, language, resource):
-    """Extra libclang flags when a compile command invokes a 32-bit cross-compiler (such as kos-cc/sh-elf-gcc):
-    a matching 32-bit little-endian target triple and the cross-compiler's own system include search path."""
+    """Extra libclang flags when a compile command invokes a 32-bit cross-compiler (such as kos-cc/sh-elf-gcc) or a
+    Windows toolchain whose system headers libclang cannot locate from argv[0]: a matching target triple and the
+    compiler's own system include search path."""
     key = (compiler, language)
     if key in _cross_cache:
         return _cross_cache[key]
     host_bits = struct.calcsize("P") * 8
     lang_flag = "c++" if language == "c++" else "c"
     try:
-        proc = subprocess.run([compiler, "-E", "-Wp,-v", "-dM", "-x", lang_flag, os.devnull],
-                              capture_output=True, text=True, timeout=10)
+        proc = subprocess.run([compiler, "-E", "-Wp,-v", "-dM", "-x", lang_flag, "-"],
+                              input="", capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         _cross_cache[key] = ()
         return ()
@@ -320,12 +321,22 @@ def _cross_args(compiler, language, resource):
         _cross_cache[key] = ()
         return ()
     ptr_size = re.search(r"^#define __SIZEOF_POINTER__ (\d+)$", proc.stdout, re.M)
-    if not ptr_size or int(ptr_size.group(1)) * 8 == host_bits:
+    is_cross = bool(ptr_size and int(ptr_size.group(1)) * 8 != host_bits)
+    if not is_cross and os.name != "nt":
         _cross_cache[key] = ()
         return ()
-    big_align = re.search(r"^#define __BIGGEST_ALIGNMENT__ (\d+)$", proc.stdout, re.M)
-    align = int(big_align.group(1)) if big_align else 8
-    triple = "i386-unknown-linux-gnu" if align <= 4 else "armv7-unknown-linux-gnueabihf"
+    if is_cross:
+        big_align = re.search(r"^#define __BIGGEST_ALIGNMENT__ (\d+)$", proc.stdout, re.M)
+        align = int(big_align.group(1)) if big_align else 8
+        triple = "i386-unknown-linux-gnu" if align <= 4 else "armv7-unknown-linux-gnueabihf"
+    else:
+        triple = ""
+        try:
+            dm = subprocess.run([compiler, "-dumpmachine"], capture_output=True, text=True, timeout=10)
+            if dm.returncode == 0:
+                triple = dm.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            triple = ""
     dirs = []
     in_search = False
     for line in proc.stderr.splitlines():
@@ -337,18 +348,28 @@ def _cross_args(compiler, language, resource):
             path = os.path.normpath(line.strip())
             if path and os.path.isdir(path):
                 dirs.append(path)
-    extra = ["-target", triple, "-nostdinc"]
+    if not dirs:
+        _cross_cache[key] = ()
+        return ()
+    extra = []
+    if triple:
+        extra += ["-target", triple]
+    extra.append("-nostdinc")
     if language == "c++":
         extra.append("-nostdinc++")
+    res_inc = os.path.normpath(os.path.join(resource, "include"))
+    res_inc_nc = os.path.normcase(res_inc)
     # Put clang's own resource headers ahead of GCC's private include dirs so builtins match libclang.
-    gcc_private = [d for d in dirs if "/lib/gcc/" in d]
-    other_dirs = [d for d in dirs if "/lib/gcc/" not in d]
+    gcc_private = [d for d in dirs if "/lib/gcc/" in d.replace("\\", "/")]
+    other_dirs = [d for d in dirs if "/lib/gcc/" not in d.replace("\\", "/")]
+    has_res = any(os.path.normcase(d) == res_inc_nc for d in other_dirs)
     for d in other_dirs:
         extra += ["-isystem", d]
-    extra += ["-isystem", os.path.join(resource, "include")]
+    if not has_res:
+        extra += ["-isystem", res_inc]
     for d in gcc_private:
         extra += ["-isystem", d]
-    if re.search(r"^#define __DREAMCAST__\b", proc.stdout, re.M):
+    if is_cross and re.search(r"^#define __DREAMCAST__\b", proc.stdout, re.M):
         extra.append("-D__DREAMCAST__=1")
     _cross_cache[key] = tuple(extra)
     return _cross_cache[key]

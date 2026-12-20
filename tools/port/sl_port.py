@@ -135,6 +135,10 @@ def command_rewrite(port, args):
             if len(faults) > 200:
                 print(f"... and {len(faults) - 200} more")
             if faults:
+                if report.errors:
+                    print(f"libclang parse errors ({len(report.errors)} units; first 10):")
+                    for error in report.errors[:10]:
+                        print(f"  {error}")
                 raise Error(f"rewrite --faults failed: {len(faults)} fault{'' if len(faults) == 1 else 's'}")
             print("sl_port: rewrite --faults passed")
         elif faults:
@@ -329,6 +333,10 @@ def command_puns(port, args):
         print(f"{args.safe}: {entry.function} {entry.pattern} {entry.types} #{ordinal}: no finding is this entry's; "
               f"remove it")
     if new or stale:
+        if report.errors:
+            print(f"libclang parse errors ({len(report.errors)} units; first 10):")
+            for error in report.errors[:10]:
+                print(f"  {error}")
         raise Error(f"puns failed: {len(new)} finding{'' if len(new) == 1 else 's'} not in the safe list, "
                     f"{len(stale)} stale entr{'y' if len(stale) == 1 else 'ies'}; the report: {shown}")
     counts = {}

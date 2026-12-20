@@ -3446,6 +3446,42 @@ class ToolchainArgs(unittest.TestCase):
                 "-isystem", inc_cxx, "-isystem", inc_res, "-isystem", inc_sys,
             ))
 
+    def test_darwin_toolchain_args(self):
+        with tempfile.TemporaryDirectory() as root:
+            sdk = os.path.join(root, "MacOSX15.sdk")
+            inc_cxx = os.path.join(sdk, "usr", "include", "c++", "v1")
+            inc_apple_res = os.path.join(root, "Xcode.app", "usr", "lib", "clang", "16", "include")
+            inc_brew_res = os.path.join(root, "homebrew", "lib", "clang", "20", "include")
+            inc_sys = os.path.join(sdk, "usr", "include")
+            fw_sys = os.path.join(sdk, "System", "Library", "Frameworks")
+            for folder in (inc_cxx, inc_apple_res, inc_brew_res, inc_sys, fw_sys):
+                os.makedirs(folder, exist_ok=True)
+            stderr = (f"#include <...> search starts here:\n {inc_cxx}\n {inc_apple_res}\n {inc_sys}\n"
+                      f" {fw_sys} (framework directory)\nEnd of search list.\n")
+            seen = []
+
+            def fake_run(cmd, **kwargs):
+                seen.append(cmd)
+                if "-dumpmachine" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="arm64-apple-darwin24.2.0\n", stderr="")
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout="#define __SIZEOF_POINTER__ 8\n", stderr=stderr)
+
+            rewrite._cross_cache.clear()
+            with mock.patch.object(rewrite.os, "name", "posix"), \
+                    mock.patch.object(rewrite.sys, "platform", "darwin"), \
+                    mock.patch.object(rewrite.subprocess, "run", side_effect=fake_run):
+                args = rewrite._cross_args("/usr/bin/c++", "c++",
+                                           os.path.join(root, "homebrew", "lib", "clang", "20"), sdk)
+            rewrite._cross_cache.clear()
+            self.assertIn("-isysroot", seen[0])
+            self.assertIn(sdk, seen[0])
+            self.assertEqual(args, (
+                "-target", "arm64-apple-darwin24.2.0", "-nostdinc", "-nostdinc++",
+                "-isystem", inc_cxx, "-isystem", inc_brew_res, "-isystem", inc_apple_res, "-isystem", inc_sys,
+                "-iframework", fw_sys,
+            ))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

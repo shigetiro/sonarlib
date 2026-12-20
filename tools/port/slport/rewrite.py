@@ -302,18 +302,31 @@ def read_entries(path):
 _cross_cache = {}
 
 
-def _cross_args(compiler, language, resource):
-    """Extra libclang flags when a compile command invokes a 32-bit cross-compiler (such as kos-cc/sh-elf-gcc) or a
-    Windows toolchain whose system headers libclang cannot locate from argv[0]: a matching target triple and the
-    compiler's own system include search path."""
-    key = (compiler, language)
+def _sysroot_of(args):
+    """The -isysroot path from a compile command's arguments, or None."""
+    for index, arg in enumerate(args):
+        if arg == "-isysroot" and index + 1 < len(args):
+            return args[index + 1]
+        if arg.startswith("-isysroot") and len(arg) > len("-isysroot"):
+            return arg[len("-isysroot"):]
+    return None
+
+
+def _cross_args(compiler, language, resource, sysroot=None):
+    """Extra libclang flags when a compile command invokes a 32-bit cross-compiler (such as kos-cc/sh-elf-gcc), a
+    Windows toolchain, or a macOS Apple Clang toolchain whose system headers a standalone libclang (such as Homebrew
+    LLVM) cannot match from argv[0]: a matching target triple and the compiler's own system include search path."""
+    key = (compiler, language, sysroot)
     if key in _cross_cache:
         return _cross_cache[key]
     host_bits = struct.calcsize("P") * 8
     lang_flag = "c++" if language == "c++" else "c"
+    probe = [compiler, "-E", "-Wp,-v", "-dM", "-x", lang_flag]
+    if sysroot:
+        probe += ["-isysroot", sysroot]
+    probe.append("-")
     try:
-        proc = subprocess.run([compiler, "-E", "-Wp,-v", "-dM", "-x", lang_flag, "-"],
-                              input="", capture_output=True, text=True, timeout=10)
+        proc = subprocess.run(probe, input="", capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         _cross_cache[key] = ()
         return ()
@@ -322,7 +335,7 @@ def _cross_args(compiler, language, resource):
         return ()
     ptr_size = re.search(r"^#define __SIZEOF_POINTER__ (\d+)$", proc.stdout, re.M)
     is_cross = bool(ptr_size and int(ptr_size.group(1)) * 8 != host_bits)
-    if not is_cross and os.name != "nt":
+    if not is_cross and os.name != "nt" and sys.platform != "darwin":
         _cross_cache[key] = ()
         return ()
     if is_cross:
@@ -338,6 +351,7 @@ def _cross_args(compiler, language, resource):
         except (OSError, subprocess.SubprocessError):
             triple = ""
     dirs = []
+    frameworks = []
     in_search = False
     for line in proc.stderr.splitlines():
         if line.startswith("#include <...> search starts here:"):
@@ -345,9 +359,15 @@ def _cross_args(compiler, language, resource):
         elif line.startswith("End of search list."):
             break
         elif in_search:
-            path = os.path.normpath(line.strip())
-            if path and os.path.isdir(path):
-                dirs.append(path)
+            text = line.strip()
+            if text.endswith(" (framework directory)"):
+                path = os.path.normpath(text[:-len(" (framework directory)")].strip())
+                if path and os.path.isdir(path):
+                    frameworks.append(path)
+            else:
+                path = os.path.normpath(text)
+                if path and os.path.isdir(path):
+                    dirs.append(path)
     if not dirs:
         _cross_cache[key] = ()
         return ()
@@ -359,16 +379,23 @@ def _cross_args(compiler, language, resource):
         extra.append("-nostdinc++")
     res_inc = os.path.normpath(os.path.join(resource, "include"))
     res_inc_nc = os.path.normcase(res_inc)
-    # Put clang's own resource headers ahead of GCC's private include dirs so builtins match libclang.
+    # Put libclang's own resource headers ahead of GCC's or another Clang's private include dirs so builtins match
+    # libclang while preserving C++ stdlib (c++/v1) before resource headers and SDK usr/include after them.
     gcc_private = [d for d in dirs if "/lib/gcc/" in d.replace("\\", "/")]
     other_dirs = [d for d in dirs if "/lib/gcc/" not in d.replace("\\", "/")]
     has_res = any(os.path.normcase(d) == res_inc_nc for d in other_dirs)
+    inserted_res = has_res
     for d in other_dirs:
+        if not inserted_res and "/lib/clang/" in d.replace("\\", "/"):
+            extra += ["-isystem", res_inc]
+            inserted_res = True
         extra += ["-isystem", d]
-    if not has_res:
+    if not inserted_res:
         extra += ["-isystem", res_inc]
     for d in gcc_private:
         extra += ["-isystem", d]
+    for fw in frameworks:
+        extra += ["-iframework", fw]
     if is_cross and re.search(r"^#define __DREAMCAST__\b", proc.stdout, re.M):
         extra.append("-D__DREAMCAST__=1")
     _cross_cache[key] = tuple(extra)
@@ -404,7 +431,7 @@ def read_commands(entries, tree, decomp, base, version, resource, check_flags, m
         language = _language(args, file)
         source = file if own else decomp.path(rel)
         rest = clang_arguments(directory, args, file, ())
-        cross = list(_cross_args(args[0], language, resource))
+        cross = list(_cross_args(args[0], language, resource, _sysroot_of(rest)))
         if cross:
             rest = [arg for arg in rest if not arg.startswith("--sysroot=")]
         if mapped:
@@ -416,7 +443,9 @@ def read_commands(entries, tree, decomp, base, version, resource, check_flags, m
         # libclang AST parsing so memcpy/memmove/memset/snprintf keep their standard declarations and std:: calls
         # (such as std::memcpy and std::snprintf) are not macro-expanded into invalid std::__builtin___*_chk calls.
         parse = (["-Wno-unknown-warning-option", "-resource-dir", resource] + cross + rest +
-                 ["-Wno-error", "-ferror-limit=0", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-x", language] +
+                 ["-Wno-error", "-ferror-limit=0", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0",
+                  "-U_USE_FORTIFY_LEVEL", "-D_USE_FORTIFY_LEVEL=0",
+                  "-U__USE_FORTIFY_LEVEL", "-D__USE_FORTIFY_LEVEL=0", "-x", language] +
                  (["-fms-extensions"] if language == "c++" else list(_OLD_C)) + list(check_flags))
         flags = _digest(json.dumps(parse))
         key = _digest(target, flags, version)

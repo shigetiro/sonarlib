@@ -412,8 +412,11 @@ def read_commands(entries, tree, decomp, base, version, resource, check_flags, m
             target = os.path.join(base_dir, rel) if source in base.overlays else source
         else:
             target = file
+        # Disable libc fortification macros (<secure/_string.h>, <secure/_stdio.h>, <bits/string_fortified.h>) during
+        # libclang AST parsing so memcpy/memmove/memset/snprintf keep their standard declarations and std:: calls
+        # (such as std::memcpy and std::snprintf) are not macro-expanded into invalid std::__builtin___*_chk calls.
         parse = (["-Wno-unknown-warning-option", "-resource-dir", resource] + cross + rest +
-                 ["-Wno-error", "-ferror-limit=0", "-x", language] +
+                 ["-Wno-error", "-ferror-limit=0", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-x", language] +
                  (["-fms-extensions"] if language == "c++" else list(_OLD_C)) + list(check_flags))
         flags = _digest(json.dumps(parse))
         key = _digest(target, flags, version)

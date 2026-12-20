@@ -69,9 +69,16 @@ CHECK_FLAGS = []
 SOURCES = ("puns.py", "locate.py")
 PATTERNS = ("cast", "index", "copy", "union")
 _COPIES = ("memcpy", "memmove", "__memcpy", "__builtin_memcpy", "__builtin_memmove",
-           "__builtin___memcpy_chk", "__builtin___memmove_chk")
+           "__builtin___memcpy_chk", "__builtin___memmove_chk", "__inline_memcpy_chk", "__inline_memmove_chk")
+_COPY_CANONICAL = {
+    "__builtin___memcpy_chk": "memcpy",
+    "__builtin___memmove_chk": "memmove",
+    "__inline_memcpy_chk": "memcpy",
+    "__inline_memmove_chk": "memmove",
+}
 # The functions that write one byte everywhere they write: no order of bytes changes what they leave.
-_FILLS = ("memset", "__memset", "__builtin_memset", "__builtin___memset_chk", "bzero", "__builtin___bzero_chk")
+_FILLS = ("memset", "__memset", "__builtin_memset", "__builtin___memset_chk", "__inline_memset_chk",
+          "bzero", "__builtin___bzero_chk")
 # The bytes of a window a finding compares, at most.
 _WINDOW = 4096
 # libclang's CXUnaryOperatorKind and CXEvalResultKind.
@@ -1062,7 +1069,7 @@ class Walk:
         callee = e.referenced
         name = callee.spelling if callee is not None else e.spelling
         if name in self.copies:
-            self.copy(e, name)
+            self.copy(e, _COPY_CANONICAL.get(name, name))
         elif callee is not None and callee.kind in self.functions and name not in _FILLS and not self.tmpl:
             self.arguments(e, callee)
         elif self.params and (callee is None or callee.kind not in self.functions) and name not in _FILLS:

@@ -1396,6 +1396,11 @@ class Walk:
                     name, roles = base, chk + "-"
             else:
                 roles = _BYTE_COUNTS.get(base)
+        elif roles is None and name.startswith("__inline_") and name.endswith("_chk"):
+            base = name[len("__inline_"):-4]
+            chk = _BYTE_COUNTS.get(base)
+            if chk is not None:
+                name, roles = base, chk
         arguments = list(e.get_arguments())
         if roles is None or len(arguments) != len(roles):
             return

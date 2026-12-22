@@ -12,8 +12,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  approve-pr:
+    name: Maintainer approval (PR)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    environment: ci-approval
+    steps:
+      - run: echo "PR CI approved by maintainer"
+
   linux:
     name: Linux (${{ matrix.preset }})
+    needs: [approve-pr]
+    if: ${{ always() && (needs.approve-pr.result == 'success' || needs.approve-pr.result == 'skipped') }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -47,6 +57,8 @@ jobs:
 
   macos-metal:
     name: macOS arm64 (Metal / MSL)
+    needs: [approve-pr]
+    if: ${{ always() && (needs.approve-pr.result == 'success' || needs.approve-pr.result == 'skipped') }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -69,8 +81,18 @@ jobs:
 
   windows-dx12:
     name: Windows x64 (Direct3D 12 / DXIL & Vulkan)
+    needs: [approve-pr]
+    if: ${{ always() && (needs.approve-pr.result == 'success' || needs.approve-pr.result == 'skipped') }}
     runs-on: windows-2022
     steps:
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:TEMP"
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
       - uses: actions/checkout@v4
       - name: Setup MSVC developer environment
         uses: ilammy/msvc-dev-cmd@v1

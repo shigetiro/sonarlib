@@ -10,7 +10,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 from . import folders
-from .decomp import Error, split_command
+from .decomp import Error, split_command, strip_launcher
 from .overlay import unit_sets
 
 # -H's line for each header the compiler opens: a dot for each level of #include, then the header's path.
@@ -42,6 +42,7 @@ def read_commands(path):
 def preprocess_arguments(args):
     """A compile command's arguments with its output, dependency-file and compile options replaced by -E -H, so it
     only preprocesses and lists the headers it opens."""
+    args = strip_launcher(args)
     out = []
     i = 0
     while i < len(args):

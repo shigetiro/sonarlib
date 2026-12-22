@@ -24,7 +24,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 
 from . import convert, folders, host64, layout, overlay, puns
-from .decomp import Error, clang_arguments, split_command
+from .decomp import Error, clang_arguments, split_command, strip_launcher
 from .manifest import write_if_changed
 
 PASSES = {host64.NAME: host64, layout.NAME: layout, convert.NAME: convert}
@@ -425,7 +425,7 @@ def read_commands(entries, tree, decomp, base, version, resource, check_flags, m
             rel, own = file, True
         else:
             continue
-        args = entry.get("arguments") or split_command(entry.get("command", ""))
+        args = strip_launcher(entry.get("arguments") or split_command(entry.get("command", "")))
         if not args:
             continue
         language = _language(args, file)
@@ -827,20 +827,27 @@ class Cache:
             "CREATE TABLE IF NOT EXISTS buckets(key TEXT PRIMARY KEY, reads TEXT, main TEXT, data BLOB);")
         self.stats = {row[0]: row[1:] for row in self.db.execute("SELECT path, mtime, size, sha FROM files")}
         self.changed = {}
+        self.seen = {}
         self.read_sets = {}
 
     def sha(self, path):
+        cached = self.seen.get(path)
+        if cached is not None:
+            return cached
         try:
             stat = os.stat(path)
         except OSError:
+            self.seen[path] = ""
             return ""
         known = self.stats.get(path)
         if known and known[0] == stat.st_mtime_ns and known[1] == stat.st_size:
+            self.seen[path] = known[2]
             return known[2]
         with open(path, "rb") as file:
             digest = hashlib.sha256(file.read()).hexdigest()
         self.stats[path] = (stat.st_mtime_ns, stat.st_size, digest)
         self.changed[path] = self.stats[path]
+        self.seen[path] = digest
         return digest
 
     def read_set(self, key):

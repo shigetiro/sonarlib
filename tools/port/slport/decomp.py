@@ -323,9 +323,24 @@ def read_commands(root):
     return commands
 
 
+_LAUNCHERS = frozenset({"ccache", "sccache", "distcc", "icecc"})
+
+
+def strip_launcher(args):
+    """Drops a leading compiler cache/wrapper (ccache, sccache, etc.) from a compile command."""
+    if len(args) >= 2:
+        base = os.path.basename(args[0].replace("\\", "/")).lower()
+        if base.endswith(".exe"):
+            base = base[:-4]
+        if base in _LAUNCHERS:
+            return args[1:]
+    return args
+
+
 def clang_arguments(directory, args, file, extra):
     """A compile command's arguments for libclang: the compiler, '-c', '-o <file>' and the source dropped, response
     files expanded, and the include directories made absolute."""
+    args = strip_launcher(args)
     expanded = []
     for raw in args[1:]:
         if raw.startswith("@") and len(raw) > 1:

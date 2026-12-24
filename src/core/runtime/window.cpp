@@ -654,18 +654,16 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
             return result;
     }
     if (!sl_settings_find(video_key::hdr_contrast).id) {
-        const sl_result result =
-            register_int(video_key::hdr_contrast, "HDR contrast",
-                         "Dynamic-range contrast shaping for the game image in HDR", 35, 0, 100,
-                         {.cost = cost_free, .unit = "%"});
+        const sl_result result = register_int(video_key::hdr_contrast, "HDR contrast",
+                                              "Dynamic-range contrast shaping for the game image in HDR", 35, 0, 100,
+                                              {.cost = cost_free, .unit = "%"});
         if (result != SL_OK)
             return result;
     }
     if (!sl_settings_find(video_key::hdr_vibrancy).id) {
-        const sl_result result =
-            register_int(video_key::hdr_vibrancy, "HDR vibrancy",
-                         "Wide-gamut color richness boost for the game image in HDR", 25, 0, 100,
-                         {.cost = cost_free, .unit = "%"});
+        const sl_result result = register_int(video_key::hdr_vibrancy, "HDR vibrancy",
+                                              "Wide-gamut color richness boost for the game image in HDR", 25, 0, 100,
+                                              {.cost = cost_free, .unit = "%"});
         if (result != SL_OK)
             return result;
     }
@@ -2633,8 +2631,7 @@ void WindowSystem::apply_video_hdr() {
     const sl_setting pk_s = sl_settings_find(video_key::hdr_peak_brightness);
     const sl_setting ct_s = sl_settings_find(video_key::hdr_contrast);
     const sl_setting vb_s = sl_settings_find(video_key::hdr_vibrancy);
-    hdr_paper_white_ =
-        pw_s.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(pw_s), 80, 600)) : 220u;
+    hdr_paper_white_ = pw_s.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(pw_s), 80, 600)) : 220u;
     hdr_peak_brightness_ =
         pk_s.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(pk_s), 300, 2000)) : 800u;
     hdr_contrast_ = ct_s.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(ct_s), 0, 100)) : 35u;
@@ -2644,8 +2641,7 @@ void WindowSystem::apply_video_hdr() {
     if (!w || !w->swapchain.attached())
         return;
     w->swapchain.set_hdr_tuning(static_cast<float>(hdr_paper_white_), static_cast<float>(hdr_peak_brightness_),
-                                static_cast<float>(hdr_contrast_) / 100.0f,
-                                static_cast<float>(hdr_vibrancy_) / 100.0f);
+                                static_cast<float>(hdr_contrast_) / 100.0f, static_cast<float>(hdr_vibrancy_) / 100.0f);
     const bool want = hdr_ && w->swapchain.supports_hdr();
     if (!w->swapchain.set_hdr(want) && want)
         SL_WARN(log_module, "HDR output could not be enabled on this window; keeping SDR");

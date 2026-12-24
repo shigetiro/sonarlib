@@ -50,12 +50,15 @@ float4 main(FullscreenVertex v) : SV_Target0 {
         // contrast, saturation, or highlight expansion.
         const float a = saturate(sample_rgba.a);
         const float3 straight = a > 1.0e-5 ? saturate(sample_rgba.rgb / a) : float3(0.0, 0.0, 0.0);
+        // Attenuate the linear HDR game image using inverse-gamma coverage so semi-transparent UI panels match their
+        // SDR opacity instead of letting bright HDR highlights/logos blow straight through the menu background.
+        const float a_blend = 1.0 - pow(max(1.0 - a, 0.0), 2.2);
         const float3 lin_ui = srgb_to_linear(straight) * a;
         if (mode == 2u) {
             const float3 bt2020 = max(rec709_to_rec2020(srgb_to_linear(straight)), 0.0) * (paper_white / 10000.0);
-            return float4(linear_to_pq(bt2020) * a, a);
+            return float4(linear_to_pq(bt2020) * a, a_blend);
         }
-        return float4(lin_ui * (paper_white / 80.0), a);
+        return float4(lin_ui * (paper_white / 80.0), a_blend);
     }
 
     float3 lin = srgb_to_linear(sample_rgba.rgb);

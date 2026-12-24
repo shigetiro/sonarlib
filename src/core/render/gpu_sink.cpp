@@ -16025,26 +16025,29 @@ gpu::Texture* GpuSink::canvas(gpu::Texture* target, uint32_t width, uint32_t hei
 
 void GpuSink::draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) {
     if (hdr_mode_ != gpu::HdrMode::none && post_) {
-        if (gpu::Texture* overlay = post_->hdr_overlay_target(width, height)) {
-            gpu::RenderPassDesc clear_desc{};
-            clear_desc.color[0].texture = overlay;
-            clear_desc.color[0].load = gpu::LoadOp::clear;
-            clear_desc.color[0].store = gpu::StoreOp::store;
-            clear_desc.color[0].clear = {0.0f, 0.0f, 0.0f, 0.0f};
-            clear_desc.color[0].cycle = true;
-            clear_desc.color_count = 1;
-            if (gpu::RenderPass* clear_pass = device_->begin_render_pass(cmd, clear_desc))
-                device_->end_render_pass(clear_pass);
+        // Draw the game's 2D layer (HUD, title logo) directly into the HDR target so all game content stays in HDR.
+        draw_layer(cmd, target, width, height);
 #if SONAR_WITH_UI
-            draw_layer(cmd, overlay, width, height);
-            if (ui_)
+        // Render only the Sonarlib UI into the SDR rgba8_unorm overlay target and composite it cleanly over HDR.
+        if (ui_) {
+            if (gpu::Texture* overlay = post_->hdr_overlay_target(width, height)) {
+                gpu::RenderPassDesc clear_desc{};
+                clear_desc.color[0].texture = overlay;
+                clear_desc.color[0].load = gpu::LoadOp::clear;
+                clear_desc.color[0].store = gpu::StoreOp::store;
+                clear_desc.color[0].clear = {0.0f, 0.0f, 0.0f, 0.0f};
+                clear_desc.color[0].cycle = true;
+                clear_desc.color_count = 1;
+                if (gpu::RenderPass* clear_pass = device_->begin_render_pass(cmd, clear_desc))
+                    device_->end_render_pass(clear_pass);
                 ui_->draw_over(cmd, overlay, width, height);
-#else
-            draw_layer(cmd, overlay, width, height);
-#endif
-            if (post_->composite_hdr_overlay(cmd, overlay, target, width, height, hdr_mode_))
-                return;
+                if (post_->composite_hdr_overlay(cmd, overlay, target, width, height, hdr_mode_))
+                    return;
+            }
+            ui_->draw_over(cmd, target, width, height);
         }
+#endif
+        return;
     }
 #if SONAR_WITH_UI
     // The 2D layer goes under the overlay, into its canvas when it has one.
